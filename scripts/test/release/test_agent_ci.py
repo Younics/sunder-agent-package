@@ -173,15 +173,22 @@ class AgentCiTests(unittest.TestCase):
 
     def test_only_upload_and_promotion_jobs_use_the_hub_writer_environment_and_secret(self):
         workflows = SCRIPTS.parent / ".github/workflows"
-        workflow = (workflows / "sunder-package-ship.yml").read_text()
-        acceptance = (workflows / "sunder-package-accept.yml").read_text()
-        for text, job in ((workflow, "publish"), (acceptance, "release")):
+        caller = (workflows / "sunder-package-release.yml").read_text()
+        forward = "    secrets:\n      SUNDER_REGISTRY_API_KEY: ${{ secrets.SUNDER_REGISTRY_API_KEY }}\n"
+        declaration = "    secrets:\n      SUNDER_REGISTRY_API_KEY: { required: true }\n"
+        for filename, job in (("sunder-package-ship.yml", "publish"), ("sunder-package-accept.yml", "release")):
+            # Both the owner and extension calls must forward the named environment secret.
+            self.assertEqual(2, caller.count(f"    uses: ./.github/workflows/{filename}\n" + forward))
+            text = (workflows / filename).read_text()
+            self.assertIn(declaration, text.split("permissions:", 1)[0])
             other, writer = text.split(f"\n  {job}:\n")
-            self.assertNotIn("SUNDER_REGISTRY_API_KEY", other)
+            self.assertNotIn("SUNDER_REGISTRY_API_KEY", other.replace(declaration, ""))
             self.assertNotIn("environment:", other)
             self.assertIn("environment: sunder-agent-hub-writer", writer)
             self.assertIn("secrets.SUNDER_REGISTRY_API_KEY", writer)
             self.assertIn("group: sunder-agent-hub-writer", writer)
+        self.assertNotIn("secrets:", caller.replace(forward, ""))
+        self.assertNotIn("secrets.", caller.replace(forward, ""))
         self.assertNotIn("SUNDER_REGISTRY_API_KEY", (workflows / "sunder-package-component.yml").read_text())
         for path in workflows.glob("*.yml"):
             text = path.read_text()

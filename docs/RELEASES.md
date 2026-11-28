@@ -112,9 +112,11 @@ these environments before the first nonempty release:
 
 Selection checks the required reviewer and writer branch policy before asking
 for approval. Only upload and promotion jobs use the writer environment. Each
-checks its destination against the reviewed plan. Provision the key directly
-in that environment from the credential store; the caller, review record,
-native runners and install receipts do not receive it. Keep the existing
+checks its destination against the reviewed plan. Provision the key only in
+that environment. The caller must pass `SUNDER_REGISTRY_API_KEY` by name on
+each reusable workflow call for GitHub to supply the environment value to the
+writer job. Do not copy the key to repository secrets or use `secrets: inherit`.
+Native runners and install receipts do not receive the key. Keep the existing
 `sunder-agent-release-promotion` protection for historical workflows and rollback.
 
 **Re-run failed jobs** keeps successful upstream jobs and their immutable

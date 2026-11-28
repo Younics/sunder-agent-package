@@ -153,12 +153,7 @@ class StagedSourceTests(unittest.TestCase):
 
     def test_hub_writer_recovers_github_release_bytes_before_publication(self):
         workflows=ROOT/".github/workflows"
-        caller=(workflows/"sunder-package-release.yml").read_text()
         callee=(workflows/"sunder-package-ship.yml").read_text()
-        self.assertEqual(2, caller.count("uses: ./.github/workflows/sunder-package-ship.yml"))
-        self.assertNotIn("secrets:", caller)
-        self.assertNotIn("SUNDER_REGISTRY_API_KEY", caller)
-        self.assertNotIn("secrets:", callee.split("permissions:",1)[0])
         stage=callee.split("\n  stage:\n",1)[1].split("\n  publish:\n",1)[0]
         self.assertIn("agent_pipeline.py stage",stage)
         publish=callee.split("\n  publish:\n",1)[1]
