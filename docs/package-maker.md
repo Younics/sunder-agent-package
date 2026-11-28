@@ -325,8 +325,10 @@ or repairing Node/npm or the .NET SDK does not read developer feeds.
 
 3. **Pin and build** in a scratch project. In `package.json`, for example, use
    `"@younics/sunder-sdk": "1.0.3"`. For .NET, pin the Worker package in the
-   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.1.1]"`; put its exact
-   `Sunder.Sdk` dependency in the feed too if it is unpublished. Use **Setup**.
+   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.0.3]"`; put its exact
+   `Sunder.Sdk` dependency in the feed too if it is unpublished. If your Avalonia or
+   Stacks package also requires that SDK build, pin its matching version in the
+   starter's `Views/Avalonia.PackageReferences.props` or `Stacks/Stacks.PackageReferences.props`. Use **Setup**.
    Output identifies the local package and version. Ordinary ranges continue
    to use the package manager's normal resolution.
 
@@ -339,6 +341,7 @@ unpublished version.
 Start with a scratch project without a dependency lock, or deliberately move aside
 its **dependency** lock when changing pins. Keep `sunder-contracts.lock.json`.
 Existing npm locks use `npm ci`; explicit `file:` dependencies keep their origin.
+Maker uses locked NuGet restore when it finds `packages.lock.json` or the project's named lock.
 Maker verifies local archive identities and contents, and retains the bytes in
 its project-tools cache so subsequent installs from the generated lock can reuse
 them. Do not delete that cache while a test project refers to it.

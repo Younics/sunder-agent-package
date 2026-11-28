@@ -223,11 +223,16 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
             Message = "Package archive created. It is ready for a separate Registry publication." });
     }
 
-    private string[] BuildProperties(BuilderProjectInspection project, string configuration) =>
-        ["-p:RuntimeIdentifier=" + rid, "-p:UseSharedCompilation=false", "-p:UseRazorBuildServer=false",
-         "-p:SunderPackageComposedOutputRoot=" + EscapeProperty(Path.GetDirectoryName(BuilderProjectDriverOutputs.DevelopmentFolder(project, configuration))!),
-         .. options.NuGetConfigPath is { } config ? new[] { "-p:RestoreConfigFile=" + EscapeProperty(config) } : [],
-         .. options.NuGetConfigPath is not null && File.Exists(Path.Combine(project.ProjectFolder, "packages.lock.json")) ? new[] { "-p:RestoreLockedMode=true" } : []];
+    private string[] BuildProperties(BuilderProjectInspection project, string configuration)
+    {
+        var projectName = Path.GetFileNameWithoutExtension(project.EntryPoint);
+        var hasLock = File.Exists(Path.Combine(project.ProjectFolder, "packages.lock.json"))
+            || File.Exists(Path.Combine(project.ProjectFolder, $"packages.{projectName}.lock.json"));
+        return ["-p:RuntimeIdentifier=" + rid, "-p:UseSharedCompilation=false", "-p:UseRazorBuildServer=false",
+            "-p:SunderPackageComposedOutputRoot=" + EscapeProperty(Path.GetDirectoryName(BuilderProjectDriverOutputs.DevelopmentFolder(project, configuration))!),
+            .. options.NuGetConfigPath is { } config ? new[] { "-p:RestoreConfigFile=" + EscapeProperty(config) } : [],
+            .. hasLock ? new[] { "-p:RestoreLockedMode=true" } : []];
+    }
 
     private string[] BuildArguments(BuilderProjectInspection project, bool restore) =>
         ["msbuild", project.EntryPoint, .. restore ? new[] { "-restore" } : [], "--disable-build-servers", "-p:Configuration=Debug",

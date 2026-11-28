@@ -29,6 +29,21 @@ public sealed class BuilderLocalNuGetTests
     }
 
     [Theory]
+    [InlineData("packages.lock.json")]
+    [InlineData("packages.Local.lock.json")]
+    public async Task PublicRestoreHonorsTheExistingDependencyLock(string lockName)
+    {
+        using var fixture = new Fixture();
+        var project = fixture.WriteProject();
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(project)!, lockName), "{}");
+        await using var jobs = fixture.Jobs();
+        await TerminalAsync(jobs, jobs.Start(new() { Operation = "setup", Kind = BuilderProjectKind.Dotnet, EntryPoint = project }));
+        var restore = Assert.Single(fixture.Process.Requests, request => request.Arguments[0] == "restore");
+        Assert.Contains("-p:RestoreLockedMode=true", restore.Arguments);
+        Assert.False(restore.Environment.ContainsKey("RestoreConfigFile"));
+    }
+
+    [Theory]
     [InlineData("[1.1.0,1.2.0)")]
     [InlineData("[1.1.0, 1.2.0)")]
     public async Task SelectedNuSpecRangesAcceptTemplateAndNuGetPackFormatting(string range)

@@ -149,7 +149,8 @@ public sealed class BuilderLocalNpmTests
     [InlineData("1.1.0", "package-lock.json", false)]
     [InlineData("1.1.0", "npm-shrinkwrap.json", false)]
     [InlineData("file:../sdk.tgz", null, false)]
-    public async Task SetupOnlySuppliesAnArchiveForAnUnlockedUnpublishedPin(string spec, string? lockName, bool local)
+    [InlineData("1.1.0", null, false, "file:../sdk.tgz")]
+    public async Task SetupOnlySuppliesAnArchiveForAnUnlockedUnpublishedPin(string spec, string? lockName, bool local, string? optionalSpec = null)
     {
         using var fixture = new Fixture();
         fixture.Feed();
@@ -159,7 +160,10 @@ public sealed class BuilderLocalNpmTests
         Directory.CreateDirectory(folder);
         var entry = Path.Combine(folder, "sunder.package.json");
         File.WriteAllText(entry, """{"schemaVersion":3,"id":"sample.node","name":"Sample","version":"1.0.0","entry":"src/index.js","workerCapabilities":[]}""");
-        var manifest = JsonSerializer.Serialize(new { name = "sample", version = "1.0.0", dependencies = new Dictionary<string, string> { ["@younics/sunder-sdk"] = spec } });
+        var optional = new Dictionary<string, string>();
+        if (optionalSpec is not null) optional.Add("@younics/sunder-sdk", optionalSpec);
+        var manifest = JsonSerializer.Serialize(new { name = "sample", version = "1.0.0",
+            dependencies = new Dictionary<string, string> { ["@younics/sunder-sdk"] = spec }, optionalDependencies = optional });
         File.WriteAllText(Path.Combine(folder, "package.json"), manifest);
         if (lockName is not null) File.WriteAllText(Path.Combine(folder, lockName), "{}");
         await using var jobs = fixture.Jobs();

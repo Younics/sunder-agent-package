@@ -75,13 +75,20 @@ internal sealed class BuilderPackageSources(BuilderProjectDriverOptions defaults
     {
         if (HasNpmLock(folder)) return;
         using var document = BuilderProjectSource.Json(ReadFile(Path.Combine(folder, "package.json")));
+        var requests = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var section in new[] { "dependencies", "devDependencies", "optionalDependencies" })
         {
             if (!document.RootElement.TryGetProperty(section, out var dependencies) || dependencies.ValueKind != JsonValueKind.Object) continue;
             foreach (var id in BuilderLocalPackageFeed.NpmIds)
-                if (dependencies.TryGetProperty(id, out var spec) && spec.ValueKind == JsonValueKind.String && SemanticVersion.TryParse(spec.GetString(), out _))
-                    pins[id] = spec.GetString()!;
+            {
+                if (!dependencies.TryGetProperty(id, out var spec)) continue;
+                var value = spec.ValueKind == JsonValueKind.String ? spec.GetString() : null;
+                // Leave precedence between different declarations (including file: overrides) to npm.
+                requests[id] = requests.TryGetValue(id, out var previous) && previous != value ? null : value;
+            }
         }
+        foreach (var (id, value) in requests)
+            if (value is not null && SemanticVersion.TryParse(value, out _)) pins.Add(id, value);
     }
 
     private static void ReadNuGetPins(string entry, Dictionary<string, string> pins)

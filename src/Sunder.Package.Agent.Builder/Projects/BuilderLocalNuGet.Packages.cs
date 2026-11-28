@@ -55,21 +55,19 @@ internal static partial class BuilderLocalNuGet
         if (id.StartsWith("Sunder.Sdk", StringComparison.Ordinal))
         {
             Require("lib/net10.0/" + id + ".dll");
-            if (id != "Sunder.Sdk" && !dependencies.Any(dependency => (string?)dependency.Attribute("id") == "Sunder.Sdk"))
-                throw new InvalidDataException($"{id} must declare its Sunder.Sdk dependency.");
-            if (id == "Sunder.Sdk.Worker")
-            {
-                var pins = dependencies.Where(dependency => (string?)dependency.Attribute("id") == "Sunder.Sdk")
-                    .Select(dependency => (string?)dependency.Attribute("version")).Distinct().ToArray();
-                if (pins.Length != 1 || ExactPin(pins[0]) is not { } sdk)
-                    throw new InvalidDataException("Sunder.Sdk.Worker must pin its exact Sunder.Sdk dependency.");
-                return sdk;
-            }
+            if (id == "Sunder.Sdk") return null;
             if (id == "Sunder.Sdk.Stacks")
             {
                 Require("contracts/sunder.stack.contributor.rpc.json");
                 Require("buildTransitive/Sunder.Sdk.Stacks.props");
             }
+            var constraints = dependencies.Where(dependency => (string?)dependency.Attribute("id") == "Sunder.Sdk")
+                .Select(dependency => (string?)dependency.Attribute("version")).Distinct().ToArray();
+            if (constraints.Length == 0) throw new InvalidDataException($"{id} must declare its Sunder.Sdk dependency.");
+            var sdk = constraints.Length == 1 ? ExactPin(constraints[0]) : null;
+            if (id == "Sunder.Sdk.Worker" && sdk is null)
+                throw new InvalidDataException("Sunder.Sdk.Worker must pin its exact Sunder.Sdk dependency.");
+            return sdk;
         }
         else if (id == "Sunder.Package.Build")
         {
