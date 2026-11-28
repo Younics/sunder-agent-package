@@ -12,6 +12,15 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
     private readonly BuilderProjectDiscovery discovery;
     private readonly Func<BuilderProjectInspection, string, string, string?, CancellationToken, Task<BuilderProjectInspection>>? saveMetadata;
     private readonly string rid;
+    internal BuilderPackageSources? PackageSources { get; init; }
+
+    private async Task<BuilderProjectDriver> ForPackagesAsync(BuilderProjectKind kind, string? entry, IBuilderJobReporter reporter, CancellationToken token)
+    {
+        if (PackageSources is null) return this;
+        var selected = await PackageSources.SelectAsync(kind, entry, reporter, token).ConfigureAwait(false);
+        if (selected == options) return this;
+        return new(toolchains, processes, selected, discovery, saveMetadata) { PackageSources = PackageSources };
+    }
 
     public BuilderProjectDriver(IBuilderProjectDriverToolchains toolchains, IBuilderLocalProcessRunner processes,
         BuilderProjectDriverOptions options, BuilderProjectDiscovery? discovery = null,
@@ -108,7 +117,14 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
             finally { if (selection is not null) await selection.DisposeAsync().ConfigureAwait(false); }
             return;
         }
-        await using var lease = await toolchains.SelectAsync(project.Kind, project.ProjectFolder, null, toolchainProgress, cancellationToken).ConfigureAwait(false);
+        var driver = project.Kind == BuilderProjectKind.Node && request.Operation != "setup"
+            ? this : await ForPackagesAsync(project.Kind, project.EntryPoint, reporter, cancellationToken).ConfigureAwait(false);
+        await driver.RunProjectAsync(request, project, reporter, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RunProjectAsync(BuilderJobRequest request, BuilderProjectInspection project, IBuilderJobReporter reporter, CancellationToken cancellationToken)
+    {
+        await using var lease = await toolchains.SelectAsync(project.Kind, project.ProjectFolder, null, new ToolchainStatusProgress(reporter), cancellationToken).ConfigureAwait(false);
         reporter.Update(new() { Installation = lease.Installation });
         project = await EvaluateTargetAsync(project, lease, reporter, cancellationToken,
             request.Operation == "archive" ? "Release" : "Debug").ConfigureAwait(false);
@@ -146,8 +162,15 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
         }
         else
         {
-            var locked = File.Exists(Path.Combine(project.ProjectFolder, "package-lock.json")) || File.Exists(Path.Combine(project.ProjectFolder, "npm-shrinkwrap.json"));
-            await RunAsync(selection, [locked ? "ci" : "install", "--no-audit", "--no-fund"], project.ProjectFolder, reporter, token, npm: true).ConfigureAwait(false);
+            var locked = BuilderPackageSources.HasNpmLock(project.ProjectFolder);
+            var archives = options.NodePackageOverrides.Values.ToList();
+            if (options.NodeCreatorPackagePath is { } creator) archives.Add(creator);
+            var local = !locked && PackageSources is not null && archives.Count != 0;
+            if (local)
+                await RunAsync(selection, ["install", "--no-save", "--no-audit", "--no-fund", .. archives], project.ProjectFolder, reporter, token, npm: true).ConfigureAwait(false);
+            // npm --no-save preserves the authored pins. Let npm record the actual tarballs and integrity in its new lock without rerunning scripts.
+            await RunAsync(selection, [locked ? "ci" : "install", "--no-audit", "--no-fund", .. local ? new[] { "--ignore-scripts" } : []],
+                project.ProjectFolder, reporter, token, npm: true).ConfigureAwait(false);
         }
     }
 
@@ -200,10 +223,16 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
             Message = "Package archive created. It is ready for a separate Registry publication." });
     }
 
-    private string[] BuildProperties(BuilderProjectInspection project, string configuration) =>
-        ["-p:RuntimeIdentifier=" + rid, "-p:UseSharedCompilation=false", "-p:UseRazorBuildServer=false",
-         "-p:SunderPackageComposedOutputRoot=" + EscapeProperty(Path.GetDirectoryName(BuilderProjectDriverOutputs.DevelopmentFolder(project, configuration))!),
-         .. options.NuGetConfigPath is { } config ? new[] { "-p:RestoreConfigFile=" + EscapeProperty(config) } : []];
+    private string[] BuildProperties(BuilderProjectInspection project, string configuration)
+    {
+        var projectName = Path.GetFileNameWithoutExtension(project.EntryPoint);
+        var hasLock = File.Exists(Path.Combine(project.ProjectFolder, "packages.lock.json"))
+            || File.Exists(Path.Combine(project.ProjectFolder, $"packages.{projectName}.lock.json"));
+        return ["-p:RuntimeIdentifier=" + rid, "-p:UseSharedCompilation=false", "-p:UseRazorBuildServer=false",
+            "-p:SunderPackageComposedOutputRoot=" + EscapeProperty(Path.GetDirectoryName(BuilderProjectDriverOutputs.DevelopmentFolder(project, configuration))!),
+            .. options.NuGetConfigPath is { } config ? new[] { "-p:RestoreConfigFile=" + EscapeProperty(config) } : [],
+            .. hasLock ? new[] { "-p:RestoreLockedMode=true" } : []];
+    }
 
     private string[] BuildArguments(BuilderProjectInspection project, bool restore) =>
         ["msbuild", project.EntryPoint, .. restore ? new[] { "-restore" } : [], "--disable-build-servers", "-p:Configuration=Debug",
@@ -278,6 +307,8 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
             environment["NUGET_FALLBACK_PACKAGES"] = null;
         }
         if (options.NodeRegistryUri is not null) environment["NPM_CONFIG_REGISTRY"] = options.NodeRegistryUri;
+        if (npm && arguments[0] is "install" or "ci")
+            environment["npm_config_@younics:registry"] = options.NodeRegistryUri ?? "https://registry.npmjs.org/";
         return request with { Environment = environment, Timeout = options.CommandTimeout, MaximumCapturedCharacters = 16 * 1024 };
     }
 

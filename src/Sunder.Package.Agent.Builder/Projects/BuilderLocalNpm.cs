@@ -6,26 +6,22 @@ using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
-/// <summary>Retains one complete, optional local npm selection per job, without changing user npm configuration.</summary>
+/// <summary>Retains the exact unpublished npm packages selected for a job.</summary>
 internal static class BuilderLocalNpm
 {
     internal const string ConfigurationName = "local-npm.json";
     private const string OwnerName = ".sunder-builder-local-npm.json";
     private const int MaximumStateBytes = 16 * 1024;
     private const long MaximumArchiveBytes = 64L * 1024 * 1024;
-    private static readonly string[] PackageIds = ["@younics/sunder-sdk", "@younics/sunder-package-tool", "@younics/create-sunder-package"];
-
-    internal static async Task<BuilderProjectDriverOptions> LoadOptionsAsync(BuilderProjectDriverOptions options, CancellationToken token = default)
+    internal static async Task<BuilderProjectDriverOptions> LoadOptionsAsync(BuilderProjectDriverOptions options,
+        IReadOnlyDictionary<string, string> versions, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var root = BuilderJobValidation.Absolute(options.CacheRootPath, "Builder tools cache");
         var pointer = Path.Combine(root, ConfigurationName);
-        byte[] bytes;
-        try { bytes = await ReadSmallAsync(pointer, token).ConfigureAwait(false); }
-        catch (FileNotFoundException) { return options; }
-        catch (DirectoryNotFoundException) { return options; }
         try
         {
+            var bytes = await ReadSmallAsync(pointer, token).ConfigureAwait(false);
             using var json = BuilderProjectSource.Json(bytes);
             var value = json.RootElement;
             if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 2 ||
@@ -35,17 +31,18 @@ internal static class BuilderLocalNpm
             var source = BuilderJobValidation.Absolute(feed.GetString()!, "Local npm feed");
             if (source.StartsWith(@"\\", StringComparison.Ordinal)) throw new InvalidDataException("The npm override requires a local folder, not a network share.");
             CheckPath(source);
-            return await RetainAsync(options, root, source, token).ConfigureAwait(false);
+            return await RetainAsync(options, root, source, versions, token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or JsonException or UnauthorizedAccessException or InvalidOperationException or KeyNotFoundException)
         {
-            throw new InvalidDataException($"Builder {pointer}: {error.Message} The configured local npm feed must contain all three Sunder packages; public Sunder fallback is disabled.", error);
+            throw new InvalidDataException($"Local npm fallback ({pointer}): {error.Message}", error);
         }
     }
 
-    private static async Task<BuilderProjectDriverOptions> RetainAsync(BuilderProjectDriverOptions options, string root, string source, CancellationToken token)
+    private static async Task<BuilderProjectDriverOptions> RetainAsync(BuilderProjectDriverOptions options, string root, string source,
+        IReadOnlyDictionary<string, string> requested, CancellationToken token)
     {
-        var selected = BuilderLocalPackageFeed.Select(source, PackageIds, npm: true);
+        var selected = BuilderLocalPackageFeed.Select(source, requested, npm: true);
         var versions = selected.ToDictionary(item => item.Id, item => item.Version, StringComparer.Ordinal);
         var container = Path.Combine(root, "local-npm");
         CheckPath(container);
@@ -59,7 +56,7 @@ internal static class BuilderLocalNpm
             {
                 var destination = Path.Combine(stage, item.Name);
                 packages.Add(await CopyAsync(item.Path, destination, token).ConfigureAwait(false));
-                await ValidateAsync(destination, item.Id, item.Version, versions["@younics/sunder-sdk"], token).ConfigureAwait(false);
+                await ValidateAsync(destination, item.Id, item.Version, versions.GetValueOrDefault("@younics/sunder-sdk"), token).ConfigureAwait(false);
             }
             var owner = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 1, feedPath = source, versions, packages });
             var retained = Path.Combine(container, Convert.ToHexStringLower(SHA256.HashData(owner)));
@@ -83,16 +80,14 @@ internal static class BuilderLocalNpm
                 if (input.Length != package.Length || await HashAsync(input, token).ConfigureAwait(false) != package.Sha256)
                     throw new InvalidDataException($"Retained local npm {package.Name} bytes have changed. Existing cache was preserved.");
             }
+            var archives = selected.ToDictionary(item => item.Id, item => Path.Combine(retained, item.Name));
+            archives.Remove("@younics/create-sunder-package", out var creator);
             return options with
             {
-                NodeCreatorPackagePath = Path.Combine(retained, selected[2].Name),
-                NodeCreatorVersion = versions["@younics/create-sunder-package"],
-                NodeSdkVersion = versions["@younics/sunder-sdk"],
-                NodePackageOverrides = new Dictionary<string, string>
-                {
-                    [PackageIds[0]] = Path.Combine(retained, selected[0].Name),
-                    [PackageIds[1]] = Path.Combine(retained, selected[1].Name),
-                },
+                NodeCreatorPackagePath = creator ?? options.NodeCreatorPackagePath,
+                NodeCreatorVersion = versions.GetValueOrDefault("@younics/create-sunder-package", options.NodeCreatorVersion),
+                NodeSdkVersion = versions.GetValueOrDefault("@younics/sunder-sdk", options.NodeSdkVersion),
+                NodePackageOverrides = archives,
             };
         }
         finally
@@ -101,7 +96,7 @@ internal static class BuilderLocalNpm
         }
     }
 
-    private static async Task ValidateAsync(string path, string id, string version, string sdkVersion, CancellationToken token)
+    private static async Task ValidateAsync(string path, string id, string version, string? sdkVersion, CancellationToken token)
     {
         await using var input = OpenRead(path);
         await using var gzip = new GZipStream(input, CompressionMode.Decompress);
@@ -140,7 +135,7 @@ internal static class BuilderLocalNpm
         if (id != "@younics/sunder-sdk")
         {
             var constraint = value.GetProperty("dependencies").GetProperty("@younics/sunder-sdk").GetString();
-            if (!PackageVersionRange.IsSatisfiedBy(sdkVersion, constraint ?? ""))
+            if (string.IsNullOrWhiteSpace(constraint) || sdkVersion is not null && !PackageVersionRange.IsSatisfiedBy(sdkVersion, constraint))
                 throw new InvalidDataException($"{id} must admit the selected local Sunder SDK version.");
         }
     }

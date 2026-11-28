@@ -13,11 +13,17 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class BuilderLocalNpmTests
 {
     [Fact]
-    public async Task MissingPointerKeepsPublicDefaultsWithoutCreatingStorage()
+    public async Task PublishedCreatorUsesPublicDefaultsEvenWithLegacyFeed()
     {
         using var fixture = new Fixture();
-        Assert.Same(fixture.Options, await BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
-        Assert.False(Directory.Exists(fixture.Options.CacheRootPath));
+        fixture.Pointer(JsonSerializer.Serialize(new { schemaVersion = 1, feedPath = fixture.FeedPath }));
+        Directory.CreateDirectory(fixture.FeedPath);
+        File.WriteAllText(Path.Combine(fixture.FeedPath, "sunder-sdk-1.1.0.tgz"), "obsolete");
+        await using var jobs = fixture.Jobs(unpublished: false);
+        await TerminalAsync(jobs, jobs.Start(fixture.Request()));
+        Assert.Equal(("1.1.0", "1.1.0"), Assert.Single(fixture.Process.Inputs));
+        Assert.Equal("https://registry.npmjs.org/", Assert.Single(fixture.Process.Requests).Environment["npm_config_@younics:registry"]);
+        Assert.False(Directory.Exists(fixture.Retained));
     }
 
     [Theory]
@@ -31,9 +37,8 @@ public sealed class BuilderLocalNpmTests
     public async Task InvalidConfigurationFailsClosed(string json)
     {
         using var fixture = new Fixture(); fixture.Pointer(json);
-        var error = await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         Assert.Contains("local-npm.json", error.Message);
-        Assert.Contains("public Sunder fallback is disabled", error.Message);
         Assert.False(Directory.Exists(fixture.Retained));
     }
 
@@ -41,7 +46,7 @@ public sealed class BuilderLocalNpmTests
     public async Task OversizedPointerIsRejectedBeforeRetention()
     {
         using var fixture = new Fixture(); fixture.Pointer(new string(' ', 16 * 1024 + 1));
-        await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         Assert.False(Directory.Exists(fixture.Retained));
     }
 
@@ -62,7 +67,8 @@ public sealed class BuilderLocalNpmTests
         await using var jobs = fixture.Jobs();
         var result = await TerminalAsync(jobs, jobs.Start(fixture.Request()));
         Assert.Equal("failed", result.State);
-        Assert.Contains("local npm", result.Error);
+        Assert.Contains("Local npm fallback", result.Error);
+        Assert.Contains("@younics/sunder-sdk@1.1.0", result.Error);
         Assert.Equal(0, fixture.Tools.Selections); Assert.Empty(fixture.Process.Requests);
         Assert.False(Directory.Exists(fixture.Destination));
         if (Directory.Exists(fixture.Retained)) Assert.Empty(Directory.GetFileSystemEntries(fixture.Retained));
@@ -85,7 +91,7 @@ public sealed class BuilderLocalNpmTests
                 if (Directory.Exists(path)) Directory.Move(path, fixture.PathOf("target")); else Directory.CreateDirectory(fixture.PathOf("target"));
                 Directory.CreateSymbolicLink(path, fixture.PathOf("target"));
             }
-            await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
+            await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         }
     }
 
@@ -96,7 +102,7 @@ public sealed class BuilderLocalNpmTests
         var pointer = File.ReadAllBytes(fixture.PointerPath);
         var originals = Directory.GetFiles(fixture.FeedPath).ToDictionary(path => Path.GetFileName(path)!, File.ReadAllBytes);
         var npmrc = fixture.PathOf(".npmrc"); File.WriteAllText(npmrc, "user configuration sentinel");
-        var selected = await Task.WhenAll(BuilderLocalNpm.LoadOptionsAsync(fixture.Options), BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
+        var selected = await Task.WhenAll(fixture.SelectAsync(), fixture.SelectAsync());
         Assert.Equal(selected[0].NodeCreatorPackagePath, selected[1].NodeCreatorPackagePath);
         Assert.Equal(selected[0].NodePackageOverrides.OrderBy(row => row.Key), selected[1].NodePackageOverrides.OrderBy(row => row.Key));
         Assert.Equal(fixture.Options.CacheRootPath, selected[0].CacheRootPath);
@@ -120,7 +126,7 @@ public sealed class BuilderLocalNpmTests
         fixture.Versions["@younics/sunder-package-tool"] = "2.0.0";
         fixture.Versions["@younics/create-sunder-package"] = "3.0.0";
         fixture.Feed();
-        var selected = await BuilderLocalNpm.LoadOptionsAsync(fixture.Options);
+        var selected = await fixture.SelectAsync();
         Assert.Equal("1.1.3", selected.NodeSdkVersion);
         Assert.Equal("3.0.0", selected.NodeCreatorVersion);
         Assert.EndsWith("younics-create-sunder-package-3.0.0.tgz", selected.NodeCreatorPackagePath);
@@ -129,26 +135,61 @@ public sealed class BuilderLocalNpmTests
     }
 
     [Fact]
-    public async Task MultipleVersionsOfOneLocalIdentityNeverGuessTheNewest()
+    public async Task OnlyRequestedVersionIsRetainedEvenWithAnotherVersionInFeed()
     {
         using var fixture = new Fixture(); fixture.Feed();
         File.Copy(fixture.Archive("@younics/sunder-sdk"), Path.Combine(fixture.FeedPath, "younics-sunder-sdk-1.1.1.tgz"));
-        await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
-        Assert.False(Directory.Exists(fixture.Retained));
+        var selected = await BuilderLocalNpm.LoadOptionsAsync(fixture.Options, new Dictionary<string, string> { ["@younics/sunder-sdk"] = "1.1.0" });
+        Assert.EndsWith("1.1.0.tgz", Assert.Single(selected.NodePackageOverrides).Value);
+        Assert.Null(selected.NodeCreatorPackagePath);
+    }
+
+    [Theory]
+    [InlineData("1.1.0", null, true)]
+    [InlineData("1.1.0", "package-lock.json", false)]
+    [InlineData("1.1.0", "npm-shrinkwrap.json", false)]
+    [InlineData("file:../sdk.tgz", null, false)]
+    [InlineData("1.1.0", null, false, "file:../sdk.tgz")]
+    public async Task SetupOnlySuppliesAnArchiveForAnUnlockedUnpublishedPin(string spec, string? lockName, bool local, string? optionalSpec = null)
+    {
+        using var fixture = new Fixture();
+        fixture.Feed();
+        File.Delete(fixture.Archive("@younics/create-sunder-package"));
+        File.Delete(fixture.Archive("@younics/sunder-package-tool"));
+        var folder = fixture.Destination;
+        Directory.CreateDirectory(folder);
+        var entry = Path.Combine(folder, "sunder.package.json");
+        File.WriteAllText(entry, """{"schemaVersion":3,"id":"sample.node","name":"Sample","version":"1.0.0","entry":"src/index.js","workerCapabilities":[]}""");
+        var optional = new Dictionary<string, string>();
+        if (optionalSpec is not null) optional.Add("@younics/sunder-sdk", optionalSpec);
+        var manifest = JsonSerializer.Serialize(new { name = "sample", version = "1.0.0",
+            dependencies = new Dictionary<string, string> { ["@younics/sunder-sdk"] = spec }, optionalDependencies = optional });
+        File.WriteAllText(Path.Combine(folder, "package.json"), manifest);
+        if (lockName is not null) File.WriteAllText(Path.Combine(folder, lockName), "{}");
+        await using var jobs = fixture.Jobs();
+        var result = await TerminalAsync(jobs, jobs.Start(new() { Kind = BuilderProjectKind.Node, Operation = "setup", EntryPoint = entry }));
+        var restore = Assert.Single(fixture.Process.Requests);
+        Assert.Equal(lockName is null ? "install" : "ci", restore.Arguments[0]);
+        Assert.Equal(local, restore.Arguments.Contains("--no-save"));
+        Assert.Equal(local, result.Output.Contains("Using local @younics/sunder-sdk@1.1.0", StringComparison.Ordinal));
+        Assert.Equal(local, Directory.Exists(fixture.Retained));
+        if (local) Assert.Equal(File.ReadAllBytes(fixture.Archive("@younics/sunder-sdk")), File.ReadAllBytes(restore.Arguments.Last()));
+        Assert.Equal(manifest, File.ReadAllText(Path.Combine(folder, "package.json")));
+        if (lockName is not null) Assert.Equal("{}", File.ReadAllText(Path.Combine(folder, lockName)));
     }
 
     [Fact]
     public async Task SameVersionReplacementRetainsOldSelectionAndDetectsTamperingWithoutRepair()
     {
         using var fixture = new Fixture(); fixture.Feed();
-        var first = await BuilderLocalNpm.LoadOptionsAsync(fixture.Options);
+        var first = await fixture.SelectAsync();
         var original = File.ReadAllBytes(first.NodeCreatorPackagePath!);
         fixture.Package("@younics/create-sunder-package", marker: "same-version hotfix");
-        var second = await BuilderLocalNpm.LoadOptionsAsync(fixture.Options);
+        var second = await fixture.SelectAsync();
         Assert.NotEqual(first.NodeCreatorPackagePath, second.NodeCreatorPackagePath);
         Assert.Equal(original, File.ReadAllBytes(first.NodeCreatorPackagePath!));
         File.WriteAllText(second.NodeCreatorPackagePath!, "corrupt retained archive");
-        await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNpm.LoadOptionsAsync(fixture.Options));
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         Assert.Equal("corrupt retained archive", File.ReadAllText(second.NodeCreatorPackagePath!));
         Assert.Equal(2, Directory.GetDirectories(fixture.Retained).Length);
     }
@@ -183,7 +224,7 @@ public sealed class BuilderLocalNpmTests
     {
         using var fixture = new Fixture(); fixture.Feed();
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuilderLocalNpm.LoadOptionsAsync(fixture.Options, cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.SelectAsync(cancellation.Token));
         Assert.False(Directory.Exists(fixture.Retained));
     }
 
@@ -209,7 +250,9 @@ public sealed class BuilderLocalNpmTests
         internal string Retained => Path.Combine(Options.CacheRootPath, "local-npm");
         internal string PointerPath => Path.Combine(Options.CacheRootPath, "local-npm.json");
         internal string Destination => PathOf("created");
-        internal Fixture() { Directory.CreateDirectory(Root); Options = new(PathOf("tools")); }
+        internal Fixture() { Directory.CreateDirectory(Root); Options = new(PathOf("tools")) { NodeCreatorVersion = "1.1.0", NodeSdkVersion = "1.1.0" }; }
+        internal Task<BuilderProjectDriverOptions> SelectAsync(CancellationToken token = default) =>
+            BuilderLocalNpm.LoadOptionsAsync(Options, BuilderLocalPackageFeed.NpmIds.ToDictionary(id => id, id => Versions.GetValueOrDefault(id, "1.1.0")), token);
         internal string PathOf(string relative) => Path.Combine(Root, relative);
         internal string Archive(string id) => Path.Combine(FeedPath, id.TrimStart('@').Replace('/', '-') + "-" + Versions.GetValueOrDefault(id, "1.1.0") + ".tgz");
         internal void Pointer(string json) { Directory.CreateDirectory(Options.CacheRootPath); File.WriteAllText(PointerPath, json); }
@@ -237,7 +280,8 @@ public sealed class BuilderLocalNpmTests
             if (failure == "traversal") Entry("package/../outside", "unsafe");
             if (failure == "symlink") tar.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "package/link") { LinkName = "outside" });
         }
-        internal BuilderJobManager Jobs() => new(new BuilderConfiguredJobDriver(Tools, Process, Options));
+        internal BuilderJobManager Jobs(bool unpublished = true) => new(new BuilderConfiguredJobDriver(Tools, Process, Options,
+            isUnpublished: (_, _, _) => Task.FromResult(unpublished)));
         internal BuilderJobRequest Request() => new() { Id = Guid.NewGuid().ToString("N"), Kind = BuilderProjectKind.Node,
             Operation = "create", ProjectFolder = Destination, DisplayName = "Example", PackageId = "example.node" };
         public void Dispose() => BuilderToolchainFiles.DeleteTree(Root);
@@ -272,6 +316,8 @@ public sealed class BuilderLocalNpmTests
         public Task<BuilderLocalProcessResult> RunAsync(BuilderLocalProcessRequest request, IProgress<string>? progress, CancellationToken cancellationToken)
         {
             Requests.Enqueue(request);
+            if (!request.WorkingDirectory.Contains("node-creators", StringComparison.Ordinal))
+                return Task.FromResult(new BuilderLocalProcessResult(1, "", "stop after capturing project restore"));
             using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(request.WorkingDirectory, "package.json")));
             var dependencies = json.RootElement.GetProperty("dependencies");
             Inputs.Enqueue((dependencies.GetProperty("@younics/create-sunder-package").GetString()!, dependencies.GetProperty("@younics/sunder-sdk").GetString()!));

@@ -10,27 +10,21 @@ internal static partial class BuilderLocalNuGet
 {
     internal const string ConfigurationName = "local-nuget.json";
     private const string OwnerName = ".sunder-builder-local-nuget.json";
-    private const string SourcePolicy = "Sunder.Builder.LocalNuGet.v1;local=Sunder.*;nugetorg=*:https://api.nuget.org/v3/index.json;fallback=none";
+    private const string SourcePolicy = "Sunder.Builder.LocalNuGet.v2;local=selected;nugetorg=*:https://api.nuget.org/v3/index.json";
     private const int MaximumStateBytes = 16 * 1024;
     private const long MaximumArchiveBytes = 512L * 1024 * 1024;
     private const long MaximumTotalBytes = 1024L * 1024 * 1024;
-    private static readonly string[] PackageIds =
-        ["Sunder.Package.Build", "Sunder.Package.Templates", "Sunder.Sdk", "Sunder.Sdk.Avalonia", "Sunder.Sdk.Stacks", "Sunder.Sdk.Worker"];
-
-    /// <summary>Diagnostic entry point and production job resolution. A missing pointer returns the original options.</summary>
-    internal static async Task<BuilderProjectDriverOptions> LoadOptionsAsync(BuilderProjectDriverOptions options, CancellationToken token = default,
-        Action? afterCopyChunk = null)
+    internal static async Task<BuilderProjectDriverOptions> LoadOptionsAsync(BuilderProjectDriverOptions options,
+        IReadOnlyDictionary<string, string> versions, CancellationToken token = default, Action? afterCopyChunk = null,
+        Func<string, string, CancellationToken, Task<bool>>? isUnpublished = null)
     {
         token.ThrowIfCancellationRequested();
         var root = BuilderJobValidation.Absolute(options.CacheRootPath, "Builder tools cache");
         var pointer = Path.Combine(root, ConfigurationName);
         CheckPath(pointer);
-        byte[] bytes;
-        try { bytes = await ReadSmallAsync(pointer, MaximumStateBytes, token).ConfigureAwait(false); }
-        catch (FileNotFoundException) { return options; }
-        catch (DirectoryNotFoundException) { return options; }
         try
         {
+            var bytes = await ReadSmallAsync(pointer, MaximumStateBytes, token).ConfigureAwait(false);
             using var json = BuilderProjectSource.Json(bytes);
             var value = json.RootElement;
             if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 2 ||
@@ -41,21 +35,22 @@ internal static partial class BuilderLocalNuGet
             if (source.StartsWith(@"\\", StringComparison.Ordinal)) throw new InvalidDataException("The NuGet override requires a local folder, not a network share.");
             CheckPath(source);
             if (!Directory.Exists(source)) throw new DirectoryNotFoundException($"Local NuGet feed is missing: {source}");
-            return await RetainAsync(options, root, source, token, afterCopyChunk).ConfigureAwait(false);
+            return await RetainAsync(options, root, source, versions, token, afterCopyChunk, isUnpublished).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or JsonException or
             UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException or KeyNotFoundException)
         {
-            throw new InvalidDataException($"Builder {pointer}: {error.Message} The configured local Sunder feed must be complete; public Sunder fallback is disabled.", error);
+            throw new InvalidDataException($"Local NuGet fallback ({pointer}): {error.Message}", error);
         }
     }
 
-    private static async Task<BuilderProjectDriverOptions> RetainAsync(BuilderProjectDriverOptions options, string root, string source, CancellationToken token,
-        Action? afterCopyChunk)
+    private static async Task<BuilderProjectDriverOptions> RetainAsync(BuilderProjectDriverOptions options, string root, string source,
+        IReadOnlyDictionary<string, string> requested, CancellationToken token, Action? afterCopyChunk,
+        Func<string, string, CancellationToken, Task<bool>>? isUnpublished)
     {
-        var selected = BuilderLocalPackageFeed.Select(source, PackageIds.Order(StringComparer.Ordinal).ToArray(), npm: false);
-        var versions = selected.ToDictionary(item => item.Id, item => item.Version, StringComparer.Ordinal);
-        var template = selected.Single(item => item.Id == "Sunder.Package.Templates");
+        var selected = BuilderLocalPackageFeed.Select(source, requested, npm: false).ToList();
+        var versions = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in selected) versions.Add(item.Id, item.Version);
         var container = Path.Combine(root, "local-nuget");
         CheckPath(container);
         BuilderToolchainFiles.CreatePrivateDirectory(container);
@@ -67,20 +62,28 @@ internal static partial class BuilderLocalNuGet
             BuilderToolchainFiles.CreatePrivateDirectory(stagedFeed);
             var packages = new List<PackageBytes>();
             long total = 0;
-            foreach (var item in selected)
+            for (var index = 0; index < selected.Count; index++)
             {
+                var item = selected[index];
                 token.ThrowIfCancellationRequested();
                 var destination = Path.Combine(stagedFeed, item.Name);
                 var package = await CopyPackageAsync(item.Path, destination, MaximumTotalBytes - total, token, afterCopyChunk).ConfigureAwait(false);
-                if ((total += package.Length) > MaximumTotalBytes) throw new InvalidDataException("The six local NuGet archives exceed 1 GiB.");
-                await ValidatePackageAsync(destination, item.Id, item.Version, versions, token).ConfigureAwait(false);
+                if ((total += package.Length) > MaximumTotalBytes) throw new InvalidDataException("The selected local NuGet archives exceed 1 GiB.");
+                var sdkPin = await ValidatePackageAsync(destination, item.Id, item.Version, versions, token).ConfigureAwait(false);
+                if (sdkPin is not null && !versions.ContainsKey("Sunder.Sdk") && isUnpublished is not null &&
+                    await isUnpublished("Sunder.Sdk", sdkPin, token).ConfigureAwait(false))
+                {
+                    versions.Add("Sunder.Sdk", sdkPin);
+                    selected.AddRange(BuilderLocalPackageFeed.Select(source, new Dictionary<string, string> { ["Sunder.Sdk"] = sdkPin }, npm: false));
+                }
                 packages.Add(package);
             }
+            packages.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
             var identity = JsonSerializer.SerializeToUtf8Bytes(new { policy = SourcePolicy, versions, feedPath = source, packages });
             var fingerprint = Convert.ToHexStringLower(SHA256.HashData(identity));
             var retained = Path.Combine(container, fingerprint);
             var owner = JsonSerializer.SerializeToUtf8Bytes(new { cacheRoot = root, fingerprint, identity = Convert.ToBase64String(identity) });
-            var config = NuGetConfig(Path.Combine(retained, "feed"));
+            var config = NuGetConfig(Path.Combine(retained, "feed"), versions.Keys);
             await WriteNewAsync(Path.Combine(stage, OwnerName), owner, token).ConfigureAwait(false);
             await WriteNewAsync(Path.Combine(stage, "NuGet.Config"), config, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -90,11 +93,12 @@ internal static partial class BuilderLocalNuGet
             await VerifyRetainedAsync(retained, owner, config, packages, token).ConfigureAwait(false);
             var tools = Path.Combine(retained, "tools");
             foreach (var cache in new[] { "nuget-packages", "nuget-http", "nuget-plugins", "nuget-scratch" }) CheckPath(Path.Combine(tools, cache));
+            var template = selected.Find(item => item.Id == "Sunder.Package.Templates");
             return options with
             {
                 CacheRootPath = tools,
-                DotnetTemplateVersion = template.Version,
-                DotnetTemplatePackagePath = Path.Combine(retained, "feed", template.Name),
+                DotnetTemplateVersion = template?.Version ?? options.DotnetTemplateVersion,
+                DotnetTemplatePackagePath = template is null ? options.DotnetTemplatePackagePath : Path.Combine(retained, "feed", template.Name),
                 NuGetConfigPath = Path.Combine(retained, "NuGet.Config"),
             };
         }
@@ -109,12 +113,12 @@ internal static partial class BuilderLocalNuGet
         }
     }
 
-    private static byte[] NuGetConfig(string feed) => Encoding.UTF8.GetBytes(new XDocument(new XElement("configuration",
+    private static byte[] NuGetConfig(string feed, IEnumerable<string> ids) => Encoding.UTF8.GetBytes(new XDocument(new XElement("configuration",
         new XElement("packageSources", new XElement("clear"),
             new XElement("add", new XAttribute("key", "local"), new XAttribute("value", feed)),
             new XElement("add", new XAttribute("key", "nugetorg"), new XAttribute("value", "https://api.nuget.org/v3/index.json"))),
         new XElement("packageSourceMapping", new XElement("clear"),
-            new XElement("packageSource", new XAttribute("key", "local"), new XElement("package", new XAttribute("pattern", "Sunder.*"))),
+            new XElement("packageSource", new XAttribute("key", "local"), ids.Select(id => new XElement("package", new XAttribute("pattern", id)))),
             new XElement("packageSource", new XAttribute("key", "nugetorg"), new XElement("package", new XAttribute("pattern", "*")))),
         new XElement("fallbackPackageFolders", new XElement("clear")))).ToString() + "\n");
 
@@ -149,7 +153,7 @@ internal static partial class BuilderLocalNuGet
         await using var input = OpenRead(source);
         var length = input.Length;
         if (length is <= 0 or > MaximumArchiveBytes) throw new InvalidDataException("Local NuGet archives must be nonempty and at most 512 MiB each.");
-        if (length > remaining) throw new InvalidDataException("The six local NuGet archives exceed 1 GiB.");
+        if (length > remaining) throw new InvalidDataException("The selected local NuGet archives exceed 1 GiB.");
         await using (var output = OpenNew(destination))
         {
             var buffer = new byte[64 * 1024];

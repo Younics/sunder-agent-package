@@ -16,13 +16,31 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class BuilderLocalNuGetTests
 {
     [Fact]
-    public async Task MissingPointerKeepsPublicDefaultsWithoutCreatingStorage()
+    public async Task PublicTemplateIgnoresStaleFeedAndUsesNormalCache()
     {
         using var fixture = new Fixture();
-        Assert.Same(fixture.Options, await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
-        Assert.False(Directory.Exists(fixture.Options.CacheRootPath));
-        Assert.Null(fixture.Options.DotnetTemplatePackagePath);
-        Assert.Null(fixture.Options.NuGetConfigPath);
+        fixture.Pointer("{}");
+        await using var jobs = fixture.Jobs(unpublished: false);
+        await TerminalAsync(jobs, jobs.Start(fixture.CreateRequest()));
+        var install = Assert.Single(fixture.Process.Requests);
+        Assert.Equal("Sunder.Package.Templates@1.1.0", install.Arguments[2]);
+        Assert.False(install.Environment.ContainsKey("RestoreConfigFile"));
+        Assert.False(Directory.Exists(fixture.Snapshots));
+    }
+
+    [Theory]
+    [InlineData("packages.lock.json")]
+    [InlineData("packages.Local.lock.json")]
+    public async Task PublicRestoreHonorsTheExistingDependencyLock(string lockName)
+    {
+        using var fixture = new Fixture();
+        var project = fixture.WriteProject();
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(project)!, lockName), "{}");
+        await using var jobs = fixture.Jobs();
+        await TerminalAsync(jobs, jobs.Start(new() { Operation = "setup", Kind = BuilderProjectKind.Dotnet, EntryPoint = project }));
+        var restore = Assert.Single(fixture.Process.Requests, request => request.Arguments[0] == "restore");
+        Assert.Contains("-p:RestoreLockedMode=true", restore.Arguments);
+        Assert.False(restore.Environment.ContainsKey("RestoreConfigFile"));
     }
 
     [Theory]
@@ -34,7 +52,7 @@ public sealed class BuilderLocalNuGetTests
         fixture.CreateFeed();
         fixture.WritePackage("Sunder.Sdk.Avalonia", dependencyVersion: range);
         fixture.WritePackage("Sunder.Sdk.Stacks", dependencyVersion: range);
-        var options = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var options = await fixture.SelectAsync();
         Assert.NotNull(options.DotnetTemplatePackagePath);
         Assert.NotNull(options.NuGetConfigPath);
     }
@@ -48,7 +66,7 @@ public sealed class BuilderLocalNuGetTests
             fixture.Versions[id] = version;
         fixture.CreateFeed();
         var original = File.ReadAllBytes(fixture.Archive("Sunder.Package.Templates"));
-        var options = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var options = await fixture.SelectAsync();
         Assert.Equal("6.0.0", options.DotnetTemplateVersion);
         Assert.EndsWith("Sunder.Package.Templates.6.0.0.nupkg", options.DotnetTemplatePackagePath);
         Assert.Equal(original, File.ReadAllBytes(options.DotnetTemplatePackagePath!));
@@ -65,24 +83,25 @@ public sealed class BuilderLocalNuGetTests
         var original = File.ReadAllBytes(fixture.Archive("Sunder.Package.Templates"));
         if (accepted)
         {
-            var options = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+            var options = await fixture.SelectAsync();
             Assert.Equal(original, File.ReadAllBytes(options.DotnetTemplatePackagePath!));
         }
         else
         {
-            await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
+            await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
             Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Snapshots));
         }
         Assert.Equal(original, File.ReadAllBytes(fixture.Archive("Sunder.Package.Templates")));
     }
 
     [Fact]
-    public async Task MultipleVersionsOfOneLocalIdentityAreAmbiguousNotNewestSelection()
+    public async Task OnlyPinnedNuGetVersionIsUsedWhenMoreThanOneExists()
     {
         using var fixture = new Fixture(); fixture.CreateFeed();
         File.Copy(fixture.Archive("Sunder.Sdk"), Path.Combine(fixture.Feed, "Sunder.Sdk.1.1.1.nupkg"));
-        await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
-        Assert.False(Directory.Exists(fixture.Snapshots));
+        var selected = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options, new Dictionary<string, string> { ["Sunder.Sdk"] = "1.1.0" });
+        var feed = Path.Combine(Path.GetDirectoryName(selected.NuGetConfigPath!)!, "feed");
+        Assert.Equal("Sunder.Sdk.1.1.0.nupkg", Path.GetFileName(Assert.Single(Directory.GetFiles(feed))));
     }
 
     [Theory]
@@ -98,9 +117,8 @@ public sealed class BuilderLocalNuGetTests
     {
         using var fixture = new Fixture();
         fixture.Pointer(json);
-        var error = await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         Assert.Contains("local-nuget.json", error.Message);
-        Assert.Contains("public Sunder fallback is disabled", error.Message);
         Assert.False(Directory.Exists(fixture.Snapshots));
     }
 
@@ -109,7 +127,7 @@ public sealed class BuilderLocalNuGetTests
     {
         using var fixture = new Fixture();
         fixture.Pointer(new string(' ', 16 * 1024 + 1));
-        await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         Assert.False(Directory.Exists(fixture.Snapshots));
     }
 
@@ -122,16 +140,17 @@ public sealed class BuilderLocalNuGetTests
         using var fixture = new Fixture();
         fixture.CreateFeed();
         if (failure == "missing") Directory.Delete(fixture.Feed, recursive: true);
-        else if (failure == "partial") File.Delete(fixture.Archive("Sunder.Sdk.Worker"));
+        else if (failure == "partial") File.Delete(fixture.Archive("Sunder.Package.Templates"));
         else
         {
             Directory.CreateDirectory(Path.Combine(fixture.Feed, "nested"));
-            File.Move(fixture.Archive("Sunder.Sdk.Worker"), Path.Combine(fixture.Feed, "nested", "Sunder.Sdk.Worker.1.1.0.nupkg"));
+            File.Move(fixture.Archive("Sunder.Package.Templates"), Path.Combine(fixture.Feed, "nested", "Sunder.Package.Templates.1.1.0.nupkg"));
         }
         await using var jobs = fixture.Jobs();
         var result = await TerminalAsync(jobs, jobs.Start(fixture.CreateRequest()));
         Assert.Equal("failed", result.State);
         Assert.Contains("local", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Sunder.Package.Templates@1.1.0", result.Error);
         Assert.Equal(0, fixture.Tools.Selections);
         Assert.Empty(fixture.Process.Requests);
         Assert.Empty(Directory.EnumerateDirectories(fixture.Root, ".sunder-builder-create-*"));
@@ -151,8 +170,8 @@ public sealed class BuilderLocalNuGetTests
         using var fixture = new Fixture();
         fixture.CreateFeed();
         fixture.WritePackage(failure.StartsWith("template-", StringComparison.Ordinal) ? "Sunder.Package.Templates" : "Sunder.Sdk.Worker", failure);
-        var error = await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
-        Assert.Contains("public Sunder fallback is disabled", error.Message);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
+        Assert.Contains("Local NuGet fallback", error.Message);
         Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Snapshots));
     }
 
@@ -179,7 +198,7 @@ public sealed class BuilderLocalNuGetTests
                 if (mode == "feed") Directory.Move(fixture.Feed, path); else Directory.CreateDirectory(path);
                 Directory.CreateSymbolicLink(mode == "feed" ? fixture.Feed : fixture.Snapshots, path);
             }
-            await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
+            await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         }
     }
 
@@ -193,7 +212,7 @@ public sealed class BuilderLocalNuGetTests
         var settings = fixture.PathOf("NuGet.Config"); File.WriteAllText(settings, "user settings sentinel");
         var old = Path.Combine(fixture.Options.CacheRootPath, "nuget-packages", "old-cache"); Directory.CreateDirectory(old);
         File.WriteAllText(Path.Combine(old, "keep"), "old bytes");
-        var selections = await Task.WhenAll(BuilderLocalNuGet.LoadOptionsAsync(fixture.Options), BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
+        var selections = await Task.WhenAll(fixture.SelectAsync(), fixture.SelectAsync());
         Assert.Equal(selections[0], selections[1]);
         var resolved = selections[0];
         Assert.EndsWith(Path.Combine("tools"), resolved.CacheRootPath);
@@ -210,7 +229,8 @@ public sealed class BuilderLocalNuGetTests
         Assert.Equal("https://api.nuget.org/v3/index.json", (string?)sources.Elements("add").Last().Attribute("value"));
         var mapping = xml.Root.Element("packageSourceMapping")!;
         Assert.NotNull(mapping.Element("clear"));
-        Assert.Equal(new[] { "Sunder.*", "*" }, mapping.Elements("packageSource").Select(item => (string?)item.Element("package")!.Attribute("pattern")));
+        Assert.Equal(BuilderLocalPackageFeed.NuGetIds, mapping.Elements("packageSource").First().Elements("package").Select(item => (string?)item.Attribute("pattern")));
+        Assert.Equal("*", (string?)mapping.Elements("packageSource").Last().Element("package")!.Attribute("pattern"));
         Assert.NotNull(xml.Root.Element("fallbackPackageFolders")!.Element("clear"));
         foreach (var (name, bytes) in originals)
         {
@@ -227,11 +247,11 @@ public sealed class BuilderLocalNuGetTests
     {
         using var fixture = new Fixture();
         fixture.CreateFeed();
-        var first = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var first = await fixture.SelectAsync();
         var retained = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(first.DotnetTemplatePackagePath)!, "Sunder.Sdk.1.1.0.nupkg"));
         using var home1 = await BuilderTemplateCache.AcquireAsync(first, "10.0.402", default);
         fixture.WritePackage("Sunder.Sdk", marker: "changed source bytes at the same package version");
-        var second = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var second = await fixture.SelectAsync();
         using var home2 = await BuilderTemplateCache.AcquireAsync(second, "10.0.402", default);
         Assert.NotEqual(first.CacheRootPath, second.CacheRootPath);
         Assert.NotEqual(home1.HomePath, home2.HomePath);
@@ -243,11 +263,11 @@ public sealed class BuilderLocalNuGetTests
     public async Task DifferentFeedPathIsADistinctSelectionEvenForIdenticalBytes()
     {
         using var fixture = new Fixture(); fixture.CreateFeed();
-        var first = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var first = await fixture.SelectAsync();
         var other = fixture.PathOf("other feed"); Directory.CreateDirectory(other);
         foreach (var file in Directory.GetFiles(fixture.Feed)) File.Copy(file, Path.Combine(other, Path.GetFileName(file)));
         fixture.Pointer(JsonSerializer.Serialize(new { schemaVersion = 1, feedPath = other }));
-        var second = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var second = await fixture.SelectAsync();
         Assert.NotEqual(first.CacheRootPath, second.CacheRootPath);
         Assert.Equal(File.ReadAllBytes(first.DotnetTemplatePackagePath!), File.ReadAllBytes(second.DotnetTemplatePackagePath!));
     }
@@ -259,10 +279,10 @@ public sealed class BuilderLocalNuGetTests
     public async Task ChangedRetainedStateFailsClosedWithoutRepairingExistingCache(string relative)
     {
         using var fixture = new Fixture(); fixture.CreateFeed();
-        var selected = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var selected = await fixture.SelectAsync();
         var path = Path.Combine(Path.GetDirectoryName(selected.CacheRootPath)!, relative);
         File.WriteAllText(path, "corrupted retained bytes");
-        await Assert.ThrowsAsync<InvalidDataException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options));
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
         Assert.Equal("corrupted retained bytes", File.ReadAllText(path));
         Assert.Single(Directory.EnumerateDirectories(fixture.Snapshots));
     }
@@ -272,13 +292,13 @@ public sealed class BuilderLocalNuGetTests
     {
         using var fixture = new Fixture(); fixture.CreateFeed();
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options, cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.SelectAsync(cancellation.Token));
         Assert.False(Directory.Exists(fixture.Snapshots));
 
         fixture.WritePackage("Sunder.Package.Build", paddingBytes: 128 * 1024);
         using var copying = new CancellationTokenSource();
         var copiedChunk = false;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuilderLocalNuGet.LoadOptionsAsync(fixture.Options, copying.Token, () =>
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.SelectAsync(copying.Token, () =>
         {
             var stage = Assert.Single(Directory.EnumerateDirectories(fixture.Snapshots, ".stage-*"));
             var target = Path.Combine(stage, "feed", "Sunder.Package.Build.1.1.0.nupkg");
@@ -292,30 +312,19 @@ public sealed class BuilderLocalNuGetTests
 
     [Theory]
     [InlineData("ensure-sdk", BuilderProjectKind.Node)]
+    [InlineData("ensure-sdk", BuilderProjectKind.Dotnet)]
     [InlineData("repair-sdk", BuilderProjectKind.Dotnet)]
     [InlineData("remove-sdk", BuilderProjectKind.Dotnet)]
-    public async Task SdkManagementAndNodeDoNotReadBrokenDotnetOverride(string operation, BuilderProjectKind kind)
+    public async Task ToolchainManagementIgnoresBrokenProjectFeeds(string operation, BuilderProjectKind kind)
     {
         using var fixture = new Fixture(); fixture.Pointer("broken-json");
+        File.WriteAllText(Path.Combine(fixture.Options.CacheRootPath, "local-npm.json"), "old developer pointer");
         await using var jobs = fixture.Jobs();
         var request = new BuilderJobRequest { Id = Guid.NewGuid().ToString("N"), Operation = operation, Kind = kind,
             Installation = operation == "ensure-sdk" ? null : fixture.Tools.Installation(kind) };
         Assert.Equal("succeeded", (await TerminalAsync(jobs, jobs.Start(request))).State);
         Assert.Equal(1, fixture.Tools.ManagementCalls);
         Assert.False(Directory.Exists(fixture.Snapshots));
-    }
-
-    [Fact]
-    public async Task EnsureSdkPreflightsConfiguredFeedAndDoesNotReinstallSdkItself()
-    {
-        using var fixture = new Fixture(); fixture.CreateFeed();
-        await using var jobs = fixture.Jobs();
-        var request = new BuilderJobRequest { Id = Guid.NewGuid().ToString("N"), Operation = "ensure-sdk", Kind = BuilderProjectKind.Dotnet };
-        Assert.Equal("succeeded", (await TerminalAsync(jobs, jobs.Start(request))).State);
-        Assert.Equal(1, fixture.Tools.ManagementCalls); Assert.Empty(fixture.Process.Requests);
-        Directory.Delete(fixture.Feed, true);
-        var result = await TerminalAsync(jobs, jobs.Start(request with { Id = Guid.NewGuid().ToString("N") }));
-        Assert.Equal("failed", result.State); Assert.Equal(1, fixture.Tools.ManagementCalls);
     }
 
     [Fact]
@@ -424,7 +433,7 @@ public sealed class BuilderLocalNuGetTests
     public async Task SdkResolverSettingsRejectChangedPrivateConfigWithoutRepairingItOrWritingProjectSource()
     {
         using var fixture = new Fixture(); fixture.CreateFeed();
-        var options = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options);
+        var options = await fixture.SelectAsync();
         var environment = new Dictionary<string, string?>();
         BuilderLocalNuGet.ConfigureSdkResolverEnvironment(options, environment, null);
         var directory = OperatingSystem.IsWindows() ? Path.Combine(environment["APPDATA"]!, "NuGet")
@@ -463,7 +472,7 @@ public sealed class BuilderLocalNuGetTests
         Assert.Contains("-restore", commands.Last().Arguments);
 
         fixture.CreateFeed();
-        fixture.WritePackage("Sunder.Package.Build", marker: "same-version hotfix");
+        fixture.WritePackage("Sunder.Sdk.Worker", marker: "same-version hotfix");
         var before = fixture.Process.Requests.Count;
         id = jobs.Start(new() { Id = Guid.NewGuid().ToString("N"), Operation = "build", Kind = BuilderProjectKind.Dotnet, EntryPoint = entry });
         Assert.Equal("succeeded", (await TerminalAsync(jobs, id)).State);
@@ -477,7 +486,7 @@ public sealed class BuilderLocalNuGetTests
     }
 
     [Fact]
-    public async Task ProductionRuntimeUsesPointerAddedAndRemovedAfterBackendConstruction()
+    public async Task ProductionRuntimePreservesExistingDestinationRegardlessOfDeveloperFeed()
     {
         using var fixture = new Fixture();
         await using var runtime = new BuilderRuntimeService(fixture.Context());
@@ -504,11 +513,11 @@ public sealed class BuilderLocalNuGetTests
         await using (var status = await runtime.GetToolchainsAsync("dotnet", checkUpdates: false))
             Assert.NotNull(status); // management status is usable even with a malformed local feed
         var invalid = request with { Id = Guid.NewGuid().ToString("N") };
-        Assert.Contains("local-nuget.json", (await Start(invalid)).Error);
+        Assert.Contains("destination contains user files", (await Start(invalid)).Error);
         fixture.CreateFeed();
-        Assert.Contains("local-nuget.json", (await Start(invalid)).Error); // same job retains the original failure
+        Assert.Contains("destination contains user files", (await Start(invalid)).Error);
         Assert.Contains("destination contains user files", (await Start(request with { Id = Guid.NewGuid().ToString("N") })).Error);
-        Assert.Single(Directory.EnumerateDirectories(fixture.Snapshots));
+        Assert.False(Directory.Exists(fixture.Snapshots));
         File.Delete(fixture.PointerPath);
         Assert.Contains("destination contains user files", (await Start(request with { Id = Guid.NewGuid().ToString("N") })).Error);
         Assert.Equal("keep", File.ReadAllText(Path.Combine(request.ProjectFolder!, "user-file")));
@@ -549,14 +558,17 @@ public sealed class BuilderLocalNuGetTests
             foreach (var id in new[] { "Sunder.Sdk", "Sunder.Sdk.Avalonia", "Sunder.Sdk.Stacks", "Sunder.Sdk.Worker", "Sunder.Package.Build", "Sunder.Package.Templates" }) WritePackage(id);
             Pointer(JsonSerializer.Serialize(new { schemaVersion = 1, feedPath = Feed }));
         }
-        internal BuilderJobManager Jobs() => new(new BuilderConfiguredJobDriver(Tools, Process, Options));
+        internal Task<BuilderProjectDriverOptions> SelectAsync(CancellationToken token = default, Action? afterCopyChunk = null) =>
+            BuilderLocalNuGet.LoadOptionsAsync(Options, BuilderLocalPackageFeed.NuGetIds.ToDictionary(id => id, id => Versions.GetValueOrDefault(id, "1.1.0")), token, afterCopyChunk);
+        internal BuilderJobManager Jobs(bool unpublished = true) => new(new BuilderConfiguredJobDriver(Tools, Process, Options,
+            isUnpublished: (_, _, _) => Task.FromResult(unpublished)));
         internal BuilderJobRequest CreateRequest() => new() { Id = Guid.NewGuid().ToString("N"), Operation = "create", Kind = BuilderProjectKind.Dotnet,
             ProjectFolder = PathOf("project-" + Guid.NewGuid().ToString("N")), PackageId = "sample.local", DisplayName = "Local" };
         internal string WriteProject()
         {
             var folder = PathOf("existing"); Directory.CreateDirectory(folder);
             var entry = Path.Combine(folder, "Local.csproj");
-            File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><SunderPackageProject>true</SunderPackageProject></PropertyGroup><ItemGroup><PackageReference Include=\"Sunder.Sdk.Worker\" Version=\"1.1.0\" /></ItemGroup></Project>");
+            File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><SunderPackageProject>true</SunderPackageProject></PropertyGroup><ItemGroup><PackageReference Include=\"Sunder.Sdk.Worker\" Version=\"[1.1.0]\" /></ItemGroup></Project>");
             File.WriteAllText(Path.Combine(folder, "PackageMetadata.cs"), "using Sunder.Sdk.Packaging;\n[assembly: SunderPackage(Id = \"sample.local\", Name = \"Local\")]\n");
             return entry;
         }

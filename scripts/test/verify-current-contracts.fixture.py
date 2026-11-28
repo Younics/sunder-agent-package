@@ -52,7 +52,8 @@ class CurrentContractsTests(unittest.TestCase):
         reviewed = verifier.release.load(ROOT / verifier.RECORDS)
         before = copy.deepcopy(reviewed)
         package_id = "younics.ai.agent.provider.openai"
-        self.expected["packageVersions"][package_id] = "2.3.1-rc.2+Build.7"
+        # Exercise a single independent bump from the reviewed baseline.
+        self.expected["packageVersions"] = {package_id: "2.3.1-rc.2+Build.7"}
         projected = verifier.project_reviewed_records(reviewed, self.expected)
         self.assertEqual(before, reviewed)
         for old, new in zip(reviewed["contracts"], projected["contracts"]):
@@ -108,7 +109,7 @@ class CurrentContractsTests(unittest.TestCase):
         package = next(p for p in self.expected["packages"] if p["key"] == "agent-tools-web")
         tool, target = "younics.ai.agent.tool.source", "younics.ai.agent.execution.target"
         contracts = {contract["contractId"]: contract for contract in self.expected["contracts"]}
-        manifest = dict(id=package["packageId"], version="2.0.0",
+        manifest = dict(id=package["packageId"], version=verifier.package_version(package["packageId"], self.expected),
                         contractBundles=[dict(contractId=cid, authorityId=verifier.AGENT, authorityKind="package", source="imported",
                                               exposure="public", version=verifier.contract_version(contracts[cid], self.expected), descriptorSha256="a" * 64, abiSha256="b" * 64) for cid in (tool, target)],
                         provides=[dict(providerId="web.tools", contractId=tool, role="runtime", audience="public", contractVersion=verifier.contract_version(contracts[tool], self.expected),
@@ -138,7 +139,7 @@ class CurrentContractsTests(unittest.TestCase):
         policies = verifier.uses(package, self.expected)
         contracts = {c["contractId"]: c for c in self.expected["contracts"]}
         ids = {cid for _, cid in policies} | set(package["providers"].values())
-        manifest = dict(id=package["packageId"], version="2.0.0",
+        manifest = dict(id=package["packageId"], version=verifier.package_version(package["packageId"], self.expected),
                         contractBundles=[dict(contractId=cid, authorityId=contracts[cid]["packageId"], authorityKind="package",
                                               source="owned" if contracts[cid]["packageId"] == package["packageId"] else "imported",
                                               exposure=contracts[cid]["exposure"], version=verifier.contract_version(contracts[cid], self.expected),
