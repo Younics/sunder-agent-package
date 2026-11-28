@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Xml.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Sunder.Package.Format;
@@ -135,7 +136,17 @@ public sealed partial class AgentNativeReleaseSmokeTests
         const string packageId = "native.maker.smoke";
         var tools = Path.Combine(GetWorkers(owner)[BuilderPackageId].WorkspaceRootPath, "development-toolchains", "project-tools");
         Directory.CreateDirectory(tools);
-        await File.WriteAllTextAsync(Path.Combine(tools, "local-nuget.json"), JsonSerializer.Serialize(new { schemaVersion = 1, feedPath = feed }));
+        // Qualification uses the recorded public package bytes, even if NuGet.org has a newer compatible release.
+        // This fixture owns the parent of the template staging directory and of the generated project.
+        new XDocument(new XElement("configuration",
+            new XElement("packageSources", new XElement("clear"),
+                new XElement("add", new XAttribute("key", "qualified"), new XAttribute("value", feed)),
+                new XElement("add", new XAttribute("key", "nugetorg"), new XAttribute("value", "https://api.nuget.org/v3/index.json"))),
+            new XElement("packageSourceMapping", new XElement("clear"),
+                new XElement("packageSource", new XAttribute("key", "qualified"), new XElement("package", new XAttribute("pattern", "Sunder.*"))),
+                new XElement("packageSource", new XAttribute("key", "nugetorg"), new XElement("package", new XAttribute("pattern", "*"))))))
+            .Save(Path.Combine(testRoot, "NuGet.Config"));
+        await File.WriteAllTextAsync(Path.Combine(tools, "local-nuget.json"), "obsolete developer feed");
 
         var diagnostics = Assert.IsType<CapturingExecutionRuntimeLaunchResolver>(services.GetRequiredService<IExecutionRuntimeLaunchResolver>());
         string archive;
@@ -149,6 +160,15 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Assert.Equal(projectRoot, Path.GetDirectoryName(entry));
             Assert.True(File.Exists(Path.Combine(projectRoot, "Views", "DefaultPackageView.axaml")));
             Assert.True(Directory.Exists(created.GetProperty("developmentFolder").GetString()));
+            Assert.False(Directory.Exists(Path.Combine(tools, "local-nuget")));
+            var restored = Directory.GetFiles(Path.Combine(tools, "nuget-packages"), "*.nupkg", SearchOption.AllDirectories)
+                .Where(path => Path.GetFileName(path).StartsWith("sunder.", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Assert.Contains(restored, path => Path.GetFileName(path).StartsWith("sunder.sdk.worker.", StringComparison.OrdinalIgnoreCase));
+            foreach (var path in restored)
+            {
+                var expected = Assert.Single(feedHashes, item => string.Equals(item.Key, Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
+                Assert.Equal(expected.Value, Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(path))));
+            }
             var lockPath = Path.Combine(projectRoot, "sunder-contracts.lock.json");
             lockBytes = await File.ReadAllBytesAsync(lockPath);
             // Author only this newly scaffolded project. The SDK version is unchanged;

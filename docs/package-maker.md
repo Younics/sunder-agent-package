@@ -304,74 +304,41 @@ not cancel an accepted job; reopen the settings or use background activity to
 follow it. Errors remain available until resolved, and cancellation does not
 discard an existing healthy installation.
 
-### Optional local NuGet source packs
+### Test an unpublished Sunder SDK
 
-For unpublished .NET developer packages, an instance can use
-source-packed packages by placing `local-nuget.json` under its role-local workspace
-at `development-toolchains/project-tools/local-nuget.json`:
+Maker uses the published Sunder packages for normal projects. Checking, installing,
+or repairing Node/npm or the .NET SDK does not read developer feeds.
+
+1. **Pack** the SDK with its upcoming version. In `sunder-core`, use
+   `bash scripts/dev/build-core-candidate-packages.sh "$feed"` for NuGet. For npm,
+   from `languages/typescript/node` run `npm run build` and
+   `npm pack --workspace @younics/sunder-sdk --pack-destination "$feed"`.
+   Use an existing, empty folder for `$feed`. Use the current `@younics/*` names
+   locally too; changing the filename does not change a package's identity.
+2. **Point Maker to the folder once.** Under the Maker workspace's
+   `development-toolchains/project-tools/`, put this in `local-npm.json` or
+   `local-nuget.json` for the technology you're testing:
 
 ```json
 { "schemaVersion": 1, "feedPath": "/absolute/path/to/a/flat/feed" }
 ```
 
-These are the only two accepted fields. The folder must contain one
-`<PackageId>.<version>.nupkg` for each of `Sunder.Sdk`, `Sunder.Sdk.Avalonia`,
-`Sunder.Sdk.Stacks`, `Sunder.Sdk.Worker`, `Sunder.Package.Build`, and
-`Sunder.Package.Templates`. Versions may differ; package dependencies and template
-ranges must admit the actual selected archives. Multiple versions of one identity
-are rejected as ambiguous, not resolved by guessing the newest. Only flat feeds are supported; nested feeds are not
-searched. Paths and selected archives must be regular, unlinked local paths.
-The pointer is limited to 16 KiB, the folder to 4,096 top-level entries, each
-archive to 512 MiB, and the selected archives together to 1 GiB.
-Prepare updated package sets in a new feed directory, then change `feedPath` after
-all six archives are ready. This keeps jobs from observing a partially refreshed
-development package set.
+3. **Pin and build** in a scratch project. In `package.json`, for example, use
+   `"@younics/sunder-sdk": "1.0.3"`. For .NET, pin the Worker package in the
+   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.1.1]"`; put its exact
+   `Sunder.Sdk` dependency in the feed too if it is unpublished. Use **Setup**.
+   Output identifies the local package and version. Ordinary ranges continue
+   to use the package manager's normal resolution.
 
-Each .NET create/setup/build/archive/watch job, and the wizard's `ensure-sdk`
-preflight, reads the pointer once. Invalid or incomplete configured feeds fail
-with a diagnostic before SDK selection or project mutation. SDK status, repair,
-removal, metadata editing, and Node jobs remain available. The pointer can be
-added, replaced, or removed between jobs without restarting the backend; retrying
-the same accepted job ID keeps its original selection and result.
+Only an exact version missing from public npm or NuGet.org selects a local archive.
+A stale pointer, old package names, or modified local bytes with an already-published
+version cannot override a published package. On a registry outage Maker leaves
+resolution to npm or NuGet and their caches. To test a different build, use a new
+unpublished version.
 
-Builder checks package identities, SDK dependency constraints, and required .NET
-10 template/build artifacts, then atomically retains the six verified archives
-under `project-tools/local-nuget/<content-hash>/feed`. The hash includes all six
-archives, their independent versions, feed path, and source policy. A private `NuGet.Config` maps
-`Sunder.*` exclusively to that retained feed and other dependencies to NuGet.org.
-The selection uses its own `tools/nuget-packages`, HTTP, plugin, and scratch caches,
-so changed same-version source packs receive a fresh cache and template home. Source feeds, existing
-cache selections, user NuGet settings, and dependency locks are not rewritten by
-the resolver. Normal project restore still enforces the project's lock settings.
-Missing `local-nuget.json` restores the ordinary public package behavior for new
-jobs. This override does not download or replace an SDK by itself.
-
-### Optional local npm source packs
-
-Unpublished Node tooling can be selected independently with
-`development-toolchains/project-tools/local-npm.json`, using the same two-field
-document:
-
-```json
-{ "schemaVersion": 1, "feedPath": "/absolute/path/to/a/flat/npm/feed" }
-```
-
-The folder must contain exactly one archive for each of `@younics/sunder-sdk`,
-`@younics/sunder-package-tool` and `@younics/create-sunder-package`, using their ordinary npm tarball
-filenames. Their versions may differ; the tool/creator dependency constraints must
-admit the selected SDK. Builder validates all three identities, required artifacts and
-archive paths, then retains their exact bytes under
-`project-tools/local-npm/<content-hash>`. Linked paths, partial sets, malformed
-archives and changed retained caches fail closed; existing caches are not repaired.
-
-Node create/setup/build/archive/watch jobs and `ensure-sdk` read this pointer once
-per accepted job. New projects use `file:` dependencies on the retained SDK and
-package-tool archives, and the creator is installed from the retained archive.
-Third-party dependencies still use the normal npm registry. Merely adding tarballs
-to npm's cache does not select them for unpublished package-name requests.
-
-The resolver does not rewrite existing projects, dependency locks, user `.npmrc`,
-the NuGet selection or the installed Node SDK. Archive storage must outlive created
-projects; do not place the selected feed or retained cache in a disposable checkout.
-Missing `local-npm.json` keeps public npm defaults for new jobs. Prepare a complete
-replacement feed before changing the pointer; in-flight jobs keep their selection.
+Start with a scratch project without a dependency lock, or deliberately move aside
+its **dependency** lock when changing pins. Keep `sunder-contracts.lock.json`.
+Existing npm locks use `npm ci`; explicit `file:` dependencies keep their origin.
+Maker verifies local archive identities and contents, and retains the bytes in
+its project-tools cache so subsequent installs from the generated lock can reuse
+them. Do not delete that cache while a test project refers to it.

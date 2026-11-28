@@ -12,7 +12,7 @@ internal static partial class BuilderLocalNuGet
     private const string TemplateRoot = "content/sunder-package/";
     private const string TemplateProject = TemplateRoot + "Sunder.Package.Template/";
 
-    private static async Task ValidatePackageAsync(string path, string id, string version, IReadOnlyDictionary<string, string> versions, CancellationToken token)
+    private static async Task<string?> ValidatePackageAsync(string path, string id, string version, IReadOnlyDictionary<string, string> versions, CancellationToken token)
     {
         await using var stream = OpenRead(path);
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
@@ -49,7 +49,7 @@ internal static partial class BuilderLocalNuGet
         {
             var dependencyId = (string?)dependency.Attribute("id") ?? "";
             if (!dependencyId.StartsWith("Sunder.", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!versions.TryGetValue(dependencyId, out var selected) || !MatchesCoordinate((string?)dependency.Attribute("version"), selected))
+            if (versions.TryGetValue(dependencyId, out var selected) && !MatchesCoordinate((string?)dependency.Attribute("version"), selected))
                 throw new InvalidDataException($"{id} has a Sunder dependency outside the selected local feed: {dependency}.");
         }
         if (id.StartsWith("Sunder.Sdk", StringComparison.Ordinal))
@@ -57,9 +57,14 @@ internal static partial class BuilderLocalNuGet
             Require("lib/net10.0/" + id + ".dll");
             if (id != "Sunder.Sdk" && !dependencies.Any(dependency => (string?)dependency.Attribute("id") == "Sunder.Sdk"))
                 throw new InvalidDataException($"{id} must declare its Sunder.Sdk dependency.");
-            if (id == "Sunder.Sdk.Worker" && dependencies.Any(dependency => (string?)dependency.Attribute("id") == "Sunder.Sdk" &&
-                (string?)dependency.Attribute("version") != "[" + versions["Sunder.Sdk"] + "]"))
-                throw new InvalidDataException("Sunder.Sdk.Worker must pin its exact selected Sunder.Sdk dependency.");
+            if (id == "Sunder.Sdk.Worker")
+            {
+                var pins = dependencies.Where(dependency => (string?)dependency.Attribute("id") == "Sunder.Sdk")
+                    .Select(dependency => (string?)dependency.Attribute("version")).Distinct().ToArray();
+                if (pins.Length != 1 || ExactPin(pins[0]) is not { } sdk)
+                    throw new InvalidDataException("Sunder.Sdk.Worker must pin its exact Sunder.Sdk dependency.");
+                return sdk;
+            }
             if (id == "Sunder.Sdk.Stacks")
             {
                 Require("contracts/sunder.stack.contributor.rpc.json");
@@ -97,7 +102,10 @@ internal static partial class BuilderLocalNuGet
             foreach (var (folder, package) in new[] { ("Views/Avalonia", "Sunder.Sdk.Avalonia"), ("Stacks/Stacks", "Sunder.Sdk.Stacks") })
                 RequireReference(ParseXml(await ReadEntryAsync(Require(TemplateProject + folder + ".PackageReferences.props"), token).ConfigureAwait(false)), package, versions, legacyRange);
         }
+        return null;
     }
+
+    internal static string? ExactPin(string? value) => value is ['[', .., ']'] && SemanticVersion.TryParse(value[1..^1], out _) ? value[1..^1] : null;
 
     // NuGet bare versions are inclusive minimums, not exact pins. Resolution is
     // still confined to one explicitly selected archive per Sunder identity.
@@ -126,7 +134,8 @@ internal static partial class BuilderLocalNuGet
         var references = project.Descendants("PackageReference").Where(element => (string?)element.Attribute("Include") == id).ToArray();
         var range = references.Length == 1 ? (string?)references[0].Attribute("Version") : null;
         if (range == "SUNDER_TEMPLATE_PACKAGE_VERSION_RANGE") range = legacyRange;
-        if (!MatchesCoordinate(range, versions[id])) throw new InvalidDataException($"Sunder template dependency {id} does not admit its selected local version.");
+        if (string.IsNullOrWhiteSpace(range) || versions.TryGetValue(id, out var version) && !MatchesCoordinate(range, version))
+            throw new InvalidDataException($"Sunder template dependency {id} does not admit its selected local version.");
     }
 
     private static void RequireBuildSdk(XDocument project, IReadOnlyDictionary<string, string> versions, string? legacyRange)
@@ -137,7 +146,8 @@ internal static partial class BuilderLocalNuGet
         if (sdks.Length == 0) { RequireReference(project, id, versions, legacyRange); return; }
         // MSBuild's project SDK coordinate is exact, unlike PackageReference's
         // minimum-version syntax. Never retarget the selected template/toolset.
-        if (sdks.Length != 1 || sdks[0] != id + "/" + versions[id]
+        if (sdks.Length != 1 || !sdks[0].StartsWith(id + "/", StringComparison.Ordinal) || !SemanticVersion.TryParse(sdks[0][(id.Length + 1)..], out _)
+            || versions.TryGetValue(id, out var version) && sdks[0] != id + "/" + version
             || project.Descendants("PackageReference").Any(element => (string?)element.Attribute("Include") == id))
             throw new InvalidDataException("Sunder template must select exactly the local Sunder.Package.Build SDK version.");
     }

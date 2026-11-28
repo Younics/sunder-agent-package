@@ -16,6 +16,7 @@ public sealed partial class BuilderProjectDriver
         BuilderProjectSource.EnsureSafePath(parent, destination);
         if (!Directory.Exists(parent)) throw new DirectoryNotFoundException("Select an existing parent directory for the new project.");
         RequireEmptyDestination(destination);
+        var scaffold = await ForPackagesAsync(request.Kind, null, reporter, token).ConfigureAwait(false);
         if (request.Kind == BuilderProjectKind.Dotnet) _ = BuilderTemplateCache.ValidateBasePath(options);
         await using var selection = await toolchains.SelectAsync(request.Kind, null, request.Installation, new ToolchainStatusProgress(reporter), token).ConfigureAwait(false);
         reporter.Update(new() { Installation = selection.Installation, Message = "Scaffolding the selected Sunder UI template." });
@@ -28,16 +29,16 @@ public sealed partial class BuilderProjectDriver
             {
                 // Select the prepared SDK before even the template installation/list commands.
                 await WriteSdkPinAsync(staging, selection.Installation.Version, token).ConfigureAwait(false);
-                using var template = await EnsureDotnetTemplateAsync(selection, staging, reporter, token).ConfigureAwait(false);
+                using var template = await scaffold.EnsureDotnetTemplateAsync(selection, staging, reporter, token).ConfigureAwait(false);
                 reporter.Update(new() { Message = "Creating the .NET package source." });
-                await RunAsync(selection, ["new", "sunder-package", "--name", ProjectName(request.DisplayName!),
+                await scaffold.RunAsync(selection, ["new", "sunder-package", "--name", ProjectName(request.DisplayName!),
                     "--packageId", request.PackageId!, "--packageName", request.DisplayName!, "--withAvalonia", "true", "--output", payload],
                     staging, reporter, token, cliHome: template.HomePath).ConfigureAwait(false);
                 await WriteSdkPinAsync(payload, selection.Installation.Version, token).ConfigureAwait(false);
             }
             else
             {
-                var creator = await EnsureNodeCreatorAsync(selection, reporter, token).ConfigureAwait(false);
+                var creator = await scaffold.EnsureNodeCreatorAsync(selection, reporter, token).ConfigureAwait(false);
                 await RunAsync(selection, [creator, "--output", payload, "--template", "react-node", "--language", "ts", "--package-id", request.PackageId!,
                     "--package-name", request.DisplayName!, "--yes"], staging, reporter, token).ConfigureAwait(false);
                 await File.WriteAllTextAsync(Path.Combine(payload, ".node-version"), selection.Installation.Version + "\n", token).ConfigureAwait(false);
@@ -65,15 +66,16 @@ public sealed partial class BuilderProjectDriver
             Directory.Move(payload, destination);
             var committed = generated[0] with { ProjectFolder = destination, EntryPoint = Path.Combine(destination, relativeEntry) };
             reporter.Update(new() { Project = committed, Message = "Source created. Setup is pending." });
-            committed = await EvaluateTargetAsync(committed, selection, reporter, token).ConfigureAwait(false);
+            var setup = await ForPackagesAsync(committed.Kind, committed.EntryPoint, reporter, token).ConfigureAwait(false);
+            committed = await setup.EvaluateTargetAsync(committed, selection, reporter, token).ConfigureAwait(false);
             var development = BuilderProjectDriverOutputs.DevelopmentFolder(committed, "Debug");
             // Publish recoverable state immediately after the atomic source commit, before restore.
             reporter.Update(new() { Project = committed, DevelopmentFolder = development, Message = "Source created. Restoring dependencies and preparing the first development build." });
             token.ThrowIfCancellationRequested();
             committed = (await discovery.InspectAsync(committed.EntryPoint, token).ConfigureAwait(false)) with { TargetFramework = committed.TargetFramework };
             reporter.Update(new() { Project = committed });
-            await RestoreAsync(committed, selection, reporter, token).ConfigureAwait(false);
-            await BuildAsync(committed, selection, reporter, requireApp: true, token, restore: false).ConfigureAwait(false);
+            await setup.RestoreAsync(committed, selection, reporter, token).ConfigureAwait(false);
+            await setup.BuildAsync(committed, selection, reporter, requireApp: true, token, restore: false).ConfigureAwait(false);
             reporter.Update(new() { Message = "Project created; its development package is ready." });
         }
         finally
