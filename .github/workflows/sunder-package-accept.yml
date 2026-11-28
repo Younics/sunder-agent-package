@@ -5,6 +5,8 @@ on:
       wave: { type: string, required: true }
       approval: { type: string, required: true }
       platforms: { type: string, required: true }
+    secrets:
+      SUNDER_REGISTRY_API_KEY: { required: true }
 permissions: {}
 env:
   WAVE: ${{ inputs.wave }}

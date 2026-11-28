@@ -108,6 +108,8 @@ jobs:
     needs: [select, approve]
     if: ${{ !cancelled() && needs.approve.result == 'success' && needs.select.outputs.owner == 'true' }}
     uses: ./.github/workflows/sunder-package-ship.yml
+    secrets:
+      SUNDER_REGISTRY_API_KEY: ${{ secrets.SUNDER_REGISTRY_API_KEY }}
     permissions:
       contents: write
       actions: read
@@ -123,6 +125,8 @@ jobs:
     needs: [select, approve, owner]
     if: ${{ !cancelled() && needs.owner.result == 'success' }}
     uses: ./.github/workflows/sunder-package-accept.yml
+    secrets:
+      SUNDER_REGISTRY_API_KEY: ${{ secrets.SUNDER_REGISTRY_API_KEY }}
     permissions: { contents: write, actions: read }
     with:
       wave: owner
@@ -141,6 +145,8 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.select.outputs.extensions) }}
     uses: ./.github/workflows/sunder-package-ship.yml
+    secrets:
+      SUNDER_REGISTRY_API_KEY: ${{ secrets.SUNDER_REGISTRY_API_KEY }}
     permissions:
       contents: write
       actions: read
@@ -156,6 +162,8 @@ jobs:
     needs: [select, approve, extensions]
     if: ${{ !cancelled() && needs.approve.result == 'success' && (needs.extensions.result == 'success' || needs.extensions.result == 'failure') }}
     uses: ./.github/workflows/sunder-package-accept.yml
+    secrets:
+      SUNDER_REGISTRY_API_KEY: ${{ secrets.SUNDER_REGISTRY_API_KEY }}
     permissions: { contents: write, actions: read }
     with:
       wave: extensions
