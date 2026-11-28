@@ -450,6 +450,11 @@ def visibility(core, directory, plan):
     registry_versions(directory, plan, value, "Listed")
 
 
+def announcement_assets(release):
+    # Verification downloads every asset. GitHub's download counts can change between reads.
+    return {asset["name"]: (asset["id"], *publication.asset_identity(asset)) for asset in release["assets"]}
+
+
 def finalize(core, directory, plan):
     visibility(core, directory, plan)
     targets, infos, value = verified(core, directory, plan)
@@ -461,7 +466,8 @@ def finalize(core, directory, plan):
         source_guard(core, plan)
         publication.remote_tag(store, plan["artifactSourceCommit"])
         current = store.get(info["id"])
-        r.require(current["assets"] == info["assets"] and current["target_commitish"] == plan["artifactSourceCommit"], "Release changed before announcement")
+        r.require(current["target_commitish"] == plan["artifactSourceCommit"]
+                  and announcement_assets(current) == announcement_assets(info), "Release changed before announcement")
         if current["draft"]:
             try:
                 store.api("releases/" + str(info["id"]), "PATCH", dict(draft=False, make_latest="false"))
