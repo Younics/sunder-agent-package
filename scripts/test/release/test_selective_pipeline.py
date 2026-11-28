@@ -43,7 +43,8 @@ class MemoryRelease:
                 assert self.data[name] == data
             else:
                 self.data[name] = data
-                self.value["assets"].append(dict(name=name, id=1000 + len(self.data), size=len(data), digest="sha256:" + r.sha(data)))
+                self.value["assets"].append(dict(name=name, id=1000 + len(self.data), state="uploaded",
+                                                 size=len(data), digest="sha256:" + r.sha(data), download_count=0))
 
     def download(self, asset, destination):
         pipeline.persist(destination, self.data[asset["name"]])
@@ -399,12 +400,28 @@ class SelectivePipelineTests(unittest.TestCase):
                     if len(args) > 1 and args[1] == "PATCH": events.append(_tag)
                     return _original(*args)
                 store.api = api
+            def downloads_recorded(*args, **kwargs):
+                for _, store in self.targets:
+                    for asset in store.value["assets"]:
+                        asset["download_count"] += 1
             with patch.object(pipeline, "visibility"), patch.object(pipeline, "source_guard"), \
-                  patch.object(pipeline.publication, "install_plans") as plans:
+                  patch.object(pipeline.publication, "install_plans", side_effect=downloads_recorded) as plans:
                 pipeline.finalize(self.core, self.directory, self.plan)
                 plans.assert_called_once()
             self.assertEqual([self.targets[1][0]["tag"], self.targets[0][0]["tag"]], events)
             self.assertTrue(all(not store.value["draft"] for _, store in self.targets))
+
+    def test_announcement_rejects_a_replaced_asset_even_if_its_bytes_match(self):
+        with self.mocks(), patch.object(pipeline, "visibility"), patch.object(pipeline, "source_guard"):
+            self.stage()
+            _, first_to_announce = self.targets[1]
+            def replace_asset(*args, **kwargs):
+                first_to_announce.value["assets"][0]["id"] += 10000
+            with patch.object(pipeline.publication, "install_plans", side_effect=replace_asset), \
+                 self.assertRaisesRegex(r.Invalid, "Release changed before announcement"):
+                pipeline.finalize(self.core, self.directory, self.plan)
+            self.assertTrue(all(store.value["draft"] for _, store in self.targets))
+            self.assertFalse(any(method == "PATCH" for _, store in self.targets for _, method, _ in store.calls))
 
     def test_announced_retry_confirms_the_original_selected_request_without_a_new_visibility_mutation(self):
         with self.mocks():
