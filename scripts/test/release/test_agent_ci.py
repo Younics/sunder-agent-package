@@ -198,14 +198,22 @@ class AgentCiTests(unittest.TestCase):
         self.assertIn("reverse_agent_cohort.py plan", rollback)
         self.assertNotIn("reverse_agent_cohort.py apply", rollback)
 
+    def test_release_and_validation_serialize_live_hub_installs_without_cancelling_waiters(self):
+        workflows = SCRIPTS.parent / ".github/workflows"
+        release = (workflows / "sunder-package-accept.yml").read_text().split("\n  installed:\n")[1].split("\n  tested:")[0]
+        validation = (workflows / "sunder-package-smoke.yml").read_text().split("\n  hub-install:\n")[1].split("\n  summary:")[0]
+        queue = "\n    concurrency:\n      group: sunder-agent-hub-install\n      queue: max\n"
+        for job in (release, validation):
+            self.assertIn(queue, job)
+            self.assertNotIn("cancel-in-progress:", job)
+        self.assertIn("\n      max-parallel: 1\n", release)
+        self.assertIn("fail-fast: false", release)
+
     def test_installed_acceptance_has_no_publication_credentials(self):
         workflow = (SCRIPTS.parent / ".github/workflows/sunder-package-accept.yml").read_text()
         installed = workflow.split("  installed:\n")[1].split("\n  tested:")[0]
         release = workflow.split("  release:\n")[1]
         self.assertIn("needs: uploaded", installed)
-        self.assertIn("max-parallel: 3", installed)
-        self.assertIn("fail-fast: false", installed)
-        self.assertNotIn("concurrency:", installed)
         self.assertIn("scripts/ci/package_release.py installed", installed)
         self.assertNotIn("secrets.", installed)
         self.assertNotIn("--resume-staging", installed)

@@ -39,9 +39,11 @@ published owner can still ship.
 4. **Install from Hub.** After all uploads in the wave finish, [installed
    acceptance](../.github/workflows/sunder-package-accept.yml) runs for the
    successful uploads. Windows, Linux and macOS each install and exercise the
-   package on x64 and ARM64 under real Hub policy. At most **three installs
-   across the entire wave** run at once. The release makes no Hub writes until
-   all install jobs finish, so its own writes cannot invalidate install previews.
+   package on x64 and ARM64 under real Hub policy. Production admits one
+   plan query at a time, including the check immediately before install commit.
+   Release and Validate therefore queue their live Hub install jobs one at a
+   time. The release makes no Hub writes until all install jobs finish, so
+   its own writes cannot invalidate install previews.
 5. **Promote and announce.** Only packages with a successful install job and
    its receipt on every RID reach promotion. Verify and retain those six receipts,
    use a revision-fenced dist-tag PUT to advance `latest` or `preview` (preserving

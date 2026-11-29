@@ -46,9 +46,13 @@ jobs:
     runs-on: ${{ matrix.target.runner }}
     permissions: { contents: write } # Required to read unpublished GitHub drafts.
     timeout-minutes: 240
+    # The production Hub admits one plan query at a time. Share the slot with Validate.
+    concurrency:
+      group: sunder-agent-hub-install
+      queue: max
     strategy:
       fail-fast: false
-      max-parallel: 3 # Across all packages and platforms in this wave.
+      max-parallel: 1
       matrix:
         subject: ${{ fromJSON(needs.uploaded.outputs.packages) }}
         target: ${{ fromJSON(inputs.platforms).include }}
