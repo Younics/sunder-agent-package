@@ -274,7 +274,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
 
     private void OnDraftMessageChanged(string value)
     {
-        NotifyContinuationStateChanged();
         if (
             SelectedSession is not null
             && !string.Equals(SelectedSession.DraftMessage, value, StringComparison.Ordinal)
@@ -294,7 +293,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
 
     private void OnPendingRollbackTurnIdChanged(Guid? value)
     {
-        NotifyContinuationStateChanged();
         OnPropertyChanged(nameof(IsRollbackPending));
         OnPropertyChanged(nameof(ClearComposerButtonText));
         OnPropertyChanged(nameof(ClearComposerToolTipText));

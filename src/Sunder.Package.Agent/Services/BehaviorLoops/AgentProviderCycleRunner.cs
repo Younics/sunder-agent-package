@@ -189,7 +189,7 @@ internal sealed class AgentProviderCycleRunner(AgentStreamingTurnWriter streamin
 internal sealed class AgentProviderContinuationException(Exception error) : Exception("Continue from retained partial output.", error);
 
 internal sealed class AgentProviderRecoveryExhaustedException(Exception error, int attempts)
-    : Exception($"The provider could not recover after {attempts} attempts. Saved progress is retained. Choose Continue when the provider is available.", error);
+    : Exception($"The provider could not recover after {attempts} attempts. Your progress is saved.", error);
 
 internal sealed class AgentProviderContextWindowException(
     AgentChatProviderException providerException,

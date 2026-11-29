@@ -7,30 +7,28 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed partial class AgentRunCoordinatorTests
 {
-    [Fact]
-    public async Task AgentChat_ContinueIsANewSubmissionAndNeverOverwritesADraft()
+    [Theory]
+    [InlineData(AgentRunStatus.Interrupted)]
+    [InlineData(AgentRunStatus.Failed)]
+    public async Task AgentChat_AfterAnUnfinishedRunOnlyTheUsersNextMessageIsSubmitted(AgentRunStatus status)
     {
         var provider = new ScriptedProvider((_, _) => Complete("continued"));
         var tool = new TestTool("test-read");
         using var runtime = AgentTestRuntime.Create(provider, tool);
         var sessionId = await runtime.CreateSessionAsync("test-read");
         var revision = runtime.SessionService.GetNextRunRevision(sessionId);
-        runtime.SessionService.SaveCheckpoint(sessionId, revision, AgentRunStatus.Interrupted, "Provider recovery exhausted.");
+        runtime.SessionService.SaveCheckpoint(sessionId, revision, status, "Provider recovery exhausted.");
         using var viewModel = RegressionTestAppViews.Chat(runtime.ProfileService, runtime.WorkspaceService,
             runtime.SessionService, runtime.PermissionService, runtime.RunCoordinator);
         await viewModel.InitializeAsync();
-        Assert.True(viewModel.CanContinueRun);
-        viewModel.DraftMessage = "My unsent instructions";
-        Assert.False(viewModel.CanContinueRun);
-        await viewModel.ContinueRunCommand.ExecuteAsync(null);
-        Assert.Equal("My unsent instructions", viewModel.DraftMessage);
+        Assert.False(viewModel.SendMessageCommand.CanExecute(null));
         Assert.Empty(provider.Requests);
-        viewModel.DraftMessage = string.Empty;
-        Assert.True(viewModel.ContinueRunCommand.CanExecute(null));
-        await viewModel.ContinueRunCommand.ExecuteAsync(null);
+        viewModel.DraftMessage = "Summarize the saved results.";
+        Assert.True(viewModel.SendMessageCommand.CanExecute(null));
+        await viewModel.SendMessageCommand.ExecuteAsync(null);
         await WaitUntilAsync(() => runtime.SessionService.GetLatestCheckpoint(sessionId)?.Status == AgentRunStatus.Completed);
         var user = Assert.Single(runtime.SessionService.ListTurns(sessionId), turn => turn.Role == AgentMessageRole.User);
-        Assert.StartsWith("Continue from the saved progress", RenderTurnText(user));
+        Assert.Equal("Summarize the saved results.", RenderTurnText(user));
         Assert.Single(provider.Requests);
         Assert.Equal(0, tool.ExecutionCount);
     }

@@ -969,9 +969,6 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::ApprovePermissionAsync",
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::ApprovePermissionForSessionAsync",
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::DenyPermissionAsync",
-            // Delegates to SendMessageAsync's correlated presentation operation;
-            // it must not create a second submission or command replay boundary.
-            "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Continuation.cs::ContinueRunAsync",
             "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::RetryInitializationAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::DeleteSelectedShellAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::RetryInitializationAsync",
