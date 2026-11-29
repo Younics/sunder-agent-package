@@ -18,7 +18,7 @@ class SelectionTests(unittest.TestCase):
         scope = tempfile.TemporaryDirectory()
         self.addCleanup(scope.cleanup)
         self.source = Path(scope.name)
-        self.rows = copy.deepcopy(r.inventory(Path(__file__).resolve().parents[3])["packages"])
+        self.rows = [dict(row, version="2.0.0") for row in r.inventory(Path(__file__).resolve().parents[3])["packages"]]
         (self.source / "packages.json").write_bytes(r.canonical(dict(releaseVersion="2.0.0", packages=self.rows)))
         for row in self.rows:
             path = self.source / row["projectPath"]
