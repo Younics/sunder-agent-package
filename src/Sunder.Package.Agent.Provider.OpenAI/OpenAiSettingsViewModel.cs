@@ -149,7 +149,7 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
     public bool CanDisconnectAction => CanDisconnect && !IsBusy;
 
     public string AuthorizationButtonLabel => IsAuthorizing
-        ? "Authorizing..."
+        ? "Authorizing"
         : IsCodexConnected
             ? "Reauthorize with ChatGPT Plus/Pro"
             : "Authorize with ChatGPT Plus/Pro";

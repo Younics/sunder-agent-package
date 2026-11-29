@@ -135,7 +135,7 @@ public sealed class AgentEditorSectionViewModel : ObservableObject
         }
     }
 
-    public string RetryLabel => IsRetrying ? "Retrying..." : "Retry";
+    public string RetryLabel => IsRetrying ? "Retrying" : "Retry";
 
     internal void SetRetrying(bool value) => IsRetrying = value;
 

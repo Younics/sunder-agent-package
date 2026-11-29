@@ -940,7 +940,7 @@ public sealed class AgentToolExecutionLedgerTests
             new AgentToolPresentationService());
 
         Assert.Equal("Running", legacyProjection.StatusText);
-        Assert.Equal("…", legacyProjection.StatusIconText);
+        Assert.Equal("◷", legacyProjection.StatusIconText);
         Assert.Equal("Running", legacyRow.StatusText);
         Assert.True(legacyRow.IsRunning);
 
@@ -968,7 +968,7 @@ public sealed class AgentToolExecutionLedgerTests
                 status switch
                 {
                     AgentToolExecutionStatus.Completed => "✓",
-                    AgentToolExecutionStatus.Started or AgentToolExecutionStatus.Prepared => "…",
+                    AgentToolExecutionStatus.Started or AgentToolExecutionStatus.Prepared => "◷",
                     _ => "!",
                 },
                 projection.StatusIconText);
