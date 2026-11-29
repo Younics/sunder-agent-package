@@ -4,6 +4,9 @@ using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Services;
 
+internal sealed class AgentWorkspaceNotReadyException() : InvalidOperationException(
+    "The execution target is not ready to read the workspace instructions. Open Agent Workspaces, check the selected target and folder, then retry.");
+
 internal static class AgentFailurePresentationPolicy
 {
     internal const string StreamInterruptedMarkdown =
@@ -30,6 +33,9 @@ internal static class AgentFailurePresentationPolicy
     internal static FailurePresentation Create(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        if (exception is AgentWorkspaceNotReadyException workspace)
+            return new($"### Workspace unavailable\n\n{workspace.Message}", workspace.Message,
+                AgentRunStatus.Failed, AgentLifecycleEventKind.RunFailed);
         if (IsStreamQueueLimit(exception)) return StreamInterrupted;
         return ContainsRpcFailure(exception, error => error.Kind == SunderRpcErrorKind.DeadlineExceeded
                    && error.Code == "rpc.call.deadline-exceeded")

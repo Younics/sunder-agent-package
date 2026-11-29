@@ -129,6 +129,8 @@ public sealed class AgentMemoryCoordinator(
         }
 
         var transcriptEpoch = _sessionService.GetTranscriptEpoch(session.SessionId);
+        var executionTarget = _executionTargetService is null ? null
+            : await _executionTargetService.ResolveTargetAsync(executionBinding, cancellationToken).ConfigureAwait(false);
         var promptContextRequest = new AgentPromptContextRequest(
             sessionContext,
             runContext,
@@ -143,10 +145,11 @@ public sealed class AgentMemoryCoordinator(
             AvailableTools = availableTools ?? [],
             MemoryConsistencyBarrier = _sessionService.GetMemoryConsistencyBarrier(runId),
             TranscriptEpoch = transcriptEpoch,
-            ExecutionTarget = await ResolveExecutionTargetAsync(executionBinding, cancellationToken).ConfigureAwait(false),
+            ExecutionTarget = executionTarget?.Reference,
         };
         var collected = await CollectPromptContextBlocksAsync(
             promptContextRequest,
+            executionTarget,
             cancellationToken).ConfigureAwait(false);
         promptContextBlocks.AddRange(collected.Blocks);
         var acknowledgmentKey = new PromptContextAcknowledgmentKey(
@@ -207,13 +210,6 @@ public sealed class AgentMemoryCoordinator(
             .ToArray();
     }
 
-    private async ValueTask<ServiceReference<AgentServices.IExecutionTargetService>?> ResolveExecutionTargetAsync(
-        AgentWorkspaceBindingRecord? binding,
-        CancellationToken cancellationToken)
-        => _executionTargetService is null
-            ? null
-            : (await _executionTargetService.ResolveTargetAsync(binding, cancellationToken).ConfigureAwait(false))?.Reference;
-
     private static AgentSessionContextRecord CreateSessionContext(
         AgentSessionRecord session,
         AgentProfileRecord profile)
@@ -226,6 +222,7 @@ public sealed class AgentMemoryCoordinator(
 
     private async Task<CollectedPromptContext> CollectPromptContextBlocksAsync(
         AgentPromptContextRequest request,
+        ServiceProvider<AgentServices.IExecutionTargetService>? executionTarget,
         CancellationToken cancellationToken)
     {
         var blocks = new List<AgentPromptContextBlock>();
@@ -240,6 +237,16 @@ public sealed class AgentMemoryCoordinator(
             if (!request.ContextPlan.ShouldContribute() && !required)
             {
                 continue;
+            }
+            if (required && executionTarget is not null && request.Workspace is { Paths.Count: > 0 } workspace
+                && request.ExecutionBinding is { } binding)
+            {
+                // A missing configured folder is a readiness outcome. Do not invoke the
+                // required Files contributor against a target that cannot open its roots.
+                var readiness = await executionTarget.Service.ReadinessAsync(
+                    new(request.Session.SessionId, request.Profile?.ProfileId, workspace, binding), cancellationToken).ConfigureAwait(false);
+                if (readiness.Status != AgentExecutionTargetReadinessStatus.Ready)
+                    throw new AgentWorkspaceNotReadyException();
             }
             try
             {

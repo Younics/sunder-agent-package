@@ -758,8 +758,8 @@
                                                   ColumnSpacing="8">
                                               <TextBox Text="{Binding SecondaryValue, Mode=TwoWay}" />
                                               <Button Grid.Column="1"
-                                                      Classes="secondary-action compact-action path-icon-action"
-                                                      Content="..."
+                                                      Classes="secondary-action compact-action"
+                                                      Content="Browse"
                                                       Click="OnPickEditorPathItemSecondaryFolderClick"
                                                       IsVisible="{Binding UseSecondaryFolderPicker}"
                                                       ToolTip.Tip="Pick folder" />
