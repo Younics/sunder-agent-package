@@ -31,10 +31,16 @@ var agentState = agent ? DispatchProxy.Create<IPackageKeyValueStore, AgentStateP
 if ((skillState ?? builderState ?? agentState) is { } state) ((MetadataHost)context).Storage = new StateOnlyStorageProbe(state);
 var rpc = mcp || memory || skills || subagents || builder || agent ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
 var blocked = rpc as BlockedOwnerRpc;
-if (blocked is not null) { blocked.RoleAssembly = assembly; blocked.PackageId = args[1]; BlockedOwnerRpc.Latest = blocked; }
-if (blocked is not null) blocked.ContractId = memory ? "younics.ai.agent.memory.semantic.inspector"
-    : skills ? "younics.ai.agent.skills.owner" : subagents ? "younics.ai.agent.subagents.owner"
-    : builder ? "younics.sunder.package.maker.runtime" : agent ? "younics.ai.agent.owner.runtime" : "younics.ai.agent.mcp.management";
+if (blocked is not null)
+{
+    blocked.RoleAssembly = assembly;
+    blocked.PackageId = args[1];
+    blocked.PackageVersion = args[2];
+    blocked.ContractId = memory ? "younics.ai.agent.memory.semantic.inspector"
+        : skills ? "younics.ai.agent.skills.owner" : subagents ? "younics.ai.agent.subagents.owner"
+        : builder ? "younics.sunder.package.maker.runtime" : agent ? "younics.ai.agent.owner.runtime" : "younics.ai.agent.mcp.management";
+    BlockedOwnerRpc.Latest = blocked;
+}
 var notifications = DispatchProxy.Create<IPackageNotificationService, MetadataHost>();
 var background = new DormantBackgroundQueue();
 var stateUpdates = new AppStateUpdatesProbe();
@@ -666,6 +672,7 @@ public class BlockedOwnerRpc : DispatchProxy
     private int _activeWatches, _watches;
     public string ContractId { get; set; } = "";
     public string PackageId { get; set; } = "";
+    public string PackageVersion { get; set; } = "";
     public Assembly? RoleAssembly { get; set; }
     private readonly Dictionary<string, SunderRpcProviderSnapshot> _providers = new(StringComparer.Ordinal);
     public int Active => Volatile.Read(ref _active);
@@ -707,7 +714,7 @@ public class BlockedOwnerRpc : DispatchProxy
                             "younics.ai.agent.mcp.management" => "mcp.management",
                             _ => throw new Exception("Unexpected fixture contract: " + contract),
                         };
-                        provider = new(packageId, "2.0.0", providerId,
+                        provider = new(packageId, PackageVersion, providerId,
                             descriptor.ContractId, descriptor.Version, descriptor.Sha256, descriptor.AbiSha256!,
                             Guid.NewGuid(), 1, 1, new("probe." + contract), 1, SunderRpcProviderState.Active);
                         _providers.Add(contract, provider);
