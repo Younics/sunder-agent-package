@@ -59,7 +59,8 @@ internal static class CanonicalDescriptorInventory
                     Assert.Equal(descriptor.GetCanonicalUtf8().Length, current.GetProperty("descriptorBytes").GetInt32());
                     Assert.Equal(descriptor.GetCanonicalAbiProjectionUtf8().Length, current.GetProperty("abiProjectionBytes").GetInt32());
                     Assert.Equal(package.PackageId, current.GetProperty("packageRelease").GetProperty("packageId").GetString());
-                    Assert.Equal(CurrentContractInventory.PackageVersionFor(package.PackageId), current.GetProperty("packageRelease").GetProperty("packageVersion").GetString());
+                    // The release that froze a public descriptor is immutable across implementation patches.
+                    Assert.Equal(CurrentContractInventory.PackageVersion, current.GetProperty("packageRelease").GetProperty("packageVersion").GetString());
                     Assert.Equal(descriptor.GetCanonicalUtf8(), Encoding.UTF8.GetBytes(current.GetProperty("canonicalDescriptor").GetString()!));
                     Assert.Equal(descriptor.Sha256, current.GetProperty("descriptorSha256").GetString());
                     Assert.Equal(descriptor.AbiSha256, current.GetProperty("abiSha256").GetString());

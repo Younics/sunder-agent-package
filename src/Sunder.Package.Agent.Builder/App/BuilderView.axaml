@@ -35,7 +35,7 @@
               <p:SectionHeader Title="Projects" IsPageTitle="True" HelpText="Create or open a local package project. Load and reload are explicit actions; builds do not replace a running package." />
               <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                 <Button Content="Create project" Classes="primary-action" Click="OnCreateProjectClicked" HorizontalAlignment="Stretch" />
-                <Button Grid.Column="1" Content="Open folder…" Classes="secondary-action" Click="OnOpenFolderClicked" IsEnabled="{Binding !IsOpening}" HorizontalAlignment="Stretch" />
+                <Button Grid.Column="1" Content="Open folder" Classes="secondary-action" Click="OnOpenFolderClicked" IsEnabled="{Binding !IsOpening}" HorizontalAlignment="Stretch" />
               </Grid>
               <ProgressBar IsVisible="{Binding IsOpening}" IsIndeterminate="True" />
             </StackPanel>
@@ -89,7 +89,7 @@
                       <Border Classes="warning" IsVisible="{Binding IsMissing}">
                         <StackPanel Spacing="10">
                           <TextBlock Text="This bookmark needs a local source folder." TextWrapping="Wrap" />
-                          <Button Content="Locate folder…" Classes="secondary-action" Click="OnLocateClicked" HorizontalAlignment="Left" />
+                          <Button Content="Locate folder" Classes="secondary-action" Click="OnLocateClicked" HorizontalAlignment="Left" />
                         </StackPanel>
                       </Border>
                       <Border x:Name="ToolchainNotice" Classes="warning" IsVisible="{Binding HasToolchainNotice}">
@@ -227,7 +227,7 @@
             <TextBlock Text="Parent folder" Classes="label" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBox Text="{Binding Creation.ParentFolder, Mode=TwoWay}" IsEnabled="{Binding !Creation.IsBusy}" />
-              <Button Grid.Column="1" Content="Browse…" Click="OnBrowseParentClicked" IsEnabled="{Binding !Creation.IsBusy}" />
+              <Button Grid.Column="1" Content="Browse" Click="OnBrowseParentClicked" IsEnabled="{Binding !Creation.IsBusy}" />
             </Grid>
             <TextBlock Text="Subfolder" Classes="label" />
             <TextBox Text="{Binding Creation.Subfolder, Mode=TwoWay}" IsEnabled="{Binding !Creation.IsBusy}" />

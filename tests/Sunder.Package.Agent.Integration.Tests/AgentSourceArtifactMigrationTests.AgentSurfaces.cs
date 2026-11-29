@@ -4,6 +4,7 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using Sunder.Package.Agent.Protocol;
+using Sunder.Sdk.Packaging;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Worker;
 using Xunit;
@@ -40,6 +41,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
     private static object? SurfaceCall(object instance, string method, params object?[] arguments)
         => AgentRoleBoundary.AssertionValue(AgentRoleBoundary.Call(instance, method, arguments));
+
+    private static SunderRpcProviderSnapshot WithDifferentPackagePatch(SunderRpcProviderSnapshot provider)
+    {
+        var version = SemanticVersion.Parse(provider.PackageVersion);
+        var otherPatch = version.Patch == "0" ? "1" : "0";
+        return provider with { PackageVersion = $"{version.Major}.{version.Minor}.{otherPatch}" };
+    }
 
     private static SurfaceHandler AddSurfaceProvider(RegressionTestRpcState state, string packageId, SunderWorkerProviderRegistration registration)
     {

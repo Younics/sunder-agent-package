@@ -19,7 +19,7 @@ internal static class TranscriptToolStates
 
     internal static string Icon(TranscriptToolState state) => state switch
     {
-        TranscriptToolState.Running => "…",
+        TranscriptToolState.Running => "◷",
         TranscriptToolState.Completed => "✓",
         _ => "!",
     };

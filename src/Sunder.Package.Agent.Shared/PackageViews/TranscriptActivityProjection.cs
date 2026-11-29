@@ -267,7 +267,7 @@ internal sealed class TranscriptActivityGroupState(TranscriptActivityGroupAnchor
     public bool IsLoading { get; private set; }
     public string FailureText { get; private set; } = string.Empty;
     public string LoadingText => IsLoading ? string.Empty : FailureText;
-    public string ExpandGlyph => IsLoading ? "…" : IsExpanded ? "▾" : "▸";
+    public string ExpandGlyph => IsLoading ? "◷" : IsExpanded ? "▾" : "▸";
     public string AccessibilityText => $"{Summary}. {State}. {(_failedCount > 0 ? $"{_failedCount} failed. " : string.Empty)}Activity {(IsExpanded ? "expanded" : "collapsed")}. {(IsLoading ? "Loading calls. " : LoadingText)} Expand individual calls separately for details.";
     public bool IsExpanded
     {

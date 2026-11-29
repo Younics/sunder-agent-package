@@ -306,7 +306,7 @@ public sealed class SubsessionToolInvocationRowViewModel : SubsessionTranscriptR
     internal TranscriptToolDetailViewModel? ExpandedDetails => IsExpanded ? _detailState.Details : null;
     public bool HasMaterializedDetails => _detailState.Details is not null;
     public string DetailLoadFailureText => _detailState.FailureText;
-    public string ExpandGlyph => IsExpanded ? "▴" : IsPreparing ? "…" : "▾";
+    public string ExpandGlyph => IsExpanded ? "▴" : IsPreparing ? "◷" : "▾";
     public string ExpansionAnnouncement => ExpansionState switch
     {
         TranscriptToolExpansionState.Preparing => $"Preparing {ToolLabel} details.",

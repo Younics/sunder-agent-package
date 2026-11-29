@@ -316,8 +316,6 @@ public sealed partial class AgentRunCoordinatorTests
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.PromptContextContributors, shell, "younics.ai.agent.tools.shell");
         var sessionId = await runtime.CreateSessionAsync("shell");
         var root = Path.Combine(runtime.RootPath, "shell-only-workspace");
-        Directory.CreateDirectory(root);
-        await File.WriteAllTextAsync(Path.Combine(root, "AGENTS.md"), rootPolicy);
         var now = DateTimeOffset.UtcNow;
         runtime.WorkspaceService.SaveWorkspacePaths(
             runtime.CurrentWorkspaceId,
@@ -327,6 +325,14 @@ public sealed partial class AgentRunCoordinatorTests
         var binding = Assert.Single(runtime.WorkspaceService.ListBindings(runtime.CurrentWorkspaceId));
         await configService.SaveConfigAsync(binding.BindingId, new LocalExecutionWorkspaceConfig(null, []));
 
+        var unavailable = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Hello.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Failed, unavailable.Status);
+        Assert.Contains("Agent Workspaces", unavailable.Summary);
+        Assert.Empty(provider.Requests);
+
+        Directory.CreateDirectory(root);
+        await File.WriteAllTextAsync(Path.Combine(root, "AGENTS.md"), rootPolicy);
         var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
             sessionId,
             runtime.CurrentProfileId,

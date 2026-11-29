@@ -20,14 +20,14 @@ Open **Sunder Package Maker** to see your saved project bookmarks. Each row show
 the source path, technology, and current state.
 
 - **Create project** opens the creation wizard.
-- **Open folder…** finds supported package projects in a local folder. One match
+- **Open folder** finds supported package projects in a local folder. One match
   opens directly; several matches show an entry-point chooser.
 - **Manage SDKs** opens Package Maker's settings.
 
 Bookmarks are deduplicated by canonical source entry point. Distinct folders can
 have the same package ID, although Sunder may refuse to load conflicting
 development sources at the same time. A missing folder stays in the list: use
-**Locate folder…** to reconnect it or **Remove from projects** to forget it.
+**Locate folder** to reconnect it or **Remove from projects** to forget it.
 Removing a bookmark does not delete its source files.
 
 On a wide panel the project list and details are side by side. On a compact panel,

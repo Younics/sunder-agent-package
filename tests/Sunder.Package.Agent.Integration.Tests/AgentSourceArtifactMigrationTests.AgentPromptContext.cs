@@ -116,7 +116,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal(acknowledgments, peer.Acknowledgments);
         foreach (var change in new Func<SunderRpcProviderSnapshot, SunderRpcProviderSnapshot>[]
         {
-            value => value with { PackageId = "other.package" }, value => value with { PackageVersion = "2.0.1" },
+            value => value with { PackageId = "other.package" }, WithDifferentPackagePatch,
             value => value with { ProviderId = "other.provider" }, value => value with { ContractId = "other.contract" },
             value => value with { ContractVersion = "1.0.1" }, value => value with { DescriptorSha256 = new string('c', 64) },
             value => value with { AbiSha256 = new string('d', 64) }, value => value with { ActivationId = Guid.NewGuid() },

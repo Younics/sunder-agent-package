@@ -54,8 +54,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
             </Project>
             """);
         await Run(probe, "restore", "Probe.csproj", "--disable-parallel");
+        var packageId = AgentPackageRepositoryInventory.GetRuntimePackageId(name[..^4]);
         await Run(probe, "run", "--project", "Probe.csproj", "--no-restore", "--no-launch-profile", "--", name,
-            AgentPackageRepositoryInventory.GetRuntimePackageId(name[..^4]));
+            packageId, CurrentContractInventory.PackageVersionFor(packageId));
     }
 
     private sealed class AppCallbackProbe(string packageId, string handlerId, IReadOnlyDictionary<string, string>? expectedParameters = null) : IPackageCallbackClient

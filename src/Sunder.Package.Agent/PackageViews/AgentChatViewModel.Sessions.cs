@@ -622,9 +622,6 @@ public sealed partial class AgentChatViewModel
             }
         }
 
-        if (e.PropertyName == nameof(AgentSessionListItemViewModel.StatusBadgeText))
-            NotifyContinuationStateChanged();
-
         if (e.PropertyName == nameof(AgentSessionListItemViewModel.IsRunActive))
         {
             NotifySelectedSessionRunStateChanged();
@@ -633,7 +630,6 @@ public sealed partial class AgentChatViewModel
 
     private void NotifySelectedSessionRunStateChanged()
     {
-        NotifyContinuationStateChanged();
         OnPropertyChanged(nameof(IsSelectedSessionRunActive));
         OnPropertyChanged(nameof(IsSelectedSessionRunInactive));
         OnPropertyChanged(nameof(ShowSendAction));
@@ -644,7 +640,6 @@ public sealed partial class AgentChatViewModel
 
     private void NotifyDisplayedSessionStateChanged()
     {
-        NotifyContinuationStateChanged();
         OnPropertyChanged(nameof(IsDisplayedSessionRunActive));
         OnPropertyChanged(nameof(ShowTranscriptSurface));
         OnPropertyChanged(nameof(ShowCollapsedComposer));

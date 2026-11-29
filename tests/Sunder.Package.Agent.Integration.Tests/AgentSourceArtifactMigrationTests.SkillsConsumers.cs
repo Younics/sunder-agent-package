@@ -74,7 +74,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             value => value with { SessionGeneration = value.SessionGeneration + 1 },
             value => value with { ActivationEpoch = value.ActivationEpoch + 1 },
             value => value with { ActivationId = Guid.NewGuid() },
-            value => value with { PackageVersion = "2.0.1" },
+            WithDifferentPackagePatch,
             value => value with { DescriptorSha256 = new('0', 64) },
         })
         {

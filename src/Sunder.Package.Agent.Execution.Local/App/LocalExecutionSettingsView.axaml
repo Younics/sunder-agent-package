@@ -83,7 +83,7 @@
                     </shared:SunderComboBox.ItemTemplate>
                    </shared:SunderComboBox>
                   <Button Grid.Column="3"
-                           Content="Choose…" Classes="secondary-action"
+                           Content="Choose" Classes="secondary-action"
                           IsVisible="{Binding CanEdit}"
                           Click="OnChooseShellExecutableClicked" />
                 </p:ResponsiveGrid>

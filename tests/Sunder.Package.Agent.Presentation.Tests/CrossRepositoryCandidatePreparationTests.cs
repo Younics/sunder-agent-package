@@ -327,8 +327,8 @@ public sealed class CrossRepositoryCandidatePreparationTests
         {
             var descriptor = CurrentPrivateRpcDescriptors.Get("younics.ai.agent.owner.runtime");
             return new RuntimeRpcProviderDescriptor(
-                "younics.ai.agent",
-                "2.0.0",
+                CurrentContractInventory.AgentId,
+                CurrentContractInventory.PackageVersionFor(CurrentContractInventory.AgentId),
                 "agent.owner.runtime",
                 descriptor.ContractId,
                 descriptor.Version,

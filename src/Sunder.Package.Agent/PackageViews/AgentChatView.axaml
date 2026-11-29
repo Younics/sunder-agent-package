@@ -136,7 +136,8 @@
                    IsVisible="{Binding IsRenameActive}" />
           <Button Grid.Column="2"
                   Classes="session-row-action"
-                  Content="⋯"
+                  Content="▾"
+                  AutomationProperties.Name="Session actions"
                   Click="OnSessionActionsClick"
                   ToolTip.Tip="Session actions"
                   IsVisible="{Binding !IsRenameActive}" />
@@ -1237,7 +1238,7 @@
           <TextBlock Height="0"
                      Opacity="0"
                      IsHitTestVisible="False"
-                     Text="{Binding ExpansionAnnouncement}"
+                     Text="{Binding ExpansionAnnouncement, FallbackValue='Tool details closed.', TargetNullValue='Tool details closed.'}"
                      AutomationProperties.LiveSetting="Polite" />
           <shared:TranscriptToolDetailHost MinWidth="0"
                                            RefreshRequested="OnToolDetailRefreshRequested"
@@ -1504,10 +1505,6 @@
                     Margin="37,0,0,18"
                     ToolTip.Tip="Jump to latest"
                     IsVisible="False" />
-            <Button Content="Continue" Command="{Binding ContinueRunCommand}"
-                    Classes="secondary-action compact-action" IsVisible="{Binding CanContinueRun}"
-                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,18"
-                    ToolTip.Tip="Continue from saved progress using a new request. Completed tool calls are not replayed." />
           </Grid>
         </Border>
 

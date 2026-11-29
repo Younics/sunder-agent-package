@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -120,8 +121,17 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.True(JsonElement.DeepEquals(before.RootElement.GetProperty(property), after.RootElement.GetProperty(property)), property + " intent changed");
             var oldArtifact = before.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
             var newArtifact = after.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
-            foreach (var property in new[] { "requestedVersionRange", "includePrerelease", "selectedPackageVersion", "publicContractCount" })
+            foreach (var property in new[] { "requestedVersionRange", "includePrerelease", "publicContractCount" })
                 Assert.True(JsonElement.DeepEquals(oldArtifact.GetProperty(property), newArtifact.GetProperty(property)), property + " changed");
+            using var zip = new ZipArchive(candidate, ZipArchiveMode.Read);
+            using var manifestStream = zip.GetEntry(SunderPackageFormat.ManifestPath)!.Open();
+            using var manifest = JsonDocument.Parse(manifestStream);
+            Assert.Equal("younics.ai.agent", manifest.RootElement.GetProperty("id").GetString());
+            Assert.Equal(manifest.RootElement.GetProperty("version").GetString(), newArtifact.GetProperty("selectedPackageVersion").GetString());
+            using var rawManifest = zip.GetEntry(SunderPackageFormat.ManifestPath)!.Open();
+            using var rawIndex = zip.GetEntry(SunderPackageFormat.ContentIndexPath)!.Open();
+            var contentIdentity = SHA256.HashData([.. SHA256.HashData(rawManifest), .. SHA256.HashData(rawIndex)]);
+            Assert.Equal(Convert.ToHexStringLower(contentIdentity), newArtifact.GetProperty("selectedPackageContentIdentity").GetString());
         }
 
         internal async Task<string> Run(string command, bool denyNetwork, params string[] arguments)
