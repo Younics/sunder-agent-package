@@ -269,7 +269,8 @@ public sealed class SubagentRuntimeChangeTests
     public async Task ResnapshotRequired_ReloadsSelectedTranscriptAcrossRowMoveAndAcceptsLaterChange()
     {
         var gateway = new ResnapshotSubsessionGateway();
-        using var viewModel = new SubsessionsViewModel(gateway, gateway, gateway, gateway);
+        var dispatcher = new ResetProbeDispatcher();
+        using var viewModel = new SubsessionsViewModel(gateway, gateway, gateway, gateway, dispatcher);
         await viewModel.InitializeAsync();
         Assert.Equal("initial", Assert.Single(
             viewModel.Messages.OfType<SubsessionTextTranscriptRowViewModel>()).Content);
@@ -284,19 +285,17 @@ public sealed class SubagentRuntimeChangeTests
         };
 
         gateway.RaiseResnapshotRequired();
-        await WaitUntilAsync(() => gateway.RecentReadCount >= 2
-                                   && viewModel.Messages.OfType<SubsessionTextTranscriptRowViewModel>()
-                                       .SingleOrDefault()?.Content == "resnapshot");
+        await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(3));
 
+        Assert.True(gateway.RecentReadCount >= 2);
         Assert.Equal(gateway.ChildSessionId, viewModel.SelectedSubsession?.SessionId);
         Assert.True(selectedRowMoveObserved);
         Assert.Equal("resnapshot", Assert.Single(
             viewModel.Messages.OfType<SubsessionTextTranscriptRowViewModel>()).Content);
 
-        gateway.RaiseTurnChanged("later change");
-        await WaitUntilAsync(() => viewModel.Messages
-            .OfType<SubsessionTextTranscriptRowViewModel>()
-            .Any(row => row.Content == "later change"));
+        await dispatcher.InvokeAsync(() => gateway.RaiseTurnChanged("later change"));
+        Assert.Contains(viewModel.Messages.OfType<SubsessionTextTranscriptRowViewModel>(),
+            row => row.Content == "later change");
 
         Assert.Equal(gateway.ChildSessionId, viewModel.SelectedSubsession?.SessionId);
     }

@@ -5,11 +5,20 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 import native_runtime_evidence as evidence
 import published_app
+
+
+def fixture_app_release(version):
+    source = "c" * 40
+    return dict(invocation=dict(repository="Younics/sunder-core", ref="refs/heads/main", sha=source),
+                sources=[dict(name="sunder-core", sha=source)],
+                artifacts=[dict(path=published_app.image_name(version, rid), size=100, sha256="e" * 64)
+                           for rid in evidence.RIDS])
 
 
 def trx(mode, package=None):
@@ -95,6 +104,7 @@ def native_documents(records, rid, core, mode="development", registry="https://r
     return receipt, documents
 
 
+@patch.object(published_app, "release_provenance", fixture_app_release)
 class NativeRuntimeEvidenceTests(unittest.TestCase):
     def test_scoped_installed_receipts_cannot_be_reused_for_a_sibling_or_a_full_family(self):
         package = "younics.ai.agent.mcp"

@@ -36,18 +36,34 @@ def evaluated_packages(source, package_ids=None):
     return rows
 
 
-def releases():
-    result, identifiers, tags = [], set(), set()
+def releases(repository=REPOSITORY):
+    # A draft inserted at the front can push the last row on one page onto the
+    # next. Discard that scan, including its first page which missed the draft.
+    for page_size in (100, 99, 98):
+        result = _release_pages(repository, page_size)
+        if result is not None:
+            return result
+    raise r.Invalid("GitHub release pages repeatedly overlapped; no complete inventory")
+
+
+def _release_pages(repository, page_size):
+    result, identifiers, tags = [], {}, set()
     for page in range(1, 101):
-        values = inputs.gh_json(f"repos/{REPOSITORY}/releases?per_page=100&page={page}")
-        r.require(type(values) is list and len(values) <= 100, "Invalid GitHub release page")
+        values = inputs.gh_json(f"repos/{repository}/releases?per_page={page_size}&page={page}")
+        r.require(type(values) is list and len(values) <= page_size, "Invalid GitHub release page")
         for value in values:
             identifier = r.positive(value["id"])
-            r.require(identifier not in identifiers and value["tag_name"] not in tags
-                      and type(value["draft"]) is bool, "Duplicate/ambiguous GitHub release")
-            identifiers.add(identifier); tags.add(value["tag_name"])
+            tag = value["tag_name"]
+            r.require(isinstance(tag, str) and tag and type(value["draft"]) is bool, "Invalid GitHub release")
+            if identifier in identifiers:
+                previous_page, previous_tag = identifiers[identifier]
+                r.require(previous_page != page and previous_tag == tag, "Duplicate/ambiguous GitHub release")
+                return None
+            r.require(tag not in tags, "Duplicate/ambiguous GitHub release")
+            identifiers[identifier] = (page, tag)
+            tags.add(tag)
             result.append(value)
-        if len(values) < 100:
+        if len(values) < page_size:
             return result
     raise r.Invalid("Release pagination limit exceeded")
 
@@ -84,7 +100,8 @@ def validate(plan, source, source_sha=None):
               and plan["schemaVersion"] in (1, 2, 3) and plan.get("repository") == REPOSITORY,
               "Unknown release selection")
     r.closed(plan, "schemaVersion repository artifactSourceCommit lockSetSha256 registryOrigin packages"
-             + (" ownerPrincipalId" if plan["schemaVersion"] == 1 else " releasePackage cutoverPlan" if plan["schemaVersion"] == 3 else ""))
+             + (" ownerPrincipalId" if plan["schemaVersion"] == 1 else " releasePackage" if plan["schemaVersion"] == 3 else "")
+             + (" cutoverPlan" if plan["schemaVersion"] == 3 and "cutoverPlan" in plan else ""))
     if plan["schemaVersion"] == 1:
         # Historical plans retain their original identity assertion byte-for-byte.
         r.digest(plan["ownerPrincipalId"], 32)
@@ -106,12 +123,10 @@ def validate(plan, source, source_sha=None):
         for row in rows:
             if row["packageId"] != subject:
                 r.require(dependencies.get(row["packageId"]) == row["version"], "Dependency is not the locked version")
-        if plan["cutoverPlan"] is not None:
-            from agent_cutover_200 import applies
-            initial = plan["cutoverPlan"]
-            r.require(initial.get("schemaVersion") == 2 and target["version"] == "2.0.0"
-                      and applies(validate(initial, source)) and initial["registryOrigin"] == plan["registryOrigin"],
-                      "Invalid original Windows cutover selection")
+        if plan.get("cutoverPlan") is not None:  # Read historical evidence; it grants no test exemptions.
+            initial = validate(plan["cutoverPlan"], source)
+            r.require(initial["schemaVersion"] == 2 and initial["registryOrigin"] == plan["registryOrigin"],
+                      "Invalid historical release selection")
     r.require(type(rows) is list and len(rows) == len(expected), "Release selection differs from the required package set")
     for row, authored in zip(rows, expected):
         r.closed(row, "key packageId projectPath version tag selected retainedArchive retainedEvidence")
@@ -213,7 +228,7 @@ def new_version(row, remote):
     return not versions or authored > max(versions)
 
 
-def package_plan(source, source_sha, registry, subject, remote, *, staged_binding=None):
+def package_plan(source, source_sha, registry, subject, remote, *, context=None):
     """Select just this package. A sibling's draft or Registry status is irrelevant."""
     registry = r.origin(registry)
     rows = {row["packageId"]: row for row in r.inventory(source)["packages"]}
@@ -222,18 +237,20 @@ def package_plan(source, source_sha, registry, subject, remote, *, staged_bindin
     tag = row["key"] + "/v" + row["version"]
     existing = next((release for release in remote if release["tag_name"] == tag), None)
     if existing and existing["draft"]:
+        import agent_staged_source as staged
         producer = r.digest(existing["target_commitish"], 40)
-        r.require(producer == source_sha or staged_binding is not None, "Recover this package on its original source")
-        locator = asset_locator(existing, PLAN)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / PLAN
-            inputs.download(locator, path)
-            value = load(path, source, producer)
-        r.require(value.get("releasePackage") == subject and value["registryOrigin"] == registry,
-                  "Draft belongs to another publication; use its original workflow")
-        if producer != source_sha:
-            import agent_staged_source
-            staged_binding.append(agent_staged_source.authenticate(source_sha, existing, value))
+        if producer == source_sha and any(a["name"] == PLAN for a in existing["assets"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / PLAN
+                inputs.download(asset_locator(existing, PLAN), path)
+                value = load(path, source, producer)
+            r.require(value.get("releasePackage") == subject and value["registryOrigin"] == registry,
+                      "Draft belongs to another publication")
+            if staged.primary(value) <= {a["name"] for a in existing["assets"]}:
+                return value, True
+        r.require(context is not None, "Recover this draft from its protected qualification")
+        value = staged.original_draft(source, source_sha, existing, subject, context)
+        r.require(value["registryOrigin"] == registry, "Original qualification selected another Hub")
         return value, True
     if not new_version(row, remote):
         return None, False
@@ -262,7 +279,7 @@ def package_plan(source, source_sha, registry, subject, remote, *, staged_bindin
                   "Locked dependency is not Listed with the exact GitHub archive bytes")
         result.append(dependency)
     value = dict(schemaVersion=3, repository=REPOSITORY, artifactSourceCommit=source_sha, lockSetSha256=r.locks(source),
-                 registryOrigin=registry, releasePackage=subject, cutoverPlan=None, packages=sorted(result, key=lambda item: item["packageId"]))
+                 registryOrigin=registry, releasePackage=subject, packages=sorted(result, key=lambda item: item["packageId"]))
     return validate(value, source, source_sha), False
 
 
@@ -411,35 +428,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("dispatch", "package", "plan", "retain", "rows"))
     parser.add_argument("--package")
-    parser.add_argument("--cutover-selection", type=Path)
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--plan", type=Path)
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--evidence-only", action="store_true", help="Archives already travel in the inspected family")
     args = parser.parse_args()
+    if args.action != "dispatch" and args.plan is None:
+        parser.error("--plan is required for " + args.action)
     source = args.source.resolve()
     if args.action == "dispatch":
-        import agent_cutover_200 as cutover
         remote = releases()
         rows = r.inventory(source)["packages"]
         scope = release_scope(rows, remote)
         work = scope["packages"]
-        initial = ""
-        if set(work) == set(r.FAMILY_PACKAGE_IDS) and all(row["version"] == "2.0.0" for row in rows) and not any(
-                item["tag_name"] in {row["key"] + "/v2.0.0" for row in rows} for item in remote):
-            # Audit the original all-new selection for the Windows cutover only.
-            # No package stage, publication or recovery consumes this batch plan.
-            initial_plan = dict(schemaVersion=2, repository=REPOSITORY, artifactSourceCommit=os.environ["GITHUB_SHA"],
-                lockSetSha256=r.locks(source), registryOrigin=r.origin(os.environ["REGISTRY_API_URL"]),
-                packages=[{k: row[k] for k in ("key", "packageId", "projectPath", "version")} | dict(
-                    tag=row["key"] + "/v2.0.0", selected=True, retainedArchive=None, retainedEvidence=None)
-                    for row in sorted(rows, key=lambda row: row["packageId"])])
-            if cutover.applies(validate(initial_plan, source, os.environ["GITHUB_SHA"])):
-                args.plan.parent.mkdir(parents=True, exist_ok=True)
-                with args.plan.open("xb") as stream: stream.write(r.canonical(initial_plan) + b"\n")
-                initial = r.file_sha(args.plan)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write(f"owner={str(OWNER in work).lower()}\ncutover_sha={initial}\n")
+            output.write(f"owner={str(OWNER in work).lower()}\n")
             output.write("plan=" + r.canonical(scope).decode() + "\n")
             output.write("plan_sha=" + r.sha(r.canonical(scope)) + "\n")
             output.write("extensions=" + r.canonical(sorted(set(work) - {OWNER})).decode() + "\n")
@@ -454,34 +457,16 @@ def main():
                 summary.write("No new versions or pending drafts. No approval or publication needed.\n")
     elif args.action == "package":
         remote = releases()
-        binding = []
         value, resume = package_plan(source, os.environ["GITHUB_SHA"], os.environ["REGISTRY_API_URL"], args.package, remote,
-                                     staged_binding=binding)
+                                     context=args.plan.parent)
         r.require(value is not None, "Package is already published; do not stage another release")
-        if not resume and args.cutover_selection:
-            value["cutoverPlan"] = load(args.cutover_selection, source, os.environ["GITHUB_SHA"])
-        elif not resume and args.package == "younics.ai.agent.execution.local" and selected(value)[0]["version"] == "2.0.0":
-            # If a sibling already shipped, take the original all-new cutover
-            # selection from the exact, published owner. Never load a test report.
-            owner = next((release for release in remote if release["tag_name"] == "agent/v2.0.0" and not release["draft"]), None)
-            r.require(owner is not None, "Cannot establish the original Windows cutover selection")
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / PLAN
-                inputs.download(asset_locator(owner, PLAN), path)
-                original = r.load(path)
-            r.require(original.get("releasePackage") == OWNER and original["artifactSourceCommit"] == owner["target_commitish"]
-                      and original.get("cutoverPlan") is not None, "Published owner has no original cutover selection")
-            value["cutoverPlan"] = original["cutoverPlan"]
         producer = value["artifactSourceCommit"]
-        r.require((resume and len(binding) == 1) if producer != os.environ["GITHUB_SHA"] else not binding,
-                  "Missing or unexpected original staged-source admission")
-        validate(value, source, producer)
         authorize_package(source, value)
         args.plan.parent.mkdir(parents=True, exist_ok=True)
         with args.plan.open("xb") as stream: stream.write(r.canonical(value) + b"\n")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"plan_sha256={r.file_sha(args.plan)}\nresume={str(resume).lower()}\n")
-            output.write(f"producer={producer}\nstaged_inputs_sha256={binding[0] if binding else ''}\n")
+            output.write(f"producer={producer}\n")
     elif args.action == "plan":
         remote = releases()
         value = plan(source, os.environ["GITHUB_SHA"], os.environ["REGISTRY_API_URL"], remote)
@@ -493,14 +478,10 @@ def main():
             and release["target_commitish"] == value["artifactSourceCommit"]
             and any(asset["name"] == PLAN for asset in release["assets"]) for release in remote)
         if os.environ.get("GITHUB_OUTPUT"):
-            import agent_cutover_200
-
             plan_sha = r.file_sha(args.plan)
-            cutover_sha = plan_sha if not resume and agent_cutover_200.applies(value) else ""
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 package_ids = [row["packageId"] for row in selected(value)]
                 output.write(f"selected_count={count}\nplan_sha256={plan_sha}\nresume={str(resume).lower()}\n"
-                             f"cutover_200_plan_sha256={cutover_sha}\n"
                              + "packages=" + r.canonical(package_ids).decode() + "\n")
         print(f"Selected {count} version-bumped packages." if count else "No package version is newer; nothing to release.")
     else:

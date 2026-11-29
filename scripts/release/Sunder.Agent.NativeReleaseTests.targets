@@ -23,9 +23,12 @@
           Outputs="$(TargetDir)agent-native-app-hook/Sunder.App.Tests.dll">
     <Error Condition="'@(_AgentNativeAppTargetPath->Count())' != '1'" Text="Native App RPC requires one explicit Sunder.App target." />
     <MakeDir Directories="$(TargetDir)agent-native-app-hook" />
+    <PropertyGroup>
+      <_AgentNativeHookConstants Condition="'$(SunderAgentNativeQualificationMode)' == 'published'">INSTALLED_ACCEPTANCE</_AgentNativeHookConstants>
+    </PropertyGroup>
     <Csc Sources="@(_AgentNativeAppHookSource)"
          References="@(ReferencePathWithRefAssemblies)" OutputAssembly="$(TargetDir)agent-native-app-hook/Sunder.App.Tests.dll"
-         TargetType="Library" TargetFramework="$(TargetFramework)" LangVersion="$(LangVersion)" Nullable="$(Nullable)"
+          TargetType="Library" TargetFramework="$(TargetFramework)" LangVersion="$(LangVersion)" Nullable="$(Nullable)" DefineConstants="$(_AgentNativeHookConstants)"
          NoConfig="true" NoLogo="true" NoStandardLib="true" Deterministic="true" TreatWarningsAsErrors="true"
          ToolExe="$(CscToolExe)" ToolPath="$(CscToolPath)" />
   </Target>

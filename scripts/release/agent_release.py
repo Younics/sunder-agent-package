@@ -665,7 +665,7 @@ def sdk_materials(source, package_ids=None):
 def validate_provenance(source, assets):
     path = Path(assets) / "release-provenance.json"
     value = load(path)
-    if value.get("schemaVersion") in (2, 3, 4):
+    if value.get("schemaVersion") in (2, 3, 4, 5):
         return validate_selective_provenance(source, assets, value)
     closed(value, "schemaVersion buildType invocation sources materials artifactSourceCommit lockSetSha256 controlPlane publication artifacts")
     require(path.read_bytes() == canonical(value) + b"\n", "Noncanonical release provenance")
@@ -715,14 +715,16 @@ def validate_provenance(source, assets):
 
 def validate_selective_provenance(source, assets, value):
     from agent_selection import load as load_plan, PLAN, REPOSITORY
-    closed(value, "schemaVersion buildType invocation artifactSourceCommit planSha256 lockSetSha256 publication materials artifacts")
-    require(type(value["schemaVersion"]) is int and value["schemaVersion"] in (2, 3, 4)
+    resumed = value["schemaVersion"] == 5
+    closed(value, "schemaVersion buildType invocation artifactSourceCommit planSha256 lockSetSha256 publication materials artifacts"
+           + (" qualification" if resumed else ""))
+    require(type(value["schemaVersion"]) is int and value["schemaVersion"] in (2, 3, 4, 5)
             and value["buildType"] == "https://sunderapp.io/provenance/github-actions/v1", "Unknown selective provenance")
     plan = load_plan(Path(assets) / PLAN, source, digest(value["artifactSourceCommit"], 40))
     destination = dict(registryOrigin=plan["registryOrigin"])
     if plan["schemaVersion"] == 1:
         destination["ownerPrincipalId"] = plan["ownerPrincipalId"]
-    require((value["schemaVersion"] == 4 or value["schemaVersion"] == plan["schemaVersion"] + 1)
+    require((value["schemaVersion"] == 4 or (resumed and plan["schemaVersion"] == 3) or value["schemaVersion"] == plan["schemaVersion"] + 1)
             and value["planSha256"] == file_sha(Path(assets) / PLAN) and value["lockSetSha256"] == plan["lockSetSha256"]
             and value["publication"] == destination,
             "Selective provenance input/destination differs")
@@ -730,13 +732,18 @@ def validate_selective_provenance(source, assets, value):
     closed(inv, "repository workflowPath workflowRef workflowSha event repositoryId runId runAttempt releaseId")
     require(inv["repository"] == REPOSITORY and inv["workflowPath"] == ".github/workflows/sunder-package-release.yml"
             and inv["workflowRef"] == REPOSITORY + "/" + inv["workflowPath"] + "@refs/heads/main"
-            and inv["workflowSha"] == value["artifactSourceCommit"] and inv["event"] in ("push", "workflow_dispatch"),
+            and inv["event"] in ("push", "workflow_dispatch"),
             "Selective provenance workflow differs")
+    if resumed:
+        digest(inv["workflowSha"], 40)
+        validate_qualification(value["qualification"])
+    else:
+        require(inv["workflowSha"] == value["artifactSourceCommit"], "Selective provenance workflow source differs")
     for key in ("repositoryId", "releaseId"):
         positive(inv[key])
     for key in ("runId", "runAttempt"):
         require(type(inv[key]) is str and re.fullmatch(r"[1-9][0-9]*", inv[key]), "Invalid original run coordinate")
-    if value["schemaVersion"] == 4:
+    if value["schemaVersion"] >= 4:
         require(value["materials"] == sdk_materials(source, {row["packageId"] for row in plan["packages"] if row["selected"]}),
                 "Declared producer NuGet materials differ")
     else:
@@ -748,8 +755,13 @@ def validate_selective_provenance(source, assets, value):
             "nuget-sunder-package-build/v" + material["packageVersion"]), "Historical Core build material differs")
     require(canonical(value["artifacts"]) == canonical(artifact_records(source, assets)),
             "Selective provenance differs from full-family tested archives")
-    require((Path(assets) / "release-provenance.json").read_bytes() == canonical(value) + b"\n", "Noncanonical selective provenance")
     return value
+
+
+def validate_qualification(value):
+    closed(value, "runId runAttempt jobId artifactId")
+    for number in value.values():
+        positive(number)
 
 
 def git(source, *args):

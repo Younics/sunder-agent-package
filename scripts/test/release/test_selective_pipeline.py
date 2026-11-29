@@ -12,13 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 import agent_pipeline as pipeline
 import agent_release as r
 import agent_selection as selection
-from test_native_runtime_evidence import native_documents
+from test_native_runtime_evidence import fixture_app_release, native_documents, published_app
 
 
 class MemoryRelease:
     def __init__(self, row, identifier):
         self.tag = row["tag"]
-        self.value = dict(id=identifier, target_commitish="a" * 40, draft=True, prerelease=not r.version(row["version"])[1], assets=[])
+        self.value = dict(id=identifier, tag_name=self.tag, target_commitish="a" * 40, draft=True,
+                          prerelease=not r.version(row["version"])[1], assets=[])
         self.data = {}
         self.calls = []
 
@@ -62,6 +63,7 @@ class MemoryRelease:
         return self.get(identifier)
 
 
+@patch.object(published_app, "release_provenance", fixture_app_release)
 class SelectivePipelineTests(unittest.TestCase):
     def setUp(self):
         scope = tempfile.TemporaryDirectory()
@@ -251,6 +253,49 @@ class SelectivePipelineTests(unittest.TestCase):
                 pipeline.publish_versions(self.core, self.directory, self.plan)
             self.assertEqual(self.publications, r.decode(self.targets[0][1].data[r.PUBLICATIONS]))
 
+    def test_recovery_fills_the_same_draft_without_recreating_the_tag_or_rebuilding(self):
+        owner, subject = self.plan["packages"][:2]
+        self.plan.update(schemaVersion=3, releasePackage=subject["packageId"], packages=[owner, subject])
+        (self.directory / selection.PLAN).write_bytes(r.canonical(self.plan) + b"\n")
+        self.records = self.records[:2]
+        store = MemoryRelease(subject, 42)
+        self.targets = [(subject, store)]
+        bundles = [dict(path=f"native-execution-{rid}.tar.gz") for rid in pipeline.native_execution.RIDS]
+        for bundle in bundles:
+            (self.directory / bundle["path"]).write_text(bundle["path"])
+        (self.directory / "native-test-evidence.json").write_bytes(r.canonical(dict(schemaVersion=6, executionBundles=bundles)))
+        qualification = dict(releaseId=42, runId=17, runAttempt=1, jobId=21, artifactId=23)
+        controller = "d" * 40
+        outputs = self.directory / "outputs"
+        with self.mocks(), patch.dict(os.environ, GITHUB_OUTPUT=str(outputs), GITHUB_SHA=controller, GITHUB_WORKFLOW_SHA=controller), \
+             patch.object(pipeline.staged_source, "checkout", return_value=pipeline.ROOT), \
+             patch.object(store, "create", side_effect=AssertionError("Cannot replace a qualified draft")):
+            upload = store.upload
+            def interrupt(identifier, files):
+                upload(identifier, files[:3])
+                raise subprocess.TimeoutExpired("stage interrupted", 1)
+
+            with patch.object(store, "upload", side_effect=interrupt), self.assertRaises(subprocess.TimeoutExpired):
+                pipeline.stage(None, self.directory, self.plan, qualification=qualification)
+            partial = copy.deepcopy(store.data)
+            self.assertNotIn(selection.archive_name(subject), partial)
+            existing = store.value["assets"][0]
+            with patch.dict(existing, digest="sha256:" + "f" * 64), patch.object(store, "upload") as writes, \
+                 self.assertRaisesRegex(r.Invalid, "Conflicting assets"):
+                pipeline.stage(None, self.directory, self.plan, qualification=qualification)
+            writes.assert_not_called()
+            pipeline.stage(None, self.directory, self.plan, qualification=qualification)
+            self.assertTrue(partial.items() <= store.data.items())
+            self.assertIn(selection.archive_name(subject), store.data)
+            self.assertFalse(any(method != "GET" for _, method, _ in store.calls))
+            provenance = r.decode(store.data["release-provenance.json"])
+            self.assertEqual("a"*40, provenance["artifactSourceCommit"])
+            self.assertEqual(controller, provenance["invocation"]["workflowSha"])
+            self.assertEqual(qualification["artifactId"], provenance["qualification"]["artifactId"])
+            binding = outputs.read_text().splitlines()[-1].split("=", 1)[1]
+            with patch.dict(os.environ, SUNDER_STAGED_INPUTS_SHA256=binding):
+                pipeline.require_staged_binding(store.get(42), self.plan)
+
     def test_visibility_requires_retained_publications_before_any_registry_mutation(self):
         with self.mocks():
             self.stage()
@@ -361,7 +406,7 @@ class SelectivePipelineTests(unittest.TestCase):
         proposed = pipeline.cohort_request(self.plan, value, 8)
         path = self.directory / pipeline.REQUEST
         with patch.dict(os.environ, self.env), patch.object(sys, "argv", ["agent_pipeline.py", "guard", "--directory", str(self.directory)]), \
-             patch.object(selection, "load", return_value=self.plan), \
+             patch.object(selection, "validate", return_value=self.plan), \
              patch.object(pipeline, "verified", return_value=(self.targets, [dict(draft=True)], value)):
             for tags in ([], proposed["distTags"][:1], proposed["distTags"]):
                 retained = pipeline.cohort_request(self.plan, value, 8, tags)

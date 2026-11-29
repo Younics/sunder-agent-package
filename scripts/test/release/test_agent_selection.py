@@ -212,6 +212,25 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(request.call_args.args[0].endswith("page=2"))
         with patch.object(selection.inputs, "gh_json", return_value=[last, last]), self.assertRaises(r.Invalid):
             selection.releases()
+        with patch.object(selection.inputs, "gh_json", side_effect=[rows, [dict(rows[-1], id=1001)]]), \
+                self.assertRaisesRegex(r.Invalid, "Duplicate/ambiguous"):
+            selection.releases()
+
+    def test_draft_inserted_between_release_pages_is_included_from_a_fresh_scan(self):
+        rows = [dict(id=i + 1, tag_name=f"agent/v1.0.{i}", draft=False) for i in range(101)]
+        draft = dict(id=102, tag_name="agent/v2.0.1", draft=True)
+        current = [draft, *rows]
+        pages = [rows[:100], rows[99:], current[:99], current[99:]]
+        with patch.object(selection.inputs, "gh_json", side_effect=pages) as request:
+            self.assertEqual(current, selection.releases())
+            self.assertEqual(4, request.call_count)
+
+    def test_persistent_release_page_overlap_never_yields_a_partial_inventory(self):
+        rows = [dict(id=i + 1, tag_name=f"agent/v1.0.{i}", draft=False) for i in range(100)]
+        pages = [page for size in (100, 99, 98) for page in (rows[:size], [rows[size - 1]])]
+        with patch.object(selection.inputs, "gh_json", side_effect=pages), \
+                self.assertRaisesRegex(r.Invalid, "repeatedly overlapped"):
+            selection.releases()
 
     def test_release_msbuild_versions_must_match_the_authored_literal_without_overrides(self):
         def evaluate(command, **kwargs):

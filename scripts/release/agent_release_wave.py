@@ -117,7 +117,9 @@ def route(phase):
 
 def bind_handoff(context):
     path = context / selection.PLAN
-    plan = selection.load(path, ROOT)
+    # The following checkout and recovery validate the plan against its own
+    # producer. This handoff only chooses that already-approved checkout.
+    plan = r.load(path)
     selection.authorize_package(ROOT, plan)
     producer = plan["artifactSourceCommit"]
     staged = r.regular(context / "staged.sha256").read_text().strip()

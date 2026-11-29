@@ -62,6 +62,14 @@ class AgentTransportTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError): self.store.create("a" * 40, "fixture")
             self.store.value[field] = original
 
+    def test_successful_creation_reads_back_the_returned_draft_id(self):
+        with patch.object(self.store, "resolve", return_value=None) as listing, \
+             patch.object(self.store, "api", return_value=self.store.value) as api:
+            result = self.store.create("a" * 40, "fixture")
+        self.assertEqual(self.store.value, result)
+        listing.assert_called_once()
+        self.assertEqual(["releases", "releases/42"], [call.args[0] for call in api.call_args_list])
+
     def test_remote_inventory_rejects_collisions_bad_ids_sizes_and_unsafe_paths(self):
         for asset in ({**self.asset, "name": "../outside"}, {**self.asset, "id": True}, {**self.asset, "size": pipeline.MAX_ASSET + 1},
                       {**self.asset, "digest": None}, {**self.asset, "state": "new"}):

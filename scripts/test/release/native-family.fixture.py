@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
 import bash_runtime
 import native_release_inputs as inputs
-from test_native_runtime_evidence import native_documents
+from test_native_runtime_evidence import fixture_app_release, native_documents, published_app
 
 SCRIPT = Path(__file__).resolve().parents[2] / "release"
 SPEC = importlib.util.spec_from_file_location("native_family", SCRIPT / "native-family.py")
@@ -290,6 +290,7 @@ class NativeFamilyFixture(unittest.TestCase):
         self.assertTrue(all(row["installedProjection"]["bytes"] == 150000 and row["meetsInstalledProjectionGate"]
             for row in report["family"]["rids"]))
 
+    @patch.object(published_app, "release_provenance", fixture_app_release)
     def test_owner_fanin_needs_no_sibling_inputs_and_binds_all_six_executions(self):
         import agent_release as release
         import agent_selection as selection

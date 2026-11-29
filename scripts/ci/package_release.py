@@ -26,13 +26,15 @@ def main(args):
     plan_path = context / selection.PLAN
     commit = ci.head(ROOT)
     inputs.require(inputs.file_sha(plan_path) == args.plan_sha256, "Package selection digest differs")
-    plan = selection.load(plan_path, ROOT)
+    plan = release.load(plan_path)
     if commit != plan["artifactSourceCommit"]:
         import agent_pipeline
         inputs.require(args.action == "installed", "Earlier drafts permit installed testing only; never build a tagged version")
         # Recovery verifies original qualification with the producer. Installed
         # acceptance below is a new observation made by this controller.
         agent_pipeline.source_guard(None, plan)
+    else:
+        selection.validate(plan, ROOT, commit)
     package = plan["releasePackage"]
     inputs.require(package == args.package, "Package selection belongs to another lane")
     packages = release.canonical([package]).decode()
@@ -62,11 +64,6 @@ def main(args):
         inputs.require(inputs.file_sha(deps / inputs.MANIFEST) == args.inputs_sha256, "Locked input digest differs")
     if args.action == "leaf":
         options = ["--packages", packages, "--rid", rid, "--inputs", deps, "--release-leaf", "artifacts/leaf"]
-        if package == "younics.ai.agent.execution.local" and rid.startswith("win-") and selection.selected(plan)[0]["version"] == "2.0.0":
-            import agent_pipeline
-            inputs.require(plan["cutoverPlan"] is not None, "Missing original 2.0.0 Windows Local scope; stop for review")
-            agent_pipeline.source_guard(None, plan)
-            options += ["--cutover-200-plan", plan_path]
         run([*helper, "validate", *options])
         return
     if args.action == "compose":
@@ -91,16 +88,6 @@ def main(args):
              "--Logger:trx", "--ResultsDirectory:artifacts/archive-results"], env=env)
         run([sys.executable, "-B", "scripts/test/generate-test-duration-report.py", "artifacts/archive-results", "--expected-skips", "0"])
         output("index_sha256", release.file_sha(family / "archive-set.json"))
-    elif args.action == "verify-owner":
-        inputs.require(package == selection.OWNER, "Only the owner has an independent lock-authoring reference")
-        row, = selection.selected(plan)
-        if any(entry.get("selectedPackageVersion") == row["version"] for _, lock in inputs.lock_documents(ROOT)
-               for key, entry in lock["packageArtifacts"].items() if key == package):
-            import owner_authoring
-            archive = family / selection.archive_name(row)
-            reference = owner_authoring.authored_archive(package, archive, os.environ.get("GITHUB_RUN_ID", ""))
-            (ROOT / "artifacts/owner-reproduction.json").write_bytes(release.canonical(dict(
-                packageId=package, source=commit, sha256=release.file_sha(archive), authoring=reference)) + b"\n")
     elif args.action == "development":
         run([*native, "verify-archive-set", family, args.index_sha256])
         metrics = ROOT / "artifacts/native-metrics" / rid
@@ -140,7 +127,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("inputs", "leaf", "compose", "verify-owner", "development", "assemble", "installed"))
+    parser.add_argument("action", choices=("inputs", "leaf", "compose", "development", "assemble", "installed"))
     parser.add_argument("--context", type=Path, default=Path(os.environ.get("RUNNER_TEMP", ".")) / "context")
     parser.add_argument("--plan-sha256", default=os.environ.get("PLAN_SHA"))
     parser.add_argument("--package", default=os.environ.get("PACKAGE"))

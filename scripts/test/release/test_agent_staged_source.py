@@ -1,4 +1,4 @@
-"""Single-package recovery only: compare original data, never create a replacement release."""
+"""Recover the same approved producer on a later protected release controller."""
 import copy
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts/release"))
 import agent_pipeline as pipeline
 import agent_release as r
 import agent_staged_source as staged
+import native_runtime_evidence as native
 import package_release
 
 
@@ -26,17 +27,16 @@ class StagedSourceTests(unittest.TestCase):
         self.producer, self.controller = "a" * 40, "b" * 40
         package = "younics.ai.agent"
         self.plan = dict(schemaVersion=3, artifactSourceCommit=self.producer, releasePackage=package,
-                         packages=[dict(packageId=package, version="2.0.0", tag="agent/v2.0.0", selected=True)])
-        self.info = dict(id=12, tag_name="agent/v2.0.0", target_commitish=self.producer, assets=[
+                         packages=[dict(packageId=package, version="3.1.2", tag="agent/v3.1.2", selected=True)])
+        self.info = dict(id=12, tag_name="agent/v3.1.2", target_commitish=self.producer, assets=[
             dict(name=name, id=index+1, size=len(name), state="uploaded", digest="sha256:" + r.sha(name.encode()))
             for index, name in enumerate(sorted(staged.primary(self.plan)))])
 
-    def test_binding_pins_original_asset_ids_bytes_and_release_but_allows_later_receipts(self):
+    def test_binding_pins_original_asset_ids_and_release_but_allows_later_receipts(self):
         before = staged.fingerprint(self.info, self.plan, self.controller)
         self.info["assets"].append(dict(name=r.PUBLICATIONS))
         self.assertEqual(before, staged.fingerprint(self.info, self.plan, self.controller))
-        for mutate in (lambda i: i.update(id=77), lambda i: i["assets"][0].update(id=99),
-                       lambda i: i["assets"][0].update(digest="sha256:"+"c"*64)):
+        for mutate in (lambda i: i.update(id=77), lambda i: i["assets"][0].update(id=99)):
             info = copy.deepcopy(self.info); mutate(info)
             with patch.dict(os.environ, GITHUB_SHA=self.controller, SUNDER_STAGED_INPUTS_SHA256=before), self.assertRaises(r.Invalid):
                 pipeline.require_staged_binding(info, self.plan)
@@ -44,38 +44,59 @@ class StagedSourceTests(unittest.TestCase):
         with self.assertRaises(r.Invalid):
             staged.fingerprint(self.info, self.plan, self.controller)
 
-    def test_original_qualified_bytes_must_match_every_tested_asset(self):
-        names = staged.primary(self.plan) - {"release-provenance.json", "toolchain.txt", "SHA256SUMS", "release-sbom.spdx.json"}
-        archive = self.directory/"qualified.zip"
-        for changes in ({}, {"native-test-evidence.json": b"different"}, {"release-plan.json": None}, {"extra": b"x"}):
-            with ZipFile(archive, "w") as z:
-                for n, data in ({n: n.encode() for n in names} | changes).items():
-                    if data is not None: z.writestr(n, data)
-            if not changes: staged.compare_qualified(archive, self.info, self.plan)
-            else:
-                with self.assertRaises(r.Invalid): staged.compare_qualified(archive, self.info, self.plan)
+    def test_qualification_is_the_successful_producer_job_even_after_a_failed_run_or_retry(self):
+        package = self.plan["releasePackage"]
+        repo = dict(id=17, full_name=staged.selection.REPOSITORY)
+        run = dict(id=23, repository=repo, head_repository=repo, head_sha=self.producer, head_branch="main",
+                   path=staged.publication.WORKFLOW, event="push", status="completed", conclusion="failure",
+                   run_started_at="10", run_attempt=1)
+        job = dict(id=29, name="Main Agent / Verify six native receipts", status="completed", conclusion="success",
+                   started_at="11", completed_at="13", run_id=23, run_attempt=1, head_sha=self.producer)
+        artifact = dict(id=31, name=f"qualified-{package}-1", expired=False, size_in_bytes=20, created_at="12",
+                        digest="sha256:" + "d"*64, workflow_run=dict(id=23, repository_id=17, head_repository_id=17,
+                                                                     head_branch="main", head_sha=self.producer))
+        with patch.dict(os.environ, GITHUB_REPOSITORY_ID="17"), patch.object(staged.hosted, "api_json", return_value=run):
+            for jobs, artifacts, succeeds in (([job], [artifact], True), ([], [artifact], False),
+                    ([job], [artifact, dict(artifact, id=32)], False),
+                    ([dict(job, conclusion="failure")], [artifact], False),
+                    ([dict(job, head_sha=self.controller)], [artifact], False),
+                    ([job], [dict(artifact, created_at="14")], False), ([job], [dict(artifact, expired=True)], False)):
+                with patch.object(staged.hosted, "entries", side_effect=[[dict(run, run_attempt=2)], artifacts]), \
+                        patch.object(staged.hosted, "attempt_jobs", return_value=jobs):
+                    if succeeds:
+                        result = staged.qualification(self.producer, package)
+                        self.assertEqual((23, 1, 29, 31), tuple(result[k] for k in ("runId", "runAttempt", "jobId", "artifactId")))
+                    else:
+                        with self.assertRaises(ValueError):
+                            staged.qualification(self.producer, package)
 
-    def test_staging_retry_uses_the_artifact_from_the_job_that_really_qualified(self):
-        repository = dict(id=4, full_name=staged.selection.REPOSITORY)
-        run = dict(id=12, run_attempt=2, run_started_at="2026-11-27T12:00:00Z", head_sha=self.producer,
-                   head_branch="main", repository=repository, head_repository=repository,
-                   event="push", status="completed", path=staged.publication.WORKFLOW)
-        carried = dict(id=33, name="Maker / Verify six native receipts", run_attempt=2, run_id=12, head_sha=self.producer,
-                       status="completed", conclusion="success", started_at="2026-11-27T10:30:00Z",
-                       completed_at="2026-11-27T10:31:00Z", labels=["ubuntu-24.04"], steps=[{"number": 1}],
-                       runner_id=20, runner_name="producer")
-        first = dict(run, run_attempt=1, run_started_at="2026-11-27T10:00:00Z")
-        original = dict(carried, run_attempt=1, id=22)
-        self.assertEqual(1, staged.qualification_attempt(first, original))
-        with patch.object(staged.hosted, "api_json", return_value=first):
-            with patch.object(staged.hosted, "attempt_jobs", return_value=[original]):
-                self.assertEqual(1, staged.qualification_attempt(run, carried))
-            for jobs in ([], [original, original], [dict(original, head_sha=self.controller)],
-                         [dict(original, steps=[])], [dict(original, runner_id=21)]):
-                with patch.object(staged.hosted, "attempt_jobs", return_value=jobs), self.assertRaises(r.Invalid):
-                    staged.qualification_attempt(run, carried)
+    def test_interrupted_draft_reads_plan_and_all_payloads_from_the_original_artifact(self):
+        context = self.directory / "context"
+        info = dict(self.info, draft=True, assets=[])
+        package = self.plan["releasePackage"]
+        archive = self.directory / "transport.zip"
+        with ZipFile(archive, "w") as z:
+            for name in staged.qualified_files(self.plan):
+                z.writestr(name, r.canonical(self.plan) if name == staged.selection.PLAN else name.encode())
+        record = dict(artifactId=5, size=archive.stat().st_size, zipSha256=r.file_sha(archive))
+        with patch.object(staged.publication, "GitHubRelease") as store, patch.object(staged.publication, "remote_tag"), \
+             patch.object(staged, "qualification", return_value=record), patch.object(staged, "checkout", return_value=ROOT), \
+             patch.object(staged.hosted, "download", side_effect=lambda _, path: path.write_bytes(archive.read_bytes())), \
+             patch.object(staged.selection, "validate") as validate:
+            store.return_value.get.return_value = info
+            store.return_value.api.return_value = dict(status="ahead", merge_base_commit=dict(sha=self.producer))
+            plan = staged.original_draft(ROOT, self.controller, info, package, context)
+            validate.assert_called_once_with(plan, ROOT, self.producer)
+            self.assertEqual(self.plan, plan)
+        release = self.directory / "release"
+        release.mkdir()
+        self.assertEqual(info["id"], staged.unpack(context, release, plan)["releaseId"])
+        self.assertEqual({p.name for p in release.iterdir()}, staged.qualified_files(plan) - {staged.selection.PLAN})
+        (context/"qualified.zip").write_bytes(b"another archive")
+        with self.assertRaisesRegex(ValueError, "ZIP digest"):
+            staged.unpack(context, release, plan)
 
-    def test_only_a_complete_draft_can_cross_a_controller_and_it_cannot_restage(self):
+    def test_cross_source_staging_cannot_create_a_new_tag_or_assume_an_incomplete_draft_is_complete(self):
         with patch.dict(os.environ, GITHUB_SHA=self.controller), patch.object(pipeline, "source_guard"), \
              patch.object(pipeline.selection, "retain") as retain, patch.object(pipeline, "stores") as stores:
             with self.assertRaisesRegex(r.Invalid, "complete original draft"):
@@ -84,7 +105,7 @@ class StagedSourceTests(unittest.TestCase):
                 pipeline.stage(None, self.directory, self.plan, family={})
             retain.assert_not_called(); stores.assert_not_called()
 
-    def test_recovery_checks_original_checkout_and_all_non_controller_inputs(self):
+    def test_recovery_uses_clean_tagged_source_independently_of_later_controller_changes(self):
         current = self.directory/"control"; current.mkdir()
         original = self.directory/"sunder-agent-producer"
         def git(root,*cmd):return subprocess.check_output(["git","-C",str(root),*cmd],text=True,stderr=subprocess.DEVNULL).strip()
@@ -92,33 +113,27 @@ class StagedSourceTests(unittest.TestCase):
         (current/"worker").write_text("original");git(current,"add",".");git(current,"commit","-qm","producer")
         self.plan["artifactSourceCommit"] = git(current,"rev-parse","HEAD")
         git(current,"worktree","add","-q","--detach",str(original),"HEAD")
-        (current/"docs").mkdir();(current/"docs/RELEASES.md").write_text("controller change")
-        git(current,"add",".");git(current,"commit","-qm","controller")
-        with patch.dict(os.environ, GITHUB_SHA=git(current,"rev-parse","HEAD"), SUNDER_STAGED_INPUTS_SHA256="b"*64):
-            self.assertEqual(original,staged.checkout(current,self.plan))
+        (current/"worker").write_text("new version");git(current,"add",".");git(current,"commit","-qm","later work")
+        with patch.dict(os.environ, GITHUB_SHA=git(current,"rev-parse","HEAD")):
+            self.assertEqual(original, staged.checkout(current, self.plan))
             (original/"worker").write_text("dirty")
-            with self.assertRaises(r.Invalid):staged.checkout(current,self.plan)
-            git(original,"restore","worker")
-            (current/"worker").write_text("new product");git(current,"add",".");git(current,"commit","-qm","worker")
-            with patch.dict(os.environ,GITHUB_SHA=git(current,"rev-parse","HEAD")),self.assertRaises(r.Invalid):
-                staged.checkout(current,self.plan)
+            with self.assertRaises(r.Invalid):
+                staged.checkout(current, self.plan)
 
     def test_recovered_install_uses_controller_after_authenticating_the_producer(self):
         context = self.directory/"context"
         context.mkdir()
-        (context/"release-plan.json").write_bytes(b"bound plan")
+        self.plan["registryOrigin"] = "https://registry.example"
+        (context/"release-plan.json").write_bytes(r.canonical(self.plan))
         (self.directory/"artifacts/release").mkdir(parents=True)
         package = self.plan["releasePackage"]
         args = SimpleNamespace(action="installed", context=context, package=package, rid="linux-arm64",
                                plan_sha256=r.file_sha(context/"release-plan.json"))
-        self.plan["registryOrigin"] = "https://registry.example"
         producer = self.directory/"producer"
         with patch.dict(os.environ), patch.object(package_release, "ROOT", self.directory), \
              patch.object(package_release.ci, "head", return_value=self.controller), \
-             patch.object(package_release.selection, "load", return_value=self.plan), \
              patch.object(pipeline, "source_guard", return_value=producer) as guard, \
-             patch.object(package_release.subprocess, "run") as run, \
-             patch.object(staged.native, "export_installed") as export:
+             patch.object(package_release.subprocess, "run") as run, patch.object(native, "export_installed") as export:
             package_release.main(args)
         guard.assert_called_once_with(None, self.plan)
         run.assert_called_once()
@@ -128,19 +143,6 @@ class StagedSourceTests(unittest.TestCase):
                           "published", package], run.call_args.args[0][-5:])
         self.assertEqual(self.plan["registryOrigin"], run.call_args.kwargs["env"]["SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN"])
         export.assert_called_once()
-
-    def test_intermediate_producer_and_controller_require_exact_reviewed_shared_blobs(self):
-        path = "tests/fixtures/shared.cs"
-        old, intermediate, current, other = [c * 40 for c in "abcd"]
-        def source_tree(blob, mode="100644"):
-            entry = f"{mode} blob {blob}\t{path}\0".encode()
-            with patch.object(r, "git", return_value=entry):
-                return staged.source_tree(self.directory)
-        with patch.dict(staged.REVIEWED_BLOBS, {path: (old, intermediate, current)}, clear=True):
-            self.assertEqual(source_tree(old), source_tree(intermediate))
-            self.assertEqual(source_tree(intermediate), source_tree(current))
-            self.assertNotEqual(source_tree(old), source_tree(other))
-            self.assertNotEqual(source_tree(old), source_tree(current, "100755"))
 
     def test_publication_credential_check_never_prints_a_value_or_contacts_hub(self):
         script=ROOT/"scripts/release/publish-registry-package.sh"
@@ -152,8 +154,7 @@ class StagedSourceTests(unittest.TestCase):
             if value:self.assertNotIn(value,process.stderr+process.stdout)
 
     def test_hub_writer_recovers_github_release_bytes_before_publication(self):
-        workflows=ROOT/".github/workflows"
-        callee=(workflows/"sunder-package-ship.yml").read_text()
+        callee=(ROOT/".github/workflows/sunder-package-ship.yml").read_text()
         stage=callee.split("\n  stage:\n",1)[1].split("\n  publish:\n",1)[0]
         self.assertIn("agent_pipeline.py stage",stage)
         publish=callee.split("\n  publish:\n",1)[1]
