@@ -497,7 +497,8 @@
                                        IsVisible="{Binding IsEditActive}" />
                               <Button Grid.Column="1"
                                       Classes="path-menu-action"
-                                      Content="⋯"
+                                      Content="▾"
+                                      AutomationProperties.Name="Document actions"
                                       Click="OnWorkspaceDocumentActionsClick"
                                       ToolTip.Tip="Document actions"
                                       IsVisible="{Binding IsNotEditActive}" />
@@ -562,7 +563,8 @@
                               </Border>
                               <Button Grid.Column="2"
                                       Classes="path-menu-action"
-                                      Content="⋯"
+                                      Content="▾"
+                                      AutomationProperties.Name="Path actions"
                                       Click="OnWorkspacePathActionsClick"
                                       ToolTip.Tip="Path actions"
                                       IsVisible="{Binding IsNotEditActive}" />

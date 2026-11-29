@@ -56,7 +56,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
         foreach (var change in new Func<SunderRpcProviderSnapshot, SunderRpcProviderSnapshot>[]
         {
-            value => value with { PackageId = "different.package" }, value => value with { PackageVersion = "2.0.1" },
+            value => value with { PackageId = "different.package" }, WithDifferentPackagePatch,
             value => value with { ProviderId = "different.provider" }, value => value with { ContractId = "different.contract" },
             value => value with { ContractVersion = "1.0.1" }, value => value with { DescriptorSha256 = new string('a', 64) },
             value => value with { AbiSha256 = new string('b', 64) }, value => value with { ActivationId = Guid.NewGuid() },

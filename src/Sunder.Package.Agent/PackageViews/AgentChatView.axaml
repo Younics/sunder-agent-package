@@ -136,7 +136,8 @@
                    IsVisible="{Binding IsRenameActive}" />
           <Button Grid.Column="2"
                   Classes="session-row-action"
-                  Content="⋯"
+                  Content="▾"
+                  AutomationProperties.Name="Session actions"
                   Click="OnSessionActionsClick"
                   ToolTip.Tip="Session actions"
                   IsVisible="{Binding !IsRenameActive}" />
