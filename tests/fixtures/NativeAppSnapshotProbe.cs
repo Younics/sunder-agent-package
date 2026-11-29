@@ -50,11 +50,16 @@ internal static class NativeAppSnapshotProbe
             if (await Console.OpenStandardInput().ReadAsync(new byte[1], token) != 0)
                 throw new InvalidDataException("Unexpected App retirement command.");
             if (uninstall)
+#if INSTALLED_ACCEPTANCE
                 await UninstallActivePackageAsync(clients, runtime, host, package, snapshot.Target.Rid, Read("sessionRoot"), token);
+#else
+                throw new InvalidOperationException("Uninstall requires the installed acceptance profile.");
+#endif
         }
         Console.WriteLine("agent-family-app: retired");
     }
 
+#if INSTALLED_ACCEPTANCE
     private static async Task UninstallActivePackageAsync(RuntimeApiClientFactory clients, IRuntimeStartupClient runtime,
         PackageViewHostService host, ActivePackageDescriptor package, string rid, string root, CancellationToken token)
     {
@@ -70,8 +75,11 @@ internal static class NativeAppSnapshotProbe
             if (state.Snapshot.SessionGeneration != stamp.SessionGeneration || state.Snapshot.ActivePackages.Count != 0)
                 throw new InvalidDataException("Uninstall did not publish the expected empty package generation.");
             await host.ApplyPackageDeltaAsync(state.Snapshot.ActivePackages, state.PackageSources, cancellationToken: cancellation);
-        }, notifications);
-        var job = operations.EnqueueUninstall(package.PackageId, package.DisplayName);
+        }, notifications, confirmUninstall: (plan, _) => Task.FromResult(
+            !plan.RequiresCascadeConsent && plan.ExpectedRemovalPackageIds.SequenceEqual([package.PackageId])
+            && plan.DataBehavior == PackageUninstallDataBehavior.Retain));
+        var job = await operations.EnqueueUninstallAsync(package.PackageId, package.DisplayName, token)
+            ?? throw new InvalidDataException("The removal plan did not match the installed Agent.");
         while (job.IsActive)
         {
             await Task.Delay(25, token);
@@ -82,6 +90,7 @@ internal static class NativeAppSnapshotProbe
                 $"loaded packages: {host.LoadedPackageCount}; toast: {successToast}.");
         Console.WriteLine("agent-family-app: uninstall-applied");
     }
+#endif
 
     private sealed class ImmediateDispatcher : IUiDispatcher
     {

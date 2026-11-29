@@ -1,5 +1,6 @@
 """Stage the shipped App and its bundled Host for Agent integration tests."""
 import argparse
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 import platform
 import shutil
@@ -23,20 +24,43 @@ def current_rid():
     return f"{os_name}-{architecture}"
 
 
+def image_name(version, rid):
+    channel = "stable" if inputs.version(version)[1] else "preview"
+    inputs.require(rid in RIDS and "+" not in version, "Invalid App release coordinate")
+    extension = {"osx": "dmg", "linux": "AppImage"}.get(rid.split("-")[0])
+    return (f"Sunder-app-{rid}-{channel}.{extension}" if extension
+            else f"Sunder-{version}-app-{rid}-{channel}-full.nupkg")
+
+
+@lru_cache(maxsize=8)
+def release_provenance(version):
+    data = subprocess.check_output(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+        "--proto", "=https", "--proto-redir", "=https", "--max-time", "45", "--max-filesize", str(1024**2),
+        f"{DISTRIBUTION}/app/v{version}/release-provenance.json"], timeout=50)
+    return inputs.decode(data)
+
+
 def selection(rid, root=ROOT, *, installed=False):
     policy = inputs.load(Path(root) / "eng/ci" / ("installed-app-release.json" if installed else "app-release.json"))
-    inputs.closed(policy, "version producerCommit artifacts")
     version = policy["version"]
-    channel = "stable" if inputs.version(version)[1] else "preview"
-    inputs.require("+" not in version and set(policy["artifacts"]) == set(RIDS), "Invalid App release inventory")
-    row = policy["artifacts"][rid]
-    inputs.closed(row, "size sha256")
+    name = image_name(version, rid)
+    if "artifacts" in policy:  # Read an older producer's recorded distribution offline.
+        inputs.closed(policy, "version producerCommit artifacts")
+        row = policy["artifacts"][rid]
+        producer = policy["producerCommit"]
+    else:
+        inputs.closed(policy, "version")
+        release = release_provenance(version)
+        invocation = release["invocation"]
+        producer = invocation["sha"]
+        inputs.require(invocation["repository"] == "Younics/sunder-core" and invocation["ref"] == "refs/heads/main"
+                       and dict(name="sunder-core", sha=producer) in release["sources"], "Wrong App distribution producer")
+        matches = [asset for asset in release["artifacts"] if asset["path"] == name]
+        inputs.require(len(matches) == 1, "Missing or ambiguous published App image: " + name)
+        row = matches[0]
     inputs.require(inputs.positive(row["size"]) <= MAX_ARCHIVE_BYTES, "App image exceeds its byte bound")
-    extension = {"osx": "dmg", "linux": "AppImage"}.get(rid.split("-")[0])
-    name = (f"Sunder-app-{rid}-{channel}.{extension}" if extension
-            else f"Sunder-{version}-app-{rid}-{channel}-full.nupkg")
     return dict(name=name, url=f"{DISTRIBUTION}/app/v{version}/{name}",
-                version=version, producerCommit=inputs.digest(policy["producerCommit"], 40),
+                version=version, producerCommit=inputs.digest(producer, 40),
                 size=row["size"], sha256=inputs.digest(row["sha256"]))
 
 

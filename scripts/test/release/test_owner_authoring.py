@@ -1,4 +1,4 @@
-"""Authoring must use an import-free project and admit only exact reproduced bytes."""
+"""Authoring must use an import-free project and its scoped inputs."""
 from contextlib import redirect_stdout
 import io
 from pathlib import Path
@@ -7,12 +7,13 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SCRIPTS / "ci"))
 import owner_authoring as author
 from owner_authoring import inputs
+import dependency_inputs
+import hosted_evidence as hosted
 
 fixture_setup = runpy.run_path(str(Path(__file__).with_name("release-inputs.fixture.py")))["ColdInputsTests"].setUp
 
@@ -23,8 +24,8 @@ class HostedAttemptTests(unittest.TestCase):
             page = int(route.rsplit("=", 1)[-1])
             return dict(total_count=45, jobs=[dict(id=value) for value in range((page - 1) * 20 + 1, min(45, page * 20) + 1)])
 
-        with patch.object(author.hosted, "api_json", side_effect=list_page):
-            self.assertEqual(list(range(1, 46)), [job["id"] for job in author.hosted.attempt_jobs(17, 5)])
+        with patch.object(hosted, "api_json", side_effect=list_page):
+            self.assertEqual(list(range(1, 46)), [job["id"] for job in hosted.attempt_jobs(17, 5)])
 
         def duplicate(route):
             result = list_page(route)
@@ -32,8 +33,8 @@ class HostedAttemptTests(unittest.TestCase):
                 result["jobs"][0]["id"] = 1
             return result
 
-        with patch.object(author.hosted, "api_json", side_effect=duplicate), self.assertRaisesRegex(ValueError, "Duplicate Actions job"):
-            author.hosted.attempt_jobs(17, 5)
+        with patch.object(hosted, "api_json", side_effect=duplicate), self.assertRaisesRegex(ValueError, "Duplicate Actions job"):
+            hosted.attempt_jobs(17, 5)
 
 
 class OwnerAuthoringTests(unittest.TestCase):
@@ -59,8 +60,8 @@ class OwnerAuthoringTests(unittest.TestCase):
         return author.prepare(self.source, package or self.owner, self.source_sha, self.output)
 
     def test_uses_only_the_published_catalog_and_scoped_locks(self):
-        with patch.object(author.dependency_inputs, "releases") as releases, \
-             patch.object(author.dependency_inputs.public_platform_catalog, "download", return_value=self.catalog_path.read_bytes()) as catalog, \
+        with patch.object(dependency_inputs, "releases") as releases, \
+             patch.object(dependency_inputs.public_platform_catalog, "download", return_value=self.catalog_path.read_bytes()) as catalog, \
              redirect_stdout(io.StringIO()):
             result = self.prepare()
         self.assertEqual(self.owner, result["package"])
@@ -75,8 +76,8 @@ class OwnerAuthoringTests(unittest.TestCase):
             inputs.verify(self.source, self.output, result["sha256"], self.source_sha, packages=[self.consumer])
 
     def test_cannot_author_from_a_consumer_or_implicit_catalog(self):
-        with patch.object(author.dependency_inputs, "releases", return_value=[]) as releases, \
-             patch.object(author.dependency_inputs.public_platform_catalog, "download",
+        with patch.object(dependency_inputs, "releases", return_value=[]) as releases, \
+             patch.object(dependency_inputs.public_platform_catalog, "download",
                           side_effect=subprocess.CalledProcessError(22, "curl")) as catalog:
             with self.assertRaisesRegex(ValueError, "import-free"):
                 self.prepare(self.consumer)
@@ -88,14 +89,6 @@ class OwnerAuthoringTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.prepare()
             catalog.assert_called_once()
-
-    def test_handoff_reproduces_raw_owner_bytes_not_just_the_locked_inventory(self):
-        transport = self.root / "authoring.zip"
-        with ZipFile(transport, "w") as archive:
-            archive.write(self.archive, self.archive.name)
-        self.assertTrue(author.same_archive(transport, self.archive))
-        self.archive.write_bytes(self.archive.read_bytes() + b"different ZIP bytes")
-        self.assertFalse(author.same_archive(transport, self.archive))
 
 
 if __name__ == "__main__":

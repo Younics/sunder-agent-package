@@ -13,7 +13,7 @@ assets="$(cd "$2" && pwd)"
 registry="${3%/}"
 provenance="$assets/release-provenance.json"
 selective=false
-if [[ "$(jq -r .schemaVersion "$provenance")" =~ ^(2|3|4)$ ]]; then
+if [[ "$(jq -r .schemaVersion "$provenance")" =~ ^(2|3|4|5)$ ]]; then
   selective=true
   python3 -B "$script_dir/agent_selection.py" retain --source "$source_directory" --plan "$assets/release-plan.json" --directory "$assets"
 fi

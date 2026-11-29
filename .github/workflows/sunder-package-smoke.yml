@@ -135,7 +135,7 @@ jobs:
       matrix: ${{ needs.prepare.outputs.native }}
 
   admit-owner:
-    name: Verify owner reproduction before consumers
+    name: Resolve consumer locks against the composed owner
     needs: [dependencies, bootstrap]
     if: needs.bootstrap.result == 'success'
     runs-on: ubuntu-24.04
@@ -154,17 +154,15 @@ jobs:
           pattern: agent-candidate-*
           merge-multiple: true
           path: ${{ runner.temp }}/candidates
-      - name: Match the rebuilt owner to the exact locks and authoring archive
+      - name: Resolve locked consumer dependencies
         id: inputs
         env:
           PACKAGES: ${{ needs.dependencies.outputs.closure }}
-          PENDING: ${{ needs.dependencies.outputs.pending }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -B scripts/ci/agent_ci.py complete-inputs --inputs "$RUNNER_TEMP/agent-inputs" --candidates "$RUNNER_TEMP/candidates"
           python3 -B scripts/release/release_inputs.py fetch "$PWD" "$RUNNER_TEMP/agent-inputs" "$GITHUB_SHA" --packages "$PACKAGES" --prepared
-          python3 -B scripts/ci/owner_authoring.py verify-reproduction "$RUNNER_TEMP/agent-inputs" "$PENDING" "$RUNNER_TEMP/owner-reproduction.json"
           echo "sha256=$(python3 -B scripts/release/agent_release.py file-sha "$RUNNER_TEMP/agent-inputs/cold-inputs.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -173,12 +171,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           compression-level: 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: agent-owner-reproduction-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/owner-reproduction.json
-          if-no-files-found: error
-          retention-days: 90
       - name: Retain rejected owner inputs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

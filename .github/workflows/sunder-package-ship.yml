@@ -5,8 +5,6 @@ on:
       package: { type: string, required: true }
       approval: { type: string, required: true }
       platforms: { type: string, required: true }
-      cutover: { type: string, default: '' }
-      cutover_artifact: { type: string, default: '' }
     secrets:
       SUNDER_REGISTRY_API_KEY: { required: true }
 permissions:
@@ -29,33 +27,27 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write # Read existing drafts to distinguish recovery from a new release.
-      actions: read # Authenticate a complete draft against its original qualification job.
+      actions: read # Recover the original qualification even if the draft is empty.
     outputs:
       plan: ${{ steps.plan.outputs.plan_sha256 }}
       resume: ${{ steps.plan.outputs.resume }}
       producer: ${{ steps.plan.outputs.producer }}
-      staged: ${{ steps.plan.outputs.staged_inputs_sha256 }}
       deps: ${{ steps.inputs.outputs.inputs_sha256 }}
       context: ${{ steps.context.outputs.artifact-id }}
     steps:
       - &checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { path: sunder-agent-package, persist-credentials: false }
-      - if: inputs.cutover != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { artifact-ids: '${{ inputs.cutover_artifact }}', merge-multiple: true, path: '${{ runner.temp }}/initial' }
+      - if: fromJSON(inputs.approval).packages[inputs.package].source != github.sha
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ fromJSON(inputs.approval).packages[inputs.package].source }}
+          path: sunder-agent-producer
+          persist-credentials: false
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CUTOVER_SHA: ${{ inputs.cutover }}
-        run: |
-          args=(--package "$PACKAGE" --plan "$RUNNER_TEMP/context/release-plan.json")
-          if [[ -n "$CUTOVER_SHA" ]]; then
-            file="$RUNNER_TEMP/initial/release-plan.json"
-            test "$(python3 -B scripts/release/agent_release.py file-sha "$file")" = "$CUTOVER_SHA"
-            args+=(--cutover-selection "$file")
-          fi
-          python3 -B scripts/release/agent_selection.py package "${args[@]}"
+        run: python3 -B scripts/release/agent_selection.py package --package "$PACKAGE" --plan "$RUNNER_TEMP/context/release-plan.json"
       - if: steps.plan.outputs.resume == 'false'
         uses: ./sunder-agent-package/.github/actions/setup
         with: { node: 'false' }
@@ -138,9 +130,6 @@ jobs:
           merge-multiple: true
       - id: compose
         run: python3 -B scripts/ci/package_release.py compose
-      - if: inputs.package == 'younics.ai.agent'
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: python3 -B scripts/ci/package_release.py verify-owner
       - id: verifier
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -158,9 +147,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: inspection-${{ inputs.package }}-${{ github.run_attempt }}
-          path: |
-            sunder-agent-package/artifacts/archive-results
-            sunder-agent-package/artifacts/owner-reproduction.json
+          path: sunder-agent-package/artifacts/archive-results
           if-no-files-found: ignore
 
   runtime:
@@ -255,14 +242,15 @@ jobs:
     permissions: { contents: write }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      staged: ${{ steps.stage.outputs.staged_inputs_sha256 }}
     env:
       GH_TOKEN: ${{ github.token }}
       PLAN_SHA: ${{ needs.prepare.outputs.plan }}
-      SUNDER_STAGED_INPUTS_SHA256: ${{ needs.prepare.outputs.staged }}
     steps:
       - *checkout
       - &original
-        if: needs.prepare.outputs.staged != ''
+        if: needs.prepare.outputs.producer != github.sha
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.producer }}
@@ -277,6 +265,7 @@ jobs:
           merge-multiple: true
           path: sunder-agent-package/artifacts/release
       - name: Stage or recover the original tested release
+        id: stage
         env: { RESUME: '${{ needs.prepare.outputs.resume }}' }
         run: |
           plan="$RUNNER_TEMP/context/release-plan.json"
@@ -284,9 +273,11 @@ jobs:
           mkdir -p artifacts/release
           if [[ "$RESUME" == true ]]; then
             cp "$plan" artifacts/release/release-plan.json
-            recovery=()
-            if [[ -z "$SUNDER_STAGED_INPUTS_SHA256" ]]; then recovery+=(--resume-staging); fi
-            python3 -B scripts/release/agent_pipeline.py recover "${recovery[@]}" --directory artifacts/release
+            if [[ -f "$RUNNER_TEMP/context/qualification.json" ]]; then
+              python3 -B scripts/release/agent_pipeline.py stage --qualified-context "$RUNNER_TEMP/context" --directory artifacts/release
+            else
+              python3 -B scripts/release/agent_pipeline.py recover --resume-staging --directory artifacts/release
+            fi
           else
             cmp "$plan" artifacts/release/release-plan.json
             python3 -B scripts/release/agent_selection.py retain --plan "$plan" --directory artifacts/release
@@ -307,7 +298,7 @@ jobs:
     env:
       PLAN_SHA: ${{ needs.prepare.outputs.plan }}
       GH_TOKEN: ${{ github.token }}
-      SUNDER_STAGED_INPUTS_SHA256: ${{ needs.prepare.outputs.staged }}
+      SUNDER_STAGED_INPUTS_SHA256: ${{ needs.stage.outputs.staged }}
       REGISTRY_API_URL: ${{ vars.SUNDER_REGISTRY_API_URL }}
     steps:
       - *checkout

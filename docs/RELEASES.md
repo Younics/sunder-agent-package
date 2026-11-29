@@ -63,7 +63,8 @@ and scheduled/manual integration runs.
 
 Build with the SDK in `global.json`, locked public NuGet dependencies, and the
 Node/npm versions in `.node-version` and `.npm-version`. No sibling Core
-checkout is required. `eng/ci/app-release.json` selects the shipped DMG,
+checkout is required. `eng/ci/app-release.json` selects a shipped App version.
+Core's published provenance supplies the producer, size and digest for its DMG,
 AppImage or Windows full archive. NuGet owns SDK integrity; Agent owns the
 package locks, payload checks, native behavior and release receipts. The
 active install-size budgets in `eng/ci/native-release.json` together fit the
@@ -78,25 +79,10 @@ python3 -B scripts/ci/agent_ci.py resolve --test-dependencies --packages "$packa
 python3 -B scripts/ci/agent_ci.py validate --packages "$package" --inputs "$work/inputs"
 ```
 
-For the initial unpublished owner, **Validate** builds six native leaves and
-checks its composed bytes against the separately authenticated lock-authoring
-archive before consumer builds. Release likewise reproduces the lock-selected
-owner before publication. The authoring archive is a reference for comparison.
-Do not substitute it for a build, rewrite a lock during CI, or credit an
-emulated run as native qualification. See [native inputs](native-release-inputs.md)
-and [cold acceptance](cold-release-inputs.md).
-
-### Initial `2.0.0` cutover
-
-Only for the original all-new 15-package cutover and unchanged reviewed
-Windows Local sources and locks, record the 34 original Windows Local cases per
-ABI as `not-selected`. Two exact source fingerprints qualify: the reviewed
-cutover and its two-file Maker managed-updater fix. The second changes none of
-the 733 authored inputs compiled by Windows Local on either ABI. The package
-plan carries that original selection across independent releases. No old
-Windows reports are loaded or counted. Ordinary
-validation and later releases run the live cases. **`2.0.1` remains on hold**
-until installed `2.0.0` ↔ `2.0.1` works in both directions on all six RIDs.
+For an unpublished owner, **Validate** builds its native leaves, composes its
+archive and checks that it satisfies the consumers' declared locks. There is
+no historical authoring archive to reproduce or version-specific test waiver.
+See [native inputs](native-release-inputs.md) and [cold acceptance](cold-release-inputs.md).
 
 ### Recovery and configuration
 
@@ -126,27 +112,20 @@ different Hub, source or expanded selection needs a new run and review. Install
 receipts are taken from the successful job execution for that package and RID;
 a stale artifact cannot stand in for a failed rerun.
 
-For an interrupted stage, rerun the original failed job with its original
-tested artifact. Once its draft is complete, recover that package's retained
-source, bytes and receipts; never rebuild a tagged package, overwrite an
-immutable asset or issue a different visibility request on an ambiguous
-reply. A conflicting tag, draft or Registry identity requires reconciliation
-for that package alone. A historical batch draft must use its original
-workflow at its original source. The [reverse workflow](../.github/workflows/sunder-agent-cohort-rollback.yml)
+An interrupted package draft can be empty. A fresh, reviewed Release discovers
+the successful **Verify six native receipts** job on the draft's tagged `main`
+commit and uses its immutable `qualified` Actions artifact, including the original
+plan. It verifies the original producer checkout and completes that same draft.
+Staging records both the qualification job/artifact ID and the run that actually
+staged it. No tagged package is rebuilt. Missing or ambiguous qualification,
+a moved tag, conflicting assets or a different Hub stop that package.
+
+A complete draft can also resume on its original commit. The new controller
+performs installed acceptance using `eng/ci/installed-app-release.json`; each
+receipt identifies the acceptance commit and the App image used. Historical
+batch drafts use their original workflow. The [reverse workflow](../.github/workflows/sunder-agent-cohort-rollback.yml)
 prepares a reviewed reverse request and does not apply it.
 
-If only the release controller changed after a **complete single-package draft**
-was staged, the next protected-main Release can resume it. Selection authenticates
-the original main push, its successful six-RID qualification and staging step,
-and compares the draft bytes to that job's original qualified artifact. Writers
-pin the original asset IDs and hashes, verify the tag, and check out the original
-producer separately to verify its original qualification. Fresh installed tests
-run from the protected controller, using `eng/ci/installed-app-release.json`;
-their receipts identify both the acceptance commit and the App image actually
-run. Product inputs, locks and the producer's App pin stay fenced. Changes to
-shared native harness files require reviewed exact blob pairs before recovery.
-Missing evidence stops recovery.
-
-PR validation also runs the installed harness read-only against an immutable
-Listed Agent reference. Its result is required for executable changes; only
+PR validation resolves Hub `latest` once and exercises that Listed Agent version
+read-only. Its result is required for executable changes; only
 the six release jobs can supply receipts for promotion of a staged archive.

@@ -92,8 +92,23 @@ public sealed partial class AgentNativeReleaseSmokeTests
             }
             // Genuine nonce-bound HTTPS observations, never a seeded/fabricated
             // cache or disabled admission. Unpublished/denied bytes must fail.
-            await provider.GetRequiredService<RegistryPackagePolicySynchronizer>().RefreshAsync(
-                [new(registryOrigin, subjects, platforms.ToArray())], CancellationToken.None);
+            var synchronizer = provider.GetRequiredService<RegistryPackagePolicySynchronizer>();
+            async Task RefreshPolicyAsync()
+            {
+                Task ReadAsync() => synchronizer.RefreshAsync([new(registryOrigin, subjects, platforms.ToArray())], CancellationToken.None);
+                try
+                {
+                    await ReadAsync();
+                }
+                catch (System.Net.Http.HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                {
+                    // The anonymous policy endpoint has a one-minute window.
+                    // Only repeat this read; a staged install is never replayed.
+                    await Task.Delay(TimeSpan.FromMinutes(1));
+                    await ReadAsync();
+                }
+            }
+            await RefreshPolicyAsync();
             var policies = provider.GetRequiredService<PackageLifecyclePolicyCache>();
             foreach (var subject in subjects) policies.RequireActivation(registryOrigin, subject);
 
@@ -131,8 +146,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             }
             // Downloads and all-family extraction can outlive the initial lease.
             // Renew through the real HTTPS boundary immediately before admission.
-            await provider.GetRequiredService<RegistryPackagePolicySynchronizer>().RefreshAsync(
-                [new(registryOrigin, subjects, platforms.ToArray())], CancellationToken.None);
+            await RefreshPolicyAsync();
             var policyEvidence = subjects.Select(subject => new { package = subject, lease = policies.PackageLease(registryOrigin, subject) }).ToArray();
             var install = await ApplyHubPlanAsync(provider, registryOrigin, rid, subjects, archives, reinstallId: null);
 

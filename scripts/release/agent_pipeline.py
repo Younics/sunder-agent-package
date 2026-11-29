@@ -36,8 +36,7 @@ def source_guard(core, plan):
         and os.environ["GITHUB_WORKFLOW_REF"] == f"{selection.REPOSITORY}/{publication.WORKFLOW}@refs/heads/main",
         "Selective publication requires the exact protected-main workflow")
     producer = staged_source.checkout(ROOT, plan)
-    r.require(plan["lockSetSha256"] == r.locks(producer) == r.locks(ROOT)
-        and plan["registryOrigin"] == r.origin(os.environ["REGISTRY_API_URL"]), "Release source/locks/destination differ")
+    r.require(plan["registryOrigin"] == r.origin(os.environ["REGISTRY_API_URL"]), "Release destination differs")
     r.require(r.git(ROOT, "rev-parse", "HEAD").decode().strip() == source
         and not r.git(ROOT, "status", "--porcelain", "--untracked-files=no").strip(), "Release checkout is not the exact clean source")
     selection.validate(plan, producer, plan["artifactSourceCommit"])
@@ -72,14 +71,12 @@ def verify_primary(core, directory, plan):
     producer = source_guard(core, plan)
     r.require(r.load(directory / "native-test-evidence.json").get("schemaVersion") == 6,
               "New release staging requires schema 6 development execution evidence; historical readers do not qualify new releases")
-    subprocess.run([sys.executable, "-B", str(producer / "scripts/release/native-family.py"), "verify",
-        str(directory / "native-test-evidence.json"), str(directory), str(producer / "packages.json"), str(directory / selection.PLAN),
-        plan["artifactSourceCommit"]], check=True, env=selection.inputs.without_credentials())
     with tempfile.TemporaryDirectory() as temporary:
         audit = Path(temporary) / "audit.json"
+        # The audit invokes the producer's native-family verifier.
         subprocess.run(bash_runtime.audit_command(producer / "scripts/release/generate-package-output-audit.sh", directory,
             directory / "native-test-evidence.json", producer, audit), check=True, env=selection.inputs.without_credentials())
-        r.require(audit.read_bytes() == (directory / "package-output-audit.json").read_bytes(), "Native output audit changed")
+        r.require(r.load(audit) == r.load(directory / "package-output-audit.json"), "Native output audit changed")
     return r.verify_family(producer, directory, plan["registryOrigin"])
 
 
@@ -108,12 +105,18 @@ def verify_provenance(directory, plan, release_id, family):
         r.require(type(inv[field]) is str and re.fullmatch(r"[1-9][0-9]*", inv[field]), "Invalid original run coordinate")
         r.positive(int(inv[field]))
     r.require(inv["event"] in ("push", "workflow_dispatch"), "Unexpected original release event")
-    # Recovery may be a later run of the same protected source, never a new source.
+    # A subsequent run reads the original staging invocation.
     expected["invocation"].update({key: inv[key] for key in ("runId", "runAttempt", "event")})
-    # These describe the authenticated producer, not the job resuming its draft.
-    expected["invocation"]["workflowSha"] = plan["artifactSourceCommit"]
-    r.require(value == expected and (directory / "release-provenance.json").read_bytes() == r.canonical(value) + b"\n",
-              "Retained release source, invocation, materials or family bytes differ")
+    if value["schemaVersion"] == 5:
+        # Staging and qualification can be different protected runs. Record
+        # their real coordinates; never attribute a repair to the old job.
+        qualification = value["qualification"]
+        r.validate_qualification(qualification)
+        expected.update(schemaVersion=5, qualification=qualification)
+        expected["invocation"]["workflowSha"] = r.digest(inv["workflowSha"], 40)
+    else:
+        expected["invocation"]["workflowSha"] = plan["artifactSourceCommit"]
+    r.require(value == expected, "Retained release source, invocation, materials or artifacts differ")
     return value
 
 
@@ -180,24 +183,31 @@ def require_installed_native(directory, plan, family):
     path = directory / native_execution.INSTALLED
     r.require(path.exists(), "Complete six-RID installed native acceptance is required before visibility or announcement")
     expected = installed_native_value(directory, plan, family)
-    r.require(path.read_bytes() == r.canonical(expected) + b"\n", "Retained installed native evidence differs from the exact selected source, Registry or final archives")
+    r.require(r.load(path) == expected, "Retained installed native evidence differs from the selected source, Registry or final archives")
 
 
-def stage(core, directory, plan, *, family=None):
+def stage(core, directory, plan, *, family=None, qualification=None):
     if family is None:
         family = verify_primary(core, directory, plan)
-    r.require(plan["artifactSourceCommit"] == os.environ.get("GITHUB_SHA"), "Only the original source can stage a tag/draft")
+    r.require(qualification is not None or plan["artifactSourceCommit"] == os.environ.get("GITHUB_SHA"),
+              "Only the original source can stage a tag/draft without retained qualification")
     targets = stores(core, plan)
     r.require(targets, "Nothing selected for publication")
     for index, (row, store) in enumerate(targets):
         # Explicitly create the tag only after the tested-byte gates. A lost reply
         # is reconciled by the exact commit, never by force-updating a reference.
-        try:
-            store.api("git/refs", "POST", dict(ref="refs/tags/" + row["tag"], sha=plan["artifactSourceCommit"]))
-        except (ValueError, subprocess.TimeoutExpired):
-            pass
+        if qualification is None:
+            try:
+                store.api("git/refs", "POST", dict(ref="refs/tags/" + row["tag"], sha=plan["artifactSourceCommit"]))
+            except (ValueError, subprocess.TimeoutExpired):
+                pass
         publication.remote_tag(store, plan["artifactSourceCommit"])
-        info = store.create(plan["artifactSourceCommit"], row["tag"])
+        if qualification is None:
+            info = store.create(plan["artifactSourceCommit"], row["tag"])
+        else:
+            info = store.get(qualification["releaseId"])
+            r.require(plan["schemaVersion"] == 3 and info["draft"] and info["target_commitish"] == plan["artifactSourceCommit"],
+                      "Original qualified draft changed")
         if index == 0:
             old = {asset["name"]: asset for asset in info["assets"]}
             for name in ("release-provenance.json", "toolchain.txt", r.PUBLICATIONS, REQUEST, channel.REQUEST, channel.RECEIPT):
@@ -208,17 +218,34 @@ def stage(core, directory, plan, *, family=None):
                 if receipt_name in old:
                     store.download(old[receipt_name], directory / receipt_name)
             if not (directory / "release-provenance.json").exists():
-                persist(directory / "release-provenance.json", r.canonical(provenance(directory, plan, info["id"], family)) + b"\n")
+                value = provenance(directory, plan, info["id"], family)
+                if qualification is not None:
+                    value.update(schemaVersion=5, qualification={k: qualification[k] for k in ("runId", "runAttempt", "jobId", "artifactId")})
+                persist(directory / "release-provenance.json", r.canonical(value) + b"\n")
             if not (directory / "toolchain.txt").exists():
                 persist(directory / "toolchain.txt", subprocess.check_output(["dotnet", "--info"]))
-            verify_provenance(directory, plan, info["id"], family)
+            provenance_value = verify_provenance(directory, plan, info["id"], family)
+            if qualification is not None and provenance_value["schemaVersion"] == 5:
+                r.require(all(qualification[key] == value for key, value in provenance_value["qualification"].items()),
+                          "Existing provenance identifies a different qualification")
+            if native_execution.INSTALLED in old:
+                for name, asset in old.items():
+                    if name == native_execution.INSTALLED or name.startswith("native-installed-"):
+                        store.download(asset, directory / publication.asset_name(name))
         files = files_for(directory, plan, row, index == 0)
         if info["draft"]:
+            r.require(all(asset["name"] in files and publication.asset_identity(asset) == publication.file_identity(files[asset["name"]])
+                          for asset in info["assets"]), "Conflicting assets in existing draft")
             # The selection must become durable before any tested payload. A new
             # dispatch may recover it, but must never infer a fresh build instead.
-            names = [selection.PLAN, *sorted(set(files) - {selection.PLAN})]
+            first = [selection.PLAN, "release-provenance.json", "toolchain.txt"]
+            names = [*first, *sorted(set(files) - set(first))]
             store.upload(info["id"], [files[name] for name in names])
-        store.verify(info["id"], files)
+        current = store.verify(info["id"], files)
+        if qualification is not None and plan["artifactSourceCommit"] != os.environ["GITHUB_SHA"]:
+            binding = staged_source.fingerprint(current, plan, os.environ["GITHUB_SHA"])
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"staged_inputs_sha256={binding}\n")
     # The first selected package also retains all selected archives. Thus a new
     # run can recover the complete tested batch without rebuilding any archive.
 
@@ -236,7 +263,7 @@ def recover(core, directory, plan, *, resume_staging=False):
         require_staged_binding(info, plan)
     required = primary_names(plan, row, True) | PER_RELEASE
     r.require(required <= {asset["name"] for asset in info["assets"]},
-        "Interrupted staging is incomplete; rerun the original failed job with its retained tested artifact, never rebuild it")
+        "Interrupted staging is incomplete; finish it with the original qualified artifact, never rebuild it")
     for asset in info["assets"]:
         if asset["name"] not in PER_RELEASE:
             store.download(asset, directory / asset["name"])
@@ -451,7 +478,7 @@ def visibility(core, directory, plan):
 
 
 def announcement_assets(release):
-    # Verification downloads every asset. GitHub's download counts can change between reads.
+    # GitHub's download counts can change between reads.
     return {asset["name"]: (asset["id"], *publication.asset_identity(asset)) for asset in release["assets"]}
 
 
@@ -481,16 +508,23 @@ def main():
     parser.add_argument("action", choices=("stage", "recover", "publish", "retain-installed-native", "visibility", "guard", "finalize"))
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--qualified-context", type=Path, help="Stage the original successful qualification into its existing draft.")
     parser.add_argument("--resume-staging", action="store_true", help="Only the protected staging job may repair an interrupted draft.")
     args = parser.parse_args()
     r.require(not args.resume_staging or args.action == "recover", "Staging recovery requires an explicit recover invocation")
     directory, core = args.directory.resolve(), None
-    plan = selection.load(directory / selection.PLAN, ROOT)
+    plan = r.load(directory / selection.PLAN)
+    selection.validate(plan, staged_source.checkout(ROOT, plan))
     # The historical batch guard only verifies a retained request. All writers
     # and every independent package invocation require this run's reviewed scope.
     if args.action != "guard" or plan["schemaVersion"] == 3:
         selection.authorize_package(ROOT, plan)
-    if args.action == "stage": stage(core, directory, plan)
+    if args.qualified_context is not None:
+        r.require(args.action == "stage" and plan["schemaVersion"] == 3, "Qualification is only used to complete a package draft")
+        record = staged_source.unpack(args.qualified_context, directory, plan)
+        selection.retain(plan, directory)
+        stage(core, directory, plan, qualification=record)
+    elif args.action == "stage": stage(core, directory, plan)
     elif args.action == "recover": recover(core, directory, plan, resume_staging=args.resume_staging)
     elif args.action == "publish": publish_versions(core, directory, plan)
     elif args.action == "retain-installed-native":

@@ -9,9 +9,11 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 import prepare_maker_inputs as prepare
 import published_app
+from test_native_runtime_evidence import fixture_app_release
 
 
 class NativeInputsTests(unittest.TestCase):
+    @patch.object(published_app, "release_provenance", fixture_app_release)
     def test_public_app_provenance_and_catalog_are_recorded_for_both_modes(self):
         for host_only, installed in ((False, False), (True, False), (True, True)):
             with self.subTest(host_only=host_only, installed=installed), tempfile.TemporaryDirectory() as temporary:

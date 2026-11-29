@@ -16,20 +16,8 @@ AGENT = "Younics/sunder-agent-package"
 
 
 def releases(repository):
-    result, identifiers, tags = [], set(), set()
-    for page in range(1, 101):
-        values = inputs.gh_json(f"repos/{repository}/releases?per_page=100&page={page}")
-        r.require(type(values) is list and len(values) <= 100, "Invalid published release page")
-        for value in values:
-            r.positive(value["id"])
-            r.require(type(value["draft"]) is bool and value["id"] not in identifiers and value["tag_name"] not in tags,
-                      "Ambiguous dependency release")
-            identifiers.add(value["id"]); tags.add(value["tag_name"])
-            if not value["draft"]:
-                result.append(value)
-        if len(values) < 100:
-            return result
-    raise r.Invalid("Release pagination limit exceeded")
+    import agent_selection
+    return [item for item in agent_selection.releases(repository) if not item["draft"]]
 
 
 def locate(repository, published, name, digest=None):

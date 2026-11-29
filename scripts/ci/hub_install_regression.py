@@ -7,14 +7,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/release"))
 import bash_runtime
+import agent_channel
+import agent_selection
 import release_inputs as inputs
 
-# A fixed published reference independent of unshipped PR package versions.
 ORIGIN = "https://hub.sunderapp.io"
-OWNER = "younics.ai.agent"
-VERSION = "2.0.0"
-SIZE = 32803281
-SHA256 = "53af0bfe971d4d0ed8110eb5a0df929e3748629af193d5d4ff3c6964502aacda"
 
 
 def main():
@@ -22,15 +19,21 @@ def main():
         root = Path(temporary).resolve()
         archives = root / "archives"
         archives.mkdir()
-        path = archives / f"{OWNER}.{VERSION}.sunderpkg"
+        owner = agent_selection.OWNER
+        version = agent_channel.snapshot(ORIGIN, dict(packageId=owner))["tags"]["latest"]
+        listed = agent_selection.registry_version(ORIGIN, dict(packageId=owner, version=version))
+        inputs.require(listed and listed["isYanked"] is False, "Hub latest must select a Listed version")
+        artifact = listed["canonicalArtifact"]
+        size = inputs.positive(artifact["size"])
+        inputs.require(size <= 384 * 1024**2, "Oversized Hub reference archive")
+        path = archives / f"{owner}.{version}.sunderpkg"
         env = dict(inputs.without_credentials(), SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN=ORIGIN)
         subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--proto", "=https",
-                        "--max-time", "180", "--max-filesize", str(SIZE), "--output", str(path),
-                        f"{ORIGIN}/api/v1/packages/{OWNER}/versions/{VERSION}/canonical"], env=env, check=True)
-        inputs.require(inputs.regular(path).stat().st_size == SIZE and inputs.file_sha(path) == SHA256,
-                       "Public Hub install reference differs from its immutable archive")
+                         "--max-time", "180", "--max-filesize", str(size), "--output", str(path),
+                         f"{ORIGIN}/api/v1/packages/{owner}/versions/{version}/canonical"], env=env, check=True)
+        inputs.require(path.stat().st_size == size and inputs.file_sha(path) == artifact["sha256"], "Hub download changed")
         subprocess.run(bash_runtime.command(ROOT / "scripts/release/run-native-runtime-smoke.sh", archives,
-                       root / "metrics", "published", OWNER), env=env, cwd=ROOT, check=True)
+                       root / "metrics", "published", owner), env=env, cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":

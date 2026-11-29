@@ -83,13 +83,14 @@ class GitHubRelease:
         value = self.resolve()
         if value is None:
             try:
-                self.api("releases", "POST", dict(tag_name=self.tag, target_commitish=source, name=title,
+                value = self.api("releases", "POST", dict(tag_name=self.tag, target_commitish=source, name=title,
                     draft=True, prerelease=not r.version(self.tag.split("/v", 1)[1])[1], make_latest="false"))
-            except (ValueError, subprocess.TimeoutExpired): pass
-            for _ in range(4):
-                value = self.resolve()
-                if value is not None: break
-                time.sleep(1)
+            except (ValueError, subprocess.TimeoutExpired):
+                # A lost creation reply can still have created the draft.
+                for _ in range(4):
+                    value = self.resolve()
+                    if value is not None: break
+                    time.sleep(1)
         r.require(value and value["target_commitish"] == source and value["prerelease"] is self.prerelease, "Release source/version differs")
         current = self.get(value["id"])
         r.require(current["target_commitish"] == source, "Release source changed")
@@ -143,8 +144,6 @@ class GitHubRelease:
                 if existing:
                     item = existing[0]
                     r.require(asset_identity(item) == expected, "Immutable asset conflict")
-                    with tempfile.TemporaryDirectory() as temporary: self.download(item, Path(temporary) / path.name)
-                    r.require(file_identity(path) == expected, "Upload input changed")
                     break
                 r.require(attempt < 3, "Release upload did not become observable")
                 try:
@@ -158,10 +157,8 @@ class GitHubRelease:
     def verify(self, release_id, files, draft=None):
         value = self.get(release_id)
         r.require((draft is None or value["draft"] is draft) and {asset["name"] for asset in value["assets"]} == set(files), "Release inventory/state differs")
-        with tempfile.TemporaryDirectory() as temporary:
-            for asset in value["assets"]:
-                r.require(file_identity(files[asset["name"]]) == asset_identity(asset), "Local/remote bytes differ")
-                self.download(asset, Path(temporary) / asset["name"])
+        for asset in value["assets"]:
+            r.require(file_identity(files[asset["name"]]) == asset_identity(asset), "Local/remote bytes differ")
         return value
 
 

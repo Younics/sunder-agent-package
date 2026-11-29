@@ -19,8 +19,6 @@ jobs:
     outputs:
       owner: ${{ steps.work.outputs.owner }}
       extensions: ${{ steps.work.outputs.extensions }}
-      cutover: ${{ steps.work.outputs.cutover_sha }}
-      cutover_artifact: ${{ steps.initial.outputs.artifact-id }}
       plan: ${{ steps.work.outputs.plan }}
       plan_sha: ${{ steps.work.outputs.plan_sha }}
       reused: ${{ steps.prior.outputs.reused }}
@@ -39,7 +37,7 @@ jobs:
           REGISTRY_API_URL: ${{ vars.SUNDER_REGISTRY_API_URL || 'https://hub.sunderapp.io' }}
         run: |
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          python3 -B scripts/release/agent_selection.py dispatch --plan artifacts/cutover/release-plan.json
+          python3 -B scripts/release/agent_selection.py dispatch
       - name: Verify the review gate and main-only writer are configured
         if: steps.work.outputs.owner == 'true' || steps.work.outputs.extensions != '[]'
         env:
@@ -57,13 +55,6 @@ jobs:
         if: github.run_attempt != '1' && (steps.work.outputs.owner == 'true' || steps.work.outputs.extensions != '[]')
         env: { GH_TOKEN: '${{ github.token }}', PLAN: '${{ steps.work.outputs.plan }}' }
         run: python3 -B scripts/release/agent_release_wave.py previous-approval
-      - id: initial
-        if: steps.work.outputs.cutover_sha != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: initial-200-selection-${{ github.run_attempt }}
-          path: artifacts/cutover/release-plan.json
-          if-no-files-found: error
 
   review:
     name: Approve release plan · ${{ needs.select.outputs.plan_sha }}
@@ -117,8 +108,6 @@ jobs:
       package: younics.ai.agent
       approval: ${{ needs.approve.outputs.plan }}
       platforms: ${{ needs.select.outputs.platforms }}
-      cutover: ${{ needs.select.outputs.cutover }}
-      cutover_artifact: ${{ needs.select.outputs.cutover_artifact }}
 
   owner-accept:
     name: Accept main Agent
@@ -154,8 +143,6 @@ jobs:
       package: ${{ matrix.package }}
       approval: ${{ needs.approve.outputs.plan }}
       platforms: ${{ needs.select.outputs.platforms }}
-      cutover: ${{ needs.select.outputs.cutover }}
-      cutover_artifact: ${{ needs.select.outputs.cutover_artifact }}
 
   extensions-accept:
     name: Accept extensions
