@@ -54,17 +54,28 @@ def previous_approval(scope, attempt):
 
 def successful_artifact(jobs, artifacts, job_name, prefix, attempt):
     jobs = [j for j in jobs if j["name"] == job_name]
-    r.require(len(jobs) == 1 and jobs[0]["status"] == "completed" and jobs[0]["conclusion"] == "success",
-              "Missing, ambiguous or unsuccessful job: " + job_name)
-    job = jobs[0]
+    error = "Missing, ambiguous or unsuccessful job: " + job_name
+    completed = [j for j in jobs if j["status"] == "completed"]
+    r.require(len(completed) == 1 and completed[0]["conclusion"] == "success", error)
+    job = completed[0]
+    copies = [j for j in jobs if j is not job]
+    if copies:
+        # On rerun GitHub can leave unassigned matrix rows with the same name,
+        # creation time and labels as the actual execution, even mirroring its steps.
+        r.require(attempt > 1 and type(job["runner_id"]) is int and job["runner_id"] > 0, error)
+        for row in copies:
+            r.require(row["status"] == "queued" and row["conclusion"] is None and row["completed_at"] is None
+                      and row["runner_id"] is None and row["runner_name"] is None and row["runner_group_id"] is None
+                      and row["created_at"] == job["created_at"] and row["labels"] == job["labels"], error)
     # Rerun-failed carries successful jobs into the new attempt with their old
     # timestamps. Accept only the artifact uploaded by that execution, never
     # the newest name or an earlier success for a job that just failed.
+    first_attempt = attempt if copies else 1
     pattern = re.compile(re.escape(prefix) + r"-([1-9][0-9]*)")
     matches = []
     for artifact in artifacts:
         suffix = pattern.fullmatch(artifact["name"])
-        if suffix and int(suffix[1]) <= attempt and not artifact["expired"]:
+        if suffix and first_attempt <= int(suffix[1]) <= attempt and not artifact["expired"]:
             if job["started_at"] <= artifact["created_at"] <= job["completed_at"]:
                 matches.append(artifact)
     r.require(len(matches) == 1, "Missing or ambiguous successful job artifact: " + job_name)

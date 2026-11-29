@@ -147,6 +147,32 @@ class ReleaseWaveTests(unittest.TestCase):
             self.assertEqual(1, len(errors))
             self.assertIn(other, errors[0])
 
+    def test_failed_job_rerun_can_have_unassigned_copies_of_the_successful_matrix_job(self):
+        name = "Accept extensions / Install from Hub · test.package · linux-x64"
+        prefix = "installed-test.package-linux-x64"
+        batch = dict(name=name, created_at="10", labels=["ubuntu-24.04"])
+        success = dict(batch, status="completed", conclusion="success", runner_id=17, started_at="11", completed_at="20")
+        queued = dict(batch, status="queued", conclusion=None, runner_id=None, runner_name=None,
+                      runner_group_id=None, started_at="10", completed_at=None, steps=[])
+        receipt = dict(name=prefix + "-2", id=42, expired=False, created_at="19")
+        # GitHub can even mirror the real job's steps onto an unassigned row.
+        copies = [queued, dict(queued, steps=[dict(status="completed", conclusion="success")])]
+        self.assertEqual(42, wave.successful_artifact([*copies, success], [receipt], name, prefix, 2))
+
+        stale = dict(receipt, name=prefix + "-1")
+        for jobs, artifacts, attempt in (
+            (copies, [receipt], 2),
+            ([*copies, success], [stale], 2),
+            ([*copies, success], [stale], 1),
+            ([queued, success, success.copy()], [receipt], 2),
+            ([success, dict(success, conclusion="failure")], [receipt], 2),
+            ([success, dict(queued, runner_id=18)], [receipt], 2),
+            ([success, dict(queued, status="in_progress")], [receipt], 2),
+            ([success, dict(queued, created_at="21")], [receipt], 2),
+        ):
+            with self.subTest(jobs=jobs, artifacts=artifacts, attempt=attempt), self.assertRaises(r.Invalid):
+                wave.successful_artifact(jobs, artifacts, name, prefix, attempt)
+
     def test_workflow_gates_only_nonempty_plans_and_orders_owner_upload_install_and_promotion(self):
         workflow = (ROOT / ".github/workflows/sunder-package-release.yml").read_text()
         select, review = workflow.split("\n  review:\n", 1)
