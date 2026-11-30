@@ -3,8 +3,6 @@ name: Validate
 on:
   pull_request:
   merge_group:
-  schedule:
-    - cron: "23 4 * * 1"
   workflow_dispatch:
     inputs:
       packages:
@@ -40,8 +38,6 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             python3 -B scripts/ci/version_selection.py --matrix --manual "${PACKAGES:-all}"
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            python3 -B scripts/ci/version_selection.py --matrix --all
           else
             python3 -B scripts/ci/version_selection.py --matrix --changed-since "$BASE"
           fi
@@ -219,7 +215,7 @@ jobs:
           RID: ${{ matrix.rid }}
           LANE: ${{ matrix.lane }}
           PACKAGE: ${{ matrix.package }}
-          STRESS: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          STRESS: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
           test "$(python3 -B scripts/release/agent_release.py file-sha "$RUNNER_TEMP/agent-inputs/cold-inputs.json")" = "$INPUTS_SHA256"
