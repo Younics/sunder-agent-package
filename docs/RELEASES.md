@@ -57,9 +57,9 @@ MCP tests its projected native library; OpenAI tests its auth flow; Memory
 tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds
 and activates a package with Agent **absent**. Those belong to their respective
-packages. Full-family integration, authoring and stress remain in
-[Validate](../.github/workflows/sunder-package-smoke.yml) on PRs, merge queues
-and scheduled/manual integration runs.
+packages. [Validate](../.github/workflows/sunder-package-smoke.yml) selects changed
+packages for PRs and merge queues. Dispatch it manually for stress coverage;
+the default `all` selects the full family.
 
 ### Ordinary CI inputs
 
