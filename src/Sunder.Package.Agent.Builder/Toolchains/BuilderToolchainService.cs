@@ -204,13 +204,16 @@ public sealed partial class BuilderToolchainService : IDisposable
         BuilderToolchainFiles.CheckPath(root, parent);
         if (Directory.Exists(parent))
         {
-            foreach (var directory in Directory.EnumerateDirectories(parent).Order(StringComparer.Ordinal))
+            var versions = Directory.EnumerateDirectories(parent).Select(Path.GetFileName)
+                .OfType<string>()
+                .Select(name => name.EndsWith(PreviousSuffix, StringComparison.Ordinal) ? name[..^PreviousSuffix.Length] : name)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            foreach (var version in versions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var version = Path.GetFileName(directory);
                 if (!BuilderToolchainPolicy.IsKnownVersion(kind, version)) continue;
                 using var operation = await LockAsync(kind, version, cancellationToken).ConfigureAwait(false);
-                if (!Directory.Exists(directory)) continue;
+                if (!Directory.Exists(InstallRoot(kind, version))) continue;
                 var release = operation.BeginSelection();
                 try { result.Add(await ReadManagedAsync(kind, version, cancellationToken).ConfigureAwait(false)); }
                 finally { release(); }

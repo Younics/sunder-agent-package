@@ -73,7 +73,7 @@ jq -cn '
       entryPoint: "lib/worker.dll",
       targetFramework: "net10.0",
       sdkVersion: "1.0.0",
-      requiredHostCapabilities: ["execution-runtime.v1", "rpc.v1", "worker-protocol.v1"],
+      requiredHostCapabilities: ["execution-runtime.v1", "rpc.v1", "worker-protocol.v2"],
       executionRuntime: {
         id: "sunder.runtime.dotnet",
         versionRange: ">=10.0.0 <11.0.0",

@@ -16,7 +16,7 @@
         <EnableNETAnalyzers>true</EnableNETAnalyzers>
         <AnalysisLevel>latest</AnalysisLevel>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-        <VersionPrefix>2.0.0</VersionPrefix>
+        <VersionPrefix>2.1.0</VersionPrefix>
         <!-- Canonical packages author Version in their own project. This is the
              default for support/test projects, not a family release version. -->
         <Version>$(VersionPrefix)</Version>

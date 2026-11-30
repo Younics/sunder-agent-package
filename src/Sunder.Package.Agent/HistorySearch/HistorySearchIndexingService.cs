@@ -20,12 +20,15 @@ internal sealed partial class HistorySearchIndexingService :
     private static readonly TimeSpan InitialTextRebuildRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumTextRebuildRetryDelay = TimeSpan.FromMinutes(1);
 
-    private readonly HistorySearchStore _projection;
+    private readonly Lazy<HistorySearchStore> _projectionStore;
     private readonly AgentLocalStore _authoritative;
     private readonly AgentSessionService _sessions;
     private readonly AgentWorkspaceService _workspaces;
-    private readonly HistorySemanticOperationFence _semanticFence;
-    private readonly HistorySearchRuntimeState _state;
+    private readonly Lazy<HistorySemanticOperationFence> _operationFence;
+    private readonly Lazy<HistorySearchRuntimeState> _runtimeState;
+    private HistorySearchStore Projection => _projectionStore.Value;
+    private HistorySemanticOperationFence SemanticFence => _operationFence.Value;
+    private HistorySearchRuntimeState State => _runtimeState.Value;
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly object _pendingLock = new();
@@ -54,20 +57,20 @@ internal sealed partial class HistorySearchIndexingService :
     private bool _disposed;
 
     internal HistorySearchIndexingService(
-        HistorySearchStore projection,
+        Lazy<HistorySearchStore> projection,
         AgentLocalStore authoritative,
         AgentSessionService sessions,
         AgentWorkspaceService workspaces,
-        HistorySemanticOperationFence semanticFence,
-        HistorySearchRuntimeState state,
+        Lazy<HistorySemanticOperationFence> semanticFence,
+        Lazy<HistorySearchRuntimeState> state,
         TimeProvider? timeProvider = null)
     {
-        _projection = projection;
+        _projectionStore = projection;
         _authoritative = authoritative;
         _sessions = sessions;
         _workspaces = workspaces;
-        _semanticFence = semanticFence;
-        _state = state;
+        _operationFence = semanticFence;
+        _runtimeState = state;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _nextReconciliation = UtcNow + ReconciliationInterval;
 
@@ -103,7 +106,7 @@ internal sealed partial class HistorySearchIndexingService :
             _manuallyCleared = false;
             _startupReconciliationRequired = false;
         }
-        _projection.SetManuallyCleared(false);
+        Projection.SetManuallyCleared(false);
         Signal();
     }
 
@@ -115,8 +118,8 @@ internal sealed partial class HistorySearchIndexingService :
     {
         try
         {
-            _projection.MarkSemanticUnavailable();
-            _state.Publish(status => status with
+            Projection.MarkSemanticUnavailable();
+            State.Publish(status => status with
             {
                 Availability = HistorySearchAvailability.Ready,
                 FailureCode = failureCode,
@@ -137,13 +140,13 @@ internal sealed partial class HistorySearchIndexingService :
         await _semanticChangeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _semanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
+            await SemanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
             await _operationGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
-                var configuration = _projection.ChangeConfiguration(false, null, null, null, null);
-                _semanticFence.Activate(configuration.Revision);
-                _state.PublishProjectionChanged(status => status with
+                var configuration = Projection.ChangeConfiguration(false, null, null, null, null);
+                SemanticFence.Activate(configuration.Revision);
+                State.PublishProjectionChanged(status => status with
                 {
                     Availability = HistorySearchAvailability.Ready,
                     FailureCode = null,
@@ -154,7 +157,7 @@ internal sealed partial class HistorySearchIndexingService :
             }
             catch
             {
-                _semanticFence.Activate(_projection.GetConfiguration().Revision);
+                SemanticFence.Activate(Projection.GetConfiguration().Revision);
                 throw;
             }
             finally
@@ -173,17 +176,17 @@ internal sealed partial class HistorySearchIndexingService :
         await _semanticChangeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _semanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
+            await SemanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
             await _operationGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
-                _state.Publish(status => status with
+                State.Publish(status => status with
                 {
                     Availability = HistorySearchAvailability.Clearing,
                     ProgressCompleted = 0,
                     ProgressTotal = null,
                 });
-                var configuration = _projection.ClearDerivedIndex();
+                var configuration = Projection.ClearDerivedIndex();
                 lock (_pendingLock)
                 {
                     _pendingTurns.Clear();
@@ -198,8 +201,8 @@ internal sealed partial class HistorySearchIndexingService :
                 _periodicUpperWatermark = null;
                 _periodicContinuationAt = null;
                 _periodicContinuationId = null;
-                _semanticFence.Activate(configuration.Revision);
-                _state.PublishProjectionChanged(status => status with
+                SemanticFence.Activate(configuration.Revision);
+                State.PublishProjectionChanged(status => status with
                 {
                     Availability = HistorySearchAvailability.Ready,
                     PendingChanges = 0,
@@ -211,7 +214,7 @@ internal sealed partial class HistorySearchIndexingService :
             }
             catch
             {
-                _semanticFence.Activate(_projection.GetConfiguration().Revision);
+                SemanticFence.Activate(Projection.GetConfiguration().Revision);
                 throw;
             }
             finally
@@ -249,24 +252,24 @@ internal sealed partial class HistorySearchIndexingService :
         await _semanticChangeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _semanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
+            await SemanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
             await _operationGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
-                if (!_projection.TryRecover(exception))
+                if (!Projection.TryRecover(exception))
                 {
-                    _semanticFence.Activate(_projection.GetConfiguration().Revision);
+                    SemanticFence.Activate(Projection.GetConfiguration().Revision);
                     return false;
                 }
-                var configuration = _projection.GetConfiguration();
-                _semanticFence.Activate(configuration.Revision);
+                var configuration = Projection.GetConfiguration();
+                SemanticFence.Activate(configuration.Revision);
                 lock (_pendingLock)
                 {
                     _rebuildRequested = true;
                     _startupReconciliationRequired = false;
                     _manuallyCleared = false;
                 }
-                _state.RefreshProjection();
+                State.RefreshProjection();
                 Signal();
                 return true;
             }
@@ -283,7 +286,7 @@ internal sealed partial class HistorySearchIndexingService :
 
     private async Task RunAsync(Channel<bool> signal, CancellationToken cancellationToken)
     {
-        if (!_projection.IsAvailable)
+        if (!Projection.IsAvailable)
         {
             return;
         }
@@ -324,7 +327,7 @@ internal sealed partial class HistorySearchIndexingService :
                             throw;
                         }
                     }
-                    var hasActiveTextGeneration = _projection.GetSnapshot().ActiveTextGenerationId is not null;
+                    var hasActiveTextGeneration = Projection.GetSnapshot().ActiveTextGenerationId is not null;
                     if (hasActiveTextGeneration
                         && (TakeReconciliationRequest() || UtcNow >= _nextReconciliation
                             || _periodicUpperWatermark is not null))
@@ -416,7 +419,7 @@ internal sealed partial class HistorySearchIndexingService :
         _rebuildRequested = true;
         try
         {
-            _projection.SetManuallyCleared(false);
+            Projection.SetManuallyCleared(false);
         }
         catch
         {
@@ -433,7 +436,7 @@ internal sealed partial class HistorySearchIndexingService :
     }
 
     private void PublishPendingCount()
-        => _state.Publish(status => status with { PendingChanges = PendingCount() });
+        => State.Publish(status => status with { PendingChanges = PendingCount() });
 
     private bool TakeRebuildRequest()
     {
@@ -513,7 +516,7 @@ internal sealed partial class HistorySearchIndexingService :
     {
         var now = UtcNow;
         DateTimeOffset? next = null;
-        var hasActiveTextGeneration = _state.Current.TextGeneration is not null;
+        var hasActiveTextGeneration = State.Current.TextGeneration is not null;
         lock (_pendingLock)
         {
             if (_rebuildRequested
@@ -566,8 +569,8 @@ internal sealed partial class HistorySearchIndexingService :
         _ = exception;
         try
         {
-            var searchable = _projection.TryPinActiveProjection() is not null;
-            _state.Publish(status => status with
+            var searchable = Projection.TryPinActiveProjection() is not null;
+            State.Publish(status => status with
             {
                 Availability = searchable
                     ? HistorySearchAvailability.Ready

@@ -4,7 +4,7 @@ namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
 {
-    internal IReadOnlySet<string> ListReferencedAttachmentPaths()
+    internal IReadOnlySet<string> ListReferencedAttachmentPaths(CancellationToken token = default)
     {
         using var connection = CreateConnection();
         connection.Open();
@@ -18,6 +18,7 @@ public sealed partial class AgentLocalStore
         var paths = new HashSet<string>(StringComparer.Ordinal);
         while (reader.Read())
         {
+            token.ThrowIfCancellationRequested();
             var payload = reader.GetString(1);
             if (reader.GetString(0) == "ToolResult")
             {

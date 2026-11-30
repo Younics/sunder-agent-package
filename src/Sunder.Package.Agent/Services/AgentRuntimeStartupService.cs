@@ -122,17 +122,13 @@ internal sealed class AgentRuntimeStartupService(
             store.BindRuntimeGeneration(generation.ActivationId, generationLease.FenceToken);
             generationLease.Start();
             store.EnsureRuntimeGenerationCurrent();
-            historySearch.BindRuntimeGeneration(generation.ActivationId);
-
             phase = "durable-recovery";
-            store.RecoverToolExecutions();
-            store.RecoverInterruptedPermissionClaims();
-            store.RecoverAmbiguousParentContinuationWork();
-            store.RecoverUnownedActiveRuns();
-            phase = "attachment-retention";
-            attachmentService.CleanupOrphans(
-                store.ListReferencedAttachmentPaths(),
-                DateTimeOffset.UtcNow - AttachmentOrphanGrace);
+            store.RecoverInterruptedWork();
+
+            // Install the history query/cleanup fence before dispatch, without waiting for the derived database.
+            phase = "history-search";
+            historyStarted = true;
+            await historySearch.StartInBackgroundAsync(cancellationToken, generation.ActivationId).ConfigureAwait(false);
 
             phase = "background-workers";
             backgroundStarted = true;
@@ -145,10 +141,7 @@ internal sealed class AgentRuntimeStartupService(
             await runDispatcher.StartAsync(cancellationToken).ConfigureAwait(false);
             parentContinuations.StartRecovery();
 
-            // Local-only History maintenance mutates shared derived state, so it runs last.
-            phase = "history-search";
-            historyStarted = true;
-            await historySearch.StartAsync(cancellationToken).ConfigureAwait(false);
+            backgroundWork.TryQueue(SweepAttachmentsAsync);
 
             lock (_syncRoot)
             {
@@ -190,6 +183,24 @@ internal sealed class AgentRuntimeStartupService(
         finally
         {
             _lifecycleGate.Release();
+        }
+    }
+
+    private async Task SweepAttachmentsAsync(CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var cutoff = DateTimeOffset.UtcNow - AttachmentOrphanGrace;
+            attachmentService.CleanupOrphans(store.ListReferencedAttachmentPaths(token), cutoff, cancellationToken: token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            await _eventLogger.WarningAsync("runtime.attachments.cleanup-failed",
+                "Attachment cleanup did not finish; a later startup will retry.",
+                new Dictionary<string, object?> { ["exception.type"] = error.GetType().Name },
+                cancellationToken: token).ConfigureAwait(false);
         }
     }
 

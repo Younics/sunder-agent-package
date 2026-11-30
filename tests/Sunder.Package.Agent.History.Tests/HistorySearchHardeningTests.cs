@@ -1327,9 +1327,9 @@ public sealed class HistorySearchHardeningTests
         var session = sessions.CreateSession("Begin retry", workspaceId: workspace.WorkspaceId);
         sessions.AppendTextTurn(session.SessionId, AgentMessageRole.User, "begin-generation-retry-anchor");
         await using var indexer = new HistorySearchIndexingService(
-            services.GetRequiredService<HistorySearchStore>(), services.GetRequiredService<AgentLocalStore>(),
+            new(services.GetRequiredService<HistorySearchStore>), services.GetRequiredService<AgentLocalStore>(),
             sessions, services.GetRequiredService<AgentWorkspaceService>(),
-            services.GetRequiredService<HistorySemanticOperationFence>(), services.GetRequiredService<HistorySearchRuntimeState>(), timeProvider);
+            new(services.GetRequiredService<HistorySemanticOperationFence>), new(services.GetRequiredService<HistorySearchRuntimeState>), timeProvider);
         var projection = services.GetRequiredService<HistorySearchStore>();
         var state = services.GetRequiredService<HistorySearchRuntimeState>();
         using (var connection = Open(projection.DatabasePath))

@@ -293,13 +293,15 @@ public sealed partial class AgentAttachmentService : IAgentSessionDataCleaner, I
     internal int CleanupOrphans(
         IReadOnlySet<string> referencedRelativePaths,
         DateTimeOffset cutoffUtc,
-        int maximumFiles = 4096)
+        int maximumFiles = 4096,
+        CancellationToken cancellationToken = default)
     {
         var deleted = 0;
         foreach (var path in Directory
                      .EnumerateFiles(_attachmentRootPath, "*", SearchOption.AllDirectories)
                      .Take(Math.Clamp(maximumFiles, 1, 16_384)))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(_attachmentRootPath, path)
                 .Replace(Path.DirectorySeparatorChar, '/');
             if (referencedRelativePaths.Contains(relativePath)

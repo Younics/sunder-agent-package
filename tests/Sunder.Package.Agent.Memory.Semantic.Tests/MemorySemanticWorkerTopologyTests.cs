@@ -72,7 +72,7 @@ public sealed class MemorySemanticWorkerTopologyTests
                 "settings.schema.v1",
                 "settings.v1",
                 "storage.v1",
-                "worker-protocol.v1",
+                "worker-protocol.v2",
             ],
             workerTarget.GetProperty("requiredHostCapabilities")
                 .EnumerateArray()
@@ -227,7 +227,7 @@ public sealed class MemorySemanticWorkerTopologyTests
         Assert.Equal(RuntimeInformation.RuntimeIdentifier, worker.GetProperty("rid").GetString());
         Assert.Equal("worker", worker.GetProperty("kind").GetString());
         Assert.Contains(
-            "worker-protocol.v1",
+            "worker-protocol.v2",
             worker.GetProperty("requiredHostCapabilities").EnumerateArray()
                 .Select(static capability => capability.GetString()));
 

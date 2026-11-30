@@ -56,7 +56,7 @@ public sealed class SubagentsWorkerTopologyTests
         Assert.Equal(RuntimeInformation.RuntimeIdentifier, worker.GetProperty("rid").GetString());
         Assert.Equal("worker", worker.GetProperty("kind").GetString());
         Assert.Contains(
-            "worker-protocol.v1",
+            "worker-protocol.v2",
             worker.GetProperty("requiredHostCapabilities").EnumerateArray()
                 .Select(static capability => capability.GetString()));
 

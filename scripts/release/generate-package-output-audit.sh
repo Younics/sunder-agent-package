@@ -127,9 +127,9 @@ while IFS= read -r package_id; do
         and (.requiredHostCapabilities | index("execution-runtime.v1") != null)
         and (.requiredHostCapabilities | index("rpc.v1") != null)
         and all(.requiredHostCapabilities[]; startswith("sdk-baseline-") | not)
-        and (.requiredHostCapabilities | index("worker-protocol.v1") != null)
+        and ([.requiredHostCapabilities[] | select(startswith("worker-protocol."))] == ["worker-protocol.v2"])
         and all(.requiredHostCapabilities[];
-          . != "worker-protocol.v2" and . != "worker-protocol.v3" and . != "rpc.v2" and . != "rpc.v3"))
+          . != "rpc.v2" and . != "rpc.v3"))
       and (([.targets[] | select(.role == "app") | .rid] | sort) as $app_rids
         | ($app_rids == [] or $app_rids == ($rids | sort)))
     ' "$manifest" >/dev/null || {

@@ -20,12 +20,44 @@ public sealed partial class BuilderToolchainService
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
-    private Task<BuilderToolchainLocks.Operation> LockAsync(BuilderProjectKind kind, string version, CancellationToken token)
+    private const string PreviousSuffix = ".previous";
+    private string StagingPath(BuilderProjectKind kind, string version) =>
+        Path.Combine(root, "staging", $"{KindName(kind)}-{platform.For(kind)}-{version}");
+
+    private async Task<BuilderToolchainLocks.Operation> LockAsync(BuilderProjectKind kind, string version, CancellationToken token)
     {
         if (!BuilderToolchainPolicy.IsKnownVersion(kind, version)) throw new ArgumentException("Invalid toolchain version.", nameof(version));
         var path = Path.Combine(root, "locks", $"{KindName(kind)}-{platform.For(kind)}-{version}.lock");
         BuilderToolchainFiles.CheckPath(root, path);
-        return BuilderToolchainLocks.Operation.AcquireAsync(path, token);
+        var operation = await BuilderToolchainLocks.Operation.AcquireAsync(path, token).ConfigureAwait(false);
+        try
+        {
+            var destination = InstallRoot(kind, version);
+            var previous = destination + PreviousSuffix;
+            BuilderToolchainFiles.CheckPath(root, previous);
+            if (Directory.Exists(previous))
+            {
+                using var mutation = operation.BeginMutation();
+                ValidateStorageCoordinate(destination);
+                var staging = StagingPath(kind, version);
+                BuilderToolchainFiles.CheckPath(root, staging);
+                // The only commit point is the rename of the verified payload into destination.
+                if (!Directory.Exists(destination))
+                    await BuilderToolchainPromotion.MoveAsync(root, previous, destination, null, token).ConfigureAwait(false);
+                else if (Directory.Exists(Path.Combine(staging, "payload")) ||
+                         !(await ReadManagedAsync(kind, version, token).ConfigureAwait(false)).IsHealthy)
+                    throw new IOException($"An unexpected toolchain occupies '{destination}'; the previous installation remains at '{previous}'.");
+                else
+                    BuilderToolchainFiles.DeleteTree(previous);
+                Cleanup(staging, null);
+            }
+            return operation;
+        }
+        catch
+        {
+            operation.Dispose();
+            throw;
+        }
     }
 
     private void ValidateOwned(BuilderToolchainInstallation installation)
@@ -103,12 +135,13 @@ public sealed partial class BuilderToolchainService
             if (current.IsHealthy && IsCurrent(current)) return current;
         }
         using var mutation = operation.BeginMutation();
-        var staging = Path.Combine(root, "staging", $"{KindName(release.Kind)}-{release.Version}-{Guid.NewGuid():N}");
+        var staging = StagingPath(release.Kind, release.Version);
         var payload = Path.Combine(staging, "payload");
-        var backup = Path.Combine(staging, "previous");
-        var preserveStaging = false;
+        var backup = destination + PreviousSuffix;
+        var retainStaging = false;
         var phase = "download";
         BuilderToolchainFiles.CheckPath(root, staging);
+        if (Directory.Exists(staging)) BuilderToolchainFiles.DeleteTree(staging);
         BuilderToolchainFiles.CreatePrivateDirectory(staging);
         try
         {
@@ -151,12 +184,15 @@ public sealed partial class BuilderToolchainService
             token.ThrowIfCancellationRequested();
             var hadPrevious = Directory.Exists(destination);
             if (hadPrevious) await BuilderToolchainPromotion.MoveAsync(root, destination, backup, progress, token).ConfigureAwait(false);
-            try { await BuilderToolchainPromotion.MoveAsync(root, payload, destination, progress, token).ConfigureAwait(false); }
+            try
+            {
+                progress?.Report("Promoting the verified toolchain into its installation directory.");
+                await BuilderToolchainPromotion.MoveAsync(root, payload, destination, progress, token).ConfigureAwait(false);
+            }
             catch (Exception promotionFailure)
             {
                 if (hadPrevious)
                 {
-                    preserveStaging = true;
                     try
                     {
                         // Cancellation cannot abandon the previous installation
@@ -165,14 +201,15 @@ public sealed partial class BuilderToolchainService
                     }
                     catch (Exception rollbackFailure) when (Recoverable(rollbackFailure))
                     {
+                        retainStaging = true;
                         throw new IOException($"Toolchain promotion and rollback failed; the previous installation remains at '{backup}'.",
                             new AggregateException(promotionFailure, rollbackFailure));
                     }
-                    preserveStaging = false;
                 }
                 throw;
             }
             // The receipt and fully verified payload become visible together. Do not cancel after commit.
+            if (hadPrevious) Cleanup(backup, progress);
             await RecordOperationAsync(release.Kind, repair ? "repair" : "install", release.Version, "succeeded", null).ConfigureAwait(false);
             progress?.Report($"Ready: {release.Kind} {release.Version} at {destination}.");
             return InstallationAt(release.Kind, release.Version, destination, verified.NpmVersion) with { IsHealthy = true, InstalledAtUtc = installedAt };
@@ -192,8 +229,7 @@ public sealed partial class BuilderToolchainService
         }
         finally
         {
-            if (preserveStaging) progress?.Report($"The previous installation was preserved at {backup}; promotion rollback could not complete.");
-            else Cleanup(staging, progress);
+            if (!retainStaging) Cleanup(staging, progress);
         }
     }
 

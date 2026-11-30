@@ -18,6 +18,7 @@ internal sealed partial class HistorySearchService(
         CancellationToken cancellationToken = default,
         int? maximumBytes = null)
     {
+        await indexer.WaitForPreparationAsync(cancellationToken).ConfigureAwait(false);
         maximumBytes ??= Runtime.AgentRuntimePayloadLimits.GetResponsePayloadBytes(
             Runtime.AgentRuntimePayloadLimits.StandardFallbackProfile);
         request = NormalizeRequest(request);
@@ -66,6 +67,7 @@ internal sealed partial class HistorySearchService(
         CancellationToken cancellationToken = default,
         int? maximumBytes = null)
     {
+        await indexer.WaitForPreparationAsync(cancellationToken).ConfigureAwait(false);
         maximumBytes ??= Runtime.AgentRuntimePayloadLimits.GetResponsePayloadBytes(
             Runtime.AgentRuntimePayloadLimits.StandardFallbackProfile);
         try
@@ -117,6 +119,7 @@ internal sealed partial class HistorySearchService(
         HistorySearchCommand command,
         CancellationToken cancellationToken = default)
     {
+        await indexer.WaitForPreparationAsync(cancellationToken).ConfigureAwait(false);
         var projectionOperationStarted = false;
         try
         {

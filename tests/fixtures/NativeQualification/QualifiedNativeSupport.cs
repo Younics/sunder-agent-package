@@ -57,7 +57,7 @@ internal static class WorkerReleaseMetrics
     internal static async Task RecordAsync(string profileName, string rid, string archivePath, long currentRidInstalledBytes,
         TimeSpan startup, int workerProcessCount, Process workerProcess, string outputPath)
     {
-        // These are the existing Worker V1 release budgets, not SDK tests.
+        // These are the existing Worker V2 release budgets, not SDK tests.
         var thresholds = new
         {
             maximumArchiveBytes = 268435456L, maximumCurrentRidInstalledBytes = 536870912L,

@@ -8,8 +8,8 @@ internal sealed partial class HistorySearchIndexingService
         var completedSessions = 0;
         try
         {
-            generationId = _projection.BeginTextGeneration();
-            _state.Publish(status => status with
+            generationId = Projection.BeginTextGeneration();
+            State.Publish(status => status with
             {
                 Availability = HistorySearchAvailability.Rebuilding,
                 ProgressCompleted = 0,
@@ -35,7 +35,7 @@ internal sealed partial class HistorySearchIndexingService
                         _knownSessions[session.SessionId] = session;
                     }
                     completedSessions++;
-                    _state.Publish(status => status with { ProgressCompleted = completedSessions });
+                    State.Publish(status => status with { ProgressCompleted = completedSessions });
                     if (AfterSessionScanAsync is { } afterSessionScan)
                     {
                         await afterSessionScan(completedSessions, cancellationToken).ConfigureAwait(false);
@@ -46,10 +46,10 @@ internal sealed partial class HistorySearchIndexingService
             } while (sessionContinuation is not null);
 
             await ReplayPendingChangesIntoGenerationAsync(generationId.Value, cancellationToken).ConfigureAwait(false);
-            _projection.ActivateTextGeneration(generationId.Value);
-            _projection.MarkReconciled(UtcNow);
+            Projection.ActivateTextGeneration(generationId.Value);
+            Projection.MarkReconciled(UtcNow);
             ResetTextRebuildRetry();
-            _state.PublishProjectionChanged(status => status with
+            State.PublishProjectionChanged(status => status with
             {
                 Availability = HistorySearchAvailability.Ready,
                 PendingChanges = PendingCount(),
@@ -63,7 +63,7 @@ internal sealed partial class HistorySearchIndexingService
         {
             if (generationId is { } startedGenerationId)
             {
-                _projection.FailGeneration(startedGenerationId, "cancelled");
+                Projection.FailGeneration(startedGenerationId, "cancelled");
             }
             throw;
         }
@@ -73,7 +73,7 @@ internal sealed partial class HistorySearchIndexingService
             {
                 if (generationId is { } startedGenerationId)
                 {
-                    _projection.FailGeneration(startedGenerationId, "text-rebuild-failed");
+                    Projection.FailGeneration(startedGenerationId, "text-rebuild-failed");
                 }
             }
             catch
@@ -81,8 +81,8 @@ internal sealed partial class HistorySearchIndexingService
                 // Cleanup is best effort; retry must remain armed even if staging rows cannot be reclaimed yet.
             }
             ScheduleTextRebuildRetry();
-            var searchable = _projection.TryPinActiveProjection() is not null;
-            _state.Publish(status => status with
+            var searchable = Projection.TryPinActiveProjection() is not null;
+            State.Publish(status => status with
             {
                 Availability = searchable
                     ? HistorySearchAvailability.Ready
@@ -97,7 +97,7 @@ internal sealed partial class HistorySearchIndexingService
 
     private async Task ProcessPendingChangesAsync(CancellationToken cancellationToken)
     {
-        var snapshot = _projection.GetSnapshot();
+        var snapshot = Projection.GetSnapshot();
         if (snapshot.ActiveTextGenerationId is not { } generationId)
         {
             if (PendingCount() > 0 && !_manuallyCleared)
@@ -138,7 +138,7 @@ internal sealed partial class HistorySearchIndexingService
         }
         if (projectionChanged)
         {
-            _state.PublishProjectionChanged(status => status with { PendingChanges = PendingCount() });
+            State.PublishProjectionChanged(status => status with { PendingChanges = PendingCount() });
         }
         else
         {
@@ -148,7 +148,7 @@ internal sealed partial class HistorySearchIndexingService
 
     private async Task ReconcileFullActiveGenerationAsync(CancellationToken cancellationToken)
     {
-        if (_projection.GetSnapshot().ActiveTextGenerationId is not { } generationId)
+        if (Projection.GetSnapshot().ActiveTextGenerationId is not { } generationId)
         {
             return;
         }
@@ -177,12 +177,12 @@ internal sealed partial class HistorySearchIndexingService
             continuation = page.Continuation;
         } while (continuation is not null);
 
-        foreach (var indexedSessionId in _projection.ListIndexedSessionIds(generationId))
+        foreach (var indexedSessionId in Projection.ListIndexedSessionIds(generationId))
         {
             if (!authoritativeSessionIds.Contains(indexedSessionId))
             {
-                projectionChanged |= _projection.DeleteSessionDocuments(indexedSessionId);
-                if (_projection.GetSnapshot().ActiveTextGenerationId is null)
+                projectionChanged |= Projection.DeleteSessionDocuments(indexedSessionId);
+                if (Projection.GetSnapshot().ActiveTextGenerationId is null)
                 {
                     RequestRebuild();
                     return;
@@ -190,7 +190,7 @@ internal sealed partial class HistorySearchIndexingService
             }
         }
         var reconciledAt = UtcNow;
-        _projection.MarkReconciled(reconciledAt);
+        Projection.MarkReconciled(reconciledAt);
         _nextReconciliation = reconciledAt + ReconciliationInterval;
         var update = (HistorySearchStatus status) => status with
         {
@@ -200,23 +200,23 @@ internal sealed partial class HistorySearchIndexingService
         };
         if (projectionChanged)
         {
-            _state.PublishProjectionChanged(update);
+            State.PublishProjectionChanged(update);
         }
         else
         {
-            _state.Publish(update);
+            State.Publish(update);
         }
     }
 
     private async Task ReconcileChangedSliceAsync(CancellationToken cancellationToken)
     {
-        if (_projection.GetSnapshot().ActiveTextGenerationId is not { } generationId)
+        if (Projection.GetSnapshot().ActiveTextGenerationId is not { } generationId)
         {
             return;
         }
         if (_periodicUpperWatermark is null)
         {
-            _periodicLowerWatermark = _projection.GetSnapshot().LastReconciledAtUtc ?? DateTimeOffset.MinValue;
+            _periodicLowerWatermark = Projection.GetSnapshot().LastReconciledAtUtc ?? DateTimeOffset.MinValue;
             _periodicUpperWatermark = UtcNow;
             _periodicContinuationAt = null;
             _periodicContinuationId = null;
@@ -247,7 +247,7 @@ internal sealed partial class HistorySearchIndexingService
             Signal();
             return;
         }
-        _projection.MarkReconciled(_periodicUpperWatermark.Value);
+        Projection.MarkReconciled(_periodicUpperWatermark.Value);
         _periodicLowerWatermark = null;
         _periodicUpperWatermark = null;
         _periodicContinuationAt = null;
@@ -255,11 +255,11 @@ internal sealed partial class HistorySearchIndexingService
         _nextReconciliation = UtcNow + ReconciliationInterval;
         if (_periodicProjectionChanged)
         {
-            _state.RefreshProjection();
+            State.RefreshProjection();
         }
         else
         {
-            _state.Refresh();
+            State.Refresh();
         }
         _periodicProjectionChanged = false;
     }
@@ -294,9 +294,9 @@ internal sealed partial class HistorySearchIndexingService
         var session = _authoritative.GetHistorySourceSession(sessionId);
         if (session is null)
         {
-            var changed = _projection.DeleteSessionDocuments(sessionId);
+            var changed = Projection.DeleteSessionDocuments(sessionId);
             lock (_pendingLock) _knownSessions.Remove(sessionId);
-            if (changed && _projection.GetSnapshot().ActiveTextGenerationId is null)
+            if (changed && Projection.GetSnapshot().ActiveTextGenerationId is null)
             {
                 RequestRebuild();
             }
@@ -314,7 +314,7 @@ internal sealed partial class HistorySearchIndexingService
         CancellationToken cancellationToken)
     {
         var projectionChanged = false;
-        var staleTurnIds = _projection.ListIndexedTurnIds(generationId, session.SessionId).ToHashSet();
+        var staleTurnIds = Projection.ListIndexedTurnIds(generationId, session.SessionId).ToHashSet();
         DateTimeOffset? turnContinuationAt = null;
         Guid? turnContinuationId = null;
         do
@@ -328,7 +328,7 @@ internal sealed partial class HistorySearchIndexingService
             foreach (var turn in page.Turns)
             {
                 staleTurnIds.Remove(turn.TurnId);
-                projectionChanged |= _projection.ReplaceTurnDocuments(
+                projectionChanged |= Projection.ReplaceTurnDocuments(
                     generationId,
                     session.SessionId,
                     turn.TurnId,
@@ -339,7 +339,7 @@ internal sealed partial class HistorySearchIndexingService
         } while (turnContinuationId is not null);
         foreach (var staleTurnId in staleTurnIds)
         {
-            projectionChanged |= _projection.ReplaceTurnDocuments(
+            projectionChanged |= Projection.ReplaceTurnDocuments(
                 generationId,
                 session.SessionId,
                 staleTurnId,
@@ -364,14 +364,14 @@ internal sealed partial class HistorySearchIndexingService
         var turn = _authoritative.GetTurn(turnId);
         if (session is null || turn is null || turn.SessionId != session.SessionId)
         {
-            return _projection.ReplaceTurnDocuments(generationId, validation.SessionId, turnId, []);
+            return Projection.ReplaceTurnDocuments(generationId, validation.SessionId, turnId, []);
         }
         if (BeforeTurnProjectionWriteAsync is { } beforeProjectionWrite)
         {
             await beforeProjectionWrite().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
         }
-        var projectionChanged = _projection.ReplaceTurnDocuments(
+        var projectionChanged = Projection.ReplaceTurnDocuments(
             generationId,
             session.SessionId,
             turnId,

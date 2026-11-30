@@ -325,7 +325,7 @@ or repairing Node/npm or the .NET SDK does not read developer feeds.
 
 3. **Pin and build** in a scratch project. In `package.json`, for example, use
    `"@younics/sunder-sdk": "1.0.3"`. For .NET, pin the Worker package in the
-   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.0.3]"`; put its exact
+   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.1.0]"`; put its exact
    `Sunder.Sdk` dependency in the feed too if it is unpublished. If your Avalonia or
    Stacks package also requires that SDK build, pin its matching version in the
    starter's `Views/Avalonia.PackageReferences.props` or `Stacks/Stacks.PackageReferences.props`. Use **Setup**.

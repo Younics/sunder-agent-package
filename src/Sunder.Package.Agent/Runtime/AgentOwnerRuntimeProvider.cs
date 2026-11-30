@@ -21,13 +21,13 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     AgentRunCommandHandler runs,
     AgentPermissionCommandHandler permissions,
     AgentAttachmentTransferHandler attachments,
-    AgentHistorySearchHandler historySearch,
-    AgentHistoryStateHandler historyState,
-    AgentHistoryCommandHandler historyCommands,
+    Lazy<AgentHistorySearchHandler> historySearch,
+    Lazy<AgentHistoryStateHandler> historyState,
+    Lazy<AgentHistoryCommandHandler> historyCommands,
     AgentTranscriptAroundTurnHandler transcriptAround,
     AgentTranscriptToolDetailHandler transcriptToolDetail,
     AgentRuntimeChangeHub changes,
-    AgentHistoryStatusStream historyStatus,
+    Lazy<AgentHistoryStatusStream> historyStatus,
     AgentToolService tools,
     AgentRuntimeTransportBudgetState transportBudgets)
 {
@@ -141,19 +141,19 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public ValueTask<HistorySearchResponse> SearchHistoryAsync(
         HistorySearchRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => historySearch.HandleAsync(request, cancellationToken));
+        => FitAsync(() => historySearch.Value.HandleAsync(request, cancellationToken));
 
     [SunderMethod(MethodId = "history-state", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<HistorySearchState> GetHistoryStateAsync(
         HistorySearchStateRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => historyState.HandleAsync(request, cancellationToken));
+        => FitAsync(() => historyState.Value.HandleAsync(request, cancellationToken));
 
     [SunderMethod(MethodId = "history-command", Errors = [OperationFailed])]
     public ValueTask<HistorySearchCommandResult> ExecuteHistoryCommandAsync(
         HistorySearchCommand request,
         CancellationToken cancellationToken)
-        => FitAsync(() => historyCommands.HandleAsync(request, cancellationToken));
+        => FitAsync(() => historyCommands.Value.HandleAsync(request, cancellationToken));
 
     [SunderMethod(MethodId = "transcript-around", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentTranscriptAroundTurnPage> GetTranscriptAroundAsync(
@@ -192,7 +192,7 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public IAsyncEnumerable<HistorySearchStatus> WatchHistoryStatusAsync(
         HistorySearchStatusSubscription request,
         CancellationToken cancellationToken)
-        => ObserveAsync(historyStatus.SubscribeAsync(request, cancellationToken), cancellationToken);
+        => ObserveAsync(historyStatus.Value.SubscribeAsync(request, cancellationToken), cancellationToken);
 
     private async ValueTask<T> FitAsync<T>(Func<ValueTask<T>> operation)
         where T : class

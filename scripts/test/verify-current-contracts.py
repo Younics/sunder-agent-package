@@ -47,6 +47,7 @@ def expected_inventory(root):
     inventory = release.inventory(root)
     actual = index(inventory["packages"], "packageId")
     require(packages.keys() == actual.keys(), "Current release family differs")
+    require(inventory["releaseVersion"] == actual[AGENT]["version"], "Release version differs from the authored Agent version")
     expected["ownerRanges"] = {
         package_id: release.load(root / PurePosixPath(row["projectPath"]).with_name("sunder-contracts.lock.json"))[
             "packageArtifacts"][AGENT]["requestedVersionRange"]
@@ -239,37 +240,28 @@ def verify_manifest(manifest, package, expected, inventory):
     require(actual_caps == expected_caps, f"Capability inventory differs ({package['packageId']}): missing={sorted(expected_caps - actual_caps)}, extra={sorted(actual_caps - expected_caps)}")
 
 
-def qualified_contract_lock(root, frame, package):
+def qualified_contract_lock(root, frame, package, owner, projection):
     path = release.source_file(root / "src", frame["contractLock"])
     require(release.file_sha(path) == frame["contractLockSha256"], "Qualified contract lock bytes differ")
     selected = release.load(path)
     reviewed = release.load(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
-    # Core may select a fresh same-version source artifact in a qualified obj copy.
-    # That changes content identities, never the separately reviewed import intent
-    # or public contract tuples. No authored selection or expectation is rewritten.
-    require(selected.keys() == reviewed.keys()
-            and all(selected[key] == reviewed[key] for key in reviewed if key != "packageArtifacts"),
-            "Qualified contract selection changed reviewed import intent")
-    require(selected["packageArtifacts"].keys() == reviewed["packageArtifacts"].keys(),
-            "Qualified contract selection changed artifact owners")
-    for package_id, original in reviewed["packageArtifacts"].items():
-        actual = selected["packageArtifacts"][package_id]
-        require(actual.keys() == original.keys()
-                and all(actual[key] == original[key] for key in original
-                        if key not in ("selectedPackageContentIdentity", "publicInventorySha256", "contracts")),
-                "Qualified contract selection changed reviewed artifact policy")
-        for key in ("selectedPackageContentIdentity", "publicInventorySha256"):
-            release.digest(actual[key])
-        require(actual["contracts"].keys() == original["contracts"].keys(), "Qualified contract subset differs")
-        for contract_id, contract in original["contracts"].items():
-            resolved = actual["contracts"][contract_id]
-            authority_identity = (actual["selectedPackageContentIdentity"]
-                                  if contract["authorityKind"] == "package" and contract["authorityId"] == package_id
-                                  else contract["selectedAuthorityContentIdentity"])
-            require(resolved.keys() == contract.keys()
-                    and all(resolved[key] == contract[key] for key in contract if key != "selectedAuthorityContentIdentity")
-                    and resolved["selectedAuthorityContentIdentity"] == authority_identity,
-                    "Qualified contract tuple or content authority differs")
+    for package_id, artifact in reviewed["packageArtifacts"].items():
+        version = owner["selectedPackageVersion"]
+        require(package_id == AGENT and artifact["publicContractCount"] == owner["publicContractCount"]
+                and release.satisfies(version, artifact["requestedVersionRange"])
+                and (release.version(version)[1] or artifact["includePrerelease"]), "Owner fails reviewed selection policy")
+        # The projection's canonical root includes the package version. Authenticate
+        # every other byte against the original lock before accepting a new release.
+        field = b'\n  "packageVersion": '
+        original = projection.replace(field + release.encoded(version) + b",",
+                                      field + release.encoded(artifact["selectedPackageVersion"]) + b",", 1)
+        require(len(original) == artifact["modelProjectionBytes"] and release.sha(original) == artifact["modelProjectionSha256"],
+                "Owner model projection differs from the reviewed body")
+        artifact.update(owner, modelProjectionBytes=len(projection), modelProjectionSha256=release.sha(projection))
+        for contract in artifact["contracts"].values():
+            if contract["authorityKind"] == "package" and contract["authorityId"] == package_id:
+                contract.update(selectedAuthorityRelease=version, selectedAuthorityContentIdentity=owner["selectedPackageContentIdentity"])
+    require(selected == reviewed, "Qualified contract selection changed reviewed intent, owner identity or contract tuples")
     return selected
 
 
@@ -291,6 +283,19 @@ def propose(root, evidence_path, expected, inventory):
 
     pin(root / INVENTORY)
     pin(root / "packages.json")
+    owner_row = rows[AGENT]["archive"]
+    owner_path = pin(release.source_file(root, owner_row["path"]), owner_row["sha256"])
+    owner_manifest, public, public_sha = release.archive_metadata(owner_path)
+    owner_version = package_version(AGENT, expected)
+    require(owner_manifest["id"] == AGENT and public["packageVersion"] == owner_version, "Qualified owner differs from authored source")
+    owner = dict(selectedPackageVersion=owner_version, selectedPackageContentIdentity=public["packageContentIdentity"],
+                 publicContractCount=public["publicContractCount"], publicInventorySha256=public_sha)
+    with zipfile.ZipFile(owner_path) as archive:
+        entry = archive.getinfo("payload/shared/contracts/rpc-model-projection.v1.json")
+        require(0 < entry.file_size <= 4_194_304, "Owner model projection exceeds its bound")
+        projection = archive.read(entry)
+    model = release.decode(projection)
+    require(model["packageId"] == AGENT and model["packageVersion"] == owner_version, "Owner model projection identity differs")
     for package_id, package in packages.items():
         row = rows[package_id]
         qualification_path = pin(release.source_file(root, row["qualification"]["path"]), row["qualification"]["sha256"])
@@ -333,15 +338,19 @@ def propose(root, evidence_path, expected, inventory):
             require(bundle["authorityKind"] == "package" and bundle["authorityId"] == package_id, "Receipt authority differs")
             if contract["exposure"] == "public":
                 current = next(c["current"] for c in baseline["contracts"].values() if c["contractId"] == contract["contractId"])
-                require(current["state"] == "release-frozen" and current["packageRelease"] == dict(packageId=package_id, packageVersion=package_version(package_id, expected)), "Public contract requires owning Accept/Freeze")
+                require(current["state"] == "release-frozen" and current["packageRelease"] == dict(packageId=package_id, packageVersion=expected["packageVersion"]), "Reviewed public freeze identity differs")
                 require(all(current[f] == record[f] for f in ("canonicalDescriptor", "descriptorSha256", "abiSha256")), "Owned/receipt tuple differs")
                 require(release.sha(b"sunder.rpc.abi.v1\0" + current["canonicalAbiProjection"].encode()) == record["abiSha256"], "Owned ABI digest differs")
             records.append(record)
-        manifest, _, _ = release.archive_metadata(archive_path)
+        manifest = owner_manifest if package_id == AGENT else release.archive_metadata(archive_path)[0]
         verify_manifest(manifest, package, expected, inventory)
         require({t["rid"] for t in manifest["targets"]} == {evidence["rid"]}, "Qualified artifact RID differs")
         pin(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
-        locked = qualified_contract_lock(root, frame, package)
+        locked = qualified_contract_lock(root, frame, package, owner, projection)
+        imports = index(manifest.get("packageArtifactImports", []), "packageId")
+        require(imports.keys() == locked["packageArtifacts"].keys()
+                and all(imports[key][field] == value for key in imports for field, value in owner.items()),
+                "Archive does not select the exact qualified owner")
         release.verify_consumer_projection(locked, manifest, role_uses=source_uses["roleUses"])
         with zipfile.ZipFile(archive_path) as archive:
             qualified_files = index(qualification["files"], "path")

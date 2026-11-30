@@ -76,7 +76,7 @@ def create_producer(root):
             directory = repository / Path(project).parent
             has_app = name == "P0"
             target = {"role": "runtime", "rid": rid, "kind": "worker", "entryPoint": "lib/" + name + ".dll",
-                      "sdkVersion": "1.2.3", "requiredHostCapabilities": ["execution-runtime.v1", "rpc.v1", "worker-protocol.v1"],
+                      "sdkVersion": "1.2.3", "requiredHostCapabilities": ["execution-runtime.v1", "rpc.v1", "worker-protocol.v2"],
                       "targetFramework": "net10.0", "executionRuntime": {"id": "sunder.runtime.dotnet",
                       "versionRange": ">=10.0.0 <11.0.0", "moduleAbi": "sunder.dotnet-worker-module.v1"}}
             manifest = {"archiveFormatVersion": 1, "manifestVersion": 1, "id": package_id, "version": VERSION, "targets": [target]}

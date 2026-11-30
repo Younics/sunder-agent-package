@@ -44,9 +44,9 @@ No new invocation authority or permission to replay mutations is introduced.
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 15, including C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
-| Roles | 15 exact-RID framework-dependent Worker V1; 12 App (the three Tools packages have no App) |
+| Roles | 15 exact-RID framework-dependent Worker V2; 12 App (the three Tools packages have no App) |
 | Public APIs | 18: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; nine at `1.0.0`; four concrete owner services, fourteen declaration-only contracts |
-| Private APIs | 13 at package `2.0.0`: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Skills; Subagents |
+| Private APIs | 13 at the authored package versions (reviewed at `2.0.0`): Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Skills; Subagents |
 | Providers | 64 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
 | Agent consumer policy | 15 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
@@ -213,11 +213,12 @@ receipt, exact archive file bytes and descriptor/provider/use closure. Existing
 release tooling validates lock-selected import projection. It does not build or
 contact a Registry. Local evidence does not grant native or publication authority.
 
-Fresh source qualification can select a same-version owner in a Core-generated
-`obj` lock. The verifier uses that exact pinned lock for projection, while requiring
-the authored import intent, version/range policy, contract tuples and transitive
-authorities to remain unchanged. Only the owner's content/inventory identities
-may differ; it never rewrites authored locks or reviewed expectations.
+Fresh source qualification can select the current Agent archive in a Core-generated
+`obj` lock when its authored version satisfies the reviewed range and prerelease
+policy. The verifier checks that every consumer selects that archive's exact version,
+content identity and public inventory. The model projection must reproduce the
+original locked bytes with only its root version label restored. The reviewed public
+descriptors, freeze records, import intent and transitive authorities remain unchanged.
 
 `--propose` prints `schemaVersion`, `inventorySha256`, all 31 canonical descriptor
 records and qualified-input hashes. Review this output against the authored
