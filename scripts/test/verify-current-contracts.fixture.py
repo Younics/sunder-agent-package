@@ -182,12 +182,20 @@ class CurrentContractsTests(unittest.TestCase):
     def test_qualified_source_selection_uses_pinned_lock_without_changing_reviewed_intent(self):
         package = next(p for p in self.expected["packages"] if p["key"] == "agent-tools-web")
         reviewed = verifier.release.load(ROOT / Path(package["projectPath"]).parent / "sunder-contracts.lock.json")
+        original = reviewed["packageArtifacts"][verifier.AGENT]
+        def projection(version):
+            return json.dumps(dict(packageId=verifier.AGENT, packageVersion=version, contracts=[]), indent=2).encode()
+        old_model = projection(original["selectedPackageVersion"])
+        original.update(modelProjectionBytes=len(old_model), modelProjectionSha256=verifier.release.sha(old_model))
+        owner = dict(selectedPackageVersion="2.1.0", selectedPackageContentIdentity="f" * 64,
+                     publicInventorySha256="e" * 64, publicContractCount=original["publicContractCount"])
+        model = projection(owner["selectedPackageVersion"])
         selected = copy.deepcopy(reviewed)
         artifact = selected["packageArtifacts"][verifier.AGENT]
-        artifact["selectedPackageContentIdentity"] = "f" * 64
-        artifact["publicInventorySha256"] = "e" * 64
+        artifact.update(owner, modelProjectionBytes=len(model), modelProjectionSha256=verifier.release.sha(model))
         for contract in artifact["contracts"].values():
             if contract["authorityKind"] == "package" and contract["authorityId"] == verifier.AGENT:
+                contract["selectedAuthorityRelease"] = owner["selectedPackageVersion"]
                 contract["selectedAuthorityContentIdentity"] = artifact["selectedPackageContentIdentity"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -206,25 +214,30 @@ class CurrentContractsTests(unittest.TestCase):
             before = authored.read_bytes()
             for native_path in (PurePosixPath, PureWindowsPath):
                 with self.subTest(native_path=native_path.__name__), patch.object(verifier, "Path", native_path):
-                    self.assertEqual(selected, verifier.qualified_contract_lock(root, evidence, package))
+                    self.assertEqual(selected, verifier.qualified_contract_lock(root, evidence, package, owner, model))
             with self.assertRaisesRegex(ValueError, "bytes differ"):
-                verifier.qualified_contract_lock(root, dict(evidence, contractLockSha256="0" * 64), package)
+                verifier.qualified_contract_lock(root, dict(evidence, contractLockSha256="0" * 64), package, owner, model)
+            with self.assertRaisesRegex(ValueError, "reviewed body"):
+                verifier.qualified_contract_lock(root, evidence, package, owner, model.replace(b"[]", b"[1]"))
             changes = [
                 lambda value: value["packageImports"].update(unreviewed=dict(consumerRoles=["app"])),
                 lambda value: value["providerImports"].clear(),
                 lambda value: value["platformImports"].update(unreviewed={}),
                 lambda value: value["packageArtifacts"][verifier.AGENT].update(selectedPackageVersion="99.0.0"),
+                lambda value: value["packageArtifacts"][verifier.AGENT].update(publicInventorySha256="a" * 64),
+                lambda value: value["packageArtifacts"][verifier.AGENT].update(selectedPackageContentIdentity="a" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT].update(registryOrigin="https://unreviewed.invalid/"),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"].pop("younics.ai.agent.execution.target"),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["younics.ai.agent.execution.target"].update(abiSha256="0" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["younics.ai.agent.execution.target"].update(selectedAuthorityContentIdentity="0" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["sunder.stack.contributor"].update(selectedAuthorityContentIdentity="0" * 64),
+                lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["sunder.stack.contributor"].update(selectedAuthorityRelease="2.1.0"),
             ]
             for change in changes:
                 bad = copy.deepcopy(selected)
                 change(bad)
                 with self.subTest(change=changes.index(change)), self.assertRaises(ValueError):
-                    verifier.qualified_contract_lock(root, frame(bad), package)
+                    verifier.qualified_contract_lock(root, frame(bad), package, owner, model)
             self.assertEqual(before, authored.read_bytes())
 
     def test_private_baseline_absence_requires_core_marker_and_rejects_reappearance(self):

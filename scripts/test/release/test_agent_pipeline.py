@@ -154,7 +154,7 @@ class AgentPipelineTests(unittest.TestCase):
         rids = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")
         manifest = dict(version="2.0.0", targets=[dict(role=role, rid=rid, kind="worker" if role == "runtime" else "avalonia",
             targetFramework="net10.0", avaloniaVersion=None if role == "runtime" else "12.1.4",
-            requiredHostCapabilities=["core.v1", "worker-protocol.v1" if role == "runtime" else "app-bridge.v1"])
+            requiredHostCapabilities=["core.v1", "worker-protocol.v2" if role == "runtime" else "app-bridge.v1"])
             for rid in rids for role in ("runtime", "app")])
         calls = []
         mutation = None
@@ -168,7 +168,7 @@ class AgentPipelineTests(unittest.TestCase):
             self.assertEqual(("app", "avalonia", [1], ["net10.0"], "12.1.4"),
                 (app["role"], app["kind"], app["sdkMajors"], app["targetFrameworks"], app["avaloniaVersion"]))
             self.assertEqual(["app-bridge.v1", "core.v1"], app["hostCapabilities"])
-            self.assertEqual(["core.v1", "worker-protocol.v1"], worker["hostCapabilities"])
+            self.assertEqual(["core.v1", "worker-protocol.v2"], worker["hostCapabilities"])
             self.assertEqual([], worker["targetFrameworks"])
             items = [{**{key: item[key] for key in ("packageId", "version", "packageContentIdentity")},
                       "targets": [dict(role=t["role"], rid=t["rid"]) for t in manifest["targets"]],

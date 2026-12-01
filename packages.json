@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "releaseVersion": "2.0.0",
+  "releaseVersion": "2.1.0",
   "packages": [
     {
       "key": "agent",
@@ -143,76 +143,76 @@
       "app-bridge.v1", "background-services.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1",
       "notifications.v1", "packaging.v1", "role-local-workspace.v1", "rpc.call-ownership.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "runtime-generations.v1",
       "settings-navigation.v1", "settings-views.v1", "shell-view.v1",
-      "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v1"
+      "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v2"
     ],
     "younics.sunder.package.maker": [
       "app-activation-services.v1", "app-bridge.v1", "app-state-updates.v1", "background-processes.v1", "contributions.v1", "core.v1", "development-toolchain.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
       "package-development-feedback.v1", "package-development-log-queries.v1", "package-development-logs.v1", "package-development-reload.v1", "package-development-revisions.v1", "package-development-views.v1", "package-development.v1", "package-log-navigation.v1", "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1",
-      "settings-navigation.v1", "settings-views.v1", "shell-view.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-execution-observations.v1", "worker-protocol.v1"
+      "settings-navigation.v1", "settings-views.v1", "shell-view.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-execution-observations.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.execution.docker": [
       "app-bridge.v1", "background-processes.v1", "background-services.v1", "contributions.v1", "core.v1", "docker-environment.v1", "execution-runtime.v1", "logging.v1", "notifications.v1", "packaging.v1",
       "rpc.v1", "runtime-generations.v1", "settings-views.v1", "settings.schema.v1",
-      "settings.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.execution.local": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
       "packaging.v1", "rpc.v1", "settings-views.v1",
-      "settings.schema.v1", "settings.v1", "shell-view.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings.schema.v1", "settings.v1", "shell-view.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.mcp": [
       "app-bridge.v1", "background-services.v1", "callbacks.v1", "contributions.v1", "core.v1", "execution-runtime.v1",
       "logging.v1", "notifications.v1", "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "runtime-generations.v1",
       "secrets.v1", "settings-views.v1", "shell-view.v1",
-      "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.memory.semantic": [
       "app-bridge.v1", "background-services.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1", "notifications.v1", "packaging.v1", "role-local-workspace.v1",
       "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "runtime-generations.v1", "settings.schema.v1", "settings.v1",
-      "shell-view.v1", "storage.v1", "theming.v1", "views.v1", "worker-protocol.v1"
+      "shell-view.v1", "storage.v1", "theming.v1", "views.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.provider.anthropic": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1",
       "packaging.v1", "rpc.v1", "secrets.v1", "settings-views.v1",
-      "settings.schema.v1", "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings.schema.v1", "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.provider.gemini": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1",
       "packaging.v1", "rpc.v1", "secrets.v1", "settings-views.v1",
-      "settings.schema.v1", "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings.schema.v1", "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.provider.lmstudio": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1",
       "packaging.v1", "rpc.v1", "secrets.v1", "settings-views.v1",
-      "settings.schema.v1", "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings.schema.v1", "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.provider.openai": [
       "app-bridge.v1", "auth.v1", "background-services.v1", "callbacks.v1", "contributions.v1", "core.v1", "execution-runtime.v1",
       "logging.v1", "notifications.v1", "packaging.v1", "rpc.v1", "runtime-generations.v1",
       "secrets.v1", "settings-views.v1", "settings.schema.v1",
-      "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings.v1", "shell-view.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.skills": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
       "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1",
-      "settings-views.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v1"
+      "settings-views.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.subagents": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
       "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1",
-      "settings-navigation.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v1"
+      "settings-navigation.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.files": [
       "contributions.v1", "core.v1", "execution-runtime.v1",
-      "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "storage.v1", "worker-protocol.v1"
+      "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "storage.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.shell": [
       "contributions.v1", "core.v1", "execution-runtime.v1",
-      "packaging.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "worker-protocol.v1"
+      "packaging.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.web": [
       "contributions.v1", "core.v1", "execution-runtime.v1",
-      "packaging.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "secrets.v1", "settings.schema.v1", "settings.v1", "worker-protocol.v1"
+      "packaging.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "secrets.v1", "settings.schema.v1", "settings.v1", "worker-protocol.v2"
     ]
   }
 }

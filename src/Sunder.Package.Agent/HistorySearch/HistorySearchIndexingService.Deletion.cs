@@ -7,18 +7,19 @@ internal sealed partial class HistorySearchIndexingService
 
     private async Task DeleteSessionDataAsync(Guid sessionId)
     {
+        await WaitForPreparationAsync(CancellationToken.None).ConfigureAwait(false);
         await _semanticChangeGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            await _semanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
+            await SemanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
             await _operationGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
                 var projectionChanged = false;
                 try
                 {
-                    projectionChanged = _projection.DeleteSessionDocuments(sessionId);
-                    if (projectionChanged && _projection.GetSnapshot().ActiveTextGenerationId is null)
+                    projectionChanged = Projection.DeleteSessionDocuments(sessionId);
+                    if (projectionChanged && Projection.GetSnapshot().ActiveTextGenerationId is null)
                     {
                         lock (_pendingLock)
                         {
@@ -30,7 +31,7 @@ internal sealed partial class HistorySearchIndexingService
                 }
                 catch (Exception exception)
                 {
-                    if (!_projection.TryRecover(exception))
+                    if (!Projection.TryRecover(exception))
                     {
                         throw;
                     }
@@ -42,16 +43,16 @@ internal sealed partial class HistorySearchIndexingService
                     }
                     projectionChanged = true;
                 }
-                var configuration = _projection.GetConfiguration();
-                _semanticFence.Activate(configuration.Revision);
+                var configuration = Projection.GetConfiguration();
+                SemanticFence.Activate(configuration.Revision);
                 if (projectionChanged)
                 {
-                    _state.RefreshProjection();
+                    State.RefreshProjection();
                 }
             }
             catch
             {
-                _semanticFence.Activate(_projection.GetConfiguration().Revision);
+                SemanticFence.Activate(Projection.GetConfiguration().Revision);
                 throw;
             }
             finally

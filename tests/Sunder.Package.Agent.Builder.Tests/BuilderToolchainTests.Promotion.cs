@@ -7,6 +7,27 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed partial class BuilderToolchainTests
 {
+    [Fact]
+    public async Task InterruptedPromotionRestoresThePreviousInstallationOffline()
+    {
+        using var fixture = new Fixture();
+        fixture.AddNode("24.22.0", "11.19.1");
+        using var service = fixture.Service();
+        var installed = await service.EnsureAsync(BuilderProjectKind.Node);
+        var receipt = Path.Combine(installed.RootPath, "builder-toolchain-receipt.json");
+        var original = await System.IO.File.ReadAllBytesAsync(receipt);
+        Directory.Move(installed.RootPath, installed.RootPath + ".previous");
+        fixture.Offline = true;
+
+        using var restarted = fixture.Service();
+        using var selection = await restarted.EnsureSelectedAsync(BuilderProjectKind.Node);
+        Assert.True(selection.Installation.IsHealthy);
+        Assert.Equal(installed.RootPath, selection.Installation.RootPath);
+        Assert.Equal(original, await System.IO.File.ReadAllBytesAsync(receipt));
+        Assert.False(Directory.Exists(installed.RootPath + ".previous"));
+        Assert.Equal(1, fixture.Downloads);
+    }
+
     [WindowsFact("Windows denies directory rename while a child file lacks delete sharing.")]
     public async Task PromotionReusesVerifiedPayloadAfterChildFileIsReleased()
     {
@@ -118,7 +139,7 @@ public sealed partial class BuilderToolchainTests
 
         Assert.Contains("promotion and rollback failed", failure.Message);
         var staging = Assert.Single(Directory.EnumerateDirectories(fixture.PathOf("private-toolchains/staging")));
-        Assert.Equal(receipt, await System.IO.File.ReadAllBytesAsync(Path.Combine(staging, "previous", "builder-toolchain-receipt.json")));
+        Assert.Equal(receipt, await System.IO.File.ReadAllBytesAsync(Path.Combine(previous.RootPath + ".previous", "builder-toolchain-receipt.json")));
         Assert.Equal("unexpected", await System.IO.File.ReadAllTextAsync(Path.Combine(previous.RootPath, "keep")));
         Assert.True(Directory.Exists(Path.Combine(staging, "payload")));
     }

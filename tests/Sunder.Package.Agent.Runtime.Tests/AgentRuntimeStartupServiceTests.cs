@@ -128,20 +128,8 @@ public sealed class AgentRuntimeStartupServiceTests
             // Completed drains may already have cleared their lifetime fields.
             worker.GetType().GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(worker)
                 is not CancellationTokenSource { IsCancellationRequested: false });
-        var history = provider.GetRequiredService<HistorySearchStore>();
-        history.ChangeConfiguration(true, "test.embedding", "test.provider", "test.model", new string('a', 64));
-        using (var connection = Open(history.DatabasePath))
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = """
-                CREATE TRIGGER RejectWorkerGenerationHistoryConfiguration
-                BEFORE UPDATE ON HistoryConfiguration
-                BEGIN
-                    SELECT RAISE(ABORT, 'worker generation commit rejected');
-                END;
-                """;
-            command.ExecuteNonQuery();
-        }
+        // The last dispatcher fails after history, cleanup and lifecycle services have started.
+        await provider.GetRequiredService<AgentRunDispatcher>().DisposeAsync();
         var lifecycle = new AgentWorkerLifecycle(provider);
         lifecycle.CommitGeneration(new PackageRuntimeGeneration(Guid.NewGuid(), 1));
         var faultReported = false;
@@ -153,10 +141,10 @@ public sealed class AgentRuntimeStartupServiceTests
                 return ValueTask.CompletedTask;
             },
             CancellationToken.None).AsTask());
-        SqliteException exception;
+        ObjectDisposedException exception;
         try
         {
-            exception = await Assert.ThrowsAsync<SqliteException>(() => activation.WaitAsync(TestTimeout));
+            exception = await Assert.ThrowsAsync<ObjectDisposedException>(() => activation.WaitAsync(TestTimeout));
         }
         finally
         {
@@ -165,24 +153,24 @@ public sealed class AgentRuntimeStartupServiceTests
             {
                 await activation.WaitAsync(TestTimeout);
             }
-            catch (SqliteException)
+            catch (ObjectDisposedException)
             {
                 // The original activation failure is asserted above.
             }
         }
 
-        Assert.Contains("worker generation commit rejected", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(AgentRunDispatcher), exception.Message, StringComparison.Ordinal);
         Assert.True(logging.WorkersCancelledBeforeEmission);
         Assert.False(faultReported);
         Assert.Null(provider.GetRequiredService<AgentLocalStore>().OwnedRuntimeGeneration);
         Assert.False(provider.GetRequiredService<AgentBackgroundWorkService>().IsRunning);
         var diagnostic = Assert.Single(events.Events, value => value.EventName == "runtime.generation.startup-failed");
         Assert.Equal(PackageLogLevel.Error, diagnostic.Level);
-        Assert.Equal("history-search", diagnostic.Attributes["runtime.startup.phase"]);
-        Assert.Equal(typeof(SqliteException).FullName, diagnostic.Attributes["exception.type"]);
+        Assert.Equal("background-workers", diagnostic.Attributes["runtime.startup.phase"]);
+        Assert.Equal(typeof(ObjectDisposedException).FullName, diagnostic.Attributes["exception.type"]);
         Assert.Matches("^[a-f0-9]{64}$", Assert.IsType<string>(diagnostic.Attributes["exception.fingerprint"]));
         Assert.Null(diagnostic.Exception);
-        Assert.DoesNotContain("worker generation commit rejected", JsonSerializer.Serialize(diagnostic), StringComparison.Ordinal);
+        Assert.DoesNotContain(exception.Message, JsonSerializer.Serialize(diagnostic), StringComparison.Ordinal);
     }
 
     private sealed class StartupFailureLogging(RecordingPackageEventLogger events, string behavior) : IPackageLogging, IPackageEventLogger
@@ -301,7 +289,7 @@ public sealed class AgentRuntimeStartupServiceTests
     }
 
     [Fact]
-    public async Task FailedPartialStartup_UnwindsWorkersAndCanRetry()
+    public async Task FailedHistoryPreparation_BlocksHistoryButNotDispatchAndCanRetryOnReopen()
     {
         using var scope = RegressionTestPackageScope.Create();
         var catalog = new RegressionTestExtensionCatalog();
@@ -334,7 +322,15 @@ public sealed class AgentRuntimeStartupServiceTests
 
         await startup.StartAsync();
         var generation = new PackageRuntimeGeneration(Guid.NewGuid(), 1);
-        await Assert.ThrowsAsync<SqliteException>(() => startup.CommitGenerationAsync(generation));
+        await startup.CommitGenerationAsync(generation);
+        Assert.True(provider.GetRequiredService<AgentBackgroundWorkService>().IsRunning);
+        var search = provider.GetRequiredService<HistorySearchService>();
+        await Assert.ThrowsAsync<SqliteException>(() => search.GetStateAsync(new()));
+        await using (var statuses = provider.GetRequiredService<AgentHistoryStatusStream>()
+                         .SubscribeAsync(new()).GetAsyncEnumerator())
+        {
+            await Assert.ThrowsAsync<SqliteException>(() => statuses.MoveNextAsync().AsTask());
+        }
 
         Assert.Equal(semanticConfiguration.Revision, projection.GetConfiguration().Revision);
         Assert.True(projection.GetConfiguration().SemanticEnabled);
@@ -342,6 +338,7 @@ public sealed class AgentRuntimeStartupServiceTests
             projection.DatabasePath,
             $"SELECT COUNT(*) FROM HistoryProjectionGenerations WHERE GenerationId = {abandonedGeneration};"));
 
+        await startup.StopAsync();
         using (var connection = Open(projection.DatabasePath))
         using (var command = connection.CreateCommand())
         {
@@ -352,7 +349,9 @@ public sealed class AgentRuntimeStartupServiceTests
         var sessions = provider.GetRequiredService<AgentSessionService>();
         var session = sessions.CreateSession("Retry session", workspaceId: workspace.WorkspaceId);
         sessions.AppendTextTurn(session.SessionId, AgentMessageRole.User, "startup retry history");
-        await startup.CommitGenerationAsync(generation);
+        await startup.StartAsync();
+        await startup.CommitGenerationAsync(new PackageRuntimeGeneration(Guid.NewGuid(), 2));
+        await search.GetStateAsync(new());
         Assert.False(projection.GetConfiguration().SemanticEnabled);
         Assert.Equal(0, ExecuteInt64(
             projection.DatabasePath,
@@ -446,6 +445,7 @@ public sealed class AgentRuntimeStartupServiceTests
         Assert.Equal("Expired", ExecuteString(
             store.DatabasePath,
             $"SELECT Status FROM AgentRuntimeGenerations WHERE Epoch = '{oldEpoch}';"));
+        await provider.GetRequiredService<HistorySearchIndexingService>().WaitForPreparationAsync(CancellationToken.None);
         Assert.Equal(0, ExecuteInt64(
             projection.DatabasePath,
             $"SELECT COUNT(*) FROM HistoryProjectionGenerations WHERE GenerationId = {abandonedGeneration};"));
@@ -513,6 +513,7 @@ public sealed class AgentRuntimeStartupServiceTests
         await startup.CommitGenerationAsync(candidate).WaitAsync(TestTimeout);
 
         Assert.Equal(candidate.ActivationId, store.GetCurrentRuntimeGeneration()?.Epoch);
+        await provider.GetRequiredService<HistorySearchIndexingService>().WaitForPreparationAsync(CancellationToken.None);
         Assert.Equal(0, ExecuteInt64(
             projection.DatabasePath,
             $"SELECT COUNT(*) FROM HistoryProjectionGenerations WHERE GenerationId = {abandonedGeneration};"));
@@ -918,14 +919,21 @@ public sealed class AgentRuntimeStartupServiceTests
         StealGeneration(originalStore.DatabasePath, originalEpoch, replacementEpoch, DateTimeOffset.UtcNow);
 
         await replacementStartup.StartAsync();
-        var replacementCommit = Task.Run(() => replacementStartup.CommitGenerationAsync(
-            new PackageRuntimeGeneration(replacementEpoch, 2)));
-        await Task.Delay(100);
-        Assert.False(replacementCommit.IsCompleted);
-
-        releaseActivation.Set();
-        originalProjection.BeforeMutation = null;
-        await replacementCommit.WaitAsync(TimeSpan.FromSeconds(10));
+        var replacementIndexer = replacementProvider.GetRequiredService<HistorySearchIndexingService>();
+        Task preparation;
+        try
+        {
+            await replacementStartup.CommitGenerationAsync(new PackageRuntimeGeneration(replacementEpoch, 2))
+                .WaitAsync(TestTimeout);
+            preparation = replacementIndexer.WaitForPreparationAsync(CancellationToken.None);
+            Assert.False(preparation.IsCompleted);
+        }
+        finally
+        {
+            originalProjection.BeforeMutation = null;
+            releaseActivation.Set();
+        }
+        await preparation.WaitAsync(TestTimeout);
         var replacementProjection = replacementProvider.GetRequiredService<HistorySearchStore>();
         var replacementState = replacementProvider.GetRequiredService<HistorySearchRuntimeState>();
         await WaitUntilAsync(() => replacementProjection.GetSnapshot().ActiveTextGenerationId is not null
@@ -935,8 +943,7 @@ public sealed class AgentRuntimeStartupServiceTests
             $"Replacement History startup failed: {replacementState.Current.FailureCode} {replacementState.Current.FailureMessage}");
 
         Assert.Equal(replacementEpoch, replacementProjection.GetSnapshot().RuntimeEpoch);
-        Assert.Equal(replacementEpoch, replacementProvider
-            .GetRequiredService<HistorySearchIndexingService>().RuntimeEpoch);
+        Assert.Equal(replacementEpoch, replacementIndexer.RuntimeEpoch);
         Assert.Equal(
             replacementEpoch,
             Assert.IsType<HistoryProjectionGeneration>(replacementProjection.GetActiveTextGeneration()).RuntimeEpoch);

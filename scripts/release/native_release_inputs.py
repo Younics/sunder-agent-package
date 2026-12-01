@@ -279,7 +279,7 @@ def validate_manifest(data, package_id, version, rids, has_app=None):
     for target in runtime:
         require(target["kind"] == "worker" and re.fullmatch(r"lib/[A-Za-z0-9._-]+\.dll", target["entryPoint"])
                 and target["executionRuntime"] == runtime_requirement(framework),
-                "Expected a framework-dependent Worker V1 module")
+                "Expected a framework-dependent Worker V2 module")
     return manifest
 
 

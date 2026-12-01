@@ -2,7 +2,18 @@ namespace Sunder.Package.Agent.HistorySearch;
 
 internal sealed partial class HistorySearchIndexingService
 {
+    private Task _preparation = Task.CompletedTask;
+
     public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        await StartInBackgroundAsync(cancellationToken).ConfigureAwait(false);
+        await WaitForPreparationAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task WaitForPreparationAsync(CancellationToken token)
+        => Volatile.Read(ref _preparation).WaitAsync(token);
+
+    internal async Task StartInBackgroundAsync(CancellationToken cancellationToken, Guid? runtimeEpoch = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -26,20 +37,24 @@ internal sealed partial class HistorySearchIndexingService
             _started = true;
             var signal = _signal;
             var lifetime = _lifetime;
-            try
+            var preparation = Services.AgentServiceOwnedTask.Run(async () =>
             {
+                lifetime.Token.ThrowIfCancellationRequested();
+                if (runtimeEpoch is { } epoch) BindRuntimeGeneration(epoch);
                 await PrepareStartupAsync().ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                _worker = RunAsync(signal, lifetime.Token);
-                signal.Writer.TryWrite(true);
-            }
-            catch
+            });
+            Volatile.Write(ref _preparation, preparation);
+            _worker = Services.AgentServiceOwnedTask.Run(async () =>
             {
-                _started = false;
-                await lifetime.CancelAsync().ConfigureAwait(false);
-                signal.Writer.TryComplete();
-                throw;
-            }
+                try
+                {
+                    await preparation.ConfigureAwait(false);
+                    await RunAsync(signal, lifetime.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                catch (Exception error) { PublishIndexingFailure(error); }
+            });
+            signal.Writer.TryWrite(true);
         }
         finally
         {
@@ -96,10 +111,10 @@ internal sealed partial class HistorySearchIndexingService
         var suspended = false;
         try
         {
-            await _semanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
+            await SemanticFence.SuspendAndDrainAsync().ConfigureAwait(false);
             suspended = true;
-            var maintenance = _projection.EnforceLocalOnlyAutomaticMaintenance();
-            _semanticFence.Activate(maintenance.Configuration.Revision);
+            var maintenance = Projection.EnforceLocalOnlyAutomaticMaintenance();
+            SemanticFence.Activate(maintenance.Configuration.Revision);
             suspended = false;
             return maintenance.StaleTextGenerationInvalidated;
         }
@@ -107,23 +122,23 @@ internal sealed partial class HistorySearchIndexingService
         {
             if (suspended)
             {
-                _semanticFence.Activate(_projection.GetConfiguration().Revision);
+                SemanticFence.Activate(Projection.GetConfiguration().Revision);
             }
         }
     }
 
     private async Task PrepareStartupAsync()
     {
-        if (!_projection.IsAvailable)
+        if (!Projection.IsAvailable)
         {
             return;
         }
 
         var staleGenerationInvalidated = await EnforceLocalOnlyAtStartupAsync().ConfigureAwait(false);
-        var activeText = _projection.GetActiveTextGeneration();
+        var activeText = Projection.GetActiveTextGeneration();
         if (staleGenerationInvalidated)
         {
-            _state.Publish(status => status with
+            State.Publish(status => status with
             {
                 Availability = HistorySearchAvailability.Rebuilding,
                 ProgressCompleted = 0,
@@ -137,11 +152,11 @@ internal sealed partial class HistorySearchIndexingService
         _rebuildRequested = activeText is null
                             || activeText.ExtractorVersion != HistorySearchVersions.Extractor
                             || activeText.RedactionVersion != HistorySearchVersions.Redaction
-                            || _projection.WasRecovered;
+                            || Projection.WasRecovered;
         _startupReconciliationRequired = !_rebuildRequested && activeText is not null;
         if (_rebuildRequested)
         {
-            _state.Publish(status => status with
+            State.Publish(status => status with
             {
                 Availability = HistorySearchAvailability.Rebuilding,
                 ProgressCompleted = 0,
@@ -152,7 +167,7 @@ internal sealed partial class HistorySearchIndexingService
         }
         else
         {
-            _state.Publish(status => status with
+            State.Publish(status => status with
             {
                 Availability = HistorySearchAvailability.Rebuilding,
                 LexicalEnabled = true,

@@ -166,7 +166,7 @@ public sealed class GeneratedPackageManifestTests
                 {
                     Assert.Equal(packageId == "younics.ai.agent.execution.docker",
                         capabilities.Contains(SunderSdkCapabilities.DockerEnvironmentV1, StringComparer.Ordinal));
-                    Assert.Contains("worker-protocol.v1", capabilities, StringComparer.Ordinal);
+                    Assert.Contains("worker-protocol.v2", capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain("runtime-operations.v1", capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain("runtime-invocation-errors.v1", capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain(SunderSdkCapabilities.ThemingV1, capabilities, StringComparer.Ordinal);
@@ -178,7 +178,7 @@ public sealed class GeneratedPackageManifestTests
                     Assert.Contains("app-bridge.v1", capabilities, StringComparer.Ordinal);
                     Assert.Equal("12.1.4", target.GetProperty("avaloniaVersion").GetString()!.Split('+')[0]);
                     Assert.Contains(SunderSdkCapabilities.ThemingV1, capabilities, StringComparer.Ordinal);
-                    Assert.DoesNotContain("worker-protocol.v1", capabilities, StringComparer.Ordinal);
+                    Assert.DoesNotContain("worker-protocol.v2", capabilities, StringComparer.Ordinal);
                     Assert.Equal(packageId == "younics.sunder.package.maker",
                         capabilities.Contains(SunderSdkCapabilities.AppStateUpdatesV1, StringComparer.Ordinal));
                 }

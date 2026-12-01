@@ -377,7 +377,7 @@ public sealed class PackageFamilyArchiveContractTests
             Assert.Equal($">={frameworkVersion.Major}.0.0 <{frameworkVersion.Major + 1}.0.0", RequiredString(executionRuntime, "versionRange"));
             Assert.Equal(DotNetModuleAbi, RequiredString(executionRuntime, "moduleAbi"));
             Assert.Contains(
-                "worker-protocol.v1",
+                "worker-protocol.v2",
                 target.GetProperty("requiredHostCapabilities").EnumerateArray()
                     .Select(static capability => capability.GetString()),
                 StringComparer.Ordinal);
@@ -388,7 +388,7 @@ public sealed class PackageFamilyArchiveContractTests
             Assert.Equal("avalonia", RequiredString(target, "kind"));
             Assert.Equal(package.TargetFramework, RequiredString(target, "targetFramework"));
             Assert.DoesNotContain(
-                "worker-protocol.v1",
+                "worker-protocol.v2",
                 target.GetProperty("requiredHostCapabilities").EnumerateArray()
                     .Select(static capability => capability.GetString()),
                 StringComparer.Ordinal);

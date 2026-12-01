@@ -133,7 +133,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
     // on its emitting thread, not the later return from the whole install.
     private sealed class HubActivationObserver : ILoggerProvider, ILogger
     {
-        private const string Ack = "Worker V1 activation acknowledged for package {PackageId}, activation {ActivationId}, generation {SessionGeneration}";
+        private const string Ack = "Worker V2 activation acknowledged for package {PackageId}, activation {ActivationId}, generation {SessionGeneration}";
         private readonly ConcurrentDictionary<(string, Guid, long), DateTimeOffset> _acks = new();
         public void Attach(ILoggingBuilder logging)
             => logging.AddProvider(this).AddFilter<HubActivationObserver>(null, LogLevel.Information);

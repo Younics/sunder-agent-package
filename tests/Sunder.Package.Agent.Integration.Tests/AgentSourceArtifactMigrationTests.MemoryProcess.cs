@@ -102,7 +102,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             };
             var target = Assert.Single(manifest.GetProperty("targets").EnumerateArray(), value => value.GetProperty("role").GetString() == "runtime");
             start.ArgumentList.Add(Path.Combine(runtimeRoot, target.GetProperty("entryPoint").GetString()!));
-            start.Environment["SUNDER_WORKER_PROTOCOL"] = "sunder.worker.v1";
+            start.Environment["SUNDER_WORKER_PROTOCOL"] = "sunder.worker.v2";
             start.Environment["SUNDER_DEVELOPMENT_TOOLCHAIN"] = JsonSerializer.Serialize(ReadDevelopmentToolchain());
             start.Environment["SUNDER_PACKAGE_ID"] = _packageId;
             start.Environment["SUNDER_PACKAGE_VERSION"] = _packageVersion;
@@ -127,7 +127,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 contractVersion = provider.GetProperty("contractVersion").GetString(), descriptorSha256 = provider.GetProperty("descriptorSha256").GetString(),
                 abiSha256 = provider.GetProperty("abiSha256").GetString(),
             }).ToArray();
-            await Send(new { type = "host.hello", protocol = "sunder.worker.v1", protocolVersion = 1, challenge = "memory-source",
+            await Send(new { type = "host.hello", protocol = "sunder.worker.v2", protocolVersion = 2, challenge = "memory-source",
                 packageId = _packageId, packageVersion = _packageVersion, activationId = _activation, sessionId = "memory-source-test", providers = identities,
                 resourceProfile = profile, resourceProfileHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(profile, Json))) });
             var ready = await Until("worker.ready");
@@ -137,8 +137,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await Until("worker.candidate-started");
             await Send(new { type = "host.commit-generation", activationId = _activation, sessionGeneration = 1 });
             await Until("worker.generation-committed");
-            await Send(new { type = "host.prepare-storage-migrations", activationId = _activation, sessionGeneration = 1 });
-            await Until("worker.storage-migrations-prepared");
+            if (Contributions.GetProperty("storageMigrations").GetArrayLength() != 0)
+            {
+                await Send(new { type = "host.prepare-storage-migrations", activationId = _activation, sessionGeneration = 1 });
+                await Until("worker.storage-migrations-prepared");
+            }
         }
 
         internal async Task Activate()

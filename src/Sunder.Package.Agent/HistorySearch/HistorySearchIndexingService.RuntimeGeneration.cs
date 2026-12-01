@@ -6,10 +6,10 @@ internal sealed partial class HistorySearchIndexingService
 
     internal Guid? RuntimeEpoch => _runtimeEpoch;
 
-    internal void BindRuntimeGeneration(Guid epoch)
+    private void BindRuntimeGeneration(Guid epoch)
     {
         _authoritative.EnsureRuntimeGenerationCurrent();
-        _projection.BindRuntimeEpoch(epoch, _authoritative.EnsureRuntimeGenerationCurrent);
+        Projection.BindRuntimeEpoch(epoch, _authoritative.EnsureRuntimeGenerationCurrent);
         _runtimeEpoch = epoch;
     }
 

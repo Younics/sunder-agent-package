@@ -36,13 +36,16 @@ public sealed partial class BuilderRuntimeService(IPackageContext context) : IAs
         {
             ObjectDisposedException.ThrowIf(stopping, this);
             if (toolchainUpdateStarted) return ValueTask.CompletedTask;
-            var service = GetBackend().Service;
             toolchainUpdateStarted = true;
             toolchainUpdate = Task.Run(async () =>
             {
                 foreach (var kind in new[] { BuilderProjectKind.Dotnet, BuilderProjectKind.Node })
                 {
-                    try { await service.UpgradeManagedAsync(kind, cancellationToken: toolchainUpdateCancellation.Token).ConfigureAwait(false); }
+                    try
+                    {
+                        toolchainUpdateCancellation.Token.ThrowIfCancellationRequested();
+                        await GetBackend().Service.UpgradeManagedAsync(kind, cancellationToken: toolchainUpdateCancellation.Token).ConfigureAwait(false);
+                    }
                     catch (OperationCanceledException) when (toolchainUpdateCancellation.IsCancellationRequested) { return; }
                     catch (Exception error) when (BuilderToolchainService.Recoverable(error))
                     {

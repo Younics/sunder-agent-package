@@ -66,12 +66,19 @@ public sealed partial class AgentLocalStore
         return recovered;
     }
 
-    internal void RecoverRuntimeState()
+    // Each step commits its own fenced SQLite transaction. A killed owner can
+    // repeat these steps; no dispatcher may claim work until they all finish.
+    internal void RecoverInterruptedWork()
     {
         RecoverToolExecutions();
         RecoverInterruptedPermissionClaims();
         RecoverAmbiguousParentContinuationWork();
         RecoverUnownedActiveRuns();
+    }
+
+    internal void RecoverRuntimeState()
+    {
+        RecoverInterruptedWork();
         var now = DateTimeOffset.UtcNow;
         while (RecoverLifecycleDeliveryLeases(now) == MaxLifecycleReconciliationBatchSize)
         {

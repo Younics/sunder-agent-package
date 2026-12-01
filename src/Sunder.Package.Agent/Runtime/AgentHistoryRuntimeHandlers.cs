@@ -81,14 +81,16 @@ internal sealed class AgentTranscriptAroundTurnHandler(
 internal sealed class AgentHistoryStatusStream : IDisposable
 {
     private readonly HistorySearchRuntimeState _state;
+    private readonly HistorySearchIndexingService _indexer;
     private readonly object _lock = new();
     private readonly Dictionary<long, Channel<HistorySearchStatus>> _subscribers = [];
     private long _nextSubscriberId;
     private bool _disposed;
 
-    internal AgentHistoryStatusStream(HistorySearchRuntimeState state)
+    internal AgentHistoryStatusStream(HistorySearchRuntimeState state, HistorySearchIndexingService indexer)
     {
         _state = state;
+        _indexer = indexer;
         state.Changed += OnChanged;
     }
 
@@ -97,6 +99,7 @@ internal sealed class AgentHistoryStatusStream : IDisposable
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        await _indexer.WaitForPreparationAsync(cancellationToken).ConfigureAwait(false);
         var channel = Channel.CreateBounded<HistorySearchStatus>(new BoundedChannelOptions(1)
         {
             SingleReader = true,
