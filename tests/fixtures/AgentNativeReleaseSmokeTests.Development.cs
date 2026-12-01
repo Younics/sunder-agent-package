@@ -111,6 +111,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
                 await VerifySupervisedSnapshotAsync(services, paths, appConnection, rid, metrics, root, originalSnapshot, snapshotPath);
                 await VerifyOwnerUnaryAndStreamAsync(services, owner, rid, appConnection, root);
             }
+            if (TestsPackage(BuilderPackageId)) await VerifyMakerToolsWithAgentAsync(services, owner, root);
             if (TestsPackage(McpPackageId)) await VerifyMcpCallbackAsync(services, owner);
             if (TestsPackage(OpenAiPackageId)) await VerifyOpenAiAuthAsync(services);
             ExecutionRuntimeProcessObservation? crashed = TestsPackage(ShellPackageId) ? await VerifyCrashIsolationAsync(owner, observed, temporary) : null;

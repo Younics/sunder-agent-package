@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from uuid import uuid4
 from zipfile import ZipFile
 
 from ci_platforms import RIDS
@@ -32,11 +33,17 @@ def image_name(version, rid):
             else f"Sunder-{version}-app-{rid}-{channel}-full.nupkg")
 
 
+def fresh_download_url(asset_url):
+    # A cached GitHub redirect can outlive its signed CDN URL (HTTP 618).
+    # Only the GET needs a fresh redirect; receipts identify the canonical asset.
+    return f"{asset_url}?request={uuid4().hex}"
+
+
 @lru_cache(maxsize=8)
 def release_provenance(version):
     data = subprocess.check_output(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--max-time", "45", "--max-filesize", str(1024**2),
-        f"{DISTRIBUTION}/app/v{version}/release-provenance.json"], timeout=50)
+        fresh_download_url(f"{DISTRIBUTION}/app/v{version}/release-provenance.json")], timeout=50)
     return inputs.decode(data)
 
 
@@ -118,7 +125,7 @@ def prepare(destination, rid=None, *, installed=False):
     env = inputs.isolated_env(destination / "home", destination / "home/contracts")
     subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
                     "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
-                    "--max-filesize", str(selected["size"]), "--output", str(archive), selected["url"]],
+                    "--max-filesize", str(selected["size"]), "--output", str(archive), fresh_download_url(selected["url"])],
                    env=env, check=True, timeout=185)
     inputs.require(inputs.regular(archive).stat().st_size == selected["size"]
                    and inputs.file_sha(archive) == selected["sha256"], "App release image differs from the reviewed publication")
