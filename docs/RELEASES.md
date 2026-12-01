@@ -41,9 +41,8 @@ published owner can still ship.
    successful uploads. Windows, Linux and macOS each install and exercise the
    package on x64 and ARM64 under real Hub policy. Production admits one
    plan query at a time, including the check immediately before install commit.
-   Release and Validate therefore queue their live Hub install jobs one at a
-   time. The release makes no Hub writes until all install jobs finish, so
-   its own writes cannot invalidate install previews.
+   Release queues these installs one at a time and makes no Hub writes until
+   all installs in the wave finish, so its own writes cannot invalidate install previews.
 5. **Promote and announce.** Only packages with a successful install job and
    its receipt on every RID reach promotion. Verify and retain those six receipts,
    use a revision-fenced dist-tag PUT to advance `latest` or `preview` (preserving
@@ -82,8 +81,9 @@ python3 -B scripts/ci/agent_ci.py validate --packages "$package" --inputs "$work
 ```
 
 For an unpublished owner, **Validate** builds its native leaves, composes its
-archive and checks that it satisfies the consumers' declared locks. There is
-no historical authoring archive to reproduce or version-specific test waiver.
+archive and checks that it satisfies the consumers' declared locks. This works
+without a previously Listed Agent or a `latest` tag on Hub. There is no
+historical authoring archive to reproduce or version-specific test waiver.
 See [native inputs](native-release-inputs.md) and [cold acceptance](cold-release-inputs.md).
 
 ### Recovery and configuration
@@ -127,7 +127,3 @@ performs installed acceptance using `eng/ci/installed-app-release.json`; each
 receipt identifies the acceptance commit and the App image used. Historical
 batch drafts use their original workflow. The [reverse workflow](../.github/workflows/sunder-agent-cohort-rollback.yml)
 prepares a reviewed reverse request and does not apply it.
-
-PR validation resolves Hub `latest` once and exercises that Listed Agent version
-read-only. Its result is required for executable changes; only
-the six release jobs can supply receipts for promotion of a staged archive.
