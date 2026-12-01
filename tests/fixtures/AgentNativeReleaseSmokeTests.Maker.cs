@@ -52,7 +52,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Assert.Equal(BuilderPackageId, Assert.Single(GetWorkers(owner)).Key);
             Assert.Empty(await lifecycle.GetInstalledAsync());
             owner.MarkReady();
-            await VerifyStandaloneMakerAsync(provider, owner, rid, root);
+            await VerifyStandaloneMakerAsync(provider, owner, rid);
             await VerifyBuilderProjectLifecycleAsync(provider, owner, rid, root,
                 provider.GetRequiredService<ExecutionRuntimeStoreLayout>().GetContentRootPath(receipt.ContentIdentity), metrics, observed, temporary, appConnection);
         }, async () =>
@@ -79,42 +79,45 @@ public sealed partial class AgentNativeReleaseSmokeTests
         });
     }
 
-    private static async Task VerifyStandaloneMakerAsync(IServiceProvider services, RuntimeSessionOwner owner, string rid, string root)
+    private static async Task VerifyStandaloneMakerAsync(IServiceProvider services, RuntimeSessionOwner owner, string rid)
     {
         var package = Assert.Single(services.GetRequiredService<PackageSessionLifecycleService>().GetSessionPackages());
         Assert.Equal(BuilderPackageId, package.PackageId);
         Assert.True(package.IsEnabled);
         Assert.Equal(PackageReadinessState.Ready, package.Readiness);
         Assert.Equal(BuilderPackageId, Assert.Single(services.GetRequiredService<RuntimePackageUiService>().GetActiveSnapshots(rid)).PackageId);
-        var catalog = services.GetRequiredService<RuntimeRpcCatalog>();
-        var providers = catalog.GetSnapshot().Providers;
-        Assert.Equal(new[] { "builder.runtime", "maker.permissions", "maker.tools" }, providers.Select(row => row.ProviderId).Order(StringComparer.Ordinal));
-        Assert.All(providers, row =>
-        {
-            Assert.Equal(BuilderPackageId, row.PackageId);
-            Assert.Equal(SunderRpcProviderState.Active, row.State);
-        });
+        var backend = Assert.Single(services.GetRequiredService<RuntimeRpcCatalog>().GetSnapshot().Providers);
+        Assert.Equal((BuilderPackageId, "builder.runtime", BuilderRuntimeContractId, SunderRpcProviderState.Active),
+            (backend.PackageId, backend.ProviderId, backend.ContractId, backend.State));
         var activation = owner.State.ActiveSession.LoadedPackageMap[BuilderPackageId];
         Assert.True(activation.Source.DevelopmentImports!.IsLocal);
         Assert.Null(activation.Source.DevelopmentImports.RegistryOrigin);
+        Assert.Contains(AgentPackageId, activation.Source.DevelopmentOmittedPackages);
         var rpc = new RuntimeRpcClient(services.GetRequiredService<RuntimeRpcBroker>(), new(BuilderPackageId, activation.RuntimeActivationId));
         var denied = await Assert.ThrowsAsync<SunderRpcException>(() => rpc.DiscoverAsync("younics.ai.agent.tool.source").AsTask());
         Assert.Equal(SunderRpcErrorKind.PermissionDenied, denied.Error.Kind);
-        var tools = Assert.Single(providers, row => row.ProviderId == "maker.tools");
-        var handler = Assert.Single(activation.RpcProviders.Values, row => row.ProviderId == tools.ProviderId).Handler;
+        Assert.False(activation.Worker.GenerationCompletion.IsCompleted);
+    }
+
+    private static async Task VerifyMakerToolsWithAgentAsync(IServiceProvider services, RuntimeSessionOwner owner, string root)
+    {
+        const string contract = "younics.ai.agent.tool.source";
+        var agent = owner.State.ActiveSession.LoadedPackageMap[AgentPackageId];
+        var rpc = new RuntimeRpcClient(services.GetRequiredService<RuntimeRpcBroker>(), new(AgentPackageId, agent.RuntimeActivationId));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var invocation = new SunderRpcInvocationContext(BuilderPackageId, package.Version, tools, DateTimeOffset.UtcNow.AddSeconds(5), 1, deadline.Token);
-        var description = await handler.InvokeUnaryAsync(invocation, "tool-source", "describe", JsonSerializer.SerializeToElement(new { }), deadline.Token);
+        var tools = Assert.Single((await rpc.DiscoverAsync(contract, deadline.Token)).Providers,
+            row => row.PackageId == BuilderPackageId && row.ProviderId == "maker.tools");
+        var description = await rpc.InvokeAsync(tools.Endpoint, "tool-source", "describe", JsonSerializer.SerializeToElement(new { }), cancellationToken: deadline.Token);
         Assert.Equal("package-maker", description.GetProperty("sourceId").GetString());
-        var rejection = await handler.InvokeUnaryAsync(invocation, "tool-source", "validate-arguments", JsonSerializer.SerializeToElement(new
+        var rejection = await rpc.InvokeAsync(tools.Endpoint, "tool-source", "validate-arguments", JsonSerializer.SerializeToElement(new
         {
             toolId = "maker_package",
             argumentsJson = JsonSerializer.Serialize(new { package = Path.Combine(root, "project/app/index.html") }),
-        }), deadline.Token);
+        }), cancellationToken: deadline.Token);
         Assert.True(rejection.GetProperty("isError").GetBoolean());
         Assert.Equal("maker.invalid-request", rejection.GetProperty("errorCode").GetString());
-        Assert.Equal(tools.Endpoint, Assert.Single(catalog.GetSnapshot().Providers, row => row.ProviderId == tools.ProviderId).Endpoint);
-        Assert.False(activation.Worker.GenerationCompletion.IsCompleted);
+        Assert.Equal(tools.Endpoint, Assert.Single((await rpc.DiscoverAsync(contract, deadline.Token)).Providers, row => row.ProviderId == tools.ProviderId).Endpoint);
+        Assert.False(owner.State.ActiveSession.LoadedPackageMap[BuilderPackageId].Worker.GenerationCompletion.IsCompleted);
     }
 
     private static async Task VerifyBuilderProjectLifecycleAsync(IServiceProvider services, RuntimeSessionOwner owner,
