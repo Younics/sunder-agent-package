@@ -216,7 +216,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
         {
             await child.WaitForOutputAsync(output => output.Contains("agent-family-app: materialized-and-activated", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(90), deadline.Token);
-            var policyRoot = Path.Combine(paths.RootPath, RuntimeV1StateDescriptor.AppPolicySessionsDirectory);
+            var policyRoot = Path.Combine(paths.RootPath, RuntimeStateDescriptor.AppPolicySessionsDirectory);
             using (var proof = JsonDocument.Parse(await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(policyRoot, "*.json")), deadline.Token)))
             {
                 Assert.Equal(child.Id, proof.RootElement.GetProperty("process").GetProperty("processId").GetInt32());
