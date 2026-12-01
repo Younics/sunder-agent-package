@@ -32,7 +32,7 @@
         "type": "Direct",
         "requested": "[1.1.0, )",
         "resolved": "1.1.0",
-        "contentHash": "ekfeyXp8lvW2dv4ztyAtQwoR7BEsKgHRTrzhzeP/PixfUNwK4gSc65NaWE405zXHu7FVa1inl1m7w2aKp0zgBQ==",
+        "contentHash": "Oc69oulONSOVqRqBuJy8pqVsVzHg9EdFcTA7og8nCEwjsc2C3TjcezOhNM/T0z2IESEl47TMd8I0ZogLanYauw==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.13",
           "Sunder.Sdk": "[1.0.2]"
