@@ -17,7 +17,7 @@ using MemoryWorker::Sunder.Package.Agent.Memory.Semantic.Services;
 using IAgentOwnerRuntimeProvider = AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services.IAgentRuntimeService;
 using Sunder.Package.Agent.Protocol;
 using AgentApp::Sunder.Package.Agent.Runtime;
-using AgentOwnerRuntimeProvider = Sunder.Package.Agent.Runtime.AgentOwnerRuntimeProvider;
+using WorkerRuntime = Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Worker;
@@ -361,7 +361,7 @@ public sealed class OwnerRpcFaultMappingTests
         public AgentOwnerBoundary(bool failCatalog = false)
         {
             Services = RegressionTestRuntime.Create(_scope.Context, _catalog);
-            var owner = Services.GetRequiredService<AgentOwnerRuntimeProvider>();
+            var owner = Services.GetRequiredService<WorkerRuntime.AgentOwnerRuntimeProvider>();
             if (failCatalog)
             {
                 // Substitute only the business dependency. The public owner call
@@ -370,8 +370,11 @@ public sealed class OwnerRpcFaultMappingTests
                 _faultCatalog.Add(ThrowingBusinessService.Create<AgentServices.ISelectableCapabilityProviderService>(
                     new InvalidOperationException(UnexpectedMessage)));
                 _faultProfiles = ActivatorUtilities.CreateInstance<AgentProfileService>(Services, _faultCatalog);
-                var handler = ActivatorUtilities.CreateInstance<global::Sunder.Package.Agent.Runtime.AgentCatalogHandler>(Services, _faultProfiles);
-                owner = ActivatorUtilities.CreateInstance<AgentOwnerRuntimeProvider>(Services, handler);
+                var handler = ActivatorUtilities.CreateInstance<WorkerRuntime.AgentCatalogHandler>(Services, _faultProfiles);
+                owner = ActivatorUtilities.CreateInstance<WorkerRuntime.AgentOwnerRuntimeProvider>(
+                    Services, handler, Deferred<WorkerRuntime.AgentHistorySearchHandler>(),
+                    Deferred<WorkerRuntime.AgentHistoryStateHandler>(), Deferred<WorkerRuntime.AgentHistoryCommandHandler>(),
+                    Deferred<WorkerRuntime.AgentHistoryStatusStream>());
             }
             Client = _catalog.AddOwnerRuntimeProvider(owner);
             Resources = new AgentOwnerResources(
@@ -385,6 +388,8 @@ public sealed class OwnerRpcFaultMappingTests
 
         public IAgentOwnerRuntimeProvider Client { get; }
         public AgentOwnerResources Resources { get; }
+
+        private Lazy<T> Deferred<T>() where T : notnull => new(Services.GetRequiredService<T>);
 
         public async ValueTask DisposeAsync()
         {
