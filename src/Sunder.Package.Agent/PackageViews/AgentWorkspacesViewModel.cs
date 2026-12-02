@@ -151,10 +151,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
             {
                 if (_initializationFailureStatus is not null
                     && (string.Equals(StatusText, _initializationFailureStatus, StringComparison.Ordinal)
-                        || string.Equals(
-                            StatusText,
-                            "Agent Runtime is unavailable. Reconnecting...",
-                            StringComparison.Ordinal)))
+                        || StatusText is IAgentRuntimeAvailability.ReconnectingMessage or IAgentRuntimeAvailability.StoppedMessage))
                 {
                     ClearStatus();
                 }
@@ -492,7 +489,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
             }
             else if (state is AgentRuntimeConnectionState.Unavailable or AgentRuntimeConnectionState.Reconnecting)
             {
-                SetStatus("Agent Runtime is unavailable. Reconnecting...", AgentWorkspaceStatusKind.Warning);
+                SetStatus(IAgentRuntimeAvailability.Notice(state), AgentWorkspaceStatusKind.Warning);
             }
         });
 

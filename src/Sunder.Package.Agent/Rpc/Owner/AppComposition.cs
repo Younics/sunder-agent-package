@@ -53,7 +53,7 @@ namespace Sunder.Package.Agent.Runtime
     internal sealed partial class AgentAppRuntimeGateway
     {
         [ActivatorUtilitiesConstructor]
-        internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, AgentOwnerResources resources)
-            : this(owner, (IAgentOwnerResources)resources) { }
+        internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, AgentOwnerResources resources, IPackageContext context)
+            : this(owner, (IAgentOwnerResources)resources, context.Logging.Events) { }
     }
 }

@@ -54,7 +54,7 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
         timeProvider.FireAll();
         await WaitUntilAsync(() => viewModel.HasRuntimeNotice);
 
-        Assert.Equal("Agent Runtime is unavailable. Reconnecting...", viewModel.RuntimeNoticeText);
+        Assert.Equal(IAgentRuntimeAvailability.StoppedMessage, viewModel.RuntimeNoticeText);
         Assert.False(viewModel.HasStatusText);
     }
 
@@ -84,7 +84,7 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
     }
 
     [Fact]
-    public async Task TransportFailureTransitionsHealthyRuntimeToUnavailable()
+    public async Task FailedSaveReportsTransportFailureWithoutStoppingHealthyUpdates()
     {
         using var runtime = ProductionProfileRuntime.Create(
             new HttpRequestException("Injected Runtime transport failure."));
@@ -104,11 +104,9 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
             embeddingProviderId: null,
             embeddingModelId: null));
         timeProvider.FireAll();
-        await WaitUntilAsync(() => viewModel.HasRuntimeNotice);
-
         Assert.Equal("Injected Runtime transport failure.", exception.Message);
-        Assert.Equal(AgentRuntimeConnectionState.Unavailable, gateway.ConnectionState);
-        Assert.Equal("Agent Runtime is unavailable. Reconnecting...", viewModel.RuntimeNoticeText);
+        Assert.Equal(AgentRuntimeConnectionState.Connected, gateway.ConnectionState);
+        Assert.False(viewModel.HasRuntimeNotice);
     }
 
     [Theory]

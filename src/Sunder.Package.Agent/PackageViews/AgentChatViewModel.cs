@@ -602,11 +602,11 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         {
             if (state is AgentRuntimeConnectionState.Unavailable or AgentRuntimeConnectionState.Reconnecting)
             {
-                SetGlobalStatus("Agent Runtime is unavailable. Reconnecting...");
+                SetGlobalStatus(IAgentRuntimeAvailability.Notice(state));
             }
             else if (state == AgentRuntimeConnectionState.Connected)
             {
-                if (string.Equals(_globalStatusText, "Agent Runtime is unavailable. Reconnecting...", StringComparison.Ordinal))
+                if (_globalStatusText is IAgentRuntimeAvailability.ReconnectingMessage or IAgentRuntimeAvailability.StoppedMessage)
                 {
                     _globalStatusText = string.Empty;
                 }

@@ -19,7 +19,7 @@ public sealed partial class AgentChatViewModel
             _globalStatusText = string.Empty;
             if (_runtimeAvailability is { IsRuntimeAvailable: false })
             {
-                SetGlobalStatus("Agent Runtime is unavailable. Reconnecting...");
+                SetGlobalStatus(IAgentRuntimeAvailability.Notice(_runtimeAvailability.ConnectionState));
             }
             RefreshSetupState();
         }).ConfigureAwait(false);

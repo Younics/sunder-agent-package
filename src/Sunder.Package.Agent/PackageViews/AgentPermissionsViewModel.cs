@@ -412,7 +412,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 {
                     if (!_disposed && !cancellationToken.IsCancellationRequested)
                     {
-                        StatusText = "Agent Runtime is unavailable. Reconnecting...";
+                        StatusText = IAgentRuntimeAvailability.Notice(state);
                     }
                 }).ConfigureAwait(false);
             }
