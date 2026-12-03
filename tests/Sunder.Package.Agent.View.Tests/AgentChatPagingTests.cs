@@ -39,9 +39,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profiles = services.ProfileService;
-        await profiles.CreateProfileAsync("Delayed paging");
-        var workspace = services.WorkspaceService.CreateWorkspace("Delayed paging");
-        var session = services.SessionService.CreateSession("Delayed paging", workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 70; index++)
         {
             services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant,
@@ -162,9 +160,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profiles = services.ProfileService;
-        await profiles.CreateProfileAsync("Combined scrolling");
-        var workspace = services.WorkspaceService.CreateWorkspace("Combined scrolling");
-        var session = services.SessionService.CreateSession("Combined scrolling", workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var i = 0; i < 45; i++)
         {
             services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant,
@@ -385,9 +381,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profiles = services.ProfileService;
-        await profiles.CreateProfileAsync("Scroll regression");
-        var workspace = services.WorkspaceService.CreateWorkspace("Scroll regression");
-        var session = services.SessionService.CreateSession("Scroll regression", workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var i = 0; i < 20; i++)
             services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant, $"Before {i}: {new string('x', 300)}");
         services.SessionService.AppendToolCallTurn(session.SessionId, AgentMessageRole.Assistant, "scroll-call", "test_tool", "{}");
@@ -441,11 +435,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Anchor profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Anchor workspace");
-        var session = services.SessionService.CreateSession(
-            "Anchor session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 90; index++)
         {
             services.SessionService.AppendTextTurn(
@@ -557,11 +547,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Manual page authority profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Manual page authority workspace");
-        var session = services.SessionService.CreateSession(
-            "Manual page authority session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 90; index++)
         {
             services.SessionService.AppendTextTurn(
@@ -659,11 +645,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Blocked older profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Blocked older workspace");
-        var session = services.SessionService.CreateSession(
-            "Blocked older session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 94; index++)
         {
             services.SessionService.AppendTextTurn(
@@ -784,11 +766,7 @@ public sealed class AgentChatPagingTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Blocked newer profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Blocked newer workspace");
-        var session = services.SessionService.CreateSession(
-            "Blocked newer session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 65; index++)
         {
             services.SessionService.AppendTextTurn(

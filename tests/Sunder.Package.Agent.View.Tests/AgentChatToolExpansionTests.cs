@@ -40,9 +40,8 @@ public sealed class AgentChatToolExpansionTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profiles = services.ProfileService;
-        var profile = await profiles.CreateProfileAsync("Live expansion");
-        var workspace = services.WorkspaceService.CreateWorkspace("Live expansion");
-        var session = services.SessionService.CreateSession("Live expansion", workspaceId: workspace.WorkspaceId);
+        var profile = Assert.Single(profiles.ListProfiles());
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 12; index++) services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant,
             $"### Earlier {index}\n\n" + new string('a', 160 + index * 17));
         var content = string.Join('\n', Enumerable.Range(0, 90).Select(index => $"recorded line {index}"));
@@ -252,11 +251,7 @@ public sealed class AgentChatToolExpansionTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Expansion profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Expansion workspace");
-        var session = services.SessionService.CreateSession(
-            "Expansion session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 24; index++)
         {
             services.SessionService.AppendTextTurn(
