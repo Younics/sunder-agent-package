@@ -97,6 +97,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
         Assert.Equal(prerequisites.SourceFingerprint, result.RuntimePrerequisites?.SourceFingerprint);
         var store = await services.GetRequiredService<InstalledPackageStore>().ListAsync(token);
         AssertSamePackageIds(subjects.Select(s => s.PackageId), store.Select(p => p.PackageId));
+        var policies = services.GetRequiredService<PackageLifecyclePolicyCache>();
         var packages = new List<object>();
         foreach (var item in modified)
         {
@@ -111,9 +112,13 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Assert.Equal(item.PackageContentIdentity, record.SourcePackageContentIdentity);
             Assert.NotNull(record.Compatibility);
             record.Compatibility.Validate(record);
-            Assert.NotNull(record.Policy);
-            record.Policy.Validate(record);
-            Assert.False(record.Policy.IsBlocked);
+            // The Host fences Registry acquisition with a live policy lease.
+            // Offline execution retains compatibility, not the renewable lease.
+            Assert.Null(record.Policy);
+            var acquisitionPolicy = policies.CaptureInstalled(record);
+            Assert.NotNull(acquisitionPolicy);
+            acquisitionPolicy.Validate(record);
+            Assert.False(acquisitionPolicy.IsBlocked, acquisitionPolicy.ErrorCode);
             Assert.NotNull(record.AcquiredTargets);
             AssertSamePackageIds(item.Artifacts.Where(a => a.Kind != "shared").Select(a => a.Kind),
                 record.AcquiredTargets.Select(t => t.Role));
