@@ -1313,14 +1313,19 @@ public sealed partial class AgentRunCoordinatorTests
 
         public async Task<Guid> CreateSessionAsync(params string[] toolIds)
         {
-            var profile = await ProfileService.CreateProfileAsync("Test Profile");
+            var profile = Assert.Single(Store.ListProfiles());
+            var workspace = Assert.Single(Store.ListWorkspaces());
+            var session = Assert.Single(Store.ListSessionsForWorkspace(workspace.WorkspaceId));
+            var provider = (await ProfileService.ListChatProviderDescriptorsAsync()).FirstOrDefault();
+            var models = await ProfileService.ListChatModelsAsync(provider?.ProviderId);
+            var model = models.FirstOrDefault(item => item.IsRecommended) ?? models.FirstOrDefault();
             ProfileService.SaveProfile(
                 profile.ProfileId,
-                profile.DisplayName,
+                "Test Profile",
                 profile.Description,
                 profile.Instructions,
-                profile.ChatProviderId,
-                profile.ChatModelId,
+                provider?.ProviderId,
+                model?.ModelId,
                 profile.EmbeddingProviderId,
                 profile.EmbeddingModelId,
                 selectableCapabilityAssignments: toolIds
@@ -1331,9 +1336,10 @@ public sealed partial class AgentRunCoordinatorTests
             );
 
             CurrentProfileId = profile.ProfileId;
-            var workspace = WorkspaceService.CreateWorkspace("Test Workspace");
             CurrentWorkspaceId = workspace.WorkspaceId;
-            return SessionService.CreateSession("Test Session", workspaceId: workspace.WorkspaceId).SessionId;
+            WorkspaceService.SaveWorkspace(workspace.WorkspaceId, "Test Workspace", null);
+            SessionService.UpdateSession(session with { Title = "Test Session" });
+            return session.SessionId;
         }
 
         public void Dispose()

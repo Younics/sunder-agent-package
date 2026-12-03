@@ -64,6 +64,7 @@ public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewMode
 {
     private string _content;
     private ObservableStringBuilder _markdownBuilder;
+    internal AgentSendSetupNotice? SetupNotice { get; private set; }
 
     public AgentTextTranscriptRowViewModel(
         AgentTurnRecord turn,
@@ -79,6 +80,7 @@ public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewMode
         SentAtText = FormatSentAtText(turn.CreatedAtUtc);
         _content = content;
         _markdownBuilder = new ObservableStringBuilder().Append(content);
+        SetupNotice = AgentSendSetupNotice.Read(turn);
         if (attachments is not null)
         {
             foreach (var attachment in attachments)
@@ -113,6 +115,27 @@ public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewMode
     public bool HasContent => !string.IsNullOrWhiteSpace(Content);
 
     public bool HasAttachments => Attachments.Count > 0;
+
+    public bool HasSetupNotice => SetupNotice is not null;
+    public string? SetupMessage => SetupNotice?.Message;
+    public string? SetupActionText => SetupNotice switch
+    {
+        { ProviderPackageId: { Length: > 0 }, ProviderName: var name } => $"Open {name ?? "provider"} settings",
+        { ProfileId: { Length: > 0 }, ProfileName: var name } => $"Configure {name ?? "agent"}",
+        _ => null,
+    };
+    public bool HasSetupAction => SetupActionText is not null;
+
+    internal void UpdateSetupNotice(AgentTurnRecord turn)
+    {
+        var notice = AgentSendSetupNotice.Read(turn);
+        if (notice == SetupNotice) return;
+        SetupNotice = notice;
+        OnPropertyChanged(nameof(HasSetupNotice));
+        OnPropertyChanged(nameof(SetupMessage));
+        OnPropertyChanged(nameof(SetupActionText));
+        OnPropertyChanged(nameof(HasSetupAction));
+    }
 
     public string Content
     {

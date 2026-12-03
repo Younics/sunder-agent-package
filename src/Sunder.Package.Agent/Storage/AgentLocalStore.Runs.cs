@@ -212,7 +212,8 @@ public sealed partial class AgentLocalStore
         AgentDurableRunKey key,
         long expectedEpoch,
         AgentRunStatus status,
-        string? summary)
+        string? summary,
+        AgentSendSetupNotice? notice = null)
     {
         using var connection = CreateConnection();
         connection.Open();
@@ -224,7 +225,8 @@ public sealed partial class AgentLocalStore
             key,
             expectedEpoch,
             status,
-            summary);
+            summary,
+            notice);
         if (result is null)
         {
             transaction.Rollback();
@@ -241,7 +243,8 @@ public sealed partial class AgentLocalStore
         AgentDurableRunKey key,
         long expectedEpoch,
         AgentRunStatus status,
-        string? summary)
+        string? summary,
+        AgentSendSetupNotice? notice = null)
     {
         var now = DateTimeOffset.UtcNow;
         var isTerminal = IsFinishedRunStatus(status);
@@ -326,6 +329,9 @@ public sealed partial class AgentLocalStore
         {
             CompletedStreamingTurns = completedStreamingTurns,
             ToolResultTurns = toolResultTurns,
+            FailedUserTurn = notice is not null && status == AgentRunStatus.Failed && run.UserTurnId is { } turnId
+                ? SaveSendSetupNotice(connection, transaction, turnId, key, notice, now)
+                : null,
         };
     }
 

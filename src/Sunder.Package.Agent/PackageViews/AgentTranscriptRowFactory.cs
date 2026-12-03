@@ -39,6 +39,7 @@ internal sealed class AgentTranscriptRowFactory(
         {
             textRow.UpdateContent(projection.Content);
             textRow.ReplaceAttachments(ExtractAttachments(turn));
+            textRow.UpdateSetupNotice(turn);
         }
     }
 

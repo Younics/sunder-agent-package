@@ -26,11 +26,12 @@ internal static class AnthropicOptionsTranslator
         var reasoningId = AgentChatModelOptions.ReasoningId(options);
         var includeTools = ShouldIncludeTools(options);
         var useAdaptiveThinking = AnthropicModelCatalog.UsesAdaptiveThinking(modelId);
+        var alwaysThinks = model?.ModelId == "anthropic/claude-fable-5-2";
         var hasVisibleReasoning = reasoningId is not null and not "none"
                                   && options?.Reasoning?.Output != ReasoningOutput.None;
         var budget = TranslateTokenBudget(options, modelId, allowExplicitThinking: !useAdaptiveThinking);
         if (includeTools
-            && hasVisibleReasoning
+            && (hasVisibleReasoning || alwaysThinks)
             && options?.ToolMode is RequiredChatToolMode)
         {
             throw AnthropicExceptionMapper.UnsupportedThinkingToolChoice();
@@ -66,13 +67,13 @@ internal static class AnthropicOptionsTranslator
         {
             parameters = parameters with { Thinking = new ThinkingConfigDisabled() };
         }
-        else if (useAdaptiveThinking && hasVisibleReasoning)
+        else if (useAdaptiveThinking && (hasVisibleReasoning || alwaysThinks))
         {
             parameters = parameters with
             {
                 Thinking = new ThinkingConfigAdaptive
                 {
-                    Display = Display.Summarized,
+                    Display = options?.Reasoning?.Output == ReasoningOutput.None ? Display.Omitted : Display.Summarized,
                 },
             };
         }

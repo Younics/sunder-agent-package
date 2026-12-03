@@ -162,6 +162,7 @@ public sealed partial class ProviderArchitectureTests
             "OpenAI.CodexResponseContinuationStore",
             "OpenAI.OpenAiAgentProvider",
             "OpenAI.OpenAiAuthModeOption",
+            "OpenAI.OpenAiChatGptAccountOption",
             "OpenAI.OpenAiCodexSession",
             "OpenAI.OpenAiEmbeddingProvider",
             "OpenAI.OpenAiPackageAuthHandler",

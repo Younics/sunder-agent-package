@@ -73,6 +73,8 @@ public sealed partial class AgentRunCoordinatorTests
         using var runtime = AgentTestRuntime.Create(
             new ScriptedProvider((_, _) => Complete("done"))
         );
+        runtime.Store.DeleteWorkspace(Assert.Single(runtime.Store.ListWorkspaces()).WorkspaceId);
+        runtime.ProfileService.DeleteProfile(Assert.Single(runtime.Store.ListProfiles()).ProfileId);
         using var viewModel = RegressionTestAppViews.Chat(
             runtime.ProfileService,
             runtime.WorkspaceService,

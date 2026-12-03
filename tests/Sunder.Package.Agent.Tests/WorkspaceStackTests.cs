@@ -33,7 +33,7 @@ public sealed class WorkspaceStackTests
         var contributor = new AgentProfileStackContributor(profileService, scope.Context);
 
         var item = Assert.Single(await contributor.ListExportItemsAsync(
-            new StackExportDiscoveryContext(scope.Context.PackageId)));
+            new StackExportDiscoveryContext(scope.Context.PackageId)), candidate => candidate.ItemId == "profile.stack");
         var contribution = await contributor.ExportAsync(new StackExportRequest(
             [new StackExportItemSelection("profile.stack")]));
 
@@ -79,7 +79,7 @@ public sealed class WorkspaceStackTests
         selections.Clear();
 
         var item = Assert.Single(await contributor.ListExportItemsAsync(
-            new StackExportDiscoveryContext(scope.Context.PackageId)));
+            new StackExportDiscoveryContext(scope.Context.PackageId)), candidate => candidate.ItemId == "workspace.stack");
         var contribution = await contributor.ExportAsync(request);
 
         var fragment = Assert.Single(contribution.Fragments);
@@ -134,7 +134,7 @@ public sealed class WorkspaceStackTests
 
         var contributor = new AgentWorkspaceStackContributor(service, scope.Context, catalog.ExecutionTargets);
         var item = Assert.Single(await contributor.ListExportItemsAsync(
-            new StackExportDiscoveryContext(scope.Context.PackageId)));
+            new StackExportDiscoveryContext(scope.Context.PackageId)), candidate => candidate.ItemId == workspace.WorkspaceId);
         var detail = Assert.Single(item.Details ?? [], value => value.DetailId == "primary-execution-target");
         Assert.Equal("local", detail.Value);
 

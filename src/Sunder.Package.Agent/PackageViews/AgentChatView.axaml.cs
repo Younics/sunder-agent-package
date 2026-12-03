@@ -170,7 +170,8 @@ public partial class AgentChatView : UserControl,
         IPackageShellViewService shellViewService,
         IAgentAttachmentGateway attachmentService,
         IPackageNotificationService notificationService,
-        IPackageContext packageContext)
+        IPackageContext packageContext,
+        IPackageSettingsNavigationService? settingsNavigationService = null)
         : this()
     {
         AttachRuntimeViewModel(
@@ -186,7 +187,8 @@ public partial class AgentChatView : UserControl,
             attachmentService,
             notificationService,
             new PresentationOperationObserver(packageContext, notificationService, "Agent Chat view"),
-            new PresentationOperationObserver(packageContext, notificationService, "Agent Chat"));
+            new PresentationOperationObserver(packageContext, notificationService, "Agent Chat"),
+            settingsNavigationService);
     }
 
     private void AttachRuntimeViewModel(
@@ -202,7 +204,8 @@ public partial class AgentChatView : UserControl,
         IAgentAttachmentGateway attachmentService,
         IPackageNotificationService notificationService,
         PresentationOperationObserver viewOperations,
-        PresentationOperationObserver viewModelOperations)
+        PresentationOperationObserver viewModelOperations,
+        IPackageSettingsNavigationService? settingsNavigationService = null)
     {
         _notificationService = notificationService;
         _operations.Dispose();
@@ -220,7 +223,8 @@ public partial class AgentChatView : UserControl,
             warmupService: warmupService,
             shellViewService: shellViewService,
             attachmentService: attachmentService,
-            operationObserver: viewModelOperations);
+            operationObserver: viewModelOperations,
+            settingsNavigationService: settingsNavigationService);
         if (sessionService is IAgentTranscriptAnchorGateway transcriptAnchorGateway)
         {
             viewModel.SetTranscriptAnchorGateway(transcriptAnchorGateway);

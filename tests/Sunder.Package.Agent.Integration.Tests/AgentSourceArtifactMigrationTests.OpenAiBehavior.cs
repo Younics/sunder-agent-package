@@ -176,7 +176,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var disposedClient = await Assert.ThrowsAsync<ObjectDisposedException>(() => Manage("GetCredentialStatusAsync", [CancellationToken.None]));
             Assert.Equal("Sunder.Generated.Packages.Younics_Ai_Agent_Provider_Openai_Internal.ServiceClientLifetime", disposedClient.ObjectName);
 
-            async Task<JsonElement> Manage(string method, object[] args)
+            async Task<JsonElement> Manage(string method, object?[] args)
             {
                 var pending = management.GetType().GetMethod(method)!.Invoke(management, args)!;
                 var task = (Task)pending.GetType().GetMethod("AsTask")!.Invoke(pending, null)!;
@@ -205,18 +205,26 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
     private static async Task VerifyOpenAiAppCallbackLifetime(Assembly app, TestPackageContext context, ISunderRpcClient rpc)
     {
-        var callbacks = new AppCallbackProbe(context.PackageId, PackageCallbackHandlerIds.Authentication);
+        var callbacks = new AppCallbackProbe(context.PackageId, PackageCallbackHandlerIds.Authentication,
+            new Dictionary<string, string> { ["sunder.callbackHost"] = "127.0.0.1", ["agentName"] = "Sunder Agent" });
+        await context.Settings.SetValueAsync("auth.mode", "api-key");
         var appContext = new TestPackageContext(context.PackageId, version: context.Version, storage: context.Storage,
             settings: context.Settings, secrets: context.Secrets, callbacks: callbacks);
         await using var services = CreateGeneratedApp(app, appContext, rpc);
         var type = app.GetType("Sunder.Package.Agent.Provider.OpenAI.OpenAiSettingsViewModel", true)!;
         var model = services.GetRequiredService(type);
+        await ((Task)type.GetMethod("InitializeAsync")!.Invoke(model, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
+        var modes = (IEnumerable<object>)type.GetProperty("AuthModes")!.GetValue(model)!;
+        type.GetProperty("SelectedAuthMode")!.SetValue(model,
+            modes.Single(mode => (string?)mode.GetType().GetProperty("ModeId")!.GetValue(mode) == "codex-connected"));
         var flow = type.GetField("_callbackFlow", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
         Assert.Same(callbacks, flow.GetType().GetField("_callbacks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(flow));
         var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(type.GetProperty("AuthorizeCommand")!.GetValue(model));
         var pending = command.ExecuteAsync(null);
-        await callbacks.Polled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("codex-connected", await context.Settings.GetValueAsync("auth.mode"));
+        var first = await Task.WhenAny(pending, callbacks.Polled.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        await first;
+        Assert.True(callbacks.Polled.Task.IsCompletedSuccessfully);
+        Assert.Equal("api-key", await context.Settings.GetValueAsync("auth.mode"));
         Assert.False(command.CanExecute(null));
         await command.ExecuteAsync(null);
         Assert.Equal(1, callbacks.Starts); Assert.Equal(1, callbacks.Opens);
@@ -224,6 +232,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         await pending.WaitAsync(TimeSpan.FromSeconds(5));
         await callbacks.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, callbacks.Cancellations);
+        Assert.Equal("api-key", await context.Settings.GetValueAsync("auth.mode"));
     }
 
 }

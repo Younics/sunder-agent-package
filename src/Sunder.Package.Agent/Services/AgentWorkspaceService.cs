@@ -54,17 +54,14 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
         => _store.GetWorkspaceAsync(workspaceId, cancellationToken);
 
     public AgentWorkspaceRecord CreateWorkspace(string displayName)
-    {
-        var now = DateTimeOffset.UtcNow;
-        var workspace = new AgentWorkspaceRecord(
-            Guid.NewGuid().ToString("N"),
-            string.IsNullOrWhiteSpace(displayName) ? "New Workspace" : displayName.Trim(),
-            null,
-            now,
-            now);
+        => CreateWorkspace(displayName, selectedProfileId: null);
 
-        _store.SaveWorkspace(workspace);
+    internal AgentWorkspaceRecord CreateWorkspace(string displayName, string? selectedProfileId)
+    {
+        var (workspace, session) = _store.CreateWorkspaceWithFirstSession(
+            string.IsNullOrWhiteSpace(displayName) ? "New Workspace" : displayName.Trim(), selectedProfileId);
         NotifyWorkspacesChanged();
+        _sessionService?.PublishCommittedSessionChanged(session.SessionId);
         return workspace;
     }
 

@@ -150,6 +150,7 @@ public sealed class WorkspaceEditingTests
         using var model = new AgentWorkspacesViewModel(AppWorkspace(service),
             AppExecution(new AgentExecutionTargetService(catalog.ExecutionTargets)), catalog.WorkspaceEditors);
         await model.InitializeAsync();
+        model.ActivateWorkspace(ToAppWorkspace(workspace));
         await model.CurrentEditorSectionRefresh.WaitAsync(TimeSpan.FromSeconds(5));
         if (dirty) model.DisplayName = "Unsaved name";
 
@@ -360,6 +361,7 @@ public sealed class WorkspaceEditingTests
                 AppExecution(executionTargetService),
                 catalog.WorkspaceEditors);
             await viewModel.InitializeAsync();
+            viewModel.ActivateWorkspace(ToAppWorkspace(workspace));
             await viewModel.CurrentEditorSectionRefresh.WaitAsync(TimeSpan.FromSeconds(2));
             var section = Assert.Single(viewModel.EditorSections);
             var contributedField = Assert.IsType<AgentEditorTextFieldViewModel>(Assert.Single(section.Fields));
@@ -432,6 +434,7 @@ public sealed class WorkspaceEditingTests
             AppExecution(new AgentExecutionTargetService(catalog.ExecutionTargets)),
             catalog.WorkspaceEditors);
         await viewModel.InitializeAsync();
+        viewModel.ActivateWorkspace(ToAppWorkspace(workspace));
         await contributor.SectionsLoaded.WaitAsync(TimeSpan.FromSeconds(2));
         viewModel.DisplayName = "Saved workspace";
 
@@ -664,7 +667,7 @@ public sealed class WorkspaceEditingTests
     {
         using var scope = TestScope.Create();
         using var services = CreateWorkspaceViewServices(scope.Context);
-        var firstWorkspace = services.WorkspaceService.CreateWorkspace("Alpha Workspace");
+        var firstWorkspace = Assert.Single(services.WorkspaceService.ListWorkspaces());
         var secondWorkspace = services.WorkspaceService.CreateWorkspace("Beta Workspace");
         using var viewModel = new AgentWorkspacesViewModel(AppWorkspace(services.WorkspaceService), AppExecution(services.ExecutionTargetService), services.Catalog.WorkspaceEditors)
         {
@@ -690,7 +693,7 @@ public sealed class WorkspaceEditingTests
     {
         using var scope = TestScope.Create();
         using var services = CreateWorkspaceViewServices(scope.Context);
-        var firstWorkspace = services.WorkspaceService.CreateWorkspace("Alpha Workspace");
+        var firstWorkspace = Assert.Single(services.WorkspaceService.ListWorkspaces());
         var secondWorkspace = services.WorkspaceService.CreateWorkspace("Beta Workspace");
         using var viewModel = new AgentWorkspacesViewModel(AppWorkspace(services.WorkspaceService), AppExecution(services.ExecutionTargetService), services.Catalog.WorkspaceEditors);
         await viewModel.InitializeAsync();

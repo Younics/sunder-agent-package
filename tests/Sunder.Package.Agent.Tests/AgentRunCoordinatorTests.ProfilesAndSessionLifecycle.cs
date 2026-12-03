@@ -113,7 +113,7 @@ public sealed partial class AgentRunCoordinatorTests
         using var runtime = AgentTestRuntime.Create(
             new ScriptedProvider((_, _) => Complete("done"))
         );
-        var profile = await runtime.ProfileService.CreateProfileAsync("Alpha Profile");
+        var profile = Assert.Single(runtime.ProfileService.ListProfiles());
         using var viewModel = RegressionTestAppViews.Profiles(runtime.ProfileService);
         await viewModel.InitializeAsync();
         await WaitUntilAsync(() => viewModel.SelectedProfile?.ProfileId == profile.ProfileId);
@@ -121,7 +121,7 @@ public sealed partial class AgentRunCoordinatorTests
         viewModel.ActivateProfile(
             viewModel.Profiles.Single(item => item.ProfileId == profile.ProfileId)
         );
-        await WaitUntilAsync(() => viewModel.DisplayName == "Alpha Profile" && !viewModel.IsBusy);
+        await WaitUntilAsync(() => viewModel.DisplayName == profile.DisplayName && !viewModel.IsBusy);
         viewModel.DisplayName = "Saved Profile";
 
         await viewModel.SaveProfileCommand.ExecuteAsync(null);
@@ -148,6 +148,30 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Null(viewModel.SelectedProfile);
         Assert.Empty(viewModel.Profiles);
         Assert.Null(runtime.ProfileService.GetProfile(profile.ProfileId));
+    }
+
+    [Fact]
+    public async Task SetupNavigation_ResolvesRenamedProfileByIdAndShowsWarningAfterDeletion()
+    {
+        using var runtime = AgentTestRuntime.Create(new ScriptedProvider((_, _) => Complete("done")));
+        var profile = Assert.Single(runtime.ProfileService.ListProfiles());
+        var other = await runtime.ProfileService.CreateProfileAsync("Another agent");
+        using var viewModel = RegressionTestAppViews.Profiles(runtime.ProfileService);
+        await viewModel.InitializeAsync();
+        viewModel.IsCompactLayout = true;
+        viewModel.ActivateProfile(viewModel.Profiles.Single(p => p.ProfileId == other.ProfileId));
+        runtime.ProfileService.SaveProfile(profile.ProfileId, "Renamed agent", null, null, null, null, null, null,
+            selectableCapabilityAssignments: []);
+        await viewModel.OpenProfileForSetupAsync(profile.ProfileId, default);
+        Assert.Equal(profile.ProfileId, viewModel.SelectedProfile?.ProfileId);
+        Assert.Equal("Renamed agent", viewModel.DisplayName);
+        Assert.True(viewModel.ShowCompactEditor);
+
+        runtime.ProfileService.DeleteProfile(profile.ProfileId);
+        await viewModel.OpenProfileForSetupAsync(profile.ProfileId, default);
+        Assert.True(viewModel.ShowCompactList);
+        Assert.Null(viewModel.SelectedProfile);
+        Assert.Equal(AgentProfileStatusKind.Warning, viewModel.StatusKind);
     }
 
     [Fact]

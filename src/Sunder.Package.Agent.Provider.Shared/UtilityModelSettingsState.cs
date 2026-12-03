@@ -51,7 +51,31 @@ internal sealed partial class UtilityModelSettingsState : ObservableObject, IDis
 
     public ObservableCollection<ProviderUtilityModelOption> UtilityModels { get; }
 
-    public bool CanSaveUtilityModel => !_operation.IsBusy;
+    public bool CanSaveUtilityModel => !_operation.IsBusy && SelectedUtilityModel is { } selected && UtilityModels.Contains(selected);
+
+    internal void ShowConnectionModels(IEnumerable<(string ModelId, string DisplayName)> models, string? configuredModelId)
+    {
+        var configured = _normalizeModelId(configuredModelId);
+        if (string.IsNullOrWhiteSpace(configured)) configured = _defaultModelId;
+        _statusTimer.Cancel();
+        UtilityModels.Clear();
+        foreach (var (id, name) in models)
+        {
+            UtilityModels.Add(new(id, name));
+        }
+        SelectedUtilityModel = UtilityModels.FirstOrDefault(option => ModelIdsEqual(option.ModelId, configured));
+        if (SelectedUtilityModel is null && !_operation.IsBusy)
+        {
+            _operation.TryComplete(_operation.Begin("Checking background model"),
+                $"The saved background model {configured} is unavailable on this connection. Choose an available model.",
+                OperationSeverity.Warning);
+        }
+        else
+        {
+            _operation.ClearStatus();
+        }
+        OnPropertyChanged(nameof(CanSaveUtilityModel));
+    }
 
     public bool CanCancelUtilityModelSave => _operation.CanCancel;
 
@@ -68,10 +92,12 @@ internal sealed partial class UtilityModelSettingsState : ObservableObject, IDis
     [ObservableProperty]
     private ProviderUtilityModelOption? _selectedUtilityModel;
 
+    partial void OnSelectedUtilityModelChanged(ProviderUtilityModelOption? value) => OnPropertyChanged(nameof(CanSaveUtilityModel));
+
     [RelayCommand]
     internal async Task SaveUtilityModelAsync()
     {
-        if (_operation.IsBusy)
+        if (!CanSaveUtilityModel || SelectedUtilityModel is not { } selected)
         {
             return;
         }
@@ -80,15 +106,16 @@ internal sealed partial class UtilityModelSettingsState : ObservableObject, IDis
         var operation = _operation.Begin("Saving utility model...");
         try
         {
-            var modelId = ResolveModelId(
-                SelectedUtilityModel?.ModelId,
-                _defaultModelId,
-                UtilityModels.Select(option => option.ModelId));
             await _packageContext.Settings.SetValueAsync(
                 _configurationKey,
-                modelId,
+                selected.ModelId,
                 operation.CancellationToken);
-            SelectedUtilityModel = ResolveOption(modelId);
+            if (!UtilityModels.Contains(selected))
+            {
+                _operation.TryComplete(operation, $"The saved background model {selected.ModelId} is unavailable on this connection. Choose an available model.",
+                    OperationSeverity.Warning);
+                return;
+            }
             if (_operation.TryComplete(operation, "Utility model saved."))
             {
                 _ = _statusTimer.ScheduleAsync(SuccessStatusDuration, _operation.ClearStatus);

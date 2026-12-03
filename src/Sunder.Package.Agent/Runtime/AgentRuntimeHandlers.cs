@@ -529,7 +529,7 @@ internal sealed class AgentWorkspaceCommandHandler(
             switch (request.Kind)
             {
                 case AgentWorkspaceCommandKind.Create:
-                    workspace = workspaces.CreateWorkspace(request.DisplayName ?? "New Workspace");
+                    workspace = workspaces.CreateWorkspace(request.DisplayName ?? "New Workspace", request.SelectedProfileId);
                     break;
                 case AgentWorkspaceCommandKind.Save:
                     var workspaceId = Require(request.WorkspaceId);

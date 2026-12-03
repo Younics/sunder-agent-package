@@ -103,7 +103,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         async Task<Guid> CreateAndDelete(string name)
         {
             var workspace = (AgentWorkspaceRecord)Call(workspaces, "CreateWorkspace", name)!;
-            var session = (AgentSessionRecord)Call(sessions, "CreateSession", name, null, null, null, null, null, null, "profile.cleanup", null, null, workspace.WorkspaceId)!;
+            var session = Assert.Single((IReadOnlyList<AgentSessionRecord>)Call(sessions, "ListSessionsForWorkspace", workspace.WorkspaceId)!);
+            Assert.Null(session.ParentSessionId);
             await ((Task)Call(workspaces, "DeleteWorkspaceAsync", workspace.WorkspaceId, CancellationToken.None)!).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Null(Call(sessions, "GetSession", session.SessionId));
             return session.SessionId;

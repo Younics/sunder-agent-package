@@ -51,12 +51,15 @@ internal sealed partial class AgentAppRuntimeGateway
         string displayName,
         CancellationToken cancellationToken = default)
     {
+        var profileId = _selectionState is null ? null
+            : await _selectionState.GetSelectedProfileIdAsync(cancellationToken).ConfigureAwait(false);
         var result = await InvokeAsync(
                 _owner.ExecuteWorkspaceCommandAsync,
-                new AgentWorkspaceCommand(AgentWorkspaceCommandKind.Create, DisplayName: displayName),
+                new AgentWorkspaceCommand(AgentWorkspaceCommandKind.Create, DisplayName: displayName, SelectedProfileId: profileId),
                 cancellationToken)
             .ConfigureAwait(false);
         InvalidateDashboard();
+        InvalidateSessions();
         return result.Workspace
                ?? throw new InvalidOperationException("Runtime did not return the created workspace.");
     }

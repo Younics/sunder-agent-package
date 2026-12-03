@@ -24,6 +24,9 @@ internal static class GeminiModelCatalog
     private static readonly IReadOnlyDictionary<string, DateOnly> ReleaseDates =
         new Dictionary<string, DateOnly>(StringComparer.OrdinalIgnoreCase)
         {
+            ["gemini/gemini-4-neon"] = new(2026, 11, 18),
+            ["gemini/gemini-4-hydrogen"] = new(2026, 11, 12),
+            ["gemini/gemini-4-carbon"] = new(2026, 11, 10),
             ["gemini/gemini-4-argon"] = new(2026, 10, 13),
             ["gemini/gemini-3.8-flash"] = new(2026, 9, 2),
             ["gemini/gemini-3.6-flash"] = new(2026, 7, 21),
@@ -44,6 +47,12 @@ internal static class GeminiModelCatalog
 
     private static readonly IReadOnlyList<AgentModelDescriptor> VendorModels =
         ProviderModelCatalog.ApplyReleaseDates([
+        new() { ModelId = "gemini/gemini-4-neon", DisplayName = "Gemini 4 Neon", ContextWindow = 1048576, MaxOutputTokens = 65536,
+            IsRecommended = true, Variants = ProviderModelReasoning.Create("low", "medium", "high", "xhigh"), DefaultReasoningVariantId = "high" },
+        new() { ModelId = "gemini/gemini-4-hydrogen", DisplayName = "Gemini 4 Hydrogen", ContextWindow = 1048576, MaxOutputTokens = 65536,
+            IsRecommended = true, Variants = ProviderModelReasoning.Create("low", "medium", "high", "xhigh"), DefaultReasoningVariantId = "high" },
+        new() { ModelId = "gemini/gemini-4-carbon", DisplayName = "Gemini 4 Carbon", ContextWindow = 1048576, MaxOutputTokens = 32768,
+            IsRecommended = true, Variants = ThinkingLevelVariants },
         new() { ModelId = "gemini/gemini-4-argon", DisplayName = "Gemini 4 Argon", ContextWindow = 1048576, MaxOutputTokens = 32768,
             IsRecommended = true, Variants = ThinkingLevelVariants, SpeedOptions = null, ModeOptions = null },
         new() { ModelId = "gemini/gemini-3.8-flash", DisplayName = "Gemini 3.8 Flash", ContextWindow = 1048576, MaxOutputTokens = 65536,
@@ -93,13 +102,14 @@ internal static class GeminiModelCatalog
     private static AgentModelDescriptor ReviewCapabilities(AgentModelDescriptor model)
     {
         var id = ProviderModelId.RemovePrefix(model.ModelId, "gemini");
-        var priority = id is "gemini-4-argon" or "gemini-3.8-flash" or "gemini-3.6-flash";
+        var priority = id is "gemini-4-neon" or "gemini-4-hydrogen" or "gemini-4-carbon" or "gemini-4-argon"
+            or "gemini-3.8-flash" or "gemini-3.6-flash";
         var current = priority || id == "gemini-3.5-flash-lite";
         return model with
         {
             Variants = id is "gemini-3.6-flash" or "gemini-3.5-flash-lite"
                 ? ProviderModelReasoning.Create("minimal", "low", "medium", "high") : model.Variants,
-            DefaultReasoningVariantId = current ? "medium" : null,
+            DefaultReasoningVariantId = model.DefaultReasoningVariantId ?? (current ? "medium" : null),
             IsRecommended = current && model.IsRecommended,
             SpeedOptions = priority ? [new AgentModelSpeedOptionDescriptor
             {

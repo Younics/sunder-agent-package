@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Services;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -63,6 +64,45 @@ public sealed partial class AgentLocalStore
     }
 
     internal Action<string>? WorkspaceAggregateStageCompleted { get; set; }
+
+    internal (AgentWorkspaceRecord Workspace, AgentSessionRecord Session) CreateWorkspaceWithFirstSession(
+        string displayName, string? selectedProfileId)
+    {
+        using var connection = CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var created = CreateWorkspaceWithFirstSession(connection, transaction, displayName, selectedProfileId);
+        transaction.Commit();
+        return created;
+    }
+
+    private static (AgentWorkspaceRecord Workspace, AgentSessionRecord Session) CreateWorkspaceWithFirstSession(
+        SqliteConnection connection, SqliteTransaction transaction, string displayName, string? selectedProfileId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var workspace = new AgentWorkspaceRecord(Guid.NewGuid().ToString("N"), displayName, null, now, now);
+        InsertOrReplaceWorkspace(connection, workspace, transaction);
+
+        string? profileId = null;
+        string? behaviorLoopId = null;
+        if (selectedProfileId is not null)
+        {
+            using var lookup = connection.CreateCommand();
+            lookup.Transaction = transaction;
+            lookup.CommandText = "SELECT ProfileId, BehaviorLoopId FROM AgentProfiles WHERE ProfileId = $id AND IsInternal = 0;";
+            lookup.Parameters.AddWithValue("$id", selectedProfileId);
+            using var reader = lookup.ExecuteReader();
+            if (reader.Read())
+            {
+                profileId = reader.GetString(0);
+                behaviorLoopId = reader.IsDBNull(1) ? null : reader.GetString(1);
+            }
+        }
+
+        var session = CreateSession(connection, transaction, AgentSessionTitleDefaults.CreateNextTitle([]),
+            workspace.WorkspaceId, profileId: profileId, behaviorLoopId: behaviorLoopId);
+        return (workspace, session);
+    }
 
     public void SaveWorkspaceAggregate(
         AgentWorkspaceRecord workspace,

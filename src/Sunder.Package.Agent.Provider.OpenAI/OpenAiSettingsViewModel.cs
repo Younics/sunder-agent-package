@@ -26,6 +26,8 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
     private bool _disposed;
     private long _statusGeneration;
     private long _authModeIntentRevision;
+    private string _activeMode = OpenAiAuthMode.CodexConnected;
+    private bool _hasLegacySession;
 
     private static readonly PresentationOperation SaveSettingsOperation = new(
         "openai.save-settings",
@@ -124,15 +126,13 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
     {
         var configuredMode = await _packageContext.Settings.GetValueAsync(OpenAiAuthMode.ConfigurationKey, cancellationToken);
         SelectedAuthMode = ResolveAuthModeOption(configuredMode);
-        await ApiKeySettings.RefreshCredentialStatusAsync(cancellationToken);
-        await UtilityModelSettings.InitializeAsync(cancellationToken);
         await RefreshStatusCoreAsync(cancellationToken);
     }
 
     public ObservableCollection<OpenAiAuthModeOption> AuthModes { get; } =
     [
-        new(OpenAiAuthMode.CodexConnected, "ChatGPT Plus/Pro"),
-        new(OpenAiAuthMode.ApiKey, "API key"),
+        new(OpenAiAuthMode.CodexConnected, "ChatGPT plan"),
+        new(OpenAiAuthMode.ApiKey, "OpenAI API key"),
     ];
 
     internal ApiKeySettingsState ApiKeySettings { get; }
@@ -148,11 +148,24 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
 
     public bool CanDisconnectAction => CanDisconnect && !IsBusy;
 
-    public string AuthorizationButtonLabel => IsAuthorizing
-        ? "Authorizing"
-        : IsCodexConnected
-            ? "Reauthorize with ChatGPT Plus/Pro"
-            : "Authorize with ChatGPT Plus/Pro";
+    public string AuthorizationButtonLabel => IsAuthorizing ? "Waiting for ChatGPT…" : "Continue with ChatGPT";
+
+    public ObservableCollection<OpenAiChatGptAccountOption> ChatGptAccounts { get; } = [];
+    [ObservableProperty] private OpenAiChatGptAccountOption? _selectedAccount;
+    [ObservableProperty] private string _agentName = "Sunder Agent";
+    public bool IsNewRegistration => string.IsNullOrEmpty(SelectedAccount?.ClientId);
+    public bool SelectedAccountNeedsConsent => SelectedAccount is { HasSession: true, CanUsePlan: false };
+    public bool HasSavedAccounts => ChatGptAccounts.Count > 1;
+    public string ActiveBillingLabel => _activeMode == OpenAiAuthMode.ApiKey ? "Active billing: OpenAI API key"
+        : IsCodexConnected ? "Active billing: ChatGPT plan" : "ChatGPT plan · authorization required";
+    [ObservableProperty] private string? _billingMessage;
+
+    partial void OnSelectedAccountChanged(OpenAiChatGptAccountOption? value)
+    {
+        OnPropertyChanged(nameof(IsNewRegistration));
+        OnPropertyChanged(nameof(SelectedAccountNeedsConsent));
+        CanDisconnect = value?.HasSession == true || (_hasLegacySession && IsNewRegistration);
+    }
 
     public bool IsCodexStatusWarning => !IsCodexConnected && !IsCodexStatusError;
 
@@ -196,19 +209,17 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
     {
         OnPropertyChanged(nameof(IsCodexStatusWarning));
         OnPropertyChanged(nameof(AuthorizationButtonLabel));
+        OnPropertyChanged(nameof(ActiveBillingLabel));
     }
 
     partial void OnIsCodexStatusErrorChanged(bool value) => OnPropertyChanged(nameof(IsCodexStatusWarning));
 
     partial void OnSelectedAuthModeChanged(OpenAiAuthModeOption? value)
     {
+        BillingMessage = null;
         Interlocked.Increment(ref _authModeIntentRevision);
         OnPropertyChanged(nameof(CanAuthorize));
         AuthorizeCommand.NotifyCanExecuteChanged();
-        _operations.Submit(
-            RefreshAuthOperation,
-            RefreshStatusCoreAsync,
-            ReconcileAuthStatusAsync);
     }
 
     [RelayCommand]
@@ -220,10 +231,8 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
 
     private async Task SaveCoreAsync(CancellationToken cancellationToken)
     {
-        await SaveAuthModeValueAsync(
-            SelectedAuthMode?.ModeId ?? OpenAiAuthMode.CodexConnected,
-            cancellationToken);
         await ApiKeySettings.SaveCredentialAsync();
+        await SaveAuthModeValueAsync(SelectedAuthMode?.ModeId ?? OpenAiAuthMode.CodexConnected, cancellationToken);
         await UtilityModelSettings.SaveUtilityModelAsync();
         await RefreshStatusCoreAsync(cancellationToken);
     }
@@ -247,8 +256,8 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
         IsBusy = true;
         try
         {
-            await SaveAuthModeValueAsync(mode, cancellationToken);
-            if (intentRevision == Volatile.Read(ref _authModeIntentRevision))
+            var changed = await SaveAuthModeValueAsync(mode, cancellationToken);
+            if (changed && intentRevision == Volatile.Read(ref _authModeIntentRevision))
             {
                 await RefreshStatusCoreAsync(cancellationToken);
             }
@@ -280,21 +289,19 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
         Interlocked.Increment(ref _statusGeneration);
         IsBusy = true;
         IsAuthorizing = true;
-        IsCodexConnected = false;
         IsCodexStatusError = false;
         CodexStatusLabel = "Waiting for authorization";
         CodexStatusDetail = "Complete ChatGPT sign-in in the browser window. Sunder will detect the callback automatically.";
         try
         {
-            await _packageContext.Settings.SetValueAsync(
-                OpenAiAuthMode.ConfigurationKey,
-                OpenAiAuthMode.CodexConnected,
-                lifetime.Token);
+            var parameters = new Dictionary<string, string> { ["sunder.callbackHost"] = "127.0.0.1" };
+            if (SelectedAccount?.ClientId is { Length: > 0 } id) parameters["clientId"] = id;
+            else parameters["agentName"] = AgentName.Trim();
             try
             {
                 await _callbackFlow.RunAsync(
                     PackageCallbackHandlerIds.Authentication,
-                    null,
+                    parameters,
                     "OpenAI ChatGPT authorization",
                     lifetime.Token);
             }
@@ -304,6 +311,10 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
                     "OpenAI authorization did not complete.",
                     exception);
             }
+            // Only the Worker's Connected result completes the Host callback. The
+            // status of another saved account cannot authorize this billing switch.
+            await _packageContext.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, OpenAiAuthMode.CodexConnected, lifetime.Token);
+            SelectedAccount = null;
             await RefreshStatusCoreAsync(lifetime.Token);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -311,10 +322,9 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
             if (!_disposed)
             {
                 Interlocked.Increment(ref _statusGeneration);
-                IsCodexConnected = false;
                 IsCodexStatusError = true;
                 CodexStatusLabel = "Authorization canceled";
-                CodexStatusDetail = "Authorization was canceled before it completed. Click Authorize to try again.";
+                CodexStatusDetail = "Authorization was canceled. Choose Continue with ChatGPT to try again.";
             }
         }
         finally
@@ -337,18 +347,23 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
 
     private async Task DisconnectCoreAsync(CancellationToken cancellationToken)
     {
-        var disconnectGeneration = Interlocked.Increment(ref _statusGeneration);
-        await _management.DisconnectAuthAsync(cancellationToken);
-        if (disconnectGeneration != Volatile.Read(ref _statusGeneration))
+        if (!CanDisconnectAction) return;
+        var selectedClient = IsNewRegistration ? null : SelectedAccount!.ClientId;
+        IsBusy = true;
+        try
         {
-            return;
+            var result = await _management.DisconnectAuthAsync(selectedClient, cancellationToken);
+            await RefreshStatusCoreAsync(cancellationToken);
+            if (result.ErrorMessage is { } warning)
+            {
+                IsCodexStatusError = true;
+                CodexStatusDetail = warning;
+            }
         }
-
-        IsCodexConnected = false;
-        IsCodexStatusError = false;
-        CodexStatusLabel = "Not connected";
-        CodexStatusDetail = "ChatGPT Plus/Pro session removed. Click Authorize with ChatGPT Plus/Pro to sign in again.";
-        CanDisconnect = false;
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]
@@ -366,27 +381,44 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
             _lifetimeCancellation.Token);
         cancellationToken = lifetime.Token;
         var statusGeneration = Interlocked.Increment(ref _statusGeneration);
-        var authMode = SelectedAuthMode?.ModeId
-            ?? await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken);
+        var authMode = await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken);
         var status = await _management.GetAuthStatusAsync(cancellationToken);
+        var utilityModel = await _packageContext.Settings.GetValueAsync(OpenAiProviderConfiguration.UtilityModelKey, cancellationToken);
+        var hasCredential = await _management.GetCredentialStatusAsync(cancellationToken);
 
         if (statusGeneration != Volatile.Read(ref _statusGeneration))
         {
             return;
         }
 
-        CanDisconnect = status.HasCachedSession;
+        _activeMode = authMode;
+        OnPropertyChanged(nameof(ActiveBillingLabel));
+        var selectedClient = SelectedAccount?.ClientId ?? status.ActiveClientId ?? status.Accounts?.FirstOrDefault()?.ClientId;
+        _hasLegacySession = status.ActiveClientId is null && status.HasCachedSession;
+        ChatGptAccounts.Clear();
+        foreach (var account in status.Accounts ?? []) ChatGptAccounts.Add(account);
+        var newAccount = new OpenAiChatGptAccountOption(string.Empty, "Add a ChatGPT account or workspace");
+        ChatGptAccounts.Add(newAccount);
+        SelectedAccount = ChatGptAccounts.FirstOrDefault(a => a.ClientId == selectedClient) ?? newAccount;
+        OnPropertyChanged(nameof(HasSavedAccounts));
+        CanDisconnect = SelectedAccount.HasSession || (_hasLegacySession && IsNewRegistration);
         IsCodexConnected = status.IsConnected;
         IsCodexStatusError = status.ErrorMessage is not null || (status.HasCachedSession && !status.IsConnected);
         if (status.IsConnected && authMode == OpenAiAuthMode.CodexConnected)
         {
             CodexStatusLabel = "Connected, active";
-            CodexStatusDetail = $"Authorized until {status.ExpiresAtUtc:O}. Codex-connected chat mode is active.";
+            var label = status.Accounts?.FirstOrDefault(a => a.ClientId == status.ActiveClientId)?.Label ?? "Existing Codex connection";
+            CodexStatusDetail = $"{label}. Authorized until {status.ExpiresAtUtc:g}.";
         }
         else if (status.IsConnected)
         {
             CodexStatusLabel = "Connected";
             CodexStatusDetail = $"Authorized until {status.ExpiresAtUtc:O}. Inactive for chat while API-key mode is selected.";
+        }
+        else if (status.HasCachedSession && status.ActiveClientId is not null)
+        {
+            CodexStatusLabel = "Plan usage disabled";
+            CodexStatusDetail = "Choose Continue with ChatGPT to enable plan usage, or use API-key billing.";
         }
         else if (status.HasCachedSession)
         {
@@ -399,11 +431,16 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
         {
             CodexStatusLabel = "Not connected";
             CodexStatusDetail = _callbackFlow.IsAvailable
-                ? "Select ChatGPT Plus/Pro mode, then click Authorize with ChatGPT Plus/Pro to connect."
-                : "Authorization is unavailable in this host context. Open these settings in the Sunder App to connect ChatGPT Plus/Pro.";
+                ? "Choose Continue with ChatGPT. Your active billing stays in place until authorization succeeds."
+                : "Open these settings in the Sunder App to connect ChatGPT.";
         }
-
-        await ApiKeySettings.RefreshCredentialStatusAsync(cancellationToken);
+        if (status.ErrorMessage is { } error) CodexStatusDetail = error;
+        IEnumerable<(string, string)> choices = authMode == OpenAiAuthMode.ApiKey
+            ? OpenAiProviderConfiguration.UtilityModelOptions.Select(m => (m.Value, m.Label))
+            : status.PlanModels is { } plan ? plan.Select(m => (m.ModelId, m.Label))
+            : status.IsConnected ? OpenAiModelCatalog.CodexModels.Select(m => (m.ModelId, m.DisplayName)) : [];
+        UtilityModelSettings.ShowConnectionModels(choices, utilityModel);
+        ApiKeySettings.ApplyCredentialStatus(hasCredential);
     }
 
     private Task ReconcileAuthStatusAsync(CancellationToken cancellationToken)
@@ -439,7 +476,7 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
         }
         finally
         {
-            if (!_disposed && !IsCodexConnected)
+            if (!_disposed)
             {
                 Interlocked.Increment(ref _statusGeneration);
                 IsCodexStatusError = true;
@@ -472,17 +509,31 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject,
         UtilityModelSettings.Dispose();
     }
 
-    private Task SaveAuthModeValueAsync(
+    private async Task<bool> SaveAuthModeValueAsync(
         string mode,
         CancellationToken cancellationToken = default)
-        => _packageContext.Settings.SetValueAsync(
-            OpenAiAuthMode.ConfigurationKey,
-            mode,
-            cancellationToken);
+    {
+        BillingMessage = null;
+        if (mode == await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken)) return false;
+        if (mode == OpenAiAuthMode.ApiKey && !await _management.GetCredentialStatusAsync(cancellationToken))
+        {
+            BillingMessage = "Store an OpenAI API key before selecting API-key billing.";
+            return false;
+        }
+        if (mode == OpenAiAuthMode.CodexConnected && !(await _management.GetAuthStatusAsync(cancellationToken)).IsConnected)
+        {
+            BillingMessage = "Choose Continue with ChatGPT before selecting plan billing.";
+            return false;
+        }
+        await _packageContext.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, mode, cancellationToken);
+        _activeMode = mode;
+        OnPropertyChanged(nameof(ActiveBillingLabel));
+        return true;
+    }
 
     private ApiKeyStatus ResolveApiKeyStatus(bool hasCredential)
     {
-        var authMode = SelectedAuthMode?.ModeId ?? OpenAiAuthMode.CodexConnected;
+        var authMode = _activeMode;
         if (hasCredential && authMode == OpenAiAuthMode.ApiKey)
         {
             return new ApiKeyStatus("Stored, active", "API-key chat mode and embeddings are ready.");

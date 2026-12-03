@@ -393,7 +393,7 @@ internal sealed class CodexOAuthClient
                 ["network.address_family"] = CodexHttpClientFactory.NetworkAddressFamily,
             });
 
-    private static async Task<string> ReadTokenPayloadAsync(
+    internal static async Task<string> ReadTokenPayloadAsync(
         HttpContent content,
         CancellationToken cancellationToken)
     {

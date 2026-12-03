@@ -13,16 +13,17 @@ public sealed partial class AgentSourceArtifactMigrationTests
 {
     private static async Task VerifyOpenAiConnected(Assembly runtime, Assembly agentOwner, SunderWorkerOptions options, IPackageContext context, OpenAiArtifactHttp backend,
         Func<string, string, object, CancellationToken, Task<JsonElement>> rpc,
-        Func<string, object[], Task<JsonElement>> manage,
+        Func<string, object?[], Task<JsonElement>> manage,
         Func<ChatMessage[]?, ChatOptions?, CancellationToken, Task<List<ChatResponseUpdate>>> read)
     {
         await context.Settings.SetValueAsync("auth.mode", "codex-connected");
         Assert.Equal("openai-codex-auth-required", (await AssertRoleChatFailure(agentOwner, () => read(null, null, default))).ErrorCode);
+        Assert.Empty((await rpc("chat", "list-models", new { }, default)).EnumerateArray());
+        var expiry = DateTimeOffset.UtcNow.AddHours(1);
+        await SaveSession(expiry);
         var models = await rpc("chat", "list-models", new { }, default);
         Assert.DoesNotContain(models.EnumerateArray(), model => model.GetProperty("modelId").GetString() == "openai/gpt-5.6");
         Assert.Contains(models.EnumerateArray(), model => model.GetProperty("modelId").GetString() == "openai/gpt-5.6-sol");
-        var expiry = DateTimeOffset.UtcNow.AddHours(1);
-        await SaveSession(expiry);
         var status = await manage("GetAuthStatusAsync", [CancellationToken.None]);
         Assert.True(status.GetProperty("isConnected").GetBoolean()); Assert.True(status.GetProperty("hasCachedSession").GetBoolean());
         Assert.Equal(expiry, status.GetProperty("expiresAtUtc").GetDateTimeOffset());
@@ -96,7 +97,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
             await blockedAuth.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
-        Assert.False((await manage("DisconnectAuthAsync", [CancellationToken.None])).GetProperty("isConnected").GetBoolean());
+        Assert.False((await manage("DisconnectAuthAsync", [null, CancellationToken.None])).GetProperty("isConnected").GetBoolean());
         Assert.Null(await context.Secrets.GetSecretAsync("auth.codex.session"));
         Assert.Equal("ready", (await rpc("embedding", "get-readiness", new { }, default)).GetProperty("status").GetString());
         Assert.Equal(PackageAuthStatusKind.NotConnected, (await options.AuthHandler.GetStatusAsync()).Status);

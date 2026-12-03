@@ -59,7 +59,12 @@ public sealed partial class AgentLocalStore
         using var connection = CreateConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction();
+        SaveProfile(connection, transaction, profile);
+        transaction.Commit();
+    }
 
+    private static void SaveProfile(SqliteConnection connection, SqliteTransaction transaction, AgentProfileRecord profile)
+    {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -98,7 +103,6 @@ public sealed partial class AgentLocalStore
         var selectableAssignments = NormalizeSelectableAssignments(profile);
         ReplaceProfileModelBindings(connection, transaction, profile.ProfileId, NormalizeModelBindings(profile));
         ReplaceProfileSelectableCapabilityAssignments(connection, transaction, profile.ProfileId, selectableAssignments);
-        transaction.Commit();
     }
 
     public void DeleteProfile(string profileId)

@@ -21,7 +21,8 @@ public sealed partial class AgentChatViewModel
         TimeSpan? activityQuietDelay = null,
         IAgentExecutionGateway? warmupService = null,
         IPackageShellViewService? shellViewService = null,
-        IAgentAttachmentGateway? attachmentService = null)
+        IAgentAttachmentGateway? attachmentService = null,
+        IPackageSettingsNavigationService? settingsNavigationService = null)
         : this(
             profileService,
             workspaceService,
@@ -35,7 +36,8 @@ public sealed partial class AgentChatViewModel
             warmupService,
             shellViewService,
             attachmentService,
-            operationObserver: null)
+            operationObserver: null,
+            settingsNavigationService: settingsNavigationService)
     {
     }
 
@@ -52,7 +54,8 @@ public sealed partial class AgentChatViewModel
         IAgentExecutionGateway? warmupService = null,
         IPackageShellViewService? shellViewService = null,
         IAgentAttachmentGateway? attachmentService = null,
-        PresentationOperationObserver? operationObserver = null)
+        PresentationOperationObserver? operationObserver = null,
+        IPackageSettingsNavigationService? settingsNavigationService = null)
     {
         _activityTicker.SetEnabled(false);
         _profileService = profileService;
@@ -68,6 +71,7 @@ public sealed partial class AgentChatViewModel
         _selectionState = selectionState;
         _toolPresentationService = toolPresentationService ?? new AgentToolPresentationService();
         _shellViewService = shellViewService;
+        _settingsNavigationService = settingsNavigationService;
         _uiDispatcher = uiDispatcher;
         _backgroundTasks = new PresentationTaskScope((exception, token) => _uiDispatcher.InvokeAsync(() =>
         {

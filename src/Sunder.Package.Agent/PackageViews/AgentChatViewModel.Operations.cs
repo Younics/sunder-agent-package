@@ -32,6 +32,9 @@ public sealed partial class AgentChatViewModel
     private static readonly PresentationOperation OpenChildSessionOperation = new(
         "agent-chat.open-child-session",
         "The subsession could not be opened. Agent Chat refreshed its current state.");
+    private static readonly PresentationOperation OpenSendSetupOperation = new(
+        "agent-chat.open-send-setup",
+        "The settings for this message could not be opened.");
     private static readonly PresentationOperation AttachmentPreviewOperation = new(
         "agent-chat.attachment-preview",
         "The attachment preview could not be opened.");

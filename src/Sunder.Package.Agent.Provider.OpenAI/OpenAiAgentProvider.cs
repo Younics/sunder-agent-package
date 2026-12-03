@@ -11,12 +11,12 @@ using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Services;
 using Sunder.Package.Agent.Contracts.Models;
+using AgentChatProviderFailureKind = Sunder.Package.Agent.Contracts.Models.AgentChatProviderFailureKind;
 
 #pragma warning disable OPENAI001
 
 namespace Sunder.Package.Agent.Provider.OpenAI;
 
-[method: Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
 [SunderServiceProvider(typeof(IChatProviderService), ProviderId = "openai.chat")]
 public sealed partial class OpenAiAgentProvider(
     ApiKeyAuthStrategy apiKeyAuthStrategy,
@@ -26,6 +26,14 @@ public sealed partial class OpenAiAgentProvider(
     IPackageContext packageContext) : IChatProviderService
 {
     private readonly IPackageContext _packageContext = packageContext;
+    private readonly ChatGptAuthorization _chatGpt = new(packageContext);
+    private readonly ChatGptPlanTransport _planTransport = new();
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    internal OpenAiAgentProvider(ApiKeyAuthStrategy apiKey, CodexConnectedAuthStrategy legacy, CodexConnectedTransport codex,
+        CodexResponseContinuationStore continuation, IPackageContext context, ChatGptAuthorization chatGpt, ChatGptPlanTransport plan)
+        : this(apiKey, legacy, codex, continuation, context)
+        => (_chatGpt, _planTransport) = (chatGpt, plan);
     private readonly Func<string, OpenAIClient> _clientFactory = static key => new OpenAIClient(new ApiKeyCredential(key),
         CreateChatClientOptions());
 
@@ -58,16 +66,23 @@ public sealed partial class OpenAiAgentProvider(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var authMode = await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken);
-        return string.Equals(authMode, OpenAiAuthMode.CodexConnected, StringComparison.OrdinalIgnoreCase)
-            ? OpenAiModelCatalog.CodexModels
-            : OpenAiModelCatalog.Models;
+        if (authMode == OpenAiAuthMode.ApiKey) return OpenAiModelCatalog.Models;
+        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } account)
+            return account.Tokens?.CanUsePlan == true ? await _planTransport.ListModelsAsync(account, cancellationToken) : [];
+        return await codexConnectedAuthStrategy.GetCachedSessionAsync(cancellationToken) is null ? [] : OpenAiModelCatalog.CodexModels;
     }
 
     public async ValueTask<string?> ResolveUtilityModelAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return await OpenAiProviderConfiguration.UtilityModelSelection
-            .ResolveAsync(_packageContext.Settings, cancellationToken);
+        var configured = await _packageContext.Settings.GetValueAsync(OpenAiProviderConfiguration.UtilityModelKey, cancellationToken);
+        var model = string.IsNullOrWhiteSpace(configured) ? OpenAiProviderConfiguration.DefaultUtilityModelId : configured.Trim();
+        var models = await ListModelsAsync(cancellationToken);
+        var available = models.FirstOrDefault(m => string.Equals(m.ModelId, model, StringComparison.OrdinalIgnoreCase));
+        if (available is not null) return available.ModelId;
+        throw new AgentChatProviderException($"Background model {model} is unavailable on the active OpenAI connection.",
+            "Choose an available background model in OpenAI settings. Chat billing and the agent’s chat model are unchanged.",
+            "openai-utility-model-unavailable") { FailureKind = AgentChatProviderFailureKind.InvalidRequest };
     }
 
     public async ValueTask<AgentProviderReadiness> GetReadinessAsync(CancellationToken cancellationToken = default)
@@ -88,6 +103,13 @@ public sealed partial class OpenAiAgentProvider(
             };
         }
 
+        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } active)
+        {
+            var ready = active.Tokens?.CanUsePlan == true;
+            return new() { ProviderId = Descriptor.ProviderId,
+                Status = ready ? AgentProviderReadinessStatus.Ready : AgentProviderReadinessStatus.NeedsConfiguration,
+                Message = ready ? "ChatGPT plan billing is active." : "Continue with ChatGPT in OpenAI settings and enable plan usage." };
+        }
         var session = await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
         return new()
         {
@@ -95,7 +117,7 @@ public sealed partial class OpenAiAgentProvider(
             Status = session is not null ? AgentProviderReadinessStatus.Ready : AgentProviderReadinessStatus.NeedsConfiguration,
             Message = session is not null
                 ? $"Codex-connected mode is active and authenticated until {session.ExpiresAtUtc:O}."
-                : "Codex-connected mode is active, but ChatGPT Plus/Pro is not authorized. Open Settings -> Packages -> AI Agent - OpenAI and authorize.",
+                : "Open OpenAI provider settings and choose Continue with ChatGPT, or configure API-key billing.",
         };
     }
 
@@ -158,12 +180,20 @@ public sealed partial class OpenAiAgentProvider(
             return new OpenAiModelOptionsChatClient(_clientFactory(apiKey).GetResponsesClient().AsIChatClient(model), context);
         }
 
+        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } account)
+        {
+            await context.LogProviderEventAsync(PackageLogLevel.Information, "openai.transport.selected",
+                "ChatGPT plan billing uses the public Responses API.",
+                attributes: new Dictionary<string, object?> { ["transport.id"] = "chatgpt-plan", ["model.id"] = context.ModelId },
+                cancellationToken: cancellationToken);
+            return new ChatGptPlanChatClient(context, account.ClientId, _chatGpt, _planTransport);
+        }
         var session = await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
         if (session is null)
         {
             throw new AgentChatProviderException(
                 "openai-codex-auth-required",
-                "### Codex authorization required\n\nCodex-connected mode is active. Open **Settings -> Packages -> AI Agent - OpenAI**, click **Authorize**, and then retry.",
+                 "### ChatGPT authorization required\n\nOpen **OpenAI provider settings** and choose **Continue with ChatGPT**, or configure API-key billing.",
                 "openai-codex-auth-required");
         }
 

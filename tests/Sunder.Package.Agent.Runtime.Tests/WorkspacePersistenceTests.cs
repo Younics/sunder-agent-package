@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Storage;
@@ -12,14 +13,93 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class WorkspacePersistenceTests
 {
     [Fact]
-    public void AgentLocalStore_DoesNotSeedWorkspaceProfileOrSession()
+    public void AgentLocalStore_CreatesOneNameOnlyWorkspaceAndAgentWithAnOrdinaryRootSession()
     {
         using var scope = TestScope.Create();
-        var store = new AgentLocalStore(scope.Context);
+        using var store = new AgentLocalStore(scope.Context);
+        var workspace = Assert.Single(store.ListWorkspaces());
+        var profile = Assert.Single(store.ListProfiles());
+        var session = Assert.Single(store.ListSessions());
 
-        Assert.Empty(store.ListWorkspaces());
-        Assert.Empty(store.ListProfiles());
-        Assert.Empty(store.ListSessions());
+        Assert.Equal("My workspace", workspace.DisplayName);
+        Assert.Null(workspace.Description);
+        Assert.Empty(workspace.Paths);
+        Assert.Empty(workspace.Documents);
+        Assert.Empty(store.ListWorkspaceBindings(workspace.WorkspaceId));
+        Assert.Equal("My agent", profile.DisplayName);
+        Assert.Null(profile.Description);
+        Assert.Null(profile.Instructions);
+        Assert.Null(profile.ChatProviderId);
+        Assert.Null(profile.ChatModelId);
+        Assert.Null(profile.EmbeddingModelId);
+        Assert.Empty(profile.ModelBindings ?? []);
+        Assert.Empty(profile.SelectableCapabilityAssignments ?? []);
+        Assert.Equal("Session 1", session.Title);
+        Assert.Equal(AgentSessionState.Active, session.State);
+        Assert.Null(session.ParentSessionId);
+        Assert.Equal(session.SessionId, session.RootSessionId);
+        Assert.Equal(workspace.WorkspaceId, session.WorkspaceId);
+        Assert.Equal(profile.ProfileId, session.ProfileId);
+        Assert.Equal("agent", session.AgentKind);
+        Assert.Empty(store.ListTurns(session.SessionId));
+
+        using var reopened = new AgentLocalStore(scope.Context);
+        Assert.Equal(session, Assert.Single(reopened.ListSessions()));
+        store.DeleteWorkspace(workspace.WorkspaceId);
+        store.DeleteProfile(profile.ProfileId);
+        using var afterDeletion = new AgentLocalStore(scope.Context);
+        Assert.Empty(afterDeletion.ListWorkspaces());
+        Assert.Empty(afterDeletion.ListProfiles());
+        Assert.Empty(afterDeletion.ListSessions());
+    }
+
+    [Fact]
+    public void CreateWorkspace_BindsFirstSessionOnlyToTheSelectedExistingAgent()
+    {
+        using var scope = TestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var service = new AgentWorkspaceService(store);
+        var selected = CreateProfile("selected") with { BehaviorLoopId = "selected-loop" };
+        store.SaveProfile(selected);
+
+        var workspace = service.CreateWorkspace("Second workspace", selected.ProfileId);
+        var first = Assert.Single(store.ListSessionsForWorkspace(workspace.WorkspaceId));
+        Assert.Equal("Session 1", first.Title);
+        Assert.Equal(first.SessionId, first.RootSessionId);
+        Assert.Equal(selected.ProfileId, first.ProfileId);
+        Assert.Equal(selected.BehaviorLoopId, first.BehaviorLoopId);
+        store.DeleteProfile(selected.ProfileId);
+        var next = service.CreateWorkspace("Next workspace", selected.ProfileId);
+        Assert.Null(Assert.Single(store.ListSessionsForWorkspace(next.WorkspaceId)).ProfileId);
+    }
+
+    [Fact]
+    public void CreateWorkspace_RollsBackWorkspaceAndNotificationsWhenFirstSessionCannotBeStored()
+    {
+        using var scope = TestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var sessionService = new AgentSessionService(store);
+        var workspaces = new AgentWorkspaceService(store, sessionService: sessionService);
+        var original = Assert.Single(workspaces.ListWorkspaces());
+        var originalSession = Assert.Single(store.ListSessions());
+        using var connection = new SqliteConnection($"Data Source={store.DatabasePath}");
+        connection.Open();
+        using var trigger = connection.CreateCommand();
+        trigger.CommandText = """
+            CREATE TRIGGER RejectFirstSession BEFORE INSERT ON AgentSessions
+            BEGIN SELECT RAISE(ABORT, 'fixture rejected session'); END;
+            """;
+        trigger.ExecuteNonQuery();
+        var workspaceChanges = 0;
+        var sessionChanges = 0;
+        workspaces.WorkspacesChanged += () => workspaceChanges++;
+        sessionService.SessionChanged += _ => sessionChanges++;
+
+        Assert.Throws<SqliteException>(() => workspaces.CreateWorkspace("Not committed"));
+        Assert.Equal(original.WorkspaceId, Assert.Single(workspaces.ListWorkspaces()).WorkspaceId);
+        Assert.Equal(originalSession.SessionId, Assert.Single(store.ListSessions()).SessionId);
+        Assert.Equal(0, workspaceChanges);
+        Assert.Equal(0, sessionChanges);
     }
 
     [Fact]
@@ -270,12 +350,13 @@ public sealed class WorkspacePersistenceTests
         var store = new AgentLocalStore(scope.Context);
         var profile = CreateProfile("profile");
         store.SaveProfile(profile);
-        store.SaveWorkspace(CreateWorkspace());
+        var workspace = CreateWorkspace();
+        store.SaveWorkspace(workspace);
 
         store.DeleteProfile(profile.ProfileId);
 
         Assert.Null(store.GetProfile(profile.ProfileId));
-        Assert.Single(store.ListWorkspaces());
+        Assert.NotNull(store.GetWorkspace(workspace.WorkspaceId));
     }
 
     [Fact]

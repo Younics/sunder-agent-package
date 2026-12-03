@@ -298,7 +298,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
 
             if (activation.DisplacedRun is { } displacedRun)
             {
-                displacedRun.CancellationTokenSource.Cancel();
+                displacedRun.RequestCancellation();
                 if (displacedRun.DurableLease is { } displacedLease)
                 {
                     _sessionService.TryTransitionRun(

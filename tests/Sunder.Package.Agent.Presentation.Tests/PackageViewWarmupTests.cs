@@ -237,7 +237,8 @@ public sealed class PackageViewWarmupTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        services.WorkspaceService.CreateWorkspace("Retry workspace");
+        var starter = Assert.Single(services.WorkspaceService.ListWorkspaces());
+        var added = services.WorkspaceService.CreateWorkspace("Retry workspace");
         var workspaceGateway = new FailOnceWorkspaceGateway(services.WorkspaceService);
         using var view = RegressionTestAppViews.WorkspacesView(
             workspaceGateway,
@@ -254,7 +255,7 @@ public sealed class PackageViewWarmupTests
 
         Assert.Equal(2, workspaceGateway.InitializeCount);
         var viewModel = Assert.IsType<AgentWorkspacesViewModel>(view.DataContext);
-        Assert.Single(viewModel.Workspaces);
+        Assert.Equal(new[] { starter.WorkspaceId, added.WorkspaceId }, viewModel.Workspaces.Select(item => item.WorkspaceId));
         Assert.DoesNotContain("unavailable", viewModel.StatusText, StringComparison.OrdinalIgnoreCase);
     }
 

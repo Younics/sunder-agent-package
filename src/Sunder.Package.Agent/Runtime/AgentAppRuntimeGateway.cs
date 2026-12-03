@@ -68,6 +68,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     private static readonly TimeSpan InitialReconnectDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan MaximumReconnectDelay = TimeSpan.FromSeconds(2);
     private readonly AgentServices.IAgentRuntimeService _owner;
+    private readonly AgentChatSelectionStateService? _selectionState;
     private readonly IPackageEventLogger _log;
     private readonly IAgentOwnerResources _resources;
     private readonly CancellationTokenSource _lifetime = new();
@@ -95,9 +96,10 @@ internal sealed partial class AgentAppRuntimeGateway :
     private int _chatSnapshotLoadGeneration;
 
     internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, IAgentOwnerResources? resources = null,
-        IPackageEventLogger? log = null)
+        IPackageEventLogger? log = null, AgentChatSelectionStateService? selectionState = null)
     {
         _owner = owner;
+        _selectionState = selectionState;
         _log = log ?? NullPackageLogging.Instance.Events;
         _resources = resources ?? owner as IAgentOwnerResources
             ?? throw new ArgumentException("An owner resource session is required.", nameof(resources));

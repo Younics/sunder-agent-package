@@ -15,10 +15,11 @@
                 Spacing="{DynamicResource Sunder.Spacing.Large}" HorizontalAlignment="Stretch">
       <Border Classes="card-surface">
         <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
-          <p:SectionHeader Title="Authentication" HelpText="Choose the credential used for chat, then save. Connecting an account or storing an API key does not switch the saved mode." />
+          <p:SectionHeader Title="Chat billing" HelpText="Choose what pays for OpenAI chat. The chat model itself is selected on each agent." />
+          <TextBlock Text="{Binding ActiveBillingLabel}" TextWrapping="Wrap" />
           <shared:SunderComboBox ItemsSource="{Binding AuthModes}"
                                  SelectedItem="{Binding SelectedAuthMode, Mode=TwoWay}"
-                                 HorizontalAlignment="Left">
+                                 HorizontalAlignment="Left" IsEnabled="{Binding !IsBusy}">
             <shared:SunderComboBox.ItemTemplate>
               <DataTemplate x:DataType="vm:OpenAiAuthModeOption">
                 <TextBlock Text="{Binding DisplayName}" />
@@ -26,10 +27,11 @@
             </shared:SunderComboBox.ItemTemplate>
           </shared:SunderComboBox>
           <Button Classes="primary-action"
-                  Content="Save Authentication Mode"
+                  Content="Use selected billing"
                   HorizontalAlignment="Left"
                   Command="{Binding SaveAuthModeCommand}"
-                  IsEnabled="{Binding CanSaveAuthMode}" />
+                   IsEnabled="{Binding CanSaveAuthMode}" />
+          <TextBlock Classes="muted" Text="{Binding BillingMessage}" IsVisible="{Binding BillingMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
 
@@ -37,7 +39,7 @@
         <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
           <p:ResponsiveGrid ColumnDefinitions="*,Auto"
                 ColumnSpacing="{DynamicResource Sunder.Spacing.Medium}" RowSpacing="{DynamicResource Sunder.Spacing.Small}">
-            <p:SectionHeader Title="ChatGPT Plus/Pro" HelpText="Select ChatGPT Plus/Pro as the authentication mode and save. Authorize opens your browser to sign in; return here while Sunder waits for the callback." />
+            <p:SectionHeader Title="ChatGPT connection" HelpText="Authorize your ChatGPT plan in your browser. An existing connection stays active until the new authorization succeeds." />
             <Border Grid.Column="1"
                     Classes="settings-status-pill"
                     Classes.success="{Binding IsCodexConnected}"
@@ -48,6 +50,17 @@
             </Border>
           </p:ResponsiveGrid>
             <StackPanel Spacing="6">
+              <shared:SunderComboBox ItemsSource="{Binding ChatGptAccounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                                     IsVisible="{Binding HasSavedAccounts}" IsEnabled="{Binding !IsBusy}">
+                <shared:SunderComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:OpenAiChatGptAccountOption"><TextBlock Text="{Binding Label}" /></DataTemplate>
+                </shared:SunderComboBox.ItemTemplate>
+              </shared:SunderComboBox>
+              <TextBlock Classes="muted" TextWrapping="Wrap" IsVisible="{Binding SelectedAccountNeedsConsent}"
+                         Text="This account is signed in without plan usage. Choose Continue with ChatGPT to enable it, or use API-key billing." />
+              <TextBlock Text="Agent name shown to ChatGPT" IsVisible="{Binding IsNewRegistration}" />
+              <TextBox Text="{Binding AgentName, Mode=TwoWay}" IsVisible="{Binding IsNewRegistration}"
+                       MaxLength="64" PlaceholderText="Sunder Agent" IsEnabled="{Binding !IsBusy}" />
               <TextBlock Classes="muted"
                          Text="{Binding CodexStatusDetail}"
                          TextWrapping="Wrap" />
@@ -63,13 +76,14 @@
                     Command="{Binding DisconnectCommand}"
                     IsEnabled="{Binding CanDisconnectAction}" />
           </WrapPanel>
+          <HyperlinkButton Content="ChatGPT Settings → Usage" NavigateUri="https://chatgpt.com/settings/usage" />
         </StackPanel>
       </Border>
 
-      <ContentControl Content="{Binding ApiKeySettings}"
-                      ContentTemplate="{StaticResource ProviderApiKeySettingsTemplate}" />
       <ContentControl Content="{Binding UtilityModelSettings}"
                       ContentTemplate="{StaticResource ProviderUtilityModelSettingsTemplate}" />
+      <ContentControl Content="{Binding ApiKeySettings}"
+                      ContentTemplate="{StaticResource ProviderApiKeySettingsTemplate}" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>

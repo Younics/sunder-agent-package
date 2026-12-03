@@ -30,6 +30,7 @@ internal static class AnthropicModelCatalog
     private static readonly IReadOnlyDictionary<string, DateOnly> ReleaseDates =
         new Dictionary<string, DateOnly>(StringComparer.OrdinalIgnoreCase)
         {
+            ["anthropic/claude-fable-5-2"] = new(2026, 11, 9),
             ["anthropic/claude-opus-5-5"] = new(2026, 9, 22),
             ["anthropic/claude-sonnet-5-5"] = new(2026, 9, 28),
             ["anthropic/claude-haiku-5-5"] = new(2026, 10, 7),
@@ -51,6 +52,8 @@ internal static class AnthropicModelCatalog
 
     private static readonly IReadOnlyList<AgentModelDescriptor> VendorModels =
         ProviderModelCatalog.ApplyReleaseDates([
+        new() { ModelId = "anthropic/claude-fable-5-2", DisplayName = "Claude Fable 5.2", ContextWindow = 1000000, MaxOutputTokens = 128000,
+            IsRecommended = true, Variants = OpusReasoningVariants },
         new() { ModelId = "anthropic/claude-opus-5-5", DisplayName = "Claude Opus 5.5", ContextWindow = 1000000, MaxOutputTokens = 128000,
             IsRecommended = true, Variants = OpusReasoningVariants, SpeedOptions = FastSpeedOptions, ModeOptions = null },
         new() { ModelId = "anthropic/claude-sonnet-5-5", DisplayName = "Claude Sonnet 5.5", ContextWindow = 1000000, MaxOutputTokens = 128000,
@@ -100,7 +103,7 @@ internal static class AnthropicModelCatalog
     internal static bool UsesAdaptiveThinking(string modelId)
         => ProviderModelId.RemovePrefix(modelId, "anthropic") is
             "claude-opus-5-5" or "claude-opus-5" or "claude-sonnet-5-5" or "claude-sonnet-5" or
-            "claude-haiku-5-5" or "claude-fable-5-1" or "claude-fable-5" or
+            "claude-haiku-5-5" or "claude-fable-5-2" or "claude-fable-5-1" or "claude-fable-5" or
             "claude-opus-4-8" or "claude-opus-4-7" or "claude-opus-4-6" or "claude-sonnet-4-6";
 
     internal static bool UsesStableFast(string modelId)

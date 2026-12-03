@@ -340,6 +340,47 @@ public sealed partial class AnthropicProviderTests
     }
 
     [Fact]
+    public async Task Fable52_PreservesAdaptiveThinkingWithHiddenReasoningOnWire()
+    {
+        var handler = new CapturingHandler(_ => JsonResponse(TextResponse("Done")));
+        using var client = CreateChatClient(handler, modelId: "anthropic/claude-fable-5-2");
+        var options = new ChatOptions
+        {
+            AdditionalProperties = new() { [AgentChatModelOptionKeys.ReasoningVariantId] = "max" },
+            Reasoning = new() { Output = ReasoningOutput.None },
+            Tools = [CreateTool()],
+        };
+
+        await ReadUpdatesAsync(client, [new ChatMessage(ChatRole.User, "Hello.")], options);
+        using var document = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        var body = document.RootElement;
+        Assert.Equal("claude-fable-5-2", body.GetProperty("model").GetString());
+        Assert.Equal("adaptive", body.GetProperty("thinking").GetProperty("type").GetString());
+        Assert.Equal("omitted", body.GetProperty("thinking").GetProperty("display").GetString());
+        Assert.Equal("max", body.GetProperty("output_config").GetProperty("effort").GetString());
+        Assert.Equal("auto", body.GetProperty("tool_choice").GetProperty("type").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fable52_RejectsForcedToolsEvenWithNoExplicitReasoning(bool named)
+    {
+        var handler = new CapturingHandler(_ => throw new InvalidOperationException("Unexpected inference request."));
+        using var client = CreateChatClient(handler, modelId: "anthropic/claude-fable-5-2");
+        var options = new ChatOptions
+        {
+            Tools = [CreateTool()],
+            ToolMode = named ? ChatToolMode.RequireSpecific("read_file") : ChatToolMode.RequireAny,
+        };
+
+        var failure = await Assert.ThrowsAsync<AgentChatProviderException>(() =>
+            ReadUpdatesAsync(client, [new ChatMessage(ChatRole.User, "Hello.")], options));
+        Assert.Equal("anthropic-unsupported-reasoning-tool-choice", failure.ErrorCode);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
     public void LegacyToolReasoning_UsesManualThinkingBudgetWithAutomaticToolChoice()
     {
         var request = AnthropicOptionsTranslator.Translate(

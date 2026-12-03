@@ -1098,8 +1098,17 @@
                         Content="⧉"
                         Tag="{Binding Content}"
                         Click="CopyTranscriptText_OnClick"
-                        ToolTip.Tip="Copy message"
-                        IsVisible="{Binding HasContent}" />
+                         ToolTip.Tip="Copy message"
+                         IsVisible="{Binding HasContent}" />
+               </StackPanel>
+              <StackPanel Spacing="6" Margin="0,8,0,0" IsVisible="{Binding HasSetupNotice}">
+                <TextBlock Text="Message could not be sent" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding SetupMessage}" TextWrapping="Wrap" />
+                <Button HorizontalAlignment="Left"
+                        Content="{Binding SetupActionText}"
+                        IsVisible="{Binding HasSetupAction}"
+                        Command="{Binding $parent[UserControl].((vm:AgentChatViewModel)DataContext).OpenSendSetupCommand}"
+                        CommandParameter="{Binding}" />
               </StackPanel>
             </StackPanel>
           </Border>

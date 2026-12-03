@@ -25,7 +25,7 @@ internal abstract record AgentRunPreparationResult;
 
 internal sealed record AgentRunPrepared(AgentRunPlan Plan) : AgentRunPreparationResult;
 
-internal sealed record AgentRunPreparationFailed(string Summary) : AgentRunPreparationResult;
+internal sealed record AgentRunPreparationFailed(AgentSendSetupNotice Notice) : AgentRunPreparationResult;
 
 internal abstract record AgentRunStartResult;
 

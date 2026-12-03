@@ -198,12 +198,13 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     internal AgentRunTransitionResult? TryTransitionRun(
         AgentDurableRunLease lease,
         AgentRunStatus status,
-        string? summary)
+        string? summary,
+        AgentSendSetupNotice? notice = null)
     {
         AgentRunTransitionResult? transition;
         lock (lease.SyncRoot)
         {
-            transition = _store.TryTransitionRun(lease.Key, lease.Epoch, status, summary);
+            transition = _store.TryTransitionRun(lease.Key, lease.Epoch, status, summary, notice);
             if (transition is null)
             {
                 return null;
@@ -215,7 +216,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
                 () => NotifyCompletedStreamingTurnsAndSessionChanged(
                     lease.Key.SessionId,
                     transition.CompletedStreamingTurns,
-                    transition.ToolResultTurns));
+                    transition.ToolResultTurns,
+                    transition.FailedUserTurn));
         }
         DrainLeaseNotifications(lease);
         return transition;

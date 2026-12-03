@@ -72,11 +72,13 @@ internal static class RegressionTestAppViews
     internal static AgentChatViewModel Chat(object profileService, object workspaceService, object sessionService,
         object permissionService, object runCoordinator, AgentChatSelectionStateService? selectionState = null,
         AgentToolPresentationService? toolPresentationService = null, TimeSpan? activityQuietDelay = null,
-        object? warmupService = null, IPackageShellViewService? shellViewService = null, object? attachmentService = null)
+        object? warmupService = null, IPackageShellViewService? shellViewService = null, object? attachmentService = null,
+        IPackageSettingsNavigationService? settingsNavigationService = null)
         => TrackChat(sessionService, new(AgentRoleBoundary.As<IAgentProfileGateway>(profileService), AgentRoleBoundary.As<IAgentWorkspaceGateway>(workspaceService),
             AgentRoleBoundary.As<IAgentSessionGateway>(sessionService), AgentRoleBoundary.As<IAgentPermissionGateway>(permissionService),
             AgentRoleBoundary.As<IAgentRunGateway>(runCoordinator), selectionState, toolPresentationService, activityQuietDelay,
-            AsOptional<IAgentExecutionGateway>(warmupService), shellViewService, AsOptional<IAgentAttachmentGateway>(attachmentService)));
+            AsOptional<IAgentExecutionGateway>(warmupService), shellViewService, AsOptional<IAgentAttachmentGateway>(attachmentService),
+            settingsNavigationService));
 
     internal static AgentChatViewModel Chat(object profileService, object workspaceService, object sessionService,
         object permissionService, object runCoordinator, IPresentationDispatcher uiDispatcher, AgentChatSelectionStateService? selectionState = null,

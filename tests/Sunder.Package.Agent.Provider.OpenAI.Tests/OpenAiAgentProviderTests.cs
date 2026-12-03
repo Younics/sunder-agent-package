@@ -280,9 +280,13 @@ public sealed partial class OpenAiAgentProviderTests
     [Fact]
     public async Task ListModelsAsync_CodexMode_UsesCodexContextLimitsAndSolRecommendation()
     {
-        var provider = CreateProvider(new TestPackageContext(
+        var context = new TestPackageContext(
             new Dictionary<string, string> { ["auth.mode"] = OpenAiAuthMode.CodexConnected },
-            new Dictionary<string, string>()));
+            new Dictionary<string, string>());
+        var provider = CreateProvider(context);
+        Assert.Empty(await provider.ListModelsAsync());
+        await new CodexSessionStore(context.Secrets).SaveAsync(
+            new("legacy-access", "legacy-refresh", DateTimeOffset.UtcNow.AddHours(1), "legacy-account"));
 
         var models = await provider.ListModelsAsync();
 
@@ -529,7 +533,7 @@ public sealed partial class OpenAiAgentProviderTests
     {
         var modelIds = OpenAiProviderConfiguration.UtilityModelOptions.Select(option => option.Value).ToArray();
 
-        Assert.Equal("openai/gpt-6.1-sol", modelIds[0]);
+        Assert.Equal(["openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra"], modelIds[..3]);
         Assert.Equal("openai/codex-mini-latest", modelIds[^1]);
         Assert.True(Array.IndexOf(modelIds, "openai/gpt-5.4-mini") < Array.IndexOf(modelIds, "openai/gpt-5.4"));
     }

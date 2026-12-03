@@ -324,7 +324,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         }
         try
         {
-            activation.DisplacedRun?.CancellationTokenSource.Cancel();
+            activation.DisplacedRun?.RequestCancellation();
         }
         catch
         {
@@ -348,7 +348,8 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
                 return _sessionService.TryTransitionRun(
                            runHandle.DurableLease!,
                            AgentRunStatus.Failed,
-                           failure.Summary)?.Checkpoint
+                           failure.Notice.Message,
+                           failure.Notice)?.Checkpoint
                        ?? LatestCheckpoint(run);
             }
 

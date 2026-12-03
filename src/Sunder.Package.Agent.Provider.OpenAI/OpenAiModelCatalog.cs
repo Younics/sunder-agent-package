@@ -64,6 +64,9 @@ internal static class OpenAiModelCatalog
     private static readonly IReadOnlyDictionary<string, DateOnly> ReleaseDates =
         new Dictionary<string, DateOnly>(StringComparer.OrdinalIgnoreCase)
         {
+            ["openai/gpt-6.2-astra"] = new(2026, 11, 17),
+            ["openai/gpt-6.2-sol"] = new(2026, 11, 17),
+            ["openai/gpt-6.1-terra"] = new(2026, 10, 26),
             ["openai/gpt-6.1-sol"] = new(2026, 9, 29),
             ["openai/gpt-6-astra"] = new(2026, 9, 4),
             ["openai/gpt-6-sol"] = new(2026, 9, 22),
@@ -118,6 +121,12 @@ internal static class OpenAiModelCatalog
 
     private static readonly IReadOnlyList<AgentModelDescriptor> VendorModels =
         ProviderModelCatalog.ApplyReleaseDates([
+        new() { ModelId = "openai/gpt-6.2-astra", DisplayName = "GPT-6.2 Astra", ContextWindow = 1050000, MaxOutputTokens = 128000,
+            IsRecommended = true, Variants = ReasoningVariants, SpeedOptions = FastSpeedOptions },
+        new() { ModelId = "openai/gpt-6.2-sol", DisplayName = "GPT-6.2 Sol", ContextWindow = 1050000, MaxOutputTokens = 128000,
+            IsRecommended = true, Variants = ReasoningVariants, SpeedOptions = FastSpeedOptions },
+        new() { ModelId = "openai/gpt-6.1-terra", DisplayName = "GPT-6.1 Terra", ContextWindow = 1050000, MaxOutputTokens = 128000,
+            IsRecommended = true, Variants = ReasoningVariants, SpeedOptions = FastSpeedOptions },
         new() { ModelId = "openai/gpt-6.1-sol", DisplayName = "GPT-6.1 Sol", ContextWindow = 1050000, MaxOutputTokens = 128000,
             IsRecommended = true, Variants = ReasoningVariants, SpeedOptions = FastSpeedOptions, ModeOptions = null },
         new() { ModelId = "openai/gpt-6-astra", DisplayName = "GPT-6 Astra", ContextWindow = 1050000, MaxOutputTokens = 128000,
@@ -259,7 +268,7 @@ internal static class OpenAiModelCatalog
     internal static AgentModelDescriptor? Find(string modelId, bool connected = false)
         => ProviderModelCatalog.FindByNormalizedId(connected ? CodexModels : Models, modelId, OpenAiModelIds.Normalize);
 
-    // Reviewed 2026-10-22 against the vendor model/effort guidance. Old IDs stay
+    // Reviewed against the vendor model/effort guidance. Old IDs stay
     // selectable, but do not inherit capabilities merely because a new GPT does.
     private static AgentModelDescriptor ReviewCapabilities(AgentModelDescriptor model)
     {
@@ -267,8 +276,8 @@ internal static class OpenAiModelCatalog
         var id = OpenAiModelIds.Normalize(model.ModelId);
         string[] efforts = id switch
         {
-            "gpt-6.1-sol" or "gpt-6-astra" => ["low", "medium", "high", "xhigh", "max"],
-            "gpt-6-sol" or "gpt-6-luna" or "gpt-5.6" or "gpt-5.6-sol" or "gpt-5.6-terra" or "gpt-5.6-luna"
+            "gpt-6.2-astra" or "gpt-6.2-sol" or "gpt-6.1-sol" or "gpt-6-astra" => ["low", "medium", "high", "xhigh", "max"],
+            "gpt-6.1-terra" or "gpt-6-sol" or "gpt-6-luna" or "gpt-5.6" or "gpt-5.6-sol" or "gpt-5.6-terra" or "gpt-5.6-luna"
                 => ["none", "low", "medium", "high", "xhigh", "max"],
             "gpt-5-pro" => ["high"],
             "gpt-5.2-pro" or "gpt-5.4-pro" or "gpt-5.5-pro" => ["medium", "high", "xhigh"],

@@ -16,8 +16,8 @@ internal sealed partial class OpenAiManagementService(OpenAiAuthOperationHandler
     public async ValueTask<OpenAiAuthOperationResult> GetAuthStatusAsync(CancellationToken token = default)
         => Bound(await auth.GetStatusAsync(token).ConfigureAwait(false));
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["openai.management.failed"])]
-    public async ValueTask<OpenAiAuthOperationResult> DisconnectAuthAsync(CancellationToken token = default)
-        => Bound(await auth.DisconnectAsync(token).ConfigureAwait(false));
+    public async ValueTask<OpenAiAuthOperationResult> DisconnectAuthAsync(string? clientId, CancellationToken token = default)
+        => Bound(await auth.DisconnectAsync(clientId, token).ConfigureAwait(false));
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["openai.management.failed"])]
     public async ValueTask<bool> GetCredentialStatusAsync(CancellationToken token = default)
         => await credentials.HasCredentialAsync(token).ConfigureAwait(false);

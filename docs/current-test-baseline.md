@@ -99,6 +99,16 @@ Separately, Agent's private pending-permission DTO includes the persisted
 session permission still requires validated execution start. It does not alter a
 public contract tuple.
 
+The private Agent workspace command now carries a nullable `selectedProfileId`.
+Creating a workspace binds its first session to that profile only if it is still
+available. OpenAI's private management service accepts a registration ID for
+disconnect (`null` selects the legacy connection). Status returns the active
+registration ID, account choices and the account's ordered model choices; access,
+refresh and identity tokens stay in Worker-owned secrets. The OpenAI Worker uses
+`storage.v1` and `role-local-workspace.v1` for an empty cross-process rotation
+lock. Both services retain their existing methods, audiences and grants. The
+other eleven private and all eighteen public descriptor records are unchanged.
+
 Builder's App role also requires `app-state-updates.v1` for accepted bookmark
 settlement. This is a host-owned App service, supplied by composition fixtures as
 well as the production shell; it must never be required by a Worker role.

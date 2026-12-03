@@ -11,10 +11,12 @@ using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.PackageViews;
 
-[Sunder.Sdk.Packaging.SunderPackageView("younics.ai.agent.profiles", "Agents",
+[Sunder.Sdk.Packaging.SunderPackageView(AgentProfilesView.ViewId, "Agents",
     IconPath = "Assets/profile-icon.png", DefaultPlacement = PackageViewPlacement.RightTop)]
 public partial class AgentProfilesView : UserControl, IDisposable, IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {
+    internal const string ViewId = "younics.ai.agent.profiles";
+    internal const string ProfileIdParameter = "profileId";
     private readonly AdaptiveMasterDetail _adaptiveLayout;
     private readonly PresentationTaskScope _tasks = new(
         PresentationTaskScope.IgnoreExpectedFailure, PresentationDispatcher.Capture().ShutdownToken);
@@ -73,10 +75,23 @@ public partial class AgentProfilesView : UserControl, IDisposable, IPackageViewW
         }
     }
 
-    public ValueTask OnNavigatedToAsync(
+    public async ValueTask OnNavigatedToAsync(
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
-        => WarmupAsync(cancellationToken);
+    {
+        await WarmupAsync(cancellationToken);
+        if (!context.Parameters.TryGetValue(ProfileIdParameter, out var id) || string.IsNullOrWhiteSpace(id)
+            || (_viewModel ?? DataContext as AgentProfilesViewModel) is not { } viewModel) return;
+        await viewModel.OpenProfileForSetupAsync(id, cancellationToken);
+        await PresentationDispatcher.QueueAsync(() =>
+        {
+            if (_disposed || viewModel.SelectedProfile?.ProfileId != id) return;
+            Control target = ChatModelPicker.IsEffectivelyVisible ? ChatModelPicker
+                : ChatProviderSettingsButton.IsEffectivelyVisible ? ChatProviderSettingsButton : ChatProviderPicker;
+            target.BringIntoView();
+            target.Focus();
+        }, DispatcherPriority.Loaded, cancellationToken);
+    }
 
     private void OnProfileItemTapped(object? sender, TappedEventArgs e)
     {

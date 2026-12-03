@@ -33,6 +33,7 @@ internal static class CodexHttpClientFactory
     private static SocketsHttpHandler CreateHandler()
         => new()
         {
+            AllowAutoRedirect = false,
             ConnectCallback = ConnectIpv4Async,
             ConnectTimeout = ConnectTimeout,
         };

@@ -16,9 +16,6 @@ internal sealed class AgentRunPreparationService(
     AgentRunProviderResolver providerResolver,
     AgentSessionTitleService? sessionTitleService = null)
 {
-    private const string MissingProviderSummary =
-        "No installed provider matches this profile yet, or no model is selected.";
-
     private readonly AgentSessionService _sessionService = sessionService;
     private readonly AgentProfileService _profileService = profileService;
     private readonly AgentWorkspaceService _workspaceService = workspaceService;
@@ -65,7 +62,7 @@ internal sealed class AgentRunPreparationService(
         var profile = ResolveProfile(profileId);
         if (profile is null)
         {
-            return Failed("The selected agent was not found.");
+            return Failed("The agent selected for this message no longer exists. Select another agent before sending again.");
         }
 
         session = SynchronizeSessionProfile(session, profile);
@@ -75,25 +72,28 @@ internal sealed class AgentRunPreparationService(
             || providerSelection.ChatBinding is null
             || string.IsNullOrWhiteSpace(providerSelection.ChatBinding.ModelId))
         {
+            var message = string.IsNullOrWhiteSpace(providerSelection.ChatBinding?.ModelId)
+                ? $"Choose a chat model for {profile.DisplayName} before sending a message."
+                : $"The chat provider selected for {profile.DisplayName} is unavailable. Choose an installed provider and model.";
             _runEventLogger.LogRunEvent(
                 PackageLogLevel.Error,
                 session.SessionId,
                 reservedRun.Key.RunId,
                 reservedRun.Key.RunRevision,
                 "run.failed",
-                MissingProviderSummary,
+                message,
                 ElapsedMilliseconds(reservedRun));
-            return Failed(MissingProviderSummary);
+            return Failed(message, profile);
         }
 
         var chatBinding = providerSelection.ChatBinding;
         var readinessFailure = await CheckReadinessAsync(
-            session.SessionId, reservedRun, providerSelection, chatBinding, cancellationToken).ConfigureAwait(false);
-        if (readinessFailure is not null) return Failed(readinessFailure);
+            session.SessionId, reservedRun, profile, providerSelection, chatBinding, cancellationToken).ConfigureAwait(false);
+        if (readinessFailure is not null) return readinessFailure;
 
         var metadataResult = await ResolveMetadataAsync(
             session.SessionId, reservedRun, providerSelection, cancellationToken).ConfigureAwait(false);
-        if (metadataResult.FailureSummary is not null) return Failed(metadataResult.FailureSummary);
+        if (metadataResult.FailureSummary is not null) return Failed(metadataResult.FailureSummary, profile);
 
         var metadata = metadataResult.Metadata!;
         return new AgentRunPrepared(new AgentRunPlan(
@@ -115,9 +115,10 @@ internal sealed class AgentRunPreparationService(
             shouldGenerateSessionTitle));
     }
 
-    private async Task<string?> CheckReadinessAsync(
+    private async Task<AgentRunPreparationFailed?> CheckReadinessAsync(
         Guid sessionId,
         AgentDurableRunRecord run,
+        AgentProfileRecord profile,
         AgentRunProviderSelection selection,
         AgentProfileModelBindingRecord chatBinding,
         CancellationToken cancellationToken)
@@ -151,13 +152,18 @@ internal sealed class AgentRunPreparationService(
                     ["provider.id"] = selection.Descriptor.ProviderId,
                     ["provider.readiness_status"] = readiness.Status,
                 });
-            return readiness.Status == AgentProviderReadinessStatus.Ready
-                ? null
+            if (readiness.Status == AgentProviderReadinessStatus.Ready) return null;
+            var message = string.IsNullOrWhiteSpace(readiness.Message)
+                ? $"{selection.Descriptor.DisplayName} is not ready to chat."
                 : readiness.Message;
+            return readiness.Status == AgentProviderReadinessStatus.NeedsConfiguration
+                ? new AgentRunPreparationFailed(AgentSendSetupNotice.Create(message, profile.ProfileId, profile.DisplayName,
+                    selection.OwnerPackageId, selection.Descriptor.DisplayName))
+                : Failed(message);
         }
         catch (AgentPackageUnavailableException ex)
         {
-            return ex.Message;
+            return Failed(ex.Message, profile);
         }
         catch (OperationCanceledException)
         {
@@ -174,7 +180,7 @@ internal sealed class AgentRunPreparationService(
                 "Provider readiness check failed.",
                 ElapsedMilliseconds(run),
                 exception: ex);
-            return ex.Message;
+            return Failed(ex.Message);
         }
     }
 
@@ -301,7 +307,8 @@ internal sealed class AgentRunPreparationService(
     private AgentProfileRecord? ResolveProfile(string? profileId) =>
         string.IsNullOrWhiteSpace(profileId) ? null : _profileService.GetProfile(profileId);
 
-    private static AgentRunPreparationFailed Failed(string summary) => new(summary);
+    private static AgentRunPreparationFailed Failed(string summary, AgentProfileRecord? profile = null)
+        => new(AgentSendSetupNotice.Create(summary, profile?.ProfileId, profile?.DisplayName));
 
     private static long ElapsedMilliseconds(AgentDurableRunRecord run) =>
         Math.Max(0, (long)(DateTimeOffset.UtcNow - run.StartedAtUtc).TotalMilliseconds);

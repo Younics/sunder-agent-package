@@ -249,7 +249,7 @@ internal sealed class AgentUserTurnAdmissionService(
 
         try
         {
-            active.CancellationTokenSource.Cancel();
+            active.RequestCancellation();
         }
         catch
         {
