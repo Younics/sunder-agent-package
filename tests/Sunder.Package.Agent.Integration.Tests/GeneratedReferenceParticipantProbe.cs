@@ -15,11 +15,14 @@ internal static class GeneratedReferenceParticipantProbe
     internal static async Task VerifyAsync(string path)
     {
         foreach (var observed in new[] { false, true })
+        {
+            await VerifyAsync(path, observed, "target-retired", providerFirst: true);
             foreach (var completion in new[] { "target-retired", "caller-cancelled", "receiver-disposed", "completed" })
-                await VerifyAsync(path, observed, completion);
+                await VerifyAsync(path, observed, completion, providerFirst: false);
+        }
     }
 
-    internal static async Task VerifyAsync(string path, bool observed, string completion)
+    private static async Task VerifyAsync(string path, bool observed, string completion, bool providerFirst)
     {
         var load = new AssemblyLoadContext("controlled-natural-providers", isCollectible: true);
         load.Resolving += (_, name) => AssemblyLoadContext.Default.Assemblies
@@ -28,17 +31,22 @@ internal static class GeneratedReferenceParticipantProbe
         {
             var module = load.LoadFromAssemblyPath(path);
             Assert.DoesNotContain(module.GetReferencedAssemblies(), name => name.Name!.StartsWith("Sunder.Package.Agent", StringComparison.Ordinal));
-            await VerifyAsync(module, observed, completion);
+            await VerifyAsync(module, observed, completion, providerFirst);
         }
         finally { load.Unload(); }
     }
 
-    private static async Task VerifyAsync(Assembly module, bool observed, string completion)
+    private static async Task VerifyAsync(Assembly module, bool observed, string completion, bool providerFirst)
     {
         using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
-        var rpc = new RegressionTestRpcClient(state, "younics.ai.agent");
+        // The second receiver sees the deactivation only after the outer call ends.
+        var secondDelivery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retiring = completion == "target-retired";
+        var rpc = new RegressionTestRpcClient(state, "younics.ai.agent",
+            deactivationDelivery: retiring && providerFirst ? secondDelivery.Task : null);
         await using var targetReceiver = new GeneratedServiceTestScope(rpc.ForCaller("example.controlled.target"));
-        await using var toolReceiver = new GeneratedServiceTestScope(rpc.ForCaller("example.controlled.tools"));
+        await using var toolReceiver = new GeneratedServiceTestScope(new RegressionTestRpcClient(state, "example.controlled.tools",
+            deactivationDelivery: retiring && !providerFirst ? secondDelivery.Task : null));
         await using var consumer = new GeneratedServiceTestScope(rpc);
         var target = Activator.CreateInstance(module.GetType("ControlledNaturalProviders.ControlledTarget", true)!)!;
         var tools = Activator.CreateInstance(module.GetType("ControlledNaturalProviders.ControlledStrictReferenceService", true)!)!;
@@ -91,22 +99,39 @@ internal static class GeneratedReferenceParticipantProbe
             else
             {
                 var failure = await Record.ExceptionAsync(async () => await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+                secondDelivery.TrySetResult();
                 Assert.True(failure is OperationCanceledException || failure is SunderRpcException
                     { Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.Unavailable },
                     $"{(observed ? "observed" : "unary")}/{completion}: {failure}");
+                if (providerFirst)
+                {
+                    var error = Assert.IsType<SunderRpcException>(failure).Error;
+                    Assert.Equal(SunderRpcErrorKind.Unavailable, error.Kind);
+                    Assert.Equal("rpc.provider.unavailable", error.Code);
+                    Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, error.DispatchState);
+                    Assert.Equal(SunderRpcRetrySafety.Unsafe, error.RetrySafety);
+                }
+                Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(failure));
                 await Signal("Cancelled").WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(0, Describes());
             }
             await Signal("Exited").WaitAsync(TimeSpan.FromSeconds(5));
             if (stop is not null) await stop.WaitAsync(TimeSpan.FromSeconds(5));
-            if (completion == "target-retired")
+            if (retiring)
             {
+                var retired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = selected.RetirementToken.Register(() => retired.TrySetResult());
+                await retired.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.True(selected.RetirementToken.IsCancellationRequested);
                 var stale = await Assert.ThrowsAsync<SunderRpcException>(() => selected.Reference.EnsureCurrentAsync().AsTask());
                 Assert.Equal(SunderRpcErrorKind.StaleEndpoint, stale.Error.Kind);
             }
         }
-        finally { await cancellation.CancelAsync(); }
+        finally
+        {
+            secondDelivery.TrySetResult();
+            await cancellation.CancelAsync();
+        }
 
         int Describes() => (int)target.GetType().GetProperty("Describes")!.GetValue(target)!;
         Task Signal(string name) => (Task)tools.GetType().GetProperty(name)!.GetValue(tools)!;

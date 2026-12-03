@@ -9,6 +9,9 @@ internal sealed partial class RegressionTestRpcState
     private static readonly Func<SunderRpcException, bool> IsHostAuthenticated = typeof(SunderRpcException)
         .GetProperty("IsHostAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetMethod!
         .CreateDelegate<Func<SunderRpcException, bool>>();
+    private static readonly Func<SunderRpcInvocationContext, bool> RequiredReferenceRetired = typeof(SunderRpcInvocationContext)
+        .GetProperty("RequiredReferenceRetired", BindingFlags.Instance | BindingFlags.NonPublic)!.GetMethod!
+        .CreateDelegate<Func<SunderRpcInvocationContext, bool>>();
 
     private void ValidateProviderOutput(Entry entry, string serviceId, string methodId, JsonElement payload)
     {
@@ -26,7 +29,8 @@ internal sealed partial class RegressionTestRpcState
         Entry entry,
         string serviceId,
         string methodId,
-        Exception exception)
+        Exception exception,
+        SunderRpcInvocationContext? context = null)
     {
         if (!_workerStyleProviderBoundary
             || exception is SunderRpcException
@@ -39,6 +43,16 @@ internal sealed partial class RegressionTestRpcState
                 StringComparer.Ordinal) == true)
         {
             return exception;
+        }
+
+        // Match the negotiated Worker outcome only for this invocation. A
+        // provider throwing its own cancellation still crosses the fault boundary.
+        if (exception is OperationCanceledException && context is not null && RequiredReferenceRetired(context))
+        {
+            return new SunderRpcException(new SunderRpcError(
+                SunderRpcErrorKind.Unavailable, "rpc.provider.unavailable",
+                "The provider could not complete the RPC operation because a required service is unavailable.",
+                SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
         }
 
         return new SunderRpcException(new SunderRpcError(
