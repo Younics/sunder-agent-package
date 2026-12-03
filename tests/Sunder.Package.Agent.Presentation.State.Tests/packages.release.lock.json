@@ -124,7 +124,7 @@
       "sunder.package.agent.testsupport": {
         "type": "Project",
         "dependencies": {
-          "Sunder.Sdk": "[1.0.2, )"
+          "Sunder.Sdk": "[1.0.3, )"
         }
       },
       "Microsoft.Extensions.Logging.Abstractions": {
@@ -138,9 +138,9 @@
       },
       "Sunder.Sdk": {
         "type": "CentralTransitive",
-        "requested": "[1.0.2, )",
-        "resolved": "1.0.2",
-        "contentHash": "K4Kho9vp/JuuF3SKjdMn8UZGwhuT9co6b5MO2fa6vz35nzVvXIMTPAp1TdezqCzHKSBk+lzn0tPRI2ns3yUgPw==",
+        "requested": "[1.0.3, )",
+        "resolved": "1.0.3",
+        "contentHash": "H1OOiHEsOiVlhnF5oXWeHJyxoHQjWZWqoefe6Eojb7dP9vwLLNjj2c0e8ih8L/YVTUhB8Yrtu/XE4YD8amZRhQ==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.13",
           "Microsoft.Extensions.Logging.Abstractions": "10.0.13"
