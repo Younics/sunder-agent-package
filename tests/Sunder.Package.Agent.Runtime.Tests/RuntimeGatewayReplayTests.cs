@@ -517,6 +517,7 @@ public sealed class RuntimeGatewayReplayTests
     [InlineData(SunderRpcErrorKind.Cancelled)]
     [InlineData(SunderRpcErrorKind.StaleEndpoint)]
     [InlineData(SunderRpcErrorKind.Unavailable)]
+    [InlineData(SunderRpcErrorKind.DeadlineExceeded)]
     public async Task Gateway_DisconnectReplaysMissedChangesFromLastRevision(SunderRpcErrorKind? errorKind)
     {
         var client = new DisconnectingRuntimeClient(errorKind);
@@ -534,6 +535,22 @@ public sealed class RuntimeGatewayReplayTests
         Assert.Equal(1, client.AfterRevisions[1]);
         Assert.Equal(2, client.LastDeliveredRevision);
         Assert.Equal(2, Volatile.Read(ref workspaceChanges));
+    }
+
+    [Fact]
+    public async Task TerminalWatchFailureAllowsExplicitRestartFromLastRevision()
+    {
+        var client = new DisconnectingRuntimeClient(SunderRpcErrorKind.PermissionDenied);
+        await using var gateway = new AgentAppRuntimeGateway(client);
+        await gateway.InitializeAsync();
+        await WaitUntilAsync(() => gateway.ConnectionState == AgentRuntimeConnectionState.Unavailable);
+        _ = await gateway.LoadDashboardAsync();
+        Assert.Equal(AgentRuntimeConnectionState.Unavailable, gateway.ConnectionState);
+        Assert.Equal([0L], client.AfterRevisions);
+
+        await gateway.InitializeAsync();
+        await WaitUntilAsync(() => client.LastDeliveredRevision == 2 && gateway.IsRuntimeAvailable);
+        Assert.Equal([0L, 1L], client.AfterRevisions);
     }
 
     private sealed class EarlyEofReplacementRuntimeClient(
@@ -1067,8 +1084,12 @@ public sealed class RuntimeGatewayReplayTests
                 if (errorKind is { } kind)
                 {
                     throw new SunderRpcException(new SunderRpcError(kind,
-                        kind == SunderRpcErrorKind.Cancelled ? "rpc.call.cancelled" : "rpc.app-session.retired",
-                        "The previous caller session retired during publication."));
+                        kind switch
+                        {
+                            SunderRpcErrorKind.Cancelled => "rpc.call.cancelled",
+                            SunderRpcErrorKind.DeadlineExceeded => "rpc.call.deadline-exceeded",
+                            _ => "rpc.app-session.retired",
+                        }, "The previous observation ended."));
                 }
                 yield break;
             }

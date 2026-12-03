@@ -99,7 +99,12 @@ public sealed partial class AgentProfilesViewModel
 
     private void ScheduleRuntimeNotice()
     {
-        if (_disposed || _runtimeNoticePending || HasRuntimeNotice)
+        if (HasRuntimeNotice && _runtimeAvailability is not null)
+        {
+            RuntimeNoticeText = Runtime.IAgentRuntimeAvailability.Notice(_runtimeAvailability.ConnectionState);
+            return;
+        }
+        if (_disposed || _runtimeNoticePending)
         {
             return;
         }
@@ -116,7 +121,7 @@ public sealed partial class AgentProfilesViewModel
                 return;
             }
 
-            RuntimeNoticeText = "Agent Runtime is unavailable. Reconnecting...";
+            RuntimeNoticeText = Runtime.IAgentRuntimeAvailability.Notice(_runtimeAvailability.ConnectionState);
         }));
     }
 

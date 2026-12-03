@@ -4,6 +4,7 @@ using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Protocol;
+using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 namespace Sunder.Package.Agent.Runtime;
@@ -19,6 +20,11 @@ internal enum AgentRuntimeConnectionState
 
 internal interface IAgentRuntimeAvailability
 {
+    internal const string ReconnectingMessage = "Agent Runtime is unavailable. Reconnecting...";
+    internal const string StoppedMessage = "Live updates stopped. Reload this view to reconnect.";
+    internal static string Notice(AgentRuntimeConnectionState state)
+        => state == AgentRuntimeConnectionState.Unavailable ? StoppedMessage : ReconnectingMessage;
+
     AgentRuntimeConnectionState ConnectionState { get; }
     bool IsRuntimeAvailable { get; }
     event Action<AgentRuntimeConnectionState>? ConnectionStateChanged;
@@ -62,6 +68,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     private static readonly TimeSpan InitialReconnectDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan MaximumReconnectDelay = TimeSpan.FromSeconds(2);
     private readonly AgentServices.IAgentRuntimeService _owner;
+    private readonly IPackageEventLogger _log;
     private readonly IAgentOwnerResources _resources;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _cacheLock = new();
@@ -87,9 +94,11 @@ internal sealed partial class AgentAppRuntimeGateway :
     private int _observationGeneration;
     private int _chatSnapshotLoadGeneration;
 
-    internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, IAgentOwnerResources? resources = null)
+    internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, IAgentOwnerResources? resources = null,
+        IPackageEventLogger? log = null)
     {
         _owner = owner;
+        _log = log ?? NullPackageLogging.Instance.Events;
         _resources = resources ?? owner as IAgentOwnerResources
             ?? throw new ArgumentException("An owner resource session is required.", nameof(resources));
         _connectionState = AgentRuntimeConnectionState.Connecting;
@@ -532,18 +541,14 @@ internal sealed partial class AgentAppRuntimeGateway :
         {
             await _resources.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
             var response = await operation(request, cancellationToken).ConfigureAwait(false);
-            if (!IsObservationEstablishingConnection())
-            {
-                SetConnectionState(AgentRuntimeConnectionState.Connected);
-            }
+            SetUnaryConnectionStateBeforeObservation(AgentRuntimeConnectionState.Connected);
             return response;
         }
         catch (Exception exception)
         {
-            if (IsRuntimeAvailabilityFailure(exception, cancellationToken)
-                && !IsObservationEstablishingConnection())
+            if (IsRuntimeAvailabilityFailure(exception, cancellationToken))
             {
-                SetConnectionState(AgentRuntimeConnectionState.Unavailable);
+                SetUnaryConnectionStateBeforeObservation(AgentRuntimeConnectionState.Unavailable);
             }
             throw;
         }
@@ -605,12 +610,11 @@ internal sealed partial class AgentAppRuntimeGateway :
     private static TimeSpan NextReconnectDelay(TimeSpan current)
         => TimeSpan.FromMilliseconds(Math.Min(current.TotalMilliseconds * 2, MaximumReconnectDelay.TotalMilliseconds));
 
-    private bool IsObservationEstablishingConnection()
+    private void SetUnaryConnectionStateBeforeObservation(AgentRuntimeConnectionState state)
     {
         lock (_observationLock)
         {
-            return _observationCancellation is not null
-                   && _connectionState != AgentRuntimeConnectionState.Connected;
+            if (_observationGeneration == 0) SetConnectionState(state);
         }
     }
 
@@ -701,9 +705,9 @@ internal sealed partial class AgentAppRuntimeGateway :
     }
     private void SetConnectionStateIfCurrent(int generation, AgentRuntimeConnectionState state)
     {
-        if (IsCurrentObservation(generation))
+        lock (_observationLock)
         {
-            SetConnectionState(state);
+            if (IsCurrentObservation(generation)) SetConnectionState(state);
         }
     }
 }

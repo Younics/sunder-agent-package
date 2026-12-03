@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Runtime;
@@ -107,37 +108,36 @@ internal sealed partial class AgentAppRuntimeGateway
                     }
                     SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Connected);
                 }
-                if (!observedRuntimeIdentity && !HasKnownRuntimeInstance())
-                {
-                    resnapshotPending = true;
-                }
-                reconnectDelay = ResetReconnectDelayAfterStableConnection(connectedAt, reconnectDelay);
-                SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Reconnecting);
-                if (!await DelayForReconnectAsync(reconnectDelay, cancellationToken).ConfigureAwait(false)) return;
-                reconnectDelay = NextReconnectDelay(reconnectDelay);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
             catch (Exception exception) when (IsRuntimeAvailabilityFailure(exception, cancellationToken)
                 || (!cancellationToken.IsCancellationRequested
-                    && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled }))
+                    && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }))
             {
-                // Publication retires the previous caller session and cancels its streams.
-                // This activation-owned subscription resumes from its cursor; commands
-                // still surface cancellation without being replayed.
-                if (!observedRuntimeIdentity && !HasKnownRuntimeInstance())
-                {
-                    resnapshotPending = true;
-                }
-                SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Reconnecting);
-                reconnectDelay = ResetReconnectDelayAfterStableConnection(connectedAt, reconnectDelay);
-                if (!await DelayForReconnectAsync(reconnectDelay, cancellationToken).ConfigureAwait(false)) return;
-                reconnectDelay = NextReconnectDelay(reconnectDelay);
+                // This watch has a revision cursor and no caller-specified deadline.
+                // Older Hosts may end an otherwise healthy subscription on a timer.
             }
-            catch
+            catch (Exception exception)
             {
-                SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Unavailable);
+                long revision;
+                lock (_observationLock)
+                {
+                    if (!IsCurrentObservation(generation)) return;
+                    _observationCancellation!.Dispose();
+                    _observationCancellation = null;
+                    revision = _revision;
+                    SetConnectionState(AgentRuntimeConnectionState.Unavailable);
+                }
+                await _log.WarningAsync("agent.changes.stopped", "Live Agent updates stopped.",
+                    new Dictionary<string, object?> { ["revision"] = revision,
+                        ["reason"] = (exception as SunderRpcException)?.Error.Code ?? exception.GetType().Name }).ConfigureAwait(false);
                 return;
             }
+            if (!observedRuntimeIdentity && !HasKnownRuntimeInstance()) resnapshotPending = true;
+            reconnectDelay = ResetReconnectDelayAfterStableConnection(connectedAt, reconnectDelay);
+            SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Reconnecting);
+            if (!await DelayForReconnectAsync(reconnectDelay, cancellationToken).ConfigureAwait(false)) return;
+            reconnectDelay = NextReconnectDelay(reconnectDelay);
         }
     }
 
