@@ -57,9 +57,9 @@
       },
       "Sunder.Sdk": {
         "type": "Direct",
-        "requested": "[1.0.3, )",
-        "resolved": "1.0.3",
-        "contentHash": "H1OOiHEsOiVlhnF5oXWeHJyxoHQjWZWqoefe6Eojb7dP9vwLLNjj2c0e8ih8L/YVTUhB8Yrtu/XE4YD8amZRhQ==",
+        "requested": "[1.0.4, )",
+        "resolved": "1.0.4",
+        "contentHash": "rkQibEF/SF1BaNZJxUIJ80NJlM4Nwb9kcHQLFn0ekUNsBh6sM1hjmUomKizW4F5VQF0IjYVK31cwUiChrwsNyg==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.13",
           "Microsoft.Extensions.Logging.Abstractions": "10.0.13"
@@ -67,32 +67,32 @@
       },
       "Sunder.Sdk.Avalonia": {
         "type": "Direct",
-        "requested": "[1.0.3, )",
-        "resolved": "1.0.3",
-        "contentHash": "nRB3S5tCRQaBpW++lFvYQAGQSoEDOvij3/SLe/FjO7dNIOdxQOiUl7eERWFZCoIR//ymKmb2k37ivX5MA6tS+A==",
+        "requested": "[1.0.4, )",
+        "resolved": "1.0.4",
+        "contentHash": "0DsMXVNhLIB9Zajym1fBG7M44bktMYtj+XWsCyaww9keTWqV/ndRCaXPEoJGJgC+ENuMGJLO5atvfmuk60wcoQ==",
         "dependencies": {
           "Avalonia": "12.1.4",
           "Microsoft.Extensions.DependencyInjection": "10.0.13",
-          "Sunder.Sdk": "[1.0.3]"
+          "Sunder.Sdk": "[1.0.4]"
         }
       },
       "Sunder.Sdk.Stacks": {
         "type": "Direct",
-        "requested": "[1.0.3, )",
-        "resolved": "1.0.3",
-        "contentHash": "A60pwLJrrcFs4OkuPTtZnzYucDHhLVKiKoXlAZvgUFEzEL1lFNnNxg0o/sbS1OBZcijPiRK0cp6bLffECzkofA==",
+        "requested": "[1.0.4, )",
+        "resolved": "1.0.4",
+        "contentHash": "DRxiTzSni5bQnK6MOoaDYN3ID3gnx429KqwIH8Y8Zce0zlya/C1ic1eZVuDj/CTtHR3X9BYyUOSVHOFyiVla2g==",
         "dependencies": {
-          "Sunder.Sdk": "[1.0.3]"
+          "Sunder.Sdk": "[1.0.4]"
         }
       },
       "Sunder.Sdk.Worker": {
         "type": "Direct",
-        "requested": "[1.1.1, )",
-        "resolved": "1.1.1",
-        "contentHash": "UhaOgKP2+OQYm3ZlPBb19oBDY0cxa9zoj89r61UJ5bxyV/nUSeWVo1K/P0Sf2lGzjTZwVT1FYt20Hb5McHzECg==",
+        "requested": "[1.1.2, )",
+        "resolved": "1.1.2",
+        "contentHash": "OKUHpzEPdqn326xtA1oWDQiKICo6yLroFmLlQ9Pn3vSLFKNQnXlfoZqSWq9Fhziv2RydKiltkXFHpXfHsfvTQg==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.13",
-          "Sunder.Sdk": "[1.0.3]"
+          "Sunder.Sdk": "[1.0.4]"
         }
       },
       "Avalonia.BuildServices": {

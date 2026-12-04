@@ -12,7 +12,8 @@ namespace Sunder.Package.Agent.Tests;
 internal sealed class RegressionTestRpcClient(
     RegressionTestRpcState state,
     string callerPackageId,
-    SunderRpcResourceProfile? resourceProfile = null) : ISunderRpcClient
+    SunderRpcResourceProfile? resourceProfile = null,
+    Task? deactivationDelivery = null) : ISunderRpcClient
 {
     public RegressionTestRpcState State { get; } = state;
 
@@ -52,7 +53,7 @@ internal sealed class RegressionTestRpcClient(
     }
 
     public IAsyncEnumerable<SunderRpcCatalogEvent> WatchAsync(long afterRevision, long afterSequence, CancellationToken cancellationToken = default)
-        => State.WatchAsync(afterRevision, afterSequence, cancellationToken);
+        => State.WatchAsync(afterRevision, afterSequence, cancellationToken, deactivationDelivery);
 
     public async ValueTask<JsonElement> InvokeAsync(
         SunderRpcEndpointReference endpoint,
@@ -732,7 +733,8 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
     public async IAsyncEnumerable<SunderRpcCatalogEvent> WatchAsync(
         long afterRevision,
         long afterSequence,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        Task? deactivationDelivery = null)
     {
         var channel = Channel.CreateUnbounded<SunderRpcCatalogEvent>(new UnboundedChannelOptions
         {
@@ -752,7 +754,12 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         }
         try
         {
-            await foreach (var item in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) yield return item;
+            await foreach (var item in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (deactivationDelivery is not null && item.Kind == SunderRpcCatalogEventKind.Deactivated)
+                    await deactivationDelivery.WaitAsync(cancellationToken).ConfigureAwait(false);
+                yield return item;
+            }
         }
         finally
         {
@@ -817,7 +824,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
             Volatile.Write(ref _lastInvocationFailure, exception);
             // Host-side request validation precedes dispatch. Only failures from
             // the provider/output boundary receive worker-style sanitization.
-            var projected = providerInvoked ? ProjectProviderFailure(entry, serviceId, methodId, exception) : exception;
+            var projected = providerInvoked ? ProjectProviderFailure(entry, serviceId, methodId, exception, context) : exception;
             if (ReferenceEquals(projected, exception)) throw;
             throw projected;
         }
@@ -854,6 +861,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
                 .GetAsyncEnumerator(invocation.Token);
             while (await MoveNextProviderStreamAsync(
                        entry,
+                       context,
                        serviceId,
                        methodId,
                        enumerator,
@@ -874,6 +882,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
 
     private async ValueTask<bool> MoveNextProviderStreamAsync(
         Entry entry,
+        SunderRpcInvocationContext context,
         string serviceId,
         string methodId,
         IAsyncEnumerator<JsonElement> enumerator,
@@ -900,7 +909,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         catch (Exception exception)
         {
             Volatile.Write(ref _lastInvocationFailure, exception);
-            var projected = ProjectProviderFailure(entry, serviceId, methodId, exception);
+            var projected = ProjectProviderFailure(entry, serviceId, methodId, exception, context);
             if (ReferenceEquals(projected, exception)) throw;
             throw projected;
         }
