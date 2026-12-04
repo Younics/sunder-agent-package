@@ -178,7 +178,7 @@ public sealed partial class ProviderSettingsRenderedTests
 
         Assert.NotNull(button);
         Assert.Same(viewModel.AuthorizeCommand, button.Command);
-        Assert.Equal("Authorize with ChatGPT Plus/Pro", button.Content);
+        Assert.Equal("Continue with ChatGPT", button.Content);
     }
 
     [AvaloniaFact]
@@ -198,7 +198,7 @@ public sealed partial class ProviderSettingsRenderedTests
         Assert.True(management.InvocationCount > 0);
         Assert.Equal("Connected, active", viewModel.CodexStatusLabel);
         Assert.True(viewModel.CanDisconnectAction);
-        Assert.Equal("Reauthorize with ChatGPT Plus/Pro", viewModel.AuthorizationButtonLabel);
+        Assert.Equal("Continue with ChatGPT", viewModel.AuthorizationButtonLabel);
     }
 
     private sealed class ConnectedOpenAiManagementClient(bool isConnected = true)
@@ -220,7 +220,7 @@ public sealed partial class ProviderSettingsRenderedTests
         }
 
         public ValueTask<OpenAiAuthOperationResult> DisconnectAuthAsync(
-            CancellationToken cancellationToken = default)
+            string? clientId, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             InvocationCount++;

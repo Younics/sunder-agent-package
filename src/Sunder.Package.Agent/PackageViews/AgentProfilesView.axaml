@@ -223,7 +223,7 @@
               Grid.Row="1"
               Classes="profile-pane profile-list-pane"
               IsVisible="{Binding ShowListPane}">
-        <Grid RowDefinitions="Auto,*">
+        <Grid RowDefinitions="Auto,*,Auto">
           <Border Grid.Row="0"
                   Classes="profile-pane-header">
             <Grid ColumnDefinitions="*,Auto"
@@ -270,6 +270,9 @@
               </ListBox>
             </ScrollViewer>
           </Border>
+          <TextBlock Grid.Row="2" Margin="12,4" TextWrapping="Wrap"
+                     Classes="profile-status-message warning"
+                     Text="{Binding StatusText}" IsVisible="{Binding ShowCompactList}" />
         </Grid>
       </Border>
 
@@ -342,7 +345,7 @@
                                 IsVisible="{Binding ShowChatProviderPicker}">
                       <TextBlock Classes="profile-field-label"
                                  Text="Chat provider" />
-                       <shared:SunderComboBox ItemsSource="{Binding ChatProviders}"
+                       <shared:SunderComboBox x:Name="ChatProviderPicker" ItemsSource="{Binding ChatProviders}"
                                              SelectedItem="{Binding SelectedChatProvider, Mode=TwoWay}"
                                              ItemTemplate="{StaticResource ModelBindingProviderOptionTemplate}"
                                              HorizontalAlignment="Stretch">
@@ -356,7 +359,7 @@
                         <TextBlock Classes="profile-field-help warning-text"
                                    Text="{Binding ChatProviderWarningText}"
                                    VerticalAlignment="Top" />
-                        <Button Grid.Column="1"
+                        <Button x:Name="ChatProviderSettingsButton" Grid.Column="1"
                                 Classes="secondary-action compact-action warning-action"
                                 Content="Settings"
                                 Command="{Binding OpenSelectedChatProviderSettingsCommand}"
@@ -369,7 +372,7 @@
                                 IsVisible="{Binding ShowChatModelSelection}">
                       <TextBlock Classes="profile-field-label"
                                  Text="Chat model" />
-                       <shared:SunderComboBox ItemsSource="{Binding ChatModels}"
+                       <shared:SunderComboBox x:Name="ChatModelPicker" ItemsSource="{Binding ChatModels}"
                                              SelectedItem="{Binding SelectedChatModel, Mode=TwoWay}"
                                              ItemTemplate="{StaticResource ModelBindingModelOptionTemplate}"
                                              HorizontalAlignment="Stretch">

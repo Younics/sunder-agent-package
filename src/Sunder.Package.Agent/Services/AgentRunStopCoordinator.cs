@@ -41,7 +41,7 @@ public sealed class AgentRunStopCoordinator(
                     latest,
                     activeRun,
                     session.SessionId == sessionId);
-                activeRun?.CancellationTokenSource.Cancel();
+                activeRun?.RequestCancellation();
             }
 
             if (checkpoint is not null)

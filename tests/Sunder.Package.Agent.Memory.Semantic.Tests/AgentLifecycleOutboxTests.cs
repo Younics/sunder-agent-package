@@ -121,10 +121,7 @@ public sealed class AgentLifecycleOutboxTests
         var sessions = new AgentSessionService(store, catalog.SessionCleaners);
         var workspaces = new AgentWorkspaceService(store, catalog.SessionCleaners, sessions);
         var workspace = workspaces.CreateWorkspace("Lifecycle workspace");
-        var session = sessions.CreateSession(
-            "Lifecycle session",
-            profileId: "profile.lifecycle",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(sessions.ListSessionsForWorkspace(workspace.WorkspaceId));
 
         // Hold the failed job until this test explicitly admits its retry. A
         // slow commit can outlast the real backoff before DeleteWorkspace returns.

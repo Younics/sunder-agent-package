@@ -143,7 +143,8 @@ public sealed partial class AgentSessionService
     private void NotifyCompletedStreamingTurnsAndSessionChanged(
         Guid sessionId,
         IReadOnlyList<AgentCompletedStreamingTurn> completedTurns,
-        IReadOnlyList<AgentTurnRecord>? toolResultTurns = null)
+        IReadOnlyList<AgentTurnRecord>? toolResultTurns = null,
+        AgentTurnRecord? failedUserTurn = null)
         => QueueSessionNotification(sessionId, () =>
         {
             DispatchCompletedStreamingTurns(sessionId, completedTurns);
@@ -151,6 +152,8 @@ public sealed partial class AgentSessionService
             {
                 DispatchTurnChanged(sessionId, turn);
             }
+            if (failedUserTurn is not null)
+                DispatchTurnChanged(sessionId, failedUserTurn);
             DispatchSessionChanged(sessionId);
         });
 

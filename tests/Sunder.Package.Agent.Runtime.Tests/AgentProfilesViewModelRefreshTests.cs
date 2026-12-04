@@ -24,6 +24,7 @@ public sealed class AgentProfilesViewModelRefreshTests
             var profile = await profileService.CreateProfileAsync("Profile");
             using var viewModel = RegressionTestAppViews.Profiles(profileService);
             await viewModel.InitializeAsync();
+            viewModel.ActivateProfile(viewModel.Profiles.Single(p => p.ProfileId == profile.ProfileId));
             Assert.True(viewModel.StatusKind != AgentProfileStatusKind.Error, viewModel.StatusText);
             await WaitUntilAsync(() =>
                 viewModel.SelectedProfile?.ProfileId == profile.ProfileId
@@ -60,6 +61,7 @@ public sealed class AgentProfilesViewModelRefreshTests
             var profile = await profileService.CreateProfileAsync("Profile");
             using var viewModel = RegressionTestAppViews.Profiles(profileService);
             await viewModel.InitializeAsync();
+            viewModel.ActivateProfile(viewModel.Profiles.Single(p => p.ProfileId == profile.ProfileId));
             Assert.True(viewModel.StatusKind != AgentProfileStatusKind.Error, viewModel.StatusText);
             await WaitUntilAsync(() =>
                 viewModel.SelectedProfile?.ProfileId == profile.ProfileId

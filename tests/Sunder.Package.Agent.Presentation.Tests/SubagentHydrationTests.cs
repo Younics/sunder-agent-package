@@ -1,3 +1,5 @@
+extern alias SubagentsApp;
+
 using Avalonia.Headless.XUnit;
 using System.Collections.Specialized;
 using Microsoft.Extensions.AI;
@@ -7,6 +9,7 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
 using Sunder.Package.Agent.Tests;
 using Xunit;
+using PresentationDispatcher = SubagentsApp::Sunder.Package.Agent.Shared.Presentation.PresentationDispatcher;
 
 namespace Sunder.Package.Agent.Presentation.Tests;
 
@@ -68,7 +71,8 @@ public sealed class SubagentHydrationTests
         var service = new SubagentService(new SubagentStore(scope.Context));
         var subagent = service.CreateSubagent("Alpha Subagent");
         await using var gateway = new WorkerBackedSubagentManagementGateway(service, extensions);
-        using var viewModel = new SubagentsViewModel(gateway);
+        var clock = new ManualTimeProvider();
+        using var viewModel = new SubagentsViewModel(gateway, null, PresentationDispatcher.Capture(), clock);
         await viewModel.InitializeAsync();
         Assert.Equal(subagent.SubagentId, viewModel.SelectedSubagent?.SubagentId);
         viewModel.Subagents.CollectionChanged += (_, args) =>
@@ -96,7 +100,8 @@ public sealed class SubagentHydrationTests
             if (args.PropertyName == nameof(viewModel.HasStatusText) && !viewModel.HasStatusText)
                 cleared.TrySetResult();
         };
-        await cleared.Task.WaitAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await cleared.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Empty(viewModel.StatusText);
         Assert.Equal(SubagentStatusKind.None, viewModel.StatusKind);
     }

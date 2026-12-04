@@ -49,7 +49,7 @@ internal sealed class AgentSessionContinuityGenerationService(AgentRunProviderRe
         using var refinementLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, selection.RetirementToken);
         cancellationToken = refinementLifetime.Token;
         var provider = selection.Provider!.Service;
-        var modelId = await ResolveUtilityModelIdAsync(provider, cancellationToken).ConfigureAwait(false);
+        var modelId = await provider.ResolveUtilityModelAsync(cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(modelId))
         {
             return null;
@@ -89,17 +89,6 @@ internal sealed class AgentSessionContinuityGenerationService(AgentRunProviderRe
                 summary,
                 selection.Descriptor!.ProviderId,
                 response.ModelId ?? modelId);
-    }
-
-    private static async ValueTask<string?> ResolveUtilityModelIdAsync(
-        AgentServices.IChatProviderService provider,
-        CancellationToken cancellationToken)
-    {
-        var utilityModelId = await provider.ResolveUtilityModelAsync(cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(utilityModelId)) return utilityModelId.Trim();
-        var models = await provider.ListModelsAsync(cancellationToken).ConfigureAwait(false);
-        return models.FirstOrDefault(model => model.IsRecommended)?.ModelId
-            ?? models.FirstOrDefault()?.ModelId;
     }
 
     private static string BuildModelPayload(

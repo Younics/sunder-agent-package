@@ -78,7 +78,7 @@ internal static class CodexResponsesRequestNormalizer
         return input;
     }
 
-    private static object? BuildToolChoice(
+    internal static object? BuildToolChoice(
         ChatOptions? options,
         IReadOnlyList<object> tools,
         bool hasDeclaredTools)

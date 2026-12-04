@@ -289,7 +289,7 @@ public sealed class AgentParentRunContinuationService(
                 return _sessionService.GetLatestCheckpoint(key.SessionId);
             }
 
-            activation.DisplacedRun?.CancellationTokenSource.Cancel();
+            activation.DisplacedRun?.RequestCancellation();
         }
 
         try

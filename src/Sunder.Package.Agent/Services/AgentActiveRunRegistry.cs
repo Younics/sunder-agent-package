@@ -274,5 +274,17 @@ public sealed record AgentActiveRunHandle(
 
     internal Task Completion => _completion.Task;
 
+    internal void RequestCancellation()
+    {
+        try
+        {
+            CancellationTokenSource.Cancel();
+        }
+        catch (ObjectDisposedException) when (Completion.IsCompleted)
+        {
+            // Execution drained and disposed its source after this handle was removed.
+        }
+    }
+
     internal void MarkCompleted() => _completion.TrySetResult();
 }

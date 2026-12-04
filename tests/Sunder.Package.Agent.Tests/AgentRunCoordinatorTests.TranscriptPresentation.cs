@@ -1480,6 +1480,7 @@ public sealed partial class AgentRunCoordinatorTests
     [Fact]
     public async Task AgentChatViewModel_SessionReplacementRebuildsRunActivityState()
     {
+        var dispatcher = InlineAgentPresentationDispatcher.Instance;
         using var runtime = AgentTestRuntime.Create(new ScriptedProvider((_, _) => Complete("done")));
         var firstSessionId = await runtime.CreateSessionAsync("noop");
         using var viewModel = RegressionTestAppViews.Chat(
@@ -1487,7 +1488,8 @@ public sealed partial class AgentRunCoordinatorTests
             runtime.WorkspaceService,
             runtime.SessionService,
             runtime.PermissionService,
-            runtime.RunCoordinator);
+            runtime.RunCoordinator,
+            dispatcher);
         await viewModel.InitializeAsync();
         var firstRunRevision = runtime.SessionService.GetNextRunRevision(firstSessionId);
         runtime.SessionService.SaveCheckpoint(
@@ -1499,15 +1501,15 @@ public sealed partial class AgentRunCoordinatorTests
             firstSessionId,
             AgentMessageRole.Assistant,
             "partial response");
-        Assert.True(viewModel.RunActivityRow.IsVisible);
-
-        typeof(AgentChatViewModel)
-            .GetMethod(
-                "RefreshTranscript",
-                BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(viewModel, [true]);
-        await WaitUntilAsync(() => !viewModel.IsTranscriptLoading);
-        Assert.True(viewModel.RunActivityRow.IsVisible);
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.True(viewModel.RunActivityRow.IsVisible);
+            typeof(AgentChatViewModel)
+                .GetMethod("RefreshTranscript", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(viewModel, [true]);
+        });
+        await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(2));
+        await dispatcher.InvokeAsync(() => Assert.True(viewModel.RunActivityRow.IsVisible));
 
         var secondSession = runtime.SessionService.CreateSession(
             "Second session",
@@ -1517,13 +1519,16 @@ public sealed partial class AgentRunCoordinatorTests
             runtime.SessionService.GetNextRunRevision(secondSession.SessionId),
             AgentRunStatus.Running,
             "Thinking.");
-        viewModel.SelectedSession = viewModel.Sessions.Single(
-            session => session.SessionId == secondSession.SessionId);
+        await dispatcher.InvokeAsync(() => viewModel.SelectedSession = viewModel.Sessions.Single(
+            session => session.SessionId == secondSession.SessionId));
+        await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(2));
 
-        await WaitUntilAsync(() =>
-            viewModel.DisplayedSession?.SessionId == secondSession.SessionId
-            && viewModel.RunActivityRow.IsVisible);
-        Assert.Empty(viewModel.Messages);
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.Equal(secondSession.SessionId, viewModel.DisplayedSession?.SessionId);
+            Assert.True(viewModel.RunActivityRow.IsVisible);
+            Assert.Empty(viewModel.Messages);
+        });
     }
 
     [Fact]

@@ -311,12 +311,16 @@ public sealed partial class AgentLocalStore
             contentCommand.CommandText = $"""
                 SELECT ItemId, TurnId, SequenceNumber, Kind, TextContent,
                        CASE WHEN Kind = 'Attachment' THEN StructuredPayloadJson ELSE NULL END,
-                       WasTruncated, IsError
+                       WasTruncated, IsError, ErrorCode,
+                       CASE WHEN ErrorCode = $setupError AND length(PresentationPayloadJson) <= $setupMaximumLength
+                            THEN PresentationPayloadJson END
                 FROM AgentTurnItems
                 WHERE TurnId IN ({string.Join(", ", turnParameters)})
                   AND Kind NOT IN ('ToolCall', 'ToolResult')
                 ORDER BY TurnId, SequenceNumber;
                 """;
+            contentCommand.Parameters.AddWithValue("$setupError", AgentSendSetupNotice.ErrorCode);
+            contentCommand.Parameters.AddWithValue("$setupMaximumLength", AgentSendSetupNotice.MaximumJsonLength);
             using var reader = contentCommand.ExecuteReader();
             while (reader.Read())
             {
@@ -334,8 +338,9 @@ public sealed partial class AgentLocalStore
                     SourcesJson: null,
                     reader.GetInt64(6) != 0,
                     reader.GetInt64(7) != 0,
-                    ErrorCode: null,
-                    BackendId: null));
+                    ErrorCode: reader.IsDBNull(8) ? null : reader.GetString(8),
+                    BackendId: null,
+                    PresentationPayloadJson: reader.IsDBNull(9) ? null : reader.GetString(9)));
             }
         }
 

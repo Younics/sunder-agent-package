@@ -11,6 +11,7 @@
     <PackageVersion Include="Sunder.Sdk.Stacks" Version="1.0.4" />
     <PackageVersion Include="Sunder.Sdk.Worker" Version="1.1.2" />
     <PackageVersion Include="Sunder.Package.Build" Version="1.2.1" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.13"
                     Condition="'$(MSBuildProjectName)' == 'Sunder.Runtime.Host.Tests'" />
     <!-- UI -->

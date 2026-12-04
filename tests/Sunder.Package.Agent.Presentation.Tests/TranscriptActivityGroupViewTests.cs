@@ -118,7 +118,7 @@ public sealed class TranscriptActivityGroupViewTests
         var services = CreateAgentServices(scope);
         using var profiles = services.ProfileService;
         await profiles.CreateProfileAsync("Activity groups");
-        var workspace = services.WorkspaceService.CreateWorkspace("Workspace");
+        var workspace = Assert.Single(services.WorkspaceService.ListWorkspaces());
         if (withPaths)
         {
             var paths = Enumerable.Range(0, 5).Select(index => Path.Combine(scope.RootPath, "long-workspace-path-" + index)).ToArray();
@@ -126,7 +126,7 @@ public sealed class TranscriptActivityGroupViewTests
             services.WorkspaceService.SaveWorkspacePaths(workspace.WorkspaceId, paths.Select((path, index) =>
                 new AgentWorkspacePathRecord(string.Empty, workspace.WorkspaceId, path, index == 0, index, default, default)).ToArray());
         }
-        var session = services.SessionService.CreateSession("Session", workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessionsForWorkspace(workspace.WorkspaceId));
         services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.User, "Inspect the selected workspace files.");
         services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant, "I will inspect the files.");
         AppendMixedActivity(services.SessionService, session.SessionId);

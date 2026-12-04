@@ -82,6 +82,10 @@ internal static class TranscriptTurnTransportProjection
             return item;
         }
 
+        // Reserve the first item's failure explanation and action before a long
+        // user message consumes the entire compact transcript display budget.
+        var errorCode = TakeText(item.ErrorCode, ref remaining, 256);
+        var presentationPayload = TakeJson(item.PresentationPayloadJson, ref remaining);
         var text = TakeText(item.TextContent, ref remaining);
         var callId = TakeText(item.CallId, ref remaining, 1024);
         var toolId = TakeText(item.ToolId, ref remaining, 1024);
@@ -89,9 +93,7 @@ internal static class TranscriptTurnTransportProjection
         var resultSummary = TakeText(item.ResultSummary, ref remaining);
         var structuredPayload = TakeJson(item.StructuredPayloadJson, ref remaining);
         var sources = TakeJson(item.SourcesJson, ref remaining);
-        var errorCode = TakeText(item.ErrorCode, ref remaining, 256);
         var backendId = TakeText(item.BackendId, ref remaining, 512);
-        var presentationPayload = TakeJson(item.PresentationPayloadJson, ref remaining);
         var toolOwnerPackageId = TakeText(item.ToolOwnerPackageId, ref remaining, 512);
         var toolSchemaId = TakeText(item.ToolSchemaId, ref remaining, 512);
         var toolSchemaVersion = TakeText(item.ToolSchemaVersion, ref remaining, 128);

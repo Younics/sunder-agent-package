@@ -34,11 +34,7 @@ public sealed class AgentChatLayoutTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Layout profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Layout workspace");
-        var session = services.SessionService.CreateSession(
-            "Layout session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         services.SessionService.AppendTextTurn(
             session.SessionId,
             AgentMessageRole.Assistant,
@@ -83,11 +79,7 @@ public sealed class AgentChatLayoutTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Virtualized profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Virtualized workspace");
-        var session = services.SessionService.CreateSession(
-            "Virtualized session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 90; index++)
         {
             if (index % 3 == 0)
@@ -206,11 +198,7 @@ public sealed class AgentChatLayoutTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Tool details profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Tool details workspace");
-        var session = services.SessionService.CreateSession(
-            "Tool details session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         services.SessionService.AppendToolCallTurn(
             session.SessionId,
             AgentMessageRole.Assistant,

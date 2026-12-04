@@ -113,6 +113,31 @@ public sealed partial class AgentLocalStore
         return turn;
     }
 
+    private static AgentTurnRecord SaveSendSetupNotice(
+        SqliteConnection connection, SqliteTransaction transaction, Guid turnId, AgentDurableRunKey key,
+        AgentSendSetupNotice notice, DateTimeOffset now)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE AgentTurns SET ContentRevision = ContentRevision + 1, UpdatedAtUtc = $now
+            WHERE TurnId = $turn AND RunId = $run AND RunRevision = $revision AND SessionId = $session
+              AND Role = 'User' AND Kind = 'Message';
+            UPDATE AgentTurnItems SET PresentationPayloadJson = $notice, ErrorCode = $error
+            WHERE TurnId = $turn AND SequenceNumber = 0 AND Kind IN ('Text', 'Attachment');
+            """;
+        command.Parameters.AddWithValue("$now", now.ToString("O"));
+        command.Parameters.AddWithValue("$turn", turnId.ToString());
+        command.Parameters.AddWithValue("$run", key.RunId.ToString());
+        command.Parameters.AddWithValue("$revision", key.RunRevision);
+        command.Parameters.AddWithValue("$session", key.SessionId.ToString());
+        command.Parameters.AddWithValue("$notice", System.Text.Json.JsonSerializer.Serialize(notice));
+        command.Parameters.AddWithValue("$error", AgentSendSetupNotice.ErrorCode);
+        if (command.ExecuteNonQuery() != 2)
+            throw new InvalidOperationException("The setup notice no longer matches its admitted user turn.");
+        return GetTranscriptHeader(connection, turnId, transaction)!;
+    }
+
     internal AgentTurnWriteResult? TryUpdateTextTurn(
         AgentDurableRunKey runKey,
         long expectedEpoch,

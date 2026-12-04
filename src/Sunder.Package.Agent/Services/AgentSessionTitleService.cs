@@ -79,11 +79,12 @@ public sealed partial class AgentSessionTitleService(
         cancellationToken = titleLifetime.Token;
         {
             var stopwatch = Stopwatch.StartNew();
+            string? modelId = null;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var provider = providerSelection.Provider!.Service;
-                var modelId = await ResolveUtilityModelIdAsync(provider, cancellationToken).ConfigureAwait(false);
+                modelId = await provider.ResolveUtilityModelAsync(cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(modelId))
                 {
                     return;
@@ -173,22 +174,17 @@ public sealed partial class AgentSessionTitleService(
                     runId,
                     runRevision,
                     "session.title.failed",
-                    ex.Message,
+                    $"The background title model could not name this session: {ex.Message}",
                     stopwatch.ElapsedMilliseconds,
+                    new Dictionary<string, object?>
+                    {
+                        ["provider.id"] = providerSelection.Descriptor?.ProviderId,
+                        ["model.id"] = modelId,
+                        ["utility.task"] = "session-title",
+                    },
                     exception: ex);
             }
         }
-    }
-
-    private async ValueTask<string?> ResolveUtilityModelIdAsync(
-        AgentServices.IChatProviderService provider,
-        CancellationToken cancellationToken)
-    {
-        var modelId = await provider.ResolveUtilityModelAsync(cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(modelId)) return modelId.Trim();
-        var models = await provider.ListModelsAsync(cancellationToken).ConfigureAwait(false);
-        return models.FirstOrDefault(model => model.IsRecommended)?.ModelId
-            ?? models.FirstOrDefault()?.ModelId;
     }
 
     private static bool IsAutoTitleCandidate(AgentSessionRecord session) =>

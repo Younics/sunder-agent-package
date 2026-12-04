@@ -93,10 +93,18 @@ public sealed class WorkspaceExecutionWarmupTests
             warmupService: warmupService);
         await viewModel.InitializeAsync();
         await WaitUntilAsync(() => target.ReadinessCallCount >= 1);
+        await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(5));
 
         viewModel.SelectedWorkspace = viewModel.Workspaces.Single(workspace => workspace.WorkspaceId == secondWorkspace.WorkspaceId);
-
-        await WaitUntilAsync(() => target.ReadinessCallCount >= 2
-                                  && string.Equals(target.LastContext?.Workspace.WorkspaceId, secondWorkspace.WorkspaceId, StringComparison.OrdinalIgnoreCase));
+        try
+        {
+            await WaitUntilAsync(() => target.ReadinessCallCount >= 2
+                                      && string.Equals(target.LastContext?.Workspace.WorkspaceId, secondWorkspace.WorkspaceId, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            // Selection schedules a separate Chat snapshot which still uses this fixture's store.
+            await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 }

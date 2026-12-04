@@ -68,7 +68,7 @@ public sealed partial class OpenAiManagementSourceTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ClearCredentialAsync(cancelled.Token).AsTask());
             Assert.True(await client.GetCredentialStatusAsync());
         }
-        Assert.False((await client.DisconnectAuthAsync()).IsConnected);
+        Assert.False((await client.DisconnectAuthAsync(null)).IsConnected);
         Assert.Null(await new CodexSessionStore(context.Secrets).GetAsync());
         Assert.False(await client.ClearCredentialAsync());
         Assert.False(await client.ClearCredentialAsync());

@@ -18,7 +18,8 @@ internal static class CodexResponsesStreamParser
         string messageId,
         bool toolAware,
         [EnumeratorCancellation] CancellationToken cancellationToken,
-        Action<string>? responseIdObserver = null)
+        Action<string>? responseIdObserver = null,
+        bool chatGptPlan = false)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream);
@@ -172,6 +173,7 @@ internal static class CodexResponsesStreamParser
                         yield break;
 
                     case "response.failed":
+                        if (chatGptPlan) throw ChatGptPlanTransport.Failure(response, root);
                         throw CreateTerminalException(
                             "openai-stream-failed",
                             BuildTerminalMessage("OpenAI response failed.", root),
@@ -180,7 +182,7 @@ internal static class CodexResponsesStreamParser
                             failureKind: ClassifyFailure(root));
 
                     case "response.incomplete":
-                        if (root.TryGetProperty("response", out var incompleteResponse)
+                        if (!chatGptPlan && root.TryGetProperty("response", out var incompleteResponse)
                             && string.Equals(TryGetString(incompleteResponse, "status"), "incomplete", StringComparison.Ordinal)
                             && TryGetNestedString(incompleteResponse, "incomplete_details", "reason") == "max_output_tokens")
                         {
@@ -199,6 +201,7 @@ internal static class CodexResponsesStreamParser
                             failureKind: ClassifyFailure(root));
 
                     case "error":
+                        if (chatGptPlan) throw ChatGptPlanTransport.Failure(response, root);
                         throw CreateTerminalException(
                             "openai-stream-error",
                             BuildTerminalMessage("OpenAI stream ended with an error event.", root),

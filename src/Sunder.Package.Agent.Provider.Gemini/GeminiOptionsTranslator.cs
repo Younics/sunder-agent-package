@@ -21,6 +21,8 @@ internal sealed class GeminiOptionsTranslator
         var maxOutput = options?.MaxOutputTokens;
         if (GeminiModelCatalog.IsArgon(modelId))
             maxOutput = Math.Min(maxOutput ?? 32768, includeTools ? 32768 : 65536);
+        else if (model?.ModelId.StartsWith("gemini/gemini-4-", StringComparison.Ordinal) == true && maxOutput.HasValue)
+            maxOutput = Math.Min(maxOutput.Value, checked((int)model.MaxOutputTokens));
         var config = new GenerateContentConfig
         {
             // The Agent owns retries and partial-output continuation so every
@@ -127,7 +129,8 @@ internal sealed class GeminiOptionsTranslator
                 : new ThinkingConfig { ThinkingBudget = budget, IncludeThoughts = includeThoughts };
         }
 
-        if (normalizedModelId.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase) || GeminiModelCatalog.IsArgon(modelId))
+        if (normalizedModelId.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase)
+            || normalizedModelId.StartsWith("gemini-4-", StringComparison.OrdinalIgnoreCase))
         {
             return effort switch
             {
@@ -135,6 +138,7 @@ internal sealed class GeminiOptionsTranslator
                 "low" => new ThinkingConfig { ThinkingLevel = ThinkingLevel.Low, IncludeThoughts = includeThoughts },
                 "medium" => new ThinkingConfig { ThinkingLevel = ThinkingLevel.Medium, IncludeThoughts = includeThoughts },
                 "high" => new ThinkingConfig { ThinkingLevel = ThinkingLevel.High, IncludeThoughts = includeThoughts },
+                "xhigh" => new ThinkingConfig { ThinkingLevel = ThinkingLevel.FromString("XHIGH"), IncludeThoughts = includeThoughts },
                 _ => throw new AgentChatProviderException($"Unsupported Gemini reasoning '{effort}'.", $"Unsupported Gemini reasoning '{effort}'.", "gemini-unsupported-reasoning"),
             };
         }

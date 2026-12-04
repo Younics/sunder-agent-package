@@ -35,12 +35,9 @@ public sealed class ChatSnapshotHandlerTests
         using var profiles = catalog.CreateProfileService(store, tools);
         var permissions = new AgentPermissionService(store, catalog.PermissionSurfaces);
         using var changes = new AgentRuntimeChangeHub(profiles, workspaces, sessions);
-        var profile = await profiles.CreateProfileAsync("Snapshot profile");
-        var workspace = workspaces.CreateWorkspace("Snapshot workspace");
-        var rootSession = sessions.CreateSession(
-            "Root session",
-            profileId: profile.ProfileId,
-            workspaceId: workspace.WorkspaceId);
+        var profile = Assert.Single(store.ListProfiles());
+        var workspace = Assert.Single(store.ListWorkspaces());
+        var rootSession = Assert.Single(store.ListSessionsForWorkspace(workspace.WorkspaceId));
         var childSession = sessions.CreateSession(
             "Child session",
             parentSessionId: rootSession.SessionId,

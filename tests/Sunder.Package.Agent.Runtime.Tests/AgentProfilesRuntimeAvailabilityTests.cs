@@ -62,7 +62,7 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
     public async Task MissingProfileSaveKeepsHealthyRuntimeConnectedWithoutNotice()
     {
         using var runtime = ProductionProfileRuntime.Create();
-        var profile = await runtime.Profiles.CreateProfileAsync("Profile");
+        var profile = Assert.Single(runtime.Store.ListProfiles());
         using var gateway = new AgentAppRuntimeGateway(runtime.Client);
         await gateway.InitializeAsync();
         await WaitUntilAsync(() => gateway.ConnectionState == AgentRuntimeConnectionState.Connected);

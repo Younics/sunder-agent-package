@@ -32,10 +32,7 @@ public sealed class AgentChatPublicationTests
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
         await profileService.CreateProfileAsync("Send profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Send workspace");
-        var session = services.SessionService.CreateSession(
-            "Send session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         var sessionGateway = new CountingSessionGateway(services.SessionService);
         using var viewModel = RegressionTestAppViews.Chat(
             profileService,
@@ -222,10 +219,7 @@ public sealed class AgentChatPublicationTests
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
         await profileService.CreateProfileAsync("Restored MCP profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Restored MCP workspace");
-        var session = services.SessionService.CreateSession(
-            "Restored MCP session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         var runRevision = services.SessionService.GetNextRunRevision(session.SessionId);
         services.SessionService.SaveCheckpoint(
             session.SessionId,
@@ -268,10 +262,7 @@ public sealed class AgentChatPublicationTests
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
         await profileService.CreateProfileAsync("Tool tail profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Tool tail workspace");
-        var session = services.SessionService.CreateSession(
-            "Tool tail session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 8; index++)
         {
             services.SessionService.AppendTextTurn(

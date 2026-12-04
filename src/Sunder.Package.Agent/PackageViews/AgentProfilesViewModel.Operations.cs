@@ -256,6 +256,27 @@ public sealed partial class AgentProfilesViewModel
         ShowProfileFromUserIntent(profile);
     }
 
+    internal async Task OpenProfileForSetupAsync(string profileId, CancellationToken cancellationToken)
+    {
+        await _runtimeRefresh.MarkDirty().WaitAsync(cancellationToken).ConfigureAwait(false);
+        Task detail = Task.CompletedTask;
+        await _uiDispatcher.InvokeAsync(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_disposed) return;
+            var profile = Profiles.FirstOrDefault(p => string.Equals(p.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
+            if (profile is null)
+            {
+                ShowProfileListFromUserIntent();
+                SetStatus("The agent selected for this message no longer exists.", AgentProfileStatusKind.Warning);
+                return;
+            }
+            ShowProfileFromUserIntent(profile);
+            detail = _currentDetailLoad;
+        }).ConfigureAwait(false);
+        await detail.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
         var initializationTask = _profileNotifications is IAgentPresentationInitialization initialization

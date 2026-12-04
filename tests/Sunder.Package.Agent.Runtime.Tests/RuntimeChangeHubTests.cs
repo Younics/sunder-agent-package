@@ -31,7 +31,7 @@ public sealed class RuntimeChangeHubTests
         using var runtime = ChangeHubRuntime.Create();
         runtime.Workspaces.CreateWorkspace("first");
         var firstRevision = runtime.Hub.Revision;
-        runtime.Workspaces.CreateWorkspace("second");
+        var second = runtime.Workspaces.CreateWorkspace("second");
 
         await using var subscription = runtime.Hub.SubscribeAsync(
             new WorkerRuntime.AgentChangeSubscription(firstRevision)).GetAsyncEnumerator();
@@ -39,6 +39,10 @@ public sealed class RuntimeChangeHubTests
         Assert.True(await subscription.MoveNextAsync());
         Assert.Equal(WorkerRuntime.AgentRuntimeChangeKind.Workspace, subscription.Current.Kind);
         Assert.Equal(firstRevision + 1, subscription.Current.Revision);
+        Assert.True(await subscription.MoveNextAsync());
+        Assert.Equal(WorkerRuntime.AgentRuntimeChangeKind.Session, subscription.Current.Kind);
+        Assert.Equal(firstRevision + 2, subscription.Current.Revision);
+        Assert.Equal(second.WorkspaceId, subscription.Current.Session?.Session.WorkspaceId);
         Assert.True(await subscription.MoveNextAsync());
         Assert.Equal(WorkerRuntime.AgentRuntimeChangeKind.Connected, subscription.Current.Kind);
     }

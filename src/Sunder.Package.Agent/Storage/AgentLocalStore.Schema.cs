@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Sunder.Package.Agent.Contracts.Models;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -658,6 +659,11 @@ public sealed partial class AgentLocalStore
             ledger.Parameters.AddWithValue("$appliedAtUtc", DateTimeOffset.UtcNow.ToString("O"));
             ledger.ExecuteNonQuery();
         }
+        var now = DateTimeOffset.UtcNow;
+        var starterProfile = new AgentProfileRecord(Guid.NewGuid().ToString("N"), "My agent",
+            null, null, null, null, null, null, now, now);
+        SaveProfile(connection, transaction, starterProfile);
+        CreateWorkspaceWithFirstSession(connection, transaction, "My workspace", starterProfile.ProfileId);
         transaction.Commit();
     }
 

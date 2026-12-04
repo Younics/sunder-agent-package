@@ -1625,13 +1625,90 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task FreshChat_PersistsOneSetupNoticeAndOpensTheSendingProfileWithoutResending()
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("Unexpected inference"));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var shell = new CapturingShellViewService();
+        using var chat = RegressionTestAppViews.Chat(runtime.ProfileService, runtime.WorkspaceService,
+            runtime.SessionService, runtime.PermissionService, runtime.RunCoordinator, shellViewService: shell);
+        await chat.InitializeAsync();
+        Assert.Equal("My workspace", chat.SelectedWorkspace?.DisplayName);
+        Assert.Equal("Session 1", chat.SelectedSession?.Title);
+        Assert.Equal("My agent", chat.SelectedProfile?.DisplayName);
+        var profileId = chat.SelectedProfile!.ProfileId;
+        var sessionId = chat.SelectedSession!.SessionId;
+        var workspaceId = chat.SelectedWorkspace!.WorkspaceId;
+
+        chat.DraftMessage = "Hello";
+        await chat.SendMessageCommand.ExecuteAsync(null);
+        await WaitUntilAsync(() => chat.Messages.OfType<AgentTextTranscriptRowViewModel>().Any(r => r.HasSetupNotice));
+        var row = Assert.Single(chat.Messages.OfType<AgentTextTranscriptRowViewModel>());
+        Assert.Contains("chat model", row.SetupMessage);
+        Assert.Equal("Configure My agent", row.SetupActionText);
+
+        await ((IAgentCorrelatedRunGateway)runtime.RunCoordinator).QueueUserMessageAsync(
+            sessionId, profileId, "Hello", workspaceId, [], row.RowId, CancellationToken.None);
+        await runtime.ProfileService.CreateProfileAsync("Another agent");
+        await WaitUntilAsync(() => chat.Profiles.Any(p => p.DisplayName == "Another agent"));
+        chat.SelectedProfile = chat.Profiles.Single(p => p.DisplayName == "Another agent");
+        await chat.OpenSendSetupCommand.ExecuteAsync(row);
+        Assert.Equal("younics.ai.agent.profiles", shell.OpenedViewId);
+        Assert.Equal(profileId, shell.Parameters!["profileId"]);
+        Assert.Empty(provider.Requests);
+
+        using var reopened = new AgentLocalStore(new TestPackageContext(runtime.RootPath));
+        var turn = Assert.Single(reopened.ListTurns(sessionId));
+        Assert.Equal(row.RowId, turn.TurnId);
+        Assert.Equal("Hello", Assert.Single(turn.Items).TextContent);
+        Assert.Equal(row.SetupMessage, AgentSendSetupNotice.Read(reopened.GetTranscriptHeader(turn.TurnId)!)?.Message);
+    }
+
+    [Fact]
+    public async Task AttachmentOnlySetupFailureSurvivesCompactReadAndDoesNotEnterTheNextPrompt()
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("done"));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var session = Assert.Single(runtime.Store.ListSessions());
+        var profile = Assert.Single(runtime.Store.ListProfiles());
+        var failed = await runtime.RunCoordinator.QueueUserMessageAsync(session.SessionId, profile.ProfileId, "",
+            session.WorkspaceId!, [new("note.txt", "text/plain", Encoding.UTF8.GetBytes("attached note"))]);
+        Assert.Equal(AgentRunStatus.Failed, failed.Status);
+        Assert.Empty(provider.Requests);
+        var entry = Assert.Single(runtime.Store.ReadCompactTranscript(new(session.SessionId, AgentCompactTranscriptDirection.Recent)).Entries);
+        var notice = AgentSendSetupNotice.Read(entry.Message!);
+        Assert.NotNull(notice);
+        Assert.Equal(profile.ProfileId, notice.ProfileId);
+        var attachment = Assert.Single(entry.Message!.Items, i => i.Kind == AgentTurnItemKind.Attachment);
+        Assert.Equal("note.txt", JsonSerializer.Deserialize<AgentAttachmentMetadata>(attachment.StructuredPayloadJson!)!.FileName);
+        using var chat = RegressionTestAppViews.Chat(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService,
+            runtime.PermissionService, runtime.RunCoordinator, attachmentService: runtime.AttachmentService);
+        await chat.InitializeAsync();
+        var row = Assert.Single(chat.Messages.OfType<AgentTextTranscriptRowViewModel>());
+        Assert.Equal(notice.Message, row.SetupMessage);
+        Assert.Single(row.Attachments);
+
+        runtime.ProfileService.SaveProfile(profile.ProfileId, profile.DisplayName, null, null,
+            "test-provider", "test-model", null, null, selectableCapabilityAssignments: []);
+        Assert.Empty(provider.Requests);
+        await runtime.RunCoordinator.QueueUserMessageAsync(session.SessionId, profile.ProfileId, "Explicit second send", session.WorkspaceId!);
+        await WaitUntilAsync(() => runtime.Store.GetLatestRun(session.SessionId)?.Status == AgentDurableRunStatus.Completed);
+        var request = Assert.Single(provider.Requests, r => r.Turns.SelectMany(t => t.Items).Any(i => i.TextContent == "Explicit second send"));
+        var prompt = JsonSerializer.Serialize(request.Turns);
+        Assert.Contains("attached note", prompt);
+        Assert.DoesNotContain(notice.Message, prompt);
+        Assert.DoesNotContain(AgentSendSetupNotice.ErrorCode, prompt);
+    }
+
+    [Fact]
     public async Task QueueUserMessageAsync_ReturnsFailedCheckpoint_WhenProviderPreparationFails()
     {
         const string readinessMessage = "Configure the test provider before running.";
         var provider = new ScriptedProvider(
             (_, _) => Complete("must not execute"),
             readinessStatus: AgentProviderReadinessStatus.NeedsConfiguration,
-            readinessMessage: readinessMessage);
+            readinessMessage: readinessMessage,
+            packageId: "test.separate.provider");
         using var runtime = AgentTestRuntime.Create(provider);
         var sessionId = await runtime.CreateSessionAsync("noop");
 
@@ -1644,7 +1721,22 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(AgentRunStatus.Failed, checkpoint.Status);
         Assert.Equal(readinessMessage, checkpoint.Summary);
         Assert.Empty(provider.Requests);
-        Assert.Single(runtime.SessionService.ListTurns(sessionId), turn => turn.Role == AgentMessageRole.User);
+        var userTurn = Assert.Single(runtime.SessionService.ListTurns(sessionId), turn => turn.Role == AgentMessageRole.User);
+        var notice = AgentSendSetupNotice.Read(userTurn);
+        Assert.Equal("test.separate.provider", notice?.ProviderPackageId);
+        Assert.Equal(runtime.CurrentProfileId, notice?.ProfileId);
+        Assert.Equal(readinessMessage, notice?.Message);
+        var settings = new CapturingPackageSettingsNavigationService();
+        var selection = new AgentChatSelectionStateService(new TestPackageContext(runtime.RootPath));
+        await selection.SaveSelectedWorkspaceIdAsync(runtime.CurrentWorkspaceId);
+        await selection.SaveSelectedSessionIdAsync(runtime.CurrentWorkspaceId, sessionId);
+        using var chat = RegressionTestAppViews.Chat(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService,
+            runtime.PermissionService, runtime.RunCoordinator, selection, settingsNavigationService: settings);
+        await chat.InitializeAsync();
+        var row = Assert.Single(chat.Messages.OfType<AgentTextTranscriptRowViewModel>());
+        await chat.OpenSendSetupCommand.ExecuteAsync(row);
+        Assert.Equal("test.separate.provider", settings.OpenedPackageId);
+        Assert.Empty(provider.Requests);
     }
 
     [Fact]

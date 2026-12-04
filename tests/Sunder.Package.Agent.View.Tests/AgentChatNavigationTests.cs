@@ -411,11 +411,7 @@ public sealed class AgentChatNavigationTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Navigation profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Navigation workspace");
-        var session = services.SessionService.CreateSession(
-            "Navigation session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         services.SessionService.AppendTextTurn(
             session.SessionId,
             AgentMessageRole.Assistant,
@@ -464,12 +460,7 @@ public sealed class AgentChatNavigationTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        var profile = await profileService.CreateProfileAsync("Warm profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Warm workspace");
-        var session = services.SessionService.CreateSession(
-            "Warm session",
-            profileId: profile.ProfileId,
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant, "Warm response.");
         var sessionGateway = new CountingSessionGateway(services.SessionService);
         using var view = RegressionTestAppViews.ChatView(
@@ -531,11 +522,7 @@ public sealed class AgentChatNavigationTests
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
         using var profileService = services.ProfileService;
-        await profileService.CreateProfileAsync("Cancellation profile");
-        var workspace = services.WorkspaceService.CreateWorkspace("Cancellation workspace");
-        var session = services.SessionService.CreateSession(
-            "Cancellation session",
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(services.SessionService.ListSessions());
         for (var index = 0; index < 60; index++)
         {
             services.SessionService.AppendTextTurn(
@@ -729,7 +716,11 @@ public sealed class AgentChatNavigationTests
             await view.OnNavigationPresentedAsync(context);
 
             Assert.Equal(2, workspaceGateway.InitializeCount);
-            Assert.Equal("Create an agent before chatting", viewModel.SetupTitle);
+            Assert.Equal("My workspace", viewModel.SelectedWorkspace?.DisplayName);
+            Assert.Equal("Session 1", viewModel.SelectedSession?.Title);
+            Assert.Equal("My agent", viewModel.SelectedProfile?.DisplayName);
+            Assert.True(viewModel.CanUseChat);
+            Assert.False(viewModel.ShowSetupInstructions);
         }
         finally
         {

@@ -17,16 +17,44 @@ public sealed class OpenAiSettingsViewModelTests
     public async Task AuthMode_DefaultsToCodexConnectedAndPersistsSelection()
     {
         var context = new ProviderTestPackageContext("younics.ai.agent.provider.openai");
-        var viewModel = new OpenAiSettingsViewModel(
+        using var viewModel = new OpenAiSettingsViewModel(
             context,
             new StubOwnerManagementClient(new OpenAiAuthOperationResult(false, false, null)));
 
         Assert.Equal(OpenAiAuthMode.CodexConnected, viewModel.SelectedAuthMode?.ModeId);
 
         viewModel.SelectedAuthMode = viewModel.AuthModes.Single(mode => mode.ModeId == OpenAiAuthMode.ApiKey);
+        await viewModel.SaveAuthModeCommand.ExecuteAsync(null);
+        Assert.Null(await context.Settings.GetStoredValueAsync(OpenAiAuthMode.ConfigurationKey));
+        Assert.Contains("Store an OpenAI API key", viewModel.BillingMessage);
+        viewModel.ApiKeySettings.EnteredCredential = "test-key";
         await viewModel.SaveCommand.ExecuteAsync(null);
 
         Assert.Equal(OpenAiAuthMode.ApiKey, await context.Settings.GetStoredValueAsync(OpenAiAuthMode.ConfigurationKey));
+        Assert.Null(viewModel.BillingMessage);
+    }
+
+    [Fact]
+    public async Task UnsuccessfulBillingSwitchPreservesTheBackgroundModelEdit()
+    {
+        var context = new ProviderTestPackageContext("younics.ai.agent.provider.openai");
+        await context.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, OpenAiAuthMode.ApiKey);
+        using var viewModel = new OpenAiSettingsViewModel(context,
+            new StubOwnerManagementClient(new OpenAiAuthOperationResult(false, false, null)));
+        await viewModel.InitializeAsync();
+
+        var utility = viewModel.UtilityModelSettings;
+        var edit = utility.UtilityModels.First(option => option != utility.SelectedUtilityModel);
+        utility.SelectedUtilityModel = edit;
+        viewModel.SelectedAuthMode = viewModel.AuthModes.Single(mode => mode.ModeId == OpenAiAuthMode.CodexConnected);
+        await viewModel.SaveAuthModeCommand.ExecuteAsync(null);
+
+        Assert.Contains("Continue with ChatGPT", viewModel.BillingMessage);
+        Assert.Equal(OpenAiAuthMode.ApiKey, await context.Settings.GetStoredValueAsync(OpenAiAuthMode.ConfigurationKey));
+        Assert.Equal(edit, utility.SelectedUtilityModel);
+        Assert.Null(await context.Settings.GetStoredValueAsync(OpenAiProviderConfiguration.UtilityModelKey));
+        await utility.SaveUtilityModelCommand.ExecuteAsync(null);
+        Assert.Equal(edit.ModelId, await context.Settings.GetStoredValueAsync(OpenAiProviderConfiguration.UtilityModelKey));
     }
 
     [Fact]
@@ -69,10 +97,11 @@ public sealed class OpenAiSettingsViewModelTests
     }
 
     [Fact]
-    public async Task Authorize_PersistsCodexModeBeforeStartingCallbackAndRefreshesRuntimeStatus()
+    public async Task Authorize_KeepsApiKeyBillingUntilValidatedCallbackAndRefreshesRuntimeStatus()
     {
         var callbacks = new FakePackageCallbackClient();
         var context = Context(callbacks);
+        await context.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, OpenAiAuthMode.ApiKey);
         string? modeAtStart = null;
         callbacks.StartOperation = async cancellationToken =>
         {
@@ -90,7 +119,10 @@ public sealed class OpenAiSettingsViewModelTests
 
         await viewModel.AuthorizeCommand.ExecuteAsync(null);
 
-        Assert.Equal(OpenAiAuthMode.CodexConnected, modeAtStart);
+        Assert.Equal(OpenAiAuthMode.ApiKey, modeAtStart);
+        Assert.Equal(OpenAiAuthMode.CodexConnected, await context.Settings.GetStoredValueAsync(OpenAiAuthMode.ConfigurationKey));
+        Assert.Equal("127.0.0.1", callbacks.StartedParameters!["sunder.callbackHost"]);
+        Assert.Equal("Sunder Agent", callbacks.StartedParameters["agentName"]);
         Assert.Equal(PackageCallbackHandlerIds.Authentication, callbacks.StartedHandlerId);
         Assert.Equal(1, callbacks.OpenCount);
         Assert.True(viewModel.IsCodexConnected);
@@ -145,7 +177,7 @@ public sealed class OpenAiSettingsViewModelTests
 
         await viewModel.AuthorizeCommand.ExecuteAsync(null);
         Assert.True(viewModel.AuthorizeCommand.CanExecute(null));
-        Assert.Equal("Reauthorize with ChatGPT Plus/Pro", viewModel.AuthorizationButtonLabel);
+        Assert.Equal("Continue with ChatGPT", viewModel.AuthorizationButtonLabel);
         await viewModel.AuthorizeCommand.ExecuteAsync(null);
 
         Assert.Equal(2, callbacks.StartCount);
@@ -160,6 +192,7 @@ public sealed class OpenAiSettingsViewModelTests
             CallbackStatus(PackageCallbackSessionState.Pending),
             CallbackStatus(PackageCallbackSessionState.Failed, "OpenAI denied the request."));
         var context = Context(callbacks);
+        await context.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, OpenAiAuthMode.ApiKey);
         using var viewModel = CreateViewModel(context, callbacks);
 
         await viewModel.AuthorizeCommand.ExecuteAsync(null);
@@ -167,6 +200,7 @@ public sealed class OpenAiSettingsViewModelTests
         Assert.True(viewModel.IsCodexStatusError);
         Assert.Equal("Authorization failed", viewModel.CodexStatusLabel);
         Assert.Contains("OpenAI denied", viewModel.CodexStatusDetail, StringComparison.Ordinal);
+        Assert.Equal(OpenAiAuthMode.ApiKey, await context.Settings.GetStoredValueAsync(OpenAiAuthMode.ConfigurationKey));
     }
 
     [Fact]
@@ -288,7 +322,7 @@ public sealed class OpenAiSettingsViewModelTests
         }
 
         public ValueTask<OpenAiAuthOperationResult> DisconnectAuthAsync(
-            CancellationToken cancellationToken = default)
+            string? clientId, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             InvocationCount++;
@@ -340,7 +374,7 @@ public sealed class OpenAiSettingsViewModelTests
         }
 
         public ValueTask<OpenAiAuthOperationResult> DisconnectAuthAsync(
-            CancellationToken cancellationToken = default)
+            string? clientId, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(new OpenAiAuthOperationResult(false, false, null));
 
         public ValueTask<bool> GetCredentialStatusAsync(CancellationToken cancellationToken = default)

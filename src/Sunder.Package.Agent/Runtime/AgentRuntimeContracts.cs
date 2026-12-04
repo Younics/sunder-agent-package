@@ -278,7 +278,8 @@ internal sealed record AgentWorkspaceCommand(
     string? Description = null,
     IReadOnlyList<AgentWorkspacePathRecord>? Paths = null,
     IReadOnlyList<AgentWorkspaceDocumentRecord>? Documents = null,
-    string? ExecutionTargetId = null);
+    string? ExecutionTargetId = null,
+    string? SelectedProfileId = null);
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentWorkspaceCommandResult(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long Revision,

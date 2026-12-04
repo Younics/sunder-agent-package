@@ -68,12 +68,7 @@ public sealed class ChatPermissionConcurrencyTests
         using var scope = RegressionTestPackageScope.Create();
         var runtime = CreateSnapshotRuntime(scope.Context);
         using var profiles = runtime.Profiles;
-        var profile = await profiles.CreateProfileAsync("Permission profile");
-        var workspace = runtime.Workspaces.CreateWorkspace("Permission workspace");
-        var session = runtime.Sessions.CreateSession(
-            "Permission session",
-            profileId: profile.ProfileId,
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(runtime.Store.ListSessions());
         var permissions = new RacingPermissionGateway(session.SessionId);
         using var viewModel = new AgentChatViewModel(
             AgentRoleBoundary.As<IAgentProfileGateway>(profiles),
@@ -107,12 +102,7 @@ public sealed class ChatPermissionConcurrencyTests
         using var scope = RegressionTestPackageScope.Create();
         var runtime = CreateSnapshotRuntime(scope.Context);
         using var profiles = runtime.Profiles;
-        var profile = await profiles.CreateProfileAsync("Permission profile");
-        var workspace = runtime.Workspaces.CreateWorkspace("Permission workspace");
-        var session = runtime.Sessions.CreateSession(
-            "Permission session",
-            profileId: profile.ProfileId,
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(runtime.Store.ListSessions());
         var permissions = new RacingPermissionGateway(
             session.SessionId,
             readRevision: 11,
@@ -148,12 +138,7 @@ public sealed class ChatPermissionConcurrencyTests
         using var scope = RegressionTestPackageScope.Create();
         var runtime = CreateSnapshotRuntime(scope.Context);
         using var profiles = runtime.Profiles;
-        var profile = await profiles.CreateProfileAsync("Serialized permission profile");
-        var workspace = runtime.Workspaces.CreateWorkspace("Serialized permission workspace");
-        var session = runtime.Sessions.CreateSession(
-            "Serialized permission session",
-            profileId: profile.ProfileId,
-            workspaceId: workspace.WorkspaceId);
+        var session = Assert.Single(runtime.Store.ListSessions());
         var permissions = new DelayedPermissionMutationGateway(session.SessionId);
         using var viewModel = new AgentChatViewModel(
             AgentRoleBoundary.As<IAgentProfileGateway>(profiles),

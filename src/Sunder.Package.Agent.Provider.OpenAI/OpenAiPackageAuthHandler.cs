@@ -10,6 +10,11 @@ public sealed class OpenAiPackageAuthHandler(
 {
     private readonly IPackageContext _packageContext = packageContext;
     private readonly Auth.CodexConnectedAuthStrategy _codexConnectedAuthStrategy = codexConnectedAuthStrategy;
+    private readonly Auth.ChatGptAuthorization _chatGpt = new(packageContext);
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    internal OpenAiPackageAuthHandler(IPackageContext context, Auth.CodexConnectedAuthStrategy legacy,
+        Auth.ChatGptAuthorization chatGpt) : this(context, legacy) => _chatGpt = chatGpt;
 
     public async ValueTask<PackageAuthStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
@@ -26,12 +31,14 @@ public sealed class OpenAiPackageAuthHandler(
                 CanDisconnect: false);
         }
 
+        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } active)
+            return ChatGptStatus(active);
         var session = await _codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
         return session is null
             ? new PackageAuthStatus(
                 "younics.ai.agent.provider.openai",
                 PackageAuthStatusKind.NotConnected,
-                "Not connected. Open Settings -> Packages -> AI Agent - OpenAI and click Authorize with ChatGPT Plus/Pro.",
+                "Open OpenAI provider settings and choose Continue with ChatGPT.",
                 CanAuthorize: true,
                 CanDisconnect: false)
             : new PackageAuthStatus(
@@ -46,6 +53,14 @@ public sealed class OpenAiPackageAuthHandler(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (context.CallbackUri.Host == "127.0.0.1")
+        {
+            var registrations = await _chatGpt.ReadAsync(cancellationToken);
+            var launch = await _chatGpt.StartAsync(context.AuthSessionId, context.CallbackUri,
+                registrations?.ActiveClientId, null, cancellationToken);
+            return new(_packageContext.PackageId, context.AuthSessionId, PackageAuthFlowKind.Browser,
+                launch, "Complete ChatGPT authorization in your browser.");
+        }
         var mode = await _packageContext.Settings.GetValueAsync("auth.mode", cancellationToken) ?? "codex-connected";
         if (!string.Equals(mode, _codexConnectedAuthStrategy.ModeId, StringComparison.OrdinalIgnoreCase))
         {
@@ -62,10 +77,26 @@ public sealed class OpenAiPackageAuthHandler(
         );
     }
 
+    public async Task<PackageCallbackStartResult?> StartCallbackAsync(PackageCallbackStartContext context, CancellationToken cancellationToken)
+    {
+        if (context.Parameters.GetValueOrDefault("sunder.callbackHost") == "127.0.0.1")
+        {
+            var url = await _chatGpt.StartAsync(context.CallbackSessionId, context.CallbackUri,
+                context.Parameters.GetValueOrDefault("clientId"), context.Parameters.GetValueOrDefault("agentName"), cancellationToken);
+            return new(_packageContext.PackageId, context.CallbackSessionId, PackageCallbackFlowKind.Browser, url,
+                "Complete ChatGPT authorization in your browser.");
+        }
+        var legacy = await StartAuthorizationAsync(new(context.CallbackSessionId, context.CallbackUri), cancellationToken);
+        return legacy is null ? null : new(legacy.PackageId, legacy.AuthSessionId, PackageCallbackFlowKind.Browser,
+            legacy.LaunchUrl, legacy.Message);
+    }
+
     public async Task<PackageAuthStatus> CompleteAuthorizationAsync(PackageAuthSessionCompletionContext context, CancellationToken cancellationToken = default)
     {
         try
         {
+            if (_chatGpt.IsPending(context.AuthSessionId))
+                return ChatGptStatus(await _chatGpt.CompleteAsync(context.AuthSessionId, context.QueryValues, cancellationToken));
             var session = await _codexConnectedAuthStrategy.CompleteAuthorizationAsync(context.AuthSessionId, context.QueryValues, cancellationToken);
             return new PackageAuthStatus(
                 "younics.ai.agent.provider.openai",
@@ -94,12 +125,20 @@ public sealed class OpenAiPackageAuthHandler(
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        _chatGpt.Cancel(context.CallbackSessionId);
         _codexConnectedAuthStrategy.CancelAuthorization(context.CallbackSessionId);
         return Task.CompletedTask;
     }
 
     public async Task<PackageAuthStatus> DisconnectAsync(CancellationToken cancellationToken = default)
     {
+        var registrations = await _chatGpt.ReadAsync(cancellationToken);
+        if (registrations?.ActiveClientId is { } client)
+        {
+            var confirmed = await _chatGpt.DisconnectAsync(client, cancellationToken);
+            return new(_packageContext.PackageId, PackageAuthStatusKind.NotConnected, confirmed ? "Signed out of ChatGPT."
+                : "Signed out locally. Remote revocation was not confirmed; disconnect the app in ChatGPT Settings.", true, false);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         await _codexConnectedAuthStrategy.ClearSessionAsync(cancellationToken);
         return new PackageAuthStatus(
@@ -109,4 +148,10 @@ public sealed class OpenAiPackageAuthHandler(
             CanAuthorize: true,
             CanDisconnect: false);
     }
+
+    private PackageAuthStatus ChatGptStatus(Auth.ChatGptRegistration account) => account.Tokens?.CanUsePlan == true
+        ? new(_packageContext.PackageId, PackageAuthStatusKind.Connected, "ChatGPT plan usage is authorized.", true, true)
+        : new(_packageContext.PackageId, PackageAuthStatusKind.NotConnected, account.Tokens is null
+            ? "Sign in again with the saved ChatGPT account." : "Signed in. Enable ChatGPT plan usage or choose API-key billing.",
+            true, account.Tokens is not null);
 }

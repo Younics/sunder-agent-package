@@ -11,6 +11,9 @@ public sealed class GeminiOptionsTranslatorTests
 {
     [Theory]
     [InlineData("gemini/gemini-4-argon", "low", "LOW")]
+    [InlineData("gemini/gemini-4-carbon", "high", "HIGH")]
+    [InlineData("gemini/gemini-4-hydrogen", "xhigh", "XHIGH")]
+    [InlineData("gemini/gemini-4-neon", "xhigh", "XHIGH")]
     [InlineData("gemini/gemini-3.8-flash", "medium", "MEDIUM")]
     [InlineData("gemini/gemini-3.6-flash", "minimal", "MINIMAL")]
     public void CurrentModels_MapOnlyExactNativeThinkingAndProcessing(string model, string effort, string wireEffort)
@@ -25,6 +28,7 @@ public sealed class GeminiOptionsTranslatorTests
         var normal = new GeminiOptionsTranslator().Translate(options, true, null, model);
 
         Assert.Equal(wireEffort, fast.ThinkingConfig?.ThinkingLevel?.ToString());
+        Assert.Equal(wireEffort, JsonSerializer.SerializeToElement(fast.ThinkingConfig?.ThinkingLevel).GetString());
         Assert.Equal(fast.ThinkingConfig?.ThinkingLevel, normal.ThinkingConfig?.ThinkingLevel);
         Assert.Equal(ServiceTier.Priority, fast.ServiceTier);
         Assert.Equal(ServiceTier.Standard, normal.ServiceTier);
@@ -35,6 +39,9 @@ public sealed class GeminiOptionsTranslatorTests
 
     [Theory]
     [InlineData("gemini/gemini-4-argon", "max", "normal")]
+    [InlineData("gemini/gemini-4-carbon", "xhigh", "normal")]
+    [InlineData("gemini/gemini-4-hydrogen", "minimal", "normal")]
+    [InlineData("gemini/gemini-4-neon", "max", "normal")]
     [InlineData("gemini/gemini-3.8-flash", "xhigh", "normal")]
     [InlineData("gemini/gemini-4-argon", "minimal", "normal")]
     [InlineData("gemini/gemini-3.5-flash-lite", "low", "fast")]

@@ -40,7 +40,7 @@ internal static class AnthropicExceptionMapper
     internal static AgentChatProviderException UnsupportedThinkingToolChoice()
         => new(
             "Anthropic extended thinking supports only automatic tool choice.",
-            "### Unsupported Anthropic reasoning and tool mode\n\nExtended thinking cannot be combined with required or specific tool choice. Use automatic tool choice or disable visible reasoning.",
+            "### Unsupported Anthropic reasoning and tool mode\n\nExtended thinking cannot be combined with required or specific tool choice. Use automatic tool choice.",
             "anthropic-unsupported-reasoning-tool-choice");
 
     internal static AgentChatProviderException ProviderTimeout(OperationCanceledException exception)

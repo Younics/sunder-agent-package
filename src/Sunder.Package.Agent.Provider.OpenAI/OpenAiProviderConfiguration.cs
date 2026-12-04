@@ -22,26 +22,26 @@ public static class OpenAiProviderConfiguration
             new PackageSettingsSection(
                 "authentication",
                 "Authentication",
-                "Choose between direct API-key usage and ChatGPT Plus/Pro OAuth.",
+                "Choose which connection pays for chat.",
                 [
                     new PackageSettingsField(
                         OpenAiAuthMode.ConfigurationKey,
                         "Auth mode",
                         PackageSettingsFieldKind.Select,
-                        description: "The OpenAI provider supports direct API key usage and browser-based ChatGPT Plus/Pro OAuth.",
+                        description: "Use your ChatGPT plan or bill the stored API key.",
                         isRequired: true,
                         defaultValue: OpenAiAuthMode.CodexConnected,
                         options:
                         [
                             new PackageSettingsOption(OpenAiAuthMode.ApiKey, "API key"),
-                            new PackageSettingsOption(OpenAiAuthMode.CodexConnected, "ChatGPT Plus/Pro"),
+                            new PackageSettingsOption(OpenAiAuthMode.CodexConnected, "ChatGPT plan"),
                         ]
                     ),
                     new PackageSettingsField(
                         ApiKeySecretKey,
                         "API key",
                         PackageSettingsFieldKind.Secret,
-                        description: "Used when auth mode is set to API key.",
+                        description: "Optional for embeddings. Used for chat only when API-key billing is selected.",
                         placeholder: "sk-..."
                     )
                 ]
@@ -54,11 +54,10 @@ public static class OpenAiProviderConfiguration
                     new PackageSettingsField(
                         UtilityModelSelection.ConfigurationKey,
                         "Utility model",
-                        PackageSettingsFieldKind.Select,
+                        PackageSettingsFieldKind.Text,
                         description: "Used for short background tasks, not regular agent replies.",
                         isRequired: true,
-                        defaultValue: UtilityModelSelection.DefaultModelId,
-                        options: UtilityModelSelection.Options),
+                        defaultValue: UtilityModelSelection.DefaultModelId),
                 ])
         ]
     );

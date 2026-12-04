@@ -33,10 +33,22 @@ public sealed partial class AgentLocalStore
         string? agentKind = null,
         string? workspaceId = null)
     {
+        using var connection = CreateConnection();
+        connection.Open();
+        return CreateSession(connection, null, title, RequireSessionWorkspaceIdForWrite(workspaceId),
+            parentSessionId, rootSessionId, parentRunId, parentRunRevision, parentToolCallId, taskId,
+            profileId, behaviorLoopId, agentKind);
+    }
+
+    private static AgentSessionRecord CreateSession(
+        SqliteConnection connection, SqliteTransaction? transaction, string title, string workspaceId,
+        Guid? parentSessionId = null, Guid? rootSessionId = null, Guid? parentRunId = null,
+        long? parentRunRevision = null, string? parentToolCallId = null, string? taskId = null,
+        string? profileId = null, string? behaviorLoopId = null, string? agentKind = null)
+    {
         var now = DateTimeOffset.UtcNow;
         var sessionId = Guid.NewGuid();
         var resolvedRootSessionId = rootSessionId ?? (parentSessionId is null ? sessionId : parentSessionId.Value);
-        var resolvedWorkspaceId = RequireSessionWorkspaceIdForWrite(workspaceId);
         var session = new AgentSessionRecord(
             sessionId,
             title,
@@ -52,16 +64,14 @@ public sealed partial class AgentLocalStore
             string.IsNullOrWhiteSpace(profileId) ? null : profileId.Trim(),
             string.IsNullOrWhiteSpace(behaviorLoopId) ? null : behaviorLoopId.Trim(),
             string.IsNullOrWhiteSpace(agentKind) ? "agent" : agentKind.Trim(),
-            resolvedWorkspaceId);
+            workspaceId);
 
-        using var connection = CreateConnection();
-        connection.Open();
-        if (string.Equals(resolvedWorkspaceId, UnassignedSessionsWorkspaceId, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(workspaceId, UnassignedSessionsWorkspaceId, StringComparison.OrdinalIgnoreCase))
         {
-            EnsureUnassignedSessionsWorkspace(connection);
+            EnsureUnassignedSessionsWorkspace(connection, transaction);
         }
 
-        InsertSession(connection, session);
+        InsertSession(connection, session, transaction);
         return session;
     }
 
@@ -421,9 +431,10 @@ public sealed partial class AgentLocalStore
         return items;
     }
 
-    private static void InsertSession(SqliteConnection connection, AgentSessionRecord session)
+    private static void InsertSession(SqliteConnection connection, AgentSessionRecord session, SqliteTransaction? transaction)
     {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "INSERT INTO AgentSessions (SessionId, Title, State, WorkspaceId, ParentSessionId, RootSessionId, ParentRunId, ParentRunRevision, ParentToolCallId, TaskId, ProfileId, BehaviorLoopId, AgentKind, CreatedAtUtc, UpdatedAtUtc) VALUES ($id, $title, $state, $workspaceId, $parentSessionId, $rootSessionId, $parentRunId, $parentRunRevision, $parentToolCallId, $taskId, $profileId, $behaviorLoopId, $agentKind, $created, $updated);";
         command.Parameters.AddWithValue("$id", session.SessionId.ToString());
         command.Parameters.AddWithValue("$title", session.Title);

@@ -28,7 +28,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             {
                 while (!_stop.IsCancellationRequested)
                 {
-                    var context = await _listener.GetContextAsync().WaitAsync(_stop.Token);
+                    var context = await _listener.GetContextAsync();
                     try
                     {
                         if (context.Request.HttpMethod != "POST" || context.Request.ContentLength64 is < 0 or > 1024 * 1024)
@@ -51,9 +51,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
         }
         public async ValueTask DisposeAsync()
         {
-            await _stop.CancelAsync(); _listener.Stop();
-            try { await _serve.WaitAsync(TimeSpan.FromSeconds(5)); }
-            finally { _listener.Close(); _stop.Dispose(); }
+            try
+            {
+                await _stop.CancelAsync();
+                _listener.Close();
+                await _serve.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { _stop.Dispose(); }
         }
     }
 }

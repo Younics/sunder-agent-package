@@ -46,7 +46,9 @@ public sealed class MemoryInspectorSourceMigrationTests
         var memory = store.UpsertMemory(new(sessionId, "preference", "Initial content", "initial content", "Evidence", Guid.NewGuid(), false, 0.8f, 0.9f));
 
         Assert.Equal(memory.MemoryId, Assert.Single((await ReadAsync(service.MemoriesAsync(sessionId, "Initial", includeInactive: true))).Memories!).MemoryId);
-        Assert.Empty((await ReadAsync(service.SessionsAsync())).Sessions!);
+        var catalogSession = Assert.Single(await runtimeCatalog.ListSessionsAsync());
+        var inspectorSession = Assert.Single((await ReadAsync(service.SessionsAsync())).Sessions!);
+        Assert.Equal(catalogSession.SessionId, inspectorSession.SessionId);
         Assert.Null((await ReadAsync(service.SessionCheckpointAsync(sessionId))).Checkpoint);
         Assert.NotNull((await ReadAsync(service.DetailsAsync(memory.MemoryId))).Evidence);
         Assert.NotNull((await ReadAsync(service.SemanticStateAsync(sessionId, profileId: null))).SemanticState);

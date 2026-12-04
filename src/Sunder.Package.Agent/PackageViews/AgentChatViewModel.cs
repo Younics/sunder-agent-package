@@ -32,6 +32,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     private readonly AgentChatSelectionStateService? _selectionState;
     private readonly AgentToolPresentationService _toolPresentationService;
     private readonly IPackageShellViewService? _shellViewService;
+    private readonly IPackageSettingsNavigationService? _settingsNavigationService;
     private readonly TranscriptTimelineState<AgentTranscriptRowViewModel> _timeline;
     private readonly TranscriptActivityProjection<AgentTranscriptRowViewModel> _transcriptItemsProjection;
     private readonly ActivityTicker _activityTicker = new();
@@ -371,21 +372,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         }
 
         var profileId = profile.ProfileId;
-        var chatBinding = (profile.ModelBindings ?? []).FirstOrDefault(binding => string.Equals(
-            binding.CapabilityKind,
-            AgentModelCapabilityKinds.Chat,
-            StringComparison.OrdinalIgnoreCase));
-        if (
-            string.IsNullOrWhiteSpace(chatBinding?.ProviderId)
-            || string.IsNullOrWhiteSpace(chatBinding.ModelId)
-        )
-        {
-            ApplySessionStatus(
-                selectedSession,
-                "The selected profile is missing a provider or model. Configure it in Agents before chatting."
-            );
-            return;
-        }
 
         // Reserve on the command's synchronous entry, before any RPC or history
         // read. Each submission has an exact identity; comparing old turns cannot
@@ -485,6 +471,26 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         && !IsSelectedSessionSendPending()
         && (IsSelectedSessionRunInactive || IsRollbackPending)
         && (!string.IsNullOrWhiteSpace(DraftMessage) || PendingAttachments.Count > 0);
+
+    [RelayCommand]
+    private Task OpenSendSetupAsync(AgentTextTranscriptRowViewModel? row)
+        => RunOperationAsync(OpenSendSetupOperation, token => OpenSendSetupCoreAsync(row, token),
+            cancellationToken: _lifetimeCancellation.Token);
+
+    private async Task OpenSendSetupCoreAsync(AgentTextTranscriptRowViewModel? row, CancellationToken token)
+    {
+        if (row?.SetupNotice is not { } notice) return;
+        bool opened;
+        if (notice.ProviderPackageId is { Length: > 0 } packageId)
+            opened = _settingsNavigationService is not null
+                && await _settingsNavigationService.OpenPackageSettingsAsync(packageId, cancellationToken: token);
+        else if (notice.ProfileId is { Length: > 0 } profileId)
+            opened = _shellViewService is not null
+                && await _shellViewService.OpenViewPanelAsync(AgentProfilesView.ViewId,
+                    new Dictionary<string, string?> { [AgentProfilesView.ProfileIdParameter] = profileId }, token);
+        else return;
+        if (!opened) await InvokeOnUiThreadAsync(() => SetGlobalStatus($"{row.SetupActionText} is unavailable in this host."));
+    }
 
     [RelayCommand]
     private Task StopRunAsync()

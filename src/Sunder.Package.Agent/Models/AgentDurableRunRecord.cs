@@ -64,6 +64,7 @@ internal sealed record AgentRunTransitionResult(
     public IReadOnlyList<AgentCompletedStreamingTurn> CompletedStreamingTurns { get; init; } = [];
 
     public IReadOnlyList<AgentTurnRecord> ToolResultTurns { get; init; } = [];
+    public AgentTurnRecord? FailedUserTurn { get; init; }
 }
 
 internal sealed record AgentRunStopPersistenceResult(
