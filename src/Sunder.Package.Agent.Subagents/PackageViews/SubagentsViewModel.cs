@@ -40,13 +40,14 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
     internal SubagentsViewModel(
         ISubagentManagementGateway gateway,
         IPackageSettingsNavigationService? settingsNavigationService,
-        IPresentationDispatcher uiDispatcher)
+        IPresentationDispatcher uiDispatcher,
+        TimeProvider? timeProvider = null)
     {
         _gateway = gateway;
         _ownerAvailability = gateway as IOwnerStreamAvailability;
         _settingsNavigationService = settingsNavigationService;
         _uiDispatcher = uiDispatcher;
-        _statusClear = new TimedStatusController(dispatcher: uiDispatcher);
+        _statusClear = new TimedStatusController(timeProvider, uiDispatcher);
         _tasks = new PresentationTaskScope((exception, token) => _uiDispatcher.InvokeAsync(() =>
         {
             if (!_disposed) SetStatus(exception.Message, SubagentStatusKind.Error);
