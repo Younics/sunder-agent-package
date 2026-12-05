@@ -61,7 +61,8 @@ internal sealed class McpClientConnectionFactory(
         Action<string> standardError,
         CancellationToken cancellationToken)
     {
-        var launch = await McpCommandResolver.ResolveAsync(server, environmentVariables, standardError, _logger, cancellationToken);
+        var launch = await McpCommandResolver.ResolveAsync(server, environmentVariables, standardError, _logger, cancellationToken,
+            installedNodeExecutable: Environment.GetEnvironmentVariable("SUNDER_INSTALLED_NODE_EXECUTABLE"));
         var transport = new StdioClientTransport(launch, loggerFactory);
         var client = await McpClient.CreateAsync(transport, CreateClientOptions(timeoutMilliseconds), loggerFactory, cancellationToken);
         return new SdkMcpClientConnection(client, ownedHttpClient: null);

@@ -154,7 +154,7 @@ public sealed class McpRefactorTests
     }
 
     [Fact]
-    public async Task LocalLaunchHonorsTheConfiguredSearchPathAndExplicitExecutable()
+    public async Task LocalLaunchPrefersInstalledNodeUnlessTheServerSelectsItsOwnPathOrExecutable()
     {
         var root = Directory.CreateTempSubdirectory("sunder-mcp-launch-");
         try
@@ -166,18 +166,26 @@ public sealed class McpRefactorTests
             {
                 File.SetUnixFileMode(node, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             }
+            var managedBin = root.CreateSubdirectory("managed node").FullName;
+            var managedNode = Path.Combine(managedBin, Path.GetFileName(node));
+            File.Copy(node, managedNode);
             var environment = new Dictionary<string, string> { ["PATH"] = bin };
             var server = new ConfiguredMcpServerRecord { CommandParts = ["node", "a script with spaces.js"], WorkingDirectory = root.FullName };
-            var launch = await McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default);
+            var launch = await McpCommandResolver.ResolveAsync(server, new Dictionary<string, string>(), _ => { }, NullLogger.Instance, default, managedNode);
+            Assert.Equal(managedNode, launch.Command);
+            Assert.Equal(managedBin, launch.EnvironmentVariables!["PATH"]!.Split(Path.PathSeparator)[0]);
+            Assert.DoesNotContain("SUNDER_INSTALLED_NODE_EXECUTABLE", launch.EnvironmentVariables.Keys);
+
+            launch = await McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default, managedNode);
             Assert.Equal(node, launch.Command, ignoreCase: OperatingSystem.IsWindows());
             Assert.Equal(["a script with spaces.js"], launch.Arguments);
             Assert.Equal(bin, launch.EnvironmentVariables!["PATH"]);
             Assert.Equal(root.FullName, launch.WorkingDirectory);
 
             environment["PATH"] = root.FullName;
-            await Assert.ThrowsAsync<FileNotFoundException>(() => McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default));
+            await Assert.ThrowsAsync<FileNotFoundException>(() => McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default, managedNode));
             var explicitCommand = server with { CommandParts = [Path.GetRelativePath(root.FullName, node)] };
-            launch = await McpCommandResolver.ResolveAsync(explicitCommand, environment, _ => { }, NullLogger.Instance, default);
+            launch = await McpCommandResolver.ResolveAsync(explicitCommand, environment, _ => { }, NullLogger.Instance, default, managedNode);
             Assert.Equal(node, launch.Command);
         }
         finally

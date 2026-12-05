@@ -31,9 +31,9 @@ Selecting a saved server shows its connection state first. Expand **Server confi
 
 `command` must be a non-empty array of argument segments. The first segment is resolved as an executable; later segments remain separate arguments. Environment values are moved to package secret storage. A local server process runs with the Runtime host user's authority and is not sandboxed by MCP.
 
-For a bare command, MCP uses the search path on the **Runtime host**. When the Worker has no `PATH`, it uses the Windows machine/user path or reads the exported path from the user's interactive login shell. This includes Node selected by a shell version manager. A server’s explicit `env.PATH` takes precedence. There is no need to paste a machine-specific path into the template. An explicit executable path is honored.
+For `["node", "server.js"]`, MCP first uses Sunder’s installed Node Runtime if the Host supplies it. Otherwise it resolves `node` on the **Runtime host** user’s path. When the Worker has no `PATH`, it uses the Windows machine/user path or the exported path from the user’s interactive login shell. This includes Node selected by a shell version manager. An explicit executable or a server’s explicit `env.PATH` takes precedence. There is no need to paste a machine-specific path into the template.
 
-App 1.2.5’s bundled Host does not expose its installed Node launcher to .NET package Workers. Sunder’s official Node runtime supplies `node`, not `npm` or `npx`; an `npx` command currently requires the host user’s npm installation.
+Sunder’s official Node runtime supplies `node`. An `npx` command uses the host user’s npm installation and its search path. This Worker requires the Host’s `installed-node-launcher.v1` capability; App 1.2.5 and earlier do not support that capability.
 
 ### Remote HTTP
 
