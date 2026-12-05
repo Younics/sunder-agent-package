@@ -195,18 +195,20 @@ public sealed class McpRefactorTests
             var profile = Path.Combine(home.FullName, "interactive.profile");
             await File.WriteAllTextAsync(profile, """
                 printf 'Welcome to the interactive shell!\n'
+                /bin/sleep 3
                 export PATH="$MCP_TEST_BIN:/usr/bin:/bin"
                 """);
             var bin = home.CreateSubdirectory("user node").FullName;
             var environment = new Dictionary<string, string?>
             {
                 ["HOME"] = home.FullName,
+                ["SHELL"] = "/bin/sh",
                 ["ENV"] = profile,
                 ["MCP_TEST_BIN"] = bin,
             };
 
-            var path = await McpCommandResolver.TryReadLoginShellPathAsync(
-                "/bin/sh", environment, NullLogger.Instance, TimeSpan.FromSeconds(5), CancellationToken.None);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(McpTimeoutResolver.DefaultDiscoveryTimeoutMilliseconds));
+            var path = await McpCommandResolver.TryReadLoginShellPathAsync(environment, NullLogger.Instance, deadline.Token);
 
             Assert.Equal($"{bin}:/usr/bin:/bin", path);
         }
@@ -220,20 +222,19 @@ public sealed class McpRefactorTests
     public async Task CommandResolver_LoginShellTimeoutKillsAndDrainsProcessTree()
     {
         var fixture = CreateBlockingShellProbe();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
             var probe = McpCommandResolver.TryReadLoginShellPathAsync(
-                fixture.ScriptPath,
-                ShellProbeEnvironment(),
+                ShellProbeEnvironment(fixture.ScriptPath),
                 NullLogger.Instance,
-                TimeSpan.FromSeconds(5),
-                CancellationToken.None);
+                deadline.Token);
             // Source-build fixtures can delay shell startup beyond the default
             // polling budget. Keep the five-second probe timeout and drain limits.
             await WaitUntilAsync(() => File.Exists(fixture.ProcessIdsPath), TimeSpan.FromSeconds(10));
             fixture.ProcessIds.AddRange(ReadProcessIds(fixture.ProcessIdsPath));
 
-            Assert.Null(await probe.WaitAsync(TimeSpan.FromSeconds(10)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe.WaitAsync(TimeSpan.FromSeconds(10)));
             await WaitUntilAsync(() => fixture.ProcessIds.All(static processId => !IsProcessRunning(processId)));
         }
         finally
@@ -251,10 +252,8 @@ public sealed class McpRefactorTests
         try
         {
             var probe = McpCommandResolver.TryReadLoginShellPathAsync(
-                fixture.ScriptPath,
-                ShellProbeEnvironment(),
+                ShellProbeEnvironment(fixture.ScriptPath),
                 NullLogger.Instance,
-                TimeSpan.FromSeconds(30),
                 cancellation.Token);
             // Process startup competes with source-build fixtures in the full
             // suite. Give readiness its own bounded budget; cancellation and
@@ -2047,9 +2046,10 @@ public sealed class McpRefactorTests
 
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>();
 
-    private static IReadOnlyDictionary<string, string?> ShellProbeEnvironment()
+    private static IReadOnlyDictionary<string, string?> ShellProbeEnvironment(string shell)
         => new Dictionary<string, string?>
         {
+            ["SHELL"] = shell,
             ["HOME"] = Path.GetTempPath(),
             ["PATH"] = "/usr/bin:/bin",
         };

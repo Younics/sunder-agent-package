@@ -31,7 +31,7 @@ Selecting a saved server shows its connection state first. Expand **Server confi
 
 `command` must be a non-empty array of argument segments. The first segment is resolved as an executable; later segments remain separate arguments. Environment values are moved to package secret storage. A local server process runs with the Runtime host user's authority and is not sandboxed by MCP.
 
-An explicit executable runs as configured. For a bare command such as `node`, `npm`, or `npx`, MCP searches the server’s `env.PATH` if set, otherwise the Worker’s `PATH`. When the Worker has no `PATH`, MCP uses the Windows machine and user paths or the exported `PATH` from the host user’s interactive login shell. Install the commands you need for that user; a Node version manager works when its selected executable is on that path.
+An explicit executable runs as configured. For a bare command such as `node`, `npm`, or `npx`, MCP searches the server’s `env.PATH` if set, otherwise the Worker’s `PATH`. When the Worker has no `PATH`, MCP uses the Windows machine and user paths or the exported `PATH` from the host user’s interactive login shell. Install the commands you need for that user; a Node version manager works when its selected executable is on that path. Shell startup counts toward the server’s discovery timeout.
 
 ### Remote HTTP
 

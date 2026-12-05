@@ -6,7 +6,6 @@ namespace Sunder.Package.Agent.Mcp.Services;
 
 internal static class McpCommandResolver
 {
-    private static readonly TimeSpan ShellProbeTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ShellProbeDrainTimeout = TimeSpan.FromSeconds(2);
 
     public static async Task<StdioClientTransportOptions> ResolveAsync(
@@ -136,7 +135,7 @@ internal static class McpCommandResolver
         return string.IsNullOrWhiteSpace(home) || !Directory.Exists(home) ? null : home;
     }
 
-    private static async Task<string?> TryReadLoginShellPathAsync(
+    internal static async Task<string?> TryReadLoginShellPathAsync(
         IReadOnlyDictionary<string, string?> baseEnvironment,
         ILogger logger,
         CancellationToken cancellationToken)
@@ -150,7 +149,7 @@ internal static class McpCommandResolver
             if (File.Exists(lookup))
             {
                 var account = await ReadProbeOutputAsync(lookup, mac ? ["-P"] : ["passwd", Environment.UserName],
-                    baseEnvironment, logger, ShellProbeTimeout, cancellationToken).ConfigureAwait(false);
+                    baseEnvironment, logger, cancellationToken).ConfigureAwait(false);
                 shell = account?.TrimEnd('\r', '\n').Split(':').LastOrDefault();
             }
             if (!IsShellPath(shell))
@@ -159,29 +158,11 @@ internal static class McpCommandResolver
             }
         }
 
-        return await TryReadLoginShellPathAsync(
-            shell!,
-            baseEnvironment,
-            logger,
-            ShellProbeTimeout,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    private static bool IsShellPath(string? shell)
-        => !string.IsNullOrWhiteSpace(shell) && Path.IsPathFullyQualified(shell) && File.Exists(shell);
-
-    internal static async Task<string?> TryReadLoginShellPathAsync(
-        string shell,
-        IReadOnlyDictionary<string, string?> baseEnvironment,
-        ILogger logger,
-        TimeSpan probeTimeout,
-        CancellationToken cancellationToken)
-    {
-        // Version managers commonly initialize in the interactive profile. Frame only the exported
-        // PATH so a welcome banner (or the login shell's list syntax) cannot alter command lookup.
+        // Profile startup, MCP initialization and tool listing share the connection's discovery deadline.
+        // Frame only the exported PATH so a startup banner cannot alter command lookup.
         const string printPath = """exec /bin/sh -c 'printf "\000%s\000" "$PATH"'""";
-        var output = await ReadProbeOutputAsync(shell, ["-ilc", printPath], baseEnvironment,
-            logger, probeTimeout, cancellationToken).ConfigureAwait(false);
+        var output = await ReadProbeOutputAsync(shell!, ["-ilc", printPath], baseEnvironment,
+            logger, cancellationToken).ConfigureAwait(false);
         if (output is not { Length: >= 2 } || output[^1] != '\0')
         {
             return null;
@@ -190,16 +171,17 @@ internal static class McpCommandResolver
         return start < 0 ? null : output[(start + 1)..^1];
     }
 
+    private static bool IsShellPath(string? shell)
+        => !string.IsNullOrWhiteSpace(shell) && Path.IsPathFullyQualified(shell) && File.Exists(shell);
+
     private static async Task<string?> ReadProbeOutputAsync(
         string executable,
         string[] arguments,
         IReadOnlyDictionary<string, string?> baseEnvironment,
         ILogger logger,
-        TimeSpan probeTimeout,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(probeTimeout);
+        cancellationToken.ThrowIfCancellationRequested();
         Process? process = null;
         Task<string>? outputTask = null;
         Task? errorTask = null;
@@ -236,16 +218,14 @@ internal static class McpCommandResolver
             process.StandardInput.Close();
             outputTask = process.StandardOutput.ReadToEndAsync();
             errorTask = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            await Task.WhenAll(outputTask, errorTask).WaitAsync(timeout.Token).ConfigureAwait(false);
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.WhenAll(outputTask, errorTask).WaitAsync(cancellationToken).ConfigureAwait(false);
             return process.ExitCode == 0 ? await outputTask.ConfigureAwait(false) : null;
         }
         catch (OperationCanceledException)
         {
             await TerminateAndDrainAsync(process, outputTask, errorTask, logger).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            logger.LogDebug("Timed out while probing login-shell PATH for MCP command resolution.");
-            return null;
+            throw;
         }
         catch (Exception ex)
         {
