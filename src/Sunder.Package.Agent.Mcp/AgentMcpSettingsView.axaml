@@ -1,350 +1,148 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="using:Sunder.Package.Agent.Mcp"
              xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
              xmlns:ae="clr-namespace:AvaloniaEdit;assembly=AvaloniaEdit"
              x:Class="Sunder.Package.Agent.Mcp.AgentMcpSettingsView"
              x:DataType="vm:AgentMcpSettingsViewModel"
-             mc:Ignorable="d" Classes="agent-page">
+             Classes="agent-page">
   <UserControl.Styles>
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
-    <Style Selector="Border.mcp-list-pane">
-      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="0,0,1,0" />
-    </Style>
-
-    <Style Selector="Border.mcp-editor-pane">
-      <Setter Property="Padding" Value="0" />
-    </Style>
-
-    <Style Selector="Border.mcp-pane.compact">
-      <Setter Property="Padding" Value="0" />
-    </Style>
-
-    <Style Selector="Border.mcp-pane-header">
-      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Panel}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="0,0,0,1" />
-    </Style>
-
-    <Style Selector="Border.mcp-list-body">
-      <Setter Property="Padding" Value="0" />
-    </Style>
-
-    <Style Selector="Border.mcp-editor-body">
-      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Panel}" />
-    </Style>
-
-    <Style Selector="Border.mcp-actions">
-      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Panel}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="0,1,0,0" />
-    </Style>
-
-    <Style Selector="TextBlock.mcp-title">
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.PageTitle}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
-    </Style>
-
-    <Style Selector="TextBlock.mcp-caption">
+    <Style Selector="TextBlock.mcp-help">
       <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
       <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
       <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
-
-    <Style Selector="TextBlock.mcp-field-label">
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Body}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
-      <Setter Property="Margin" Value="0,0,0,4" />
-    </Style>
-
-    <Style Selector="TextBlock.mcp-field-help">
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Muted}" />
-      <Setter Property="TextWrapping" Value="Wrap" />
-    </Style>
-
-    <Style Selector="ListBox.mcp-list">
-      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="0" />
-    </Style>
-
-    <Style Selector="ListBox.mcp-list ListBoxItem">
-      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Base}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Small}" />
-      <Setter Property="Padding" Value="14,12" />
-      <Setter Property="Margin" Value="0,0,0,8" />
-    </Style>
-
-    <Style Selector="ListBox.mcp-list ListBoxItem:pointerover">
-      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Hover}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Strong}" />
-    </Style>
-
-    <Style Selector="ListBox.mcp-list ListBoxItem:selected">
-      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Info.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
-    </Style>
-
-    <Style Selector="TextBlock.mcp-status-message">
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
-      <Setter Property="TextWrapping" Value="Wrap" />
-    </Style>
-
-    <Style Selector="TextBlock.mcp-status-message.warning">
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Warning}" />
-    </Style>
-
-    <Style Selector="TextBlock.mcp-status-message.success">
+    <Style Selector="TextBlock.success">
       <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Success}" />
     </Style>
-
-    <Style Selector="TextBlock.mcp-status-message.error">
+    <Style Selector="TextBlock.warning">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Warning}" />
+    </Style>
+    <Style Selector="TextBlock.error">
       <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Danger}" />
     </Style>
-
-    <Style Selector="Button.mcp-add-action">
-      <Setter Property="Width" Value="36" />
-      <Setter Property="MinWidth" Value="36" />
-      <Setter Property="Height" Value="34" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.PageTitle}" />
-      <Setter Property="FontWeight" Value="Regular" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Style Selector="WrapPanel.actions > Button">
+      <Setter Property="Margin" Value="0,0,8,6" />
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="*,Auto" RowSpacing="12" ClipToBounds="True">
-    <Grid x:Name="McpAdaptiveLayout"
-          ColumnDefinitions="320,*"
-          ColumnSpacing="4">
-      <Border x:Name="McpListPane"
-               Classes="mcp-pane mcp-list-pane"
-               Classes.compact="{Binding IsCompactLayout}"
-              IsVisible="{Binding ShowListPane}">
-        <Grid RowDefinitions="Auto,*">
-          <Border Grid.Row="0"
-                  Classes="mcp-pane-header">
-            <Grid ColumnDefinitions="*,Auto"
-                  RowDefinitions="Auto,Auto,Auto"
-                  ColumnSpacing="12"
-                  RowSpacing="8">
-              <p:SectionHeader Title="MCP servers" IsPageTitle="True" HelpText="Configure a server here, then enable it on the agents that should use it." />
-              <Button Grid.Column="1"
-                      Classes="secondary-action compact-action mcp-add-action"
-                      Content="+"
-                      Command="{Binding CreateServerCommand}"
-                      ToolTip.Tip="New server" />
-              <WrapPanel Grid.Row="2" Grid.ColumnSpan="2">
-                <Button x:Name="ImportCommonConfigsButton" Content="Import Common Configs"
-                        Classes="secondary-action compact-action" Margin="0,0,8,8"
-                        Command="{Binding ImportCommonConfigurationsCommand}" />
-                <Button x:Name="ImportConfigFileButton" Content="Import Config File"
-                        Classes="secondary-action compact-action" Margin="0,0,8,8"
+  <Grid RowDefinitions="*,Auto" ClipToBounds="True">
+    <Grid x:Name="McpAdaptiveLayout" ColumnDefinitions="320,*">
+      <Border x:Name="McpListPane" IsVisible="{Binding ShowListPane}"
+              BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" Padding="{DynamicResource Sunder.Padding.Panel}">
+        <Grid RowDefinitions="Auto,*" RowSpacing="12">
+          <StackPanel Spacing="8">
+            <p:SectionHeader Title="MCP servers" IsPageTitle="True" />
+            <TextBlock Classes="mcp-help" Text="Add a tool server, check its connection, then select it on an agent profile." />
+            <Button Content="Add server" Classes="primary-action" Command="{Binding CreateServerCommand}" />
+            <Expander x:Name="ImportOptions" Header="Import servers">
+              <WrapPanel Classes="actions">
+                <Button x:Name="ImportConfigFileButton" Content="From file…" Classes="secondary-action compact-action"
                         IsEnabled="{Binding CanStartOperation}" Click="OnImportConfigFileClick" />
+                <Button x:Name="ImportCommonConfigsButton" Content="From other apps" Classes="secondary-action compact-action"
+                        Command="{Binding ImportCommonConfigurationsCommand}" />
               </WrapPanel>
-            </Grid>
-          </Border>
-
-          <Border Grid.Row="1"
-                  Classes="mcp-list-body">
-            <ScrollViewer HorizontalScrollBarVisibility="Disabled"
-                          MinHeight="0"
-                          VerticalScrollBarVisibility="Auto">
-              <ListBox Classes="mcp-list" Margin="{DynamicResource Sunder.Padding.Panel}"
-                       IsEnabled="{Binding CanNavigateServers}"
-                       ItemsSource="{Binding Servers}"
-                       SelectedItem="{Binding SelectedServer, Mode=TwoWay}">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:ConfiguredMcpServerRecord">
-                    <Grid RowDefinitions="Auto,Auto"
-                          RowSpacing="3"
-                          MinWidth="0"
-                          Tapped="OnServerItemTapped">
-                      <TextBlock Text="{Binding DisplayName}"
-                                 FontWeight="SemiBold"
-                                 TextTrimming="CharacterEllipsis" />
-                      <TextBlock Grid.Row="1"
-                                 Classes="mcp-field-help"
-                                 Text="{Binding Name}"
-                                 TextTrimming="CharacterEllipsis" />
-                    </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-            </ScrollViewer>
-          </Border>
+            </Expander>
+          </StackPanel>
+          <Grid Grid.Row="1">
+            <TextBlock Classes="mcp-help" Text="No servers added yet." IsVisible="{Binding !Servers.Count}" />
+            <ListBox x:Name="ServerList" AutomationProperties.Name="MCP servers"
+                     ItemsSource="{Binding Servers}" SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
+                     Background="Transparent" BorderThickness="0" IsVisible="{Binding !!Servers.Count}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ConfiguredMcpServerRecord">
+                  <StackPanel Spacing="3">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                    <TextBlock Classes="mcp-help" Text="Disabled" IsVisible="{Binding !IsEnabled}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Grid>
         </Grid>
       </Border>
 
-      <Border x:Name="McpEditorPane"
-              Grid.Column="1"
-              Classes="mcp-pane mcp-editor-pane"
-              Classes.compact="{Binding IsCompactLayout}"
-              IsVisible="{Binding ShowEditorPane}">
-        <Grid RowDefinitions="Auto,*,Auto">
-          <Border Grid.Row="0"
-                  Classes="mcp-pane-header">
-            <StackPanel Spacing="8">
-              <p:SectionHeader Title="Configuration" HelpText="Paste a local or remote MCP configuration object. Comments and trailing commas are accepted. Saving reformats the JSON." />
+      <TextBlock Grid.Column="1" Classes="mcp-help" IsVisible="{Binding ShowSelectionHint}"
+                 Margin="{DynamicResource Sunder.Padding.Panel}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 Text="Select a server or add one to get started." />
+
+      <Border x:Name="McpEditorPane" Grid.Column="1" IsVisible="{Binding ShowEditorPane}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <Border Classes="mcp-editor-body" Padding="{DynamicResource Sunder.Padding.Panel}">
+            <StackPanel Spacing="14">
+              <Button Content="All servers" Classes="secondary-action compact-action" Command="{Binding BackToServerListCommand}" />
+              <p:SectionHeader Title="{Binding DetailTitle}" IsPageTitle="True" />
+              <StackPanel x:Name="ConnectionSection" IsVisible="{Binding HasSelectedServer}" Spacing="6">
+                <p:SectionHeader Title="Connection" />
+                <TextBlock Text="{Binding ConnectionStatusText}" TextWrapping="Wrap" FontWeight="SemiBold"
+                           Classes.success="{Binding IsConnectionStatusSuccess}" Classes.error="{Binding IsConnectionStatusError}" />
+                <TextBlock Classes="mcp-help" Text="{Binding ConnectionStatusDetail}" IsVisible="{Binding HasConnectionStatusDetail}" />
+                <TextBlock Classes="mcp-help warning" Text="Save your changes before testing the connection." IsVisible="{Binding HasUnsavedChanges}" />
+                <WrapPanel Classes="actions">
+                  <Button Content="{Binding ConnectLabel}" Classes="primary-action" IsVisible="{Binding ShowConnect}"
+                          Command="{Binding ReconnectMcpServerCommand}" />
+                  <Button Content="Auth" Classes="primary-action" IsVisible="{Binding NeedsSignIn}"
+                          Command="{Binding AuthorizeMcpServerCommand}" />
+                  <Button Content="Cancel" Classes="secondary-action" IsVisible="{Binding CanCancelConnection}"
+                          Command="{Binding CancelDiscoveryCommand}" />
+                  <Button Content="Disconnect" Classes="secondary-action" IsVisible="{Binding IsConnectionStatusSuccess}"
+                          Command="{Binding DisconnectMcpServerCommand}" />
+                </WrapPanel>
+              </StackPanel>
+
+              <Expander Header="Server configuration" IsExpanded="{Binding IsConfigurationExpanded, Mode=TwoWay}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Server name" FontWeight="SemiBold" />
+                  <TextBox AutomationProperties.Name="Server name" Text="{Binding Name, Mode=TwoWay}"
+                           IsEnabled="{Binding IsDocumentReady}" PlaceholderText="e.g. design_tools" />
+                  <TextBlock Classes="mcp-help" Text="Paste a server’s JSON, or start with a local command or remote URL." IsVisible="{Binding IsNewServer}" />
+                  <WrapPanel Classes="actions" IsVisible="{Binding IsNewServer}">
+                    <Button Content="Local command" Classes="secondary-action compact-action" Command="{Binding LoadLocalTemplateCommand}" />
+                    <Button Content="Remote URL" Classes="secondary-action compact-action" Command="{Binding LoadRemoteTemplateCommand}" />
+                  </WrapPanel>
+                  <Border BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="1"
+                          CornerRadius="{DynamicResource Sunder.Radius.Small}" Padding="6" ClipToBounds="True">
+                    <ae:TextEditor x:Name="ConfigEditor" AutomationProperties.Name="Server configuration JSON"
+                                   IsReadOnly="{Binding IsEditorReadOnly}" ShowLineNumbers="True"
+                                   Background="{DynamicResource Sunder.Brush.Surface.Code}" Foreground="{DynamicResource Sunder.Brush.Foreground.Code}"
+                                   FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" FontSize="{DynamicResource Sunder.FontSize.Body}"
+                                   Height="220" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+                  </Border>
+                  <TextBlock Classes="mcp-help" IsVisible="{Binding HasSelectedServer}"
+                             Text="Saved env and header values are hidden. Leave &quot;&quot; to keep one, type a replacement, or remove its entry to delete it." />
+                  <WrapPanel Classes="actions">
+                    <Button Content="Save" Classes="primary-action" Command="{Binding SaveCommand}" />
+                    <Button Content="Format JSON" Classes="secondary-action compact-action" Command="{Binding FormatCommand}" />
+                  </WrapPanel>
+                </StackPanel>
+              </Expander>
+
+              <Expander Header="Diagnostics" IsVisible="{Binding HasSelectedServer}">
+                <SelectableTextBlock Text="{Binding ConnectionDiagnosticsText}" TextWrapping="Wrap"
+                                     FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" FontSize="{DynamicResource Sunder.FontSize.Caption}" />
+              </Expander>
+              <Expander Header="Manage server" IsVisible="{Binding HasSelectedServer}">
+                <StackPanel Spacing="8">
+                  <WrapPanel Classes="actions" IsVisible="{Binding HasAuthorization}">
+                    <Button Content="Sign in again" Classes="secondary-action compact-action" Command="{Binding AuthorizeMcpServerCommand}" />
+                    <Button Content="Sign out" Classes="secondary-action compact-action" Command="{Binding DisconnectMcpServerOAuthCommand}" />
+                  </WrapPanel>
+                  <TextBlock Classes="mcp-help" Text="Deleting this server also removes its saved credentials." />
+                  <Button Content="Delete server" Classes="secondary-action compact-action danger-action" Command="{Binding DeleteCommand}" />
+                </StackPanel>
+              </Expander>
             </StackPanel>
           </Border>
-
-          <ScrollViewer Grid.Row="1"
-                        MinHeight="0"
-                        HorizontalScrollBarVisibility="Disabled"
-                        VerticalScrollBarVisibility="Auto">
-            <Border Classes="mcp-editor-body">
-              <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto"
-                    RowSpacing="14">
-                  <StackPanel Spacing="6">
-                    <p:SectionHeader Title="Machine name" HelpText="A stable identifier used by agent assignments and saved connections." />
-                    <TextBox Text="{Binding Name, Mode=TwoWay}"
-                             IsEnabled="{Binding IsDocumentReady}"
-                             PlaceholderText="context7" />
-                  </StackPanel>
-
-                  <StackPanel Grid.Row="1" Spacing="10">
-                    <StackPanel Spacing="4">
-                    <p:SectionHeader Title="Configuration tools" HelpText="Templates provide a starting configuration. Timeouts use milliseconds: discoveryTimeout defaults to 15 seconds and is capped at 120 seconds; zero uses the default. toolTimeout may cap a call at up to 30 minutes; zero disables that local timer. Stop and the global 30-minute run safety limit still apply." />
-                    </StackPanel>
-                    <WrapPanel Orientation="Horizontal">
-                      <Button Content="Local Template" Classes="secondary-action"
-                              Margin="0,0,10,10"
-                              Command="{Binding LoadLocalTemplateCommand}" />
-                      <Button Content="Remote Template" Classes="secondary-action"
-                              Margin="0,0,10,10"
-                              Command="{Binding LoadRemoteTemplateCommand}" />
-                      <Button Content="Format" Classes="secondary-action"
-                               Margin="0,0,10,10"
-                               Command="{Binding FormatCommand}" />
-                    </WrapPanel>
-                    <TextBlock Classes="mcp-field-help"
-                               Text="Saved values in env and headers are hidden. Leave &quot;&quot; to keep a stored value, enter a new value to replace it, or remove the entry to delete it." />
-                  </StackPanel>
-
-                <Border Grid.Row="2"
-                        BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}"
-                        BorderThickness="1"
-                        CornerRadius="{DynamicResource Sunder.Radius.Small}"
-                        Padding="6"
-                        MinWidth="0"
-                        MinHeight="240"
-                        ClipToBounds="True">
-                  <ae:TextEditor x:Name="ConfigEditor"
-                                 IsReadOnly="{Binding IsEditorReadOnly}"
-                                 ShowLineNumbers="True"
-                                 HorizontalScrollBarVisibility="Auto"
-                                 VerticalScrollBarVisibility="Auto"
-                                  Background="{DynamicResource Sunder.Brush.Surface.Code}"
-                                  Foreground="{DynamicResource Sunder.Brush.Foreground.Code}"
-                                  FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}"
-                                  FontSize="{DynamicResource Sunder.FontSize.Body}"
-                                  MinWidth="0"
-                                  MinHeight="0"
-                                  HorizontalAlignment="Stretch"
-                                  VerticalAlignment="Stretch"
-                                  WordWrap="False" />
-                </Border>
-
-                  <StackPanel Grid.Row="3" Spacing="6">
-                    <p:SectionHeader Title="Connection" HelpText="Discover tools checks the server's available tools. Reconnect restarts the connection. OAuth authorization is separate from the server connection." />
-                    <TextBlock Classes="mcp-status-message"
-                               Classes.success="{Binding IsConnectionStatusSuccess}"
-                               Classes.warning="{Binding IsConnectionStatusWarning}"
-                               Classes.error="{Binding IsConnectionStatusError}"
-                               Text="{Binding ConnectionStatusText}" />
-                    <TextBlock Classes="mcp-field-help"
-                               Text="{Binding ConnectionStatusDetail}"
-                               IsVisible="{Binding HasConnectionStatusDetail}" />
-                    <WrapPanel Orientation="Horizontal">
-                      <Button Content="Discover Tools" Classes="secondary-action"
-                              Margin="0,6,10,0"
-                              Command="{Binding DiscoverToolsCommand}" />
-                      <Button Content="Cancel Discovery" Classes="secondary-action"
-                              Margin="0,6,10,0"
-                              Command="{Binding CancelDiscoveryCommand}" />
-                      <Button Content="Disconnect" Classes="secondary-action"
-                              Margin="0,6,10,0"
-                              Command="{Binding DisconnectMcpServerCommand}" />
-                      <Button Content="Reconnect" Classes="secondary-action"
-                               Margin="0,6,10,0"
-                               Command="{Binding ReconnectMcpServerCommand}" />
-                      <Button Content="Authorize OAuth" Classes="secondary-action"
-                              Margin="0,6,10,0"
-                              Command="{Binding AuthorizeMcpServerCommand}"
-                              IsVisible="{Binding HasSelectedOAuthServer}" />
-                      <Button Content="Disconnect OAuth" Classes="secondary-action"
-                              Margin="0,6,10,0"
-                              Command="{Binding DisconnectMcpServerOAuthCommand}"
-                              IsVisible="{Binding HasSelectedOAuthServer}" />
-                    </WrapPanel>
-                  </StackPanel>
-
-                  <Expander Grid.Row="4" Header="Diagnostics" IsVisible="{Binding HasSelectedServer}">
-                  <Grid RowDefinitions="Auto,*"
-                        RowSpacing="8">
-                    <Border Grid.Row="1"
-                            Background="{DynamicResource Sunder.Brush.Surface.Code}"
-                            BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}"
-                            BorderThickness="1"
-                            CornerRadius="{DynamicResource Sunder.Radius.Small}"
-                            Padding="10"
-                            MaxHeight="240"
-                            ClipToBounds="True">
-                      <ScrollViewer HorizontalScrollBarVisibility="Auto"
-                                    VerticalScrollBarVisibility="Auto">
-                        <SelectableTextBlock Text="{Binding ConnectionDiagnosticsText}"
-                                   Foreground="{DynamicResource Sunder.Brush.Foreground.Code}"
-                                   FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}"
-                                   FontSize="{DynamicResource Sunder.FontSize.Caption}"
-                                   TextWrapping="NoWrap" />
-                      </ScrollViewer>
-                    </Border>
-                  </Grid>
-                  </Expander>
-              </Grid>
-            </Border>
-          </ScrollViewer>
-
-          <Border Grid.Row="2"
-                  Classes="mcp-actions">
-            <p:EditorFooter>
-              <Button Grid.Column="0"
-                      Classes="secondary-action compact-action danger-action"
-                      Content="Delete"
-                      Command="{Binding DeleteCommand}" />
-              <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="{DynamicResource Sunder.Spacing.Small}">
-              <Button
-                      Classes="secondary-action compact-action"
-                      Content="Back"
-                      Command="{Binding BackToServerListCommand}"
-                      IsVisible="{Binding IsCompactLayout}" />
-              <Button
-                      Classes="primary-action"
-                      Content="Save"
-                      Command="{Binding SaveCommand}" />
-              </StackPanel>
-            </p:EditorFooter>
-          </Border>
-        </Grid>
+        </ScrollViewer>
       </Border>
     </Grid>
-    <StackPanel Grid.Row="1" Spacing="8">
+
+    <StackPanel Grid.Row="1" Spacing="6">
       <ProgressBar IsVisible="{Binding IsBusy}" IsIndeterminate="True" Height="3" />
-      <TextBlock x:Name="McpOperationStatus" Classes="mcp-status-message" Margin="{DynamicResource Sunder.Padding.Panel}"
+      <TextBlock x:Name="McpOperationStatus" Classes="mcp-help" Margin="{DynamicResource Sunder.Padding.Panel}"
                  Classes.success="{Binding IsStatusSuccess}" Classes.warning="{Binding IsStatusWarning}"
-                 Classes.error="{Binding IsStatusError}" Text="{Binding StatusText}"
-                 IsVisible="{Binding HasStatus}" />
+                 Classes.error="{Binding IsStatusError}" Text="{Binding StatusText}" IsVisible="{Binding HasStatus}" />
     </StackPanel>
   </Grid>
 </UserControl>

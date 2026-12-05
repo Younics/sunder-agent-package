@@ -21,7 +21,11 @@ public sealed partial class SettingsLayoutTests
     [InlineData(1000)]
     public async Task McpImportsBelongToOverviewAndTheirFeedbackRemainsVisible(double width)
     {
-        var gateway = new SettingsLayoutFixtures.McpGateway();
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [new() { ServerId = "remote", Name = "remote", DisplayName = "Remote", OAuthEnabled = true,
+                TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }]
+        };
         var model = new AgentMcpSettingsViewModel(gateway);
         await model.InitializeAsync();
         using var view = new AgentMcpSettingsView(model);
@@ -29,6 +33,13 @@ public sealed partial class SettingsLayoutTests
         window.Show();
         try
         {
+            window.UpdateLayout();
+            var editor = view.FindControl<Border>("McpEditorPane")!;
+            var imports = view.FindControl<Expander>("ImportOptions")!;
+            Assert.False(editor.IsEffectivelyVisible);
+            Assert.False(imports.IsExpanded);
+            Assert.Null(model.SelectedServer);
+            imports.IsExpanded = true;
             window.UpdateLayout();
             foreach (var name in new[] { "ImportCommonConfigsButton", "ImportConfigFileButton" })
             {
@@ -51,13 +62,37 @@ public sealed partial class SettingsLayoutTests
             Assert.False(model.IsEditorActive);
             model.CreateServerCommand.Execute(null);
             window.UpdateLayout();
-            var editor = view.FindControl<Border>("McpEditorPane")!;
             Assert.True(editor.IsEffectivelyVisible);
             Assert.DoesNotContain(editor.GetVisualDescendants().OfType<Button>(), button => button.Content is string text && text.StartsWith("Import", StringComparison.Ordinal));
-            Assert.Contains(editor.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Local Template"));
+            Assert.True(IsActionVisible("Local command"));
+            Assert.False(view.FindControl<StackPanel>("ConnectionSection")!.IsEffectivelyVisible);
+            Assert.False(IsActionVisible("Delete server"));
             var configEditor = view.FindControl<TextEditor>("ConfigEditor")!;
+            Assert.Contains("npx", configEditor.Text, StringComparison.Ordinal);
+            Assert.Contains(configEditor.TextArea.TextView, configEditor.GetVisualDescendants());
             Assert.Same(Avalonia.Application.Current!.Resources["Sunder.Brush.Accent"], configEditor.TextArea.TextView.LinkTextForegroundBrush);
             UiCapture.Save(window, $"mcp-editor-{width:0}");
+
+            model.BackToServerListCommand.Execute(null);
+            view.FindControl<ListBox>("ServerList")!.SelectedItem = Assert.Single(model.Servers);
+            await model.CurrentDocumentLoad;
+            await model.CurrentConnectionStatusLoad;
+            window.UpdateLayout();
+            Assert.True(IsActionVisible("Auth"));
+            Assert.False(IsActionVisible("Connect"));
+            Assert.False(configEditor.IsEffectivelyVisible);
+            await model.AuthorizeMcpServerCommand.ExecuteAsync(null);
+            Assert.True(gateway.SignedIn);
+            Assert.True(IsActionVisible("Reconnect"));
+            Assert.True(IsActionVisible("Disconnect"));
+            Assert.False(IsActionVisible("Cancel"));
+            Assert.Contains(editor.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "1 tool available.");
+            UiCapture.Save(window, $"mcp-connected-{width:0}");
+            model.BackToServerListCommand.Execute(null);
+            Assert.False(editor.IsEffectivelyVisible);
+
+            bool IsActionVisible(string label) => editor.GetVisualDescendants().OfType<Button>()
+                .Any(button => button.IsEffectivelyVisible && Equals(button.Content, label));
         }
         finally { window.Close(); }
     }

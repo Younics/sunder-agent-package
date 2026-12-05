@@ -24,7 +24,8 @@ internal sealed partial class McpManagementService(
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> DocumentAsync(string serverId, CancellationToken token = default)
-        => ProjectAsync(async () => new McpProjection(Document: await editor.LoadDocumentAsync((await GetServerAsync(serverId, token)).ServerId, token)));
+        => ProjectAsync(async () => new McpProjection(
+            Document: McpConfigurationDocument.BuildRedactedEditorText(await GetServerAsync(serverId, token))));
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> PresentationAsync(string serverId, CancellationToken token = default)
@@ -81,8 +82,14 @@ internal sealed partial class McpManagementService(
 
     [SunderMethod(Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> DiscoverAsync(string serverId, bool reconnect, CancellationToken token = default)
-        => ProjectAsync(async () => new McpProjection(ToolNames:
-            (await connections.DiscoverAsync(await GetServerAsync(serverId, token), reconnect, token)).Select(tool => tool.Name).ToArray()));
+        => ProjectAsync(async () =>
+        {
+            var server = await GetServerAsync(serverId, token).ConfigureAwait(false);
+            var tools = await connections.DiscoverAsync(server, reconnect, token).ConfigureAwait(false);
+            return new McpProjection(
+                Presentation: await connections.GetPresentationAsync(server, token).ConfigureAwait(false),
+                ToolNames: tools.Select(tool => tool.Name).ToArray());
+        });
 
     [SunderMethod(Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> DisconnectAsync(string serverId, CancellationToken token = default)
@@ -106,20 +113,21 @@ internal sealed partial class McpManagementService(
     public async IAsyncEnumerable<McpChanged> ChangesAsync([EnumeratorCancellation] CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        yield return new(McpChangeKind.Servers);
         var invalidations = new McpChangeQueue();
-        void Invalidate() => invalidations.Publish();
-        invalidations.Publish();
-        editor.ServersChanged += Invalidate;
-        connections.StatusChanged += Invalidate;
+        void ServersChanged() => invalidations.Publish(McpChangeKind.Servers);
+        void StatusChanged() => invalidations.Publish(McpChangeKind.Status);
+        editor.ServersChanged += ServersChanged;
+        connections.StatusChanged += StatusChanged;
         try
         {
+            ServersChanged();
+            StatusChanged();
             await foreach (var change in invalidations.ReadAllAsync(token).ConfigureAwait(false)) yield return change;
         }
         finally
         {
-            editor.ServersChanged -= Invalidate;
-            connections.StatusChanged -= Invalidate;
+            editor.ServersChanged -= ServersChanged;
+            connections.StatusChanged -= StatusChanged;
             invalidations.Complete();
         }
     }
@@ -144,15 +152,23 @@ internal sealed partial class McpManagementService(
 
 internal sealed class McpChangeQueue
 {
+    private const int Servers = 1;
+    private const int Status = 2;
+    private int _pending;
     private readonly Channel<bool> _signals = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true, SingleWriter = false });
-    public void Publish() => _signals.Writer.TryWrite(true);
+    public void Publish(McpChangeKind kind)
+    {
+        Interlocked.Or(ref _pending, kind == McpChangeKind.Servers ? Servers : Status);
+        _signals.Writer.TryWrite(true);
+    }
     public async IAsyncEnumerable<McpChanged> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         await foreach (var _ in _signals.Reader.ReadAllAsync(cancellationToken))
         {
-            yield return new(McpChangeKind.Servers);
-            yield return new(McpChangeKind.Status);
+            var pending = Interlocked.Exchange(ref _pending, 0);
+            if ((pending & Servers) != 0) yield return new(McpChangeKind.Servers);
+            if ((pending & Status) != 0) yield return new(McpChangeKind.Status);
         }
     }
     public void Complete() => _signals.Writer.TryComplete();

@@ -26,7 +26,7 @@ public sealed partial class AgentMcpSettingsViewModel
                     ticket.Request.CancellationToken)
                 .WaitAsync(ticket.Request.CancellationToken)
                 .ConfigureAwait(false)
-                ?? McpConfigurationDocument.CreateLocalTemplate();
+                ?? throw new InvalidOperationException("This server no longer exists. Return to the server list.");
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (!_listDetail.IsCurrentDetail(ticket))
@@ -40,7 +40,6 @@ public sealed partial class AgentMcpSettingsViewModel
                 }
 
                 _listDetail.TrySetDetailReady(ticket);
-                RefreshConnectionStatus(server);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ticket.Request.CancellationToken.IsCancellationRequested)

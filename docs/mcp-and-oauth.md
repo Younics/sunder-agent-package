@@ -16,40 +16,35 @@ An MCP server is advertised only when it is enabled, selected on the active prof
 
 ## Server Configuration
 
-The settings editor accepts one bare server object, not an outer `mcp` or `$schema` wrapper.
+In **MCP servers**, choose **Add server**, enter a name and paste one server object (without an outer `mcp` or `$schema` wrapper). **Save** stores the configuration. **Connect** starts the server or contacts its URL and lists its tools. A connected server with available tools is ready to select on an agent profile. A successful connection with zero tools is reported separately.
+
+Selecting a saved server shows its connection state first. Expand **Server configuration** to edit it, **Diagnostics** for tool names or launch errors, or **Manage server** to sign out or delete it. With no selection, the editor stays closed.
 
 ### Local Stdio
 
 ```json
 {
   "type": "local",
-  "enabled": true,
-  "command": ["npx", "-y", "@modelcontextprotocol/server-everything"],
-  "workingDirectory": "/path/to/project",
-  "discoveryTimeout": 5000,
-  "env": {
-    "MY_API_KEY": "replace-in-settings"
-  }
+  "command": ["npx", "-y", "@modelcontextprotocol/server-everything"]
 }
 ```
 
 `command` must be a non-empty array of argument segments. The first segment is resolved as an executable; later segments remain separate arguments. Environment values are moved to package secret storage. A local server process runs with the Runtime host user's authority and is not sandboxed by MCP.
+
+For a bare command, MCP uses the search path on the **Runtime host**. When the Worker has no `PATH`, it uses the Windows machine/user path or queries a Unix login shell. A server’s explicit `env.PATH` takes precedence. There is no need to paste a machine-specific path into the template. An explicit executable path is honored. If the selected executable itself will not start, repair that installation.
+
+App 1.2.5’s bundled Host does not expose its installed Node launcher to .NET package Workers. Sunder’s official Node runtime supplies `node`, not `npm` or `npx`; an `npx` command currently requires the host user’s npm installation.
 
 ### Remote HTTP
 
 ```json
 {
   "type": "remote",
-  "enabled": true,
-  "url": "https://mcp.example.com",
-  "discoveryTimeout": 5000,
-  "headers": {
-    "Authorization": "Bearer replace-in-settings"
-  }
+  "url": "https://mcp.example.com"
 }
 ```
 
-Remote transport uses SDK auto-detection for supported HTTP modes, including streamable HTTP/SSE behavior. Header values are stored as package secrets; only their names remain in normal package state.
+Remote transport uses SDK auto-detection for supported HTTP modes, including streamable HTTP/SSE behavior. If the server requires an API key, add the `headers` entry its provider specifies. Header values are stored as package secrets; only their names remain in normal package state. For browser sign-in, see [OAuth configuration](#oauth-configuration).
 
 When editing a saved server, Runtime returns header and environment names with empty values; stored values are never returned to App. Leave an empty value to retain it, set a non-empty value to replace it, or set it to `null` (or remove the entry) to clear it. An enabled server cannot save a new empty entry because there is no stored value to retain.
 
@@ -106,7 +101,7 @@ Or provide scopes and an existing public client id:
 
 When no client id is configured, the MCP SDK may use dynamic client registration. Token caches, dynamic registration responses, and any explicit client secret are stored under server-scoped package secret keys. Clearing authorization deletes all three.
 
-In the current settings editor, save the OAuth configuration, select **Authorize OAuth**, and sign in in the browser. Then select **Discover Tools** to check the connection. Omit the remote template's example `Authorization` header when the server uses OAuth instead.
+Save the OAuth configuration and select **Auth**. Sign in in the browser; settings then reconnects and shows the tool count or connection error. If an existing authorization has expired, use **Manage server → Sign in again**. No terminal command is involved.
 
 ## Host-Owned Callback Flow
 
@@ -127,7 +122,7 @@ Do not put OAuth state, authorization codes, tokens, client secrets, or complete
 
 [OpenCode V2](https://opencode.ai/docs/mcp-servers#oauth) lets a user add a URL, see that sign-in is needed, and open the browser from the [MCP dialog](https://github.com/anomalyco/opencode/blob/5b2875caf8c39163786e06fdcbad434b052fed55/packages/app/src/providers/connect/mcp-dialog.tsx). Its [OAuth implementation](https://github.com/anomalyco/opencode/blob/5b2875caf8c39163786e06fdcbad434b052fed55/packages/core/src/mcp/oauth.ts) uses the server's challenge to discover the issuer and scopes, signs in with PKCE, and checks the issuer before refreshing a credential.
 
-For Sunder, the proposed flow is **Save URL → Needs sign-in → Auth → browser → Connected (tool count)**:
+The remaining proposal is to detect OAuth on URL-only configurations: **Save URL → Needs sign-in → Auth → browser → Connected (tool count)**. Today the server must declare `"oauth": true` for **Auth** to appear.
 
 1. Default new URL-only remote servers to automatic detection. During connection, use an OAuth Bearer challenge and protected-resource metadata to distinguish sign-in from an invalid API key or a network error. Keep explicit `oauth: false` and header-based configurations working. Older records only store an on/off flag: offer **Use browser sign-in** in settings rather than silently changing their authentication mode.
 2. Expose **Auth** on the challenged server. Only a user click starts the existing `mcp.oauth.v1` host callback. After the SDK validates the returned state and issuer and exchanges the code, reconnect the managed connection and list tools. Report a reconnect error separately from a successful sign-in. Cancel, denial and expiry should allow retry without displacing a working credential.

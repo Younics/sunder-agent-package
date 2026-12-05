@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Client;
 
 namespace Sunder.Package.Agent.Mcp.Services;
 
@@ -7,77 +8,108 @@ internal static class McpCommandResolver
 {
     private static readonly TimeSpan ShellProbeTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ShellProbeDrainTimeout = TimeSpan.FromSeconds(2);
-    private static readonly string[] DefaultWindowsEnvironmentVariables =
-    [
-        "APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT",
-        "PROCESSOR_ARCHITECTURE", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT",
-        "TEMP", "USERNAME", "USERPROFILE",
-    ];
-    private static readonly string[] DefaultUnixEnvironmentVariables =
-    [
-        "HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER",
-    ];
 
-    public static async Task<McpCommandResolution> ResolveAsync(
-        string command,
-        string? workingDirectory,
+    public static async Task<StdioClientTransportOptions> ResolveAsync(
+        ConfiguredMcpServerRecord server,
         IReadOnlyDictionary<string, string> environmentVariables,
+        Action<string> standardError,
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        var baseEnvironment = GetDefaultEnvironmentVariables();
-        var effectiveEnvironment = baseEnvironment
-            .Where(static item => !string.IsNullOrWhiteSpace(item.Key) && item.Value is not null)
-            .ToDictionary(static item => item.Key, static item => item.Value!, StringComparer.OrdinalIgnoreCase);
-        foreach (var item in environmentVariables)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (server.CommandParts.Length == 0)
         {
-            effectiveEnvironment[item.Key] = item.Value;
+            throw new InvalidOperationException($"MCP server '{server.DisplayName}' is missing a command.");
         }
 
-        var effectivePath = await ResolveEffectivePathAsync(
-            effectiveEnvironment,
-            baseEnvironment,
-            logger,
-            cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(effectivePath))
+        var environment = StdioClientTransportOptions.GetDefaultEnvironmentVariables();
+        // A desktop Worker may have neither a profile directory nor PATH in its launch environment.
+        if (OperatingSystem.IsWindows())
         {
-            effectiveEnvironment["PATH"] = effectivePath;
+            environment.TryAdd("USERPROFILE", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            environment.TryAdd("APPDATA", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            environment.TryAdd("LOCALAPPDATA", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        }
+        else
+        {
+            environment.TryAdd("HOME", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         }
 
-        var resolvedCommand = HasPathSeparator(command)
-            ? command
-            : ResolveBareCommand(command, effectivePath) ?? command;
+        if (string.IsNullOrWhiteSpace(environment.GetValueOrDefault("PATH"))
+            && !environmentVariables.Keys.Contains("PATH", environment.Comparer))
+        {
+            environment["PATH"] = OperatingSystem.IsWindows()
+                ? string.Join(Path.PathSeparator, Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine),
+                    Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User))
+                : await TryReadLoginShellPathAsync(environment, logger, cancellationToken).ConfigureAwait(false);
+        }
+        // Server secrets go to the server, never to the login-shell probe.
+        foreach (var (name, value) in environmentVariables)
+        {
+            environment[name] = value;
+        }
 
-        return new McpCommandResolution(
-            resolvedCommand,
-            ResolveWorkingDirectory(workingDirectory),
-            BuildSanitizedTransportEnvironment(effectiveEnvironment));
+        var workingDirectory = ResolveWorkingDirectory(server.WorkingDirectory);
+        var command = server.CommandParts[0];
+        if (!HasPathSeparator(command))
+        {
+            command = ResolveBareCommand(command, environment.GetValueOrDefault("PATH"), environment.GetValueOrDefault("PATHEXT"), workingDirectory)
+                ?? throw new FileNotFoundException($"Could not find '{command}' on the Runtime host user's PATH.");
+        }
+        else if (!Path.IsPathFullyQualified(command))
+        {
+            command = Path.GetFullPath(command, Path.GetFullPath(workingDirectory ?? Environment.CurrentDirectory));
+        }
+
+        return new StdioClientTransportOptions
+        {
+            Name = server.DisplayName,
+            Command = command,
+            Arguments = server.CommandParts[1..],
+            WorkingDirectory = workingDirectory,
+            InheritEnvironmentVariables = false,
+            EnvironmentVariables = environment,
+            StandardErrorLines = standardError,
+        };
     }
 
-    internal static string? ResolveBareCommand(string command, string? path)
+    internal static string? ResolveBareCommand(string command, string? path, string? pathExtensions = null, string? workingDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(command) || HasPathSeparator(command))
         {
             return null;
         }
 
-        foreach (var directory in EnumeratePathDirectories(path))
+        var baseDirectory = Path.GetFullPath(workingDirectory ?? Environment.CurrentDirectory);
+        const StringSplitOptions options = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
+        var extensions = OperatingSystem.IsWindows() && !Path.HasExtension(command)
+            ? (pathExtensions ?? ".COM;.EXE;.BAT;.CMD").Split(';', options)
+            : [];
+        foreach (var directory in (path ?? string.Empty).Split(Path.PathSeparator, options))
         {
-            var candidate = Path.Combine(directory, command);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-
+            var candidate = Path.GetFullPath(Path.Combine(directory.Trim('"'), command), baseDirectory);
             if (OperatingSystem.IsWindows())
             {
-                foreach (var extension in EnumerateWindowsPathExtensions())
+                if (Path.HasExtension(command) && File.Exists(candidate))
+                {
+                    return candidate;
+                }
+                // Node distributions also ship extensionless POSIX shims on Windows.
+                foreach (var extension in extensions)
                 {
                     var extendedCandidate = candidate + extension;
                     if (File.Exists(extendedCandidate))
                     {
                         return extendedCandidate;
                     }
+                }
+            }
+            else if (File.Exists(candidate))
+            {
+                const UnixFileMode executeBits = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+                if ((File.GetUnixFileMode(candidate) & executeBits) != 0)
+                {
+                    return candidate;
                 }
             }
         }
@@ -104,76 +136,15 @@ internal static class McpCommandResolver
         return string.IsNullOrWhiteSpace(home) || !Directory.Exists(home) ? null : home;
     }
 
-    private static async Task<string?> ResolveEffectivePathAsync(
-        IReadOnlyDictionary<string, string> environmentVariables,
-        IReadOnlyDictionary<string, string?> baseEnvironment,
-        ILogger logger,
-        CancellationToken cancellationToken)
-    {
-        environmentVariables.TryGetValue("PATH", out var configuredPath);
-        var processPath = Environment.GetEnvironmentVariable("PATH");
-        var shellPath = await TryReadLoginShellPathAsync(baseEnvironment, logger, cancellationToken).ConfigureAwait(false);
-        return MergePaths(configuredPath, processPath, shellPath, BuildCommonToolPaths());
-    }
-
-    private static Dictionary<string, string?> GetDefaultEnvironmentVariables()
-    {
-        var names = OperatingSystem.IsWindows()
-            ? DefaultWindowsEnvironmentVariables
-            : DefaultUnixEnvironmentVariables;
-        var result = new Dictionary<string, string?>(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var name in names)
-        {
-            var value = Environment.GetEnvironmentVariable(name);
-            if (value is not null && !value.StartsWith("()", StringComparison.Ordinal))
-            {
-                result[name] = value;
-            }
-        }
-
-        return result;
-    }
-
-    private static IReadOnlyDictionary<string, string?> BuildSanitizedTransportEnvironment(
-        IReadOnlyDictionary<string, string> effectiveEnvironment)
-    {
-        var result = new Dictionary<string, string?>(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var key in Environment.GetEnvironmentVariables().Keys)
-        {
-            if (key is string name)
-            {
-                result[name] = null;
-            }
-        }
-        foreach (var item in effectiveEnvironment)
-        {
-            result[item.Key] = item.Value;
-        }
-
-        return result;
-    }
-
     private static async Task<string?> TryReadLoginShellPathAsync(
         IReadOnlyDictionary<string, string?> baseEnvironment,
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return null;
-        }
-
         var shell = Environment.GetEnvironmentVariable("SHELL");
         if (string.IsNullOrWhiteSpace(shell) || !File.Exists(shell))
         {
-            shell = File.Exists("/bin/zsh") ? "/bin/zsh" : File.Exists("/bin/bash") ? "/bin/bash" : null;
-        }
-
-        if (string.IsNullOrWhiteSpace(shell))
-        {
-            return null;
+            shell = OperatingSystem.IsMacOS() ? "/bin/zsh" : "/bin/sh";
         }
 
         return await TryReadLoginShellPathAsync(
@@ -300,65 +271,8 @@ internal static class McpCommandResolver
         }
     }
 
-    private static string MergePaths(params object?[] values)
-    {
-        var paths = new List<string>();
-        foreach (var value in values)
-        {
-            switch (value)
-            {
-                case string text:
-                    paths.AddRange(EnumeratePathDirectories(text));
-                    break;
-                case IEnumerable<string> directories:
-                    paths.AddRange(directories.Where(directory => !string.IsNullOrWhiteSpace(directory)));
-                    break;
-            }
-        }
-
-        return string.Join(Path.PathSeparator, paths.Distinct(StringComparer.Ordinal).Where(Directory.Exists));
-    }
-
-    private static IEnumerable<string> EnumeratePathDirectories(string? path)
-        => string.IsNullOrWhiteSpace(path)
-            ? []
-            : path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    private static IEnumerable<string> BuildCommonToolPaths()
-    {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(home))
-        {
-            yield return Path.Combine(home, ".local", "bin");
-            yield return Path.Combine(home, ".npm-global", "bin");
-            yield return Path.Combine(home, ".bun", "bin");
-            yield return Path.Combine(home, ".deno", "bin");
-            yield return Path.Combine(home, ".cargo", "bin");
-        }
-
-        yield return "/opt/homebrew/bin";
-        yield return "/usr/local/bin";
-        yield return "/usr/bin";
-        yield return "/bin";
-        yield return "/usr/sbin";
-        yield return "/sbin";
-    }
-
-    private static IEnumerable<string> EnumerateWindowsPathExtensions()
-    {
-        var extensions = Environment.GetEnvironmentVariable("PATHEXT");
-        return string.IsNullOrWhiteSpace(extensions)
-            ? [".exe", ".cmd", ".bat"]
-            : extensions.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    }
-
     private static bool HasPathSeparator(string command)
         => command.Contains(Path.DirectorySeparatorChar)
            || command.Contains(Path.AltDirectorySeparatorChar)
            || Path.IsPathRooted(command);
 }
-
-internal sealed record McpCommandResolution(
-    string Command,
-    string? WorkingDirectory,
-    IReadOnlyDictionary<string, string?> EnvironmentVariables);

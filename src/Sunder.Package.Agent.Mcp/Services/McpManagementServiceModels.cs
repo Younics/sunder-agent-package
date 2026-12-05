@@ -4,7 +4,10 @@ namespace Sunder.Package.Agent.Mcp.Services;
 public sealed record McpConnectionPresentation(
     McpConnectionStatus Status,
     string Detail,
-    string Diagnostics);
+    string Diagnostics)
+{
+    public bool HasAuthorization { get; init; }
+}
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record McpConfigurationImportResult(

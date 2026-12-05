@@ -140,20 +140,49 @@ public sealed class McpRefactorTests
         Assert.NotEmpty(inheritedNames);
 
         var resolution = await McpCommandResolver.ResolveAsync(
-            OperatingSystem.IsWindows()
-                ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe"
-                : "/bin/sh",
-            workingDirectory: null,
+            new ConfiguredMcpServerRecord { DisplayName = "test", CommandParts = [OperatingSystem.IsWindows()
+                ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe" : "/bin/sh"] },
             new Dictionary<string, string> { [configuredName] = "configured-secret" },
+            _ => { },
             NullLogger.Instance,
             CancellationToken.None);
 
-        Assert.Equal("configured-secret", resolution.EnvironmentVariables[configuredName]);
-        Assert.All(inheritedNames, name =>
+        Assert.False(resolution.InheritEnvironmentVariables);
+        Assert.Equal("configured-secret", resolution.EnvironmentVariables![configuredName]);
+        Assert.All(inheritedNames, name => Assert.False(resolution.EnvironmentVariables.ContainsKey(name)));
+    }
+
+    [Fact]
+    public async Task LocalLaunchHonorsTheConfiguredSearchPathAndExplicitExecutable()
+    {
+        var root = Directory.CreateTempSubdirectory("sunder-mcp-launch-");
+        try
         {
-            Assert.True(resolution.EnvironmentVariables.TryGetValue(name, out var value));
-            Assert.Null(value);
-        });
+            var bin = root.CreateSubdirectory("tools with spaces").FullName;
+            var node = Path.Combine(bin, OperatingSystem.IsWindows() ? "node.EXE" : "node");
+            await File.WriteAllTextAsync(node, string.Empty);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(node, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+            var environment = new Dictionary<string, string> { ["PATH"] = bin };
+            var server = new ConfiguredMcpServerRecord { CommandParts = ["node", "a script with spaces.js"], WorkingDirectory = root.FullName };
+            var launch = await McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default);
+            Assert.Equal(node, launch.Command, ignoreCase: OperatingSystem.IsWindows());
+            Assert.Equal(["a script with spaces.js"], launch.Arguments);
+            Assert.Equal(bin, launch.EnvironmentVariables!["PATH"]);
+            Assert.Equal(root.FullName, launch.WorkingDirectory);
+
+            environment["PATH"] = root.FullName;
+            await Assert.ThrowsAsync<FileNotFoundException>(() => McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default));
+            var explicitCommand = server with { CommandParts = [Path.GetRelativePath(root.FullName, node)] };
+            launch = await McpCommandResolver.ResolveAsync(explicitCommand, environment, _ => { }, NullLogger.Instance, default);
+            Assert.Equal(node, launch.Command);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     [UnixFact("The login-shell process-tree fixture requires a POSIX shell.")]
@@ -1898,23 +1927,33 @@ public sealed class McpRefactorTests
         var viewModel = fixture.ViewModel;
         await viewModel.Initialization;
         viewModel.CreateServerCommand.Execute(null);
+        viewModel.Name = "portable_test";
         viewModel.EditorText = configuration;
         await viewModel.SaveCommand.ExecuteAsync(null);
         Assert.DoesNotContain("test-key", viewModel.EditorText, StringComparison.Ordinal);
 
         var saved = Assert.Single(viewModel.Servers);
         viewModel.BackToServerListCommand.Execute(null);
-        viewModel.OpenServerEditorCommand.Execute(saved);
+        viewModel.ActivateServer(saved);
         await viewModel.CurrentDocumentLoad;
         using var reopened = JsonDocument.Parse(viewModel.EditorText);
         Assert.Equal(string.Empty, reopened.RootElement.GetProperty(section).GetProperty("API_KEY").GetString());
+        // A late catalog invalidation after save returns fresh records for the same persisted revision.
+        await viewModel.ReloadServersAsync(null, CancellationToken.None);
+        Assert.Same(saved, viewModel.SelectedServer);
+        Assert.True(viewModel.SaveCommand.CanExecute(null), viewModel.StatusText);
         await viewModel.SaveCommand.ExecuteAsync(null);
         Assert.False(viewModel.IsStatusError, viewModel.StatusText);
         Assert.Equal(saved.PersistenceVersion + 1, Assert.Single(viewModel.Servers).PersistenceVersion);
+        Assert.Equal(saved.PersistenceVersion + 1, (await catalog.GetServerAsync(saved.ServerId))!.PersistenceVersion);
 
-        await viewModel.DiscoverToolsCommand.ExecuteAsync(null);
+        Assert.True(viewModel.ReconnectMcpServerCommand.CanExecute(null), viewModel.StatusText);
+        await viewModel.ReconnectMcpServerCommand.ExecuteAsync(null);
+        Assert.Equal(1, factory.ConnectCount);
         var values = section == "env" ? factory.LastEnvironmentVariables : factory.LastHeaders;
         Assert.Equal("test-key", values["API_KEY"]);
+        Assert.True(viewModel.IsConnectionStatusSuccess, viewModel.ConnectionStatusText);
+        Assert.Contains("no tools", viewModel.ConnectionStatusDetail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1927,7 +1966,9 @@ public sealed class McpRefactorTests
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
         using var fixture = CreateSettingsViewModel(context, catalog, manager);
         var viewModel = fixture.ViewModel;
-        await WaitUntilAsync(() => viewModel.SelectedServer is not null);
+        await viewModel.Initialization;
+        viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+        await viewModel.CurrentDocumentLoad;
 
         var discovery = viewModel.DiscoverToolsCommand.ExecuteAsync(null);
         await factory.ConnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -1954,6 +1995,8 @@ public sealed class McpRefactorTests
         var viewModel = fixture.ViewModel;
         await viewModel.Initialization;
 
+        viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+        await viewModel.CurrentDocumentLoad;
         var discovery = viewModel.DiscoverToolsCommand.ExecuteAsync(null);
         await factory.ConnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await WaitUntilAsync(() => viewModel.IsBusy);
