@@ -39,7 +39,8 @@ class AgentCiTests(unittest.TestCase):
     def write_test_inventory(self):
         path = self.source / "artifacts/reports/test-inventory.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"projects": [{"path": "tests/Fixture.Tests/Fixture.Tests.csproj", "modes": ["source"], "owner": "younics.ai.agent.tools.files"}]}))
+        path.write_text(json.dumps({"projects": [{"path": "tests/Fixture.Tests/Fixture.Tests.csproj", "modes": ["source"],
+                                                  "capabilities": ["Filesystem"], "owner": "younics.ai.agent.tools.files"}]}))
 
     def test_windows_checkout_preserves_reviewed_inventory_and_contract_record_bytes(self):
         for path in ("compatibility/agent-current-inventory.json", "compatibility/agent-current-contracts.json"):
@@ -160,16 +161,14 @@ class AgentCiTests(unittest.TestCase):
             native_path() { printf '%s' "$1"; }
             python3() { printf '%s\\n' "$@"; }
             """) + preparation
-        for mode, subject, requires_feed in (("development", "", True), ("published", "", False),
-                                             ("development", "younics.ai.agent", False),
-                                             ("development", "younics.sunder.package.maker", True)):
+        for mode, subject in (("development", ""), ("published", ""), ("development", "younics.ai.agent"),
+                              ("development", "younics.sunder.package.maker"), ("published", "younics.ai.agent.skills")):
             with self.subTest(mode=mode, subject=subject):
                 result = subprocess.run(bash_runtime.command("-c", script, "--", mode, subject),
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(0, result.returncode, result.stderr)
-                expected = ["-B", "agent source/scripts/release/prepare_maker_inputs.py", "native metrics/maker-inputs"]
-                self.assertEqual(expected + ([] if requires_feed else ["--host-only"]) + (["--installed"] if mode == "published" else []),
-                                 result.stdout.splitlines())
+                expected = ["-B", "agent source/scripts/release/prepare_maker_inputs.py", "native metrics/maker-inputs", "--for-tests", mode]
+                self.assertEqual(expected + (["--package", subject] if subject else []), result.stdout.splitlines())
 
     def test_only_upload_and_promotion_jobs_use_the_hub_writer_environment_and_secret(self):
         workflows = SCRIPTS.parent / ".github/workflows"
@@ -557,8 +556,7 @@ class AgentCiTests(unittest.TestCase):
 
     def test_required_linux_policy_names_current_cases_in_their_owning_projects(self):
         rows = ci.inputs.inventory(SCRIPTS.parent)["packages"]
-        for method in test_lanes.POLICY["requiredLinux"]:
-            owner = test_lanes.POLICY["requiredLinuxOwners"][method]
+        for method, owner in test_lanes.POLICY["requiredLinuxOwners"].items():
             project = next(row["projectPath"] for row in rows if row["packageId"] == owner)
             tests = SCRIPTS.parent / "tests" / (Path(project).stem + ".Tests")
             declarations = [path for path in tests.glob("*.cs")
@@ -571,6 +569,7 @@ class AgentCiTests(unittest.TestCase):
         value = json.loads(inventory.read_text())
         owner = "younics.ai.agent.execution.docker"
         value["projects"][0]["owner"] = owner
+        value["projects"][0]["capabilities"] = ["Docker"]
         inventory.write_text(json.dumps(value))
         state = dict(source=str(self.source), selectedPackages=[owner])
         image = "registry.test/integration@sha256:" + "a" * 64

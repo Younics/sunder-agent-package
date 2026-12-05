@@ -32,14 +32,8 @@ if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1
 print(version)
 PY
 )"
-test_source="$(cd "$script_dir/../../tests/fixtures" && pwd)/AgentNativeReleaseSmokeTests.cs"
 test_project="$script_dir/../../tests/fixtures/NativeQualification/Sunder.Runtime.Host.Tests.csproj"
-injection_targets="$script_dir/Sunder.Agent.NativeReleaseTests.targets"
-[[ -f "$test_source" && -f "${test_source%.cs}.Maker.cs" && -f "${test_source%.cs}.Development.cs" \
-    && -f "${test_source%.cs}.AppRpc.cs" && -f "$(dirname "$test_source")/NativeAppRpcStartupHook.cs" \
-    && -f "$(dirname "$test_source")/McpAppSyntaxProbe.cs" && -f "$test_project" ]] \
-  || { printf 'Native Agent release test project was not found.\n' >&2; exit 1; }
-[[ -f "$injection_targets" ]] || { printf 'Native release test injection targets were not found.\n' >&2; exit 1; }
+[[ -f "$test_project" ]] || { printf 'Native Agent release test project was not found.\n' >&2; exit 1; }
 [[ ! -e "$metrics_directory" ]] || { printf 'Native result directory must be new; retain failed evidence separately.\n' >&2; exit 1; }
 mkdir -p "$metrics_directory"
 metrics_directory="$(cd "$metrics_directory" && pwd)"
@@ -66,9 +60,8 @@ fi
 # The Maker job consumes the locked, signed public packages through its real
 # local-feed selection. Do not rewrite the template's toolset pins.
 # Keep the array nonempty under nounset on macOS system Bash (3.2).
-preparation_args=("$(native_path "$metrics_directory/maker-inputs")")
-if [[ "$mode" == published || ( -n "$subject" && "$subject" != younics.sunder.package.maker ) ]]; then preparation_args+=(--host-only); fi
-if [[ "$mode" == published ]]; then preparation_args+=(--installed); fi
+preparation_args=("$(native_path "$metrics_directory/maker-inputs")" --for-tests "$mode")
+if [[ -n "$subject" ]]; then preparation_args+=(--package "$subject"); fi
 export SunderAgentNativeQualificationMode="$mode"
 python3 -B "$script_dir/prepare_maker_inputs.py" "${preparation_args[@]}"
 distribution="$(native_path "$metrics_directory/maker-inputs/distribution")"
@@ -106,21 +99,22 @@ PY
 dotnet restore "$test_project" --configfile "$script_dir/../../NuGet.Config" --locked-mode \
   "${test_artifacts[@]}" -p:Configuration=Release
 
-test_fqn='Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.CurrentRidArchives_ExerciseEveryNativeWorkerThroughRuntimeHost'
-maker_fqn='Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.MakerArchive_CurrentRidCreatesBuildsPacksAndInvokesWithoutAgent'
-test_filter="FullyQualifiedName=$test_fqn|FullyQualifiedName=$maker_fqn"
-if [[ -n "$subject" && "$subject" != younics.sunder.package.maker ]]; then test_filter="FullyQualifiedName=$test_fqn"; fi
-if [[ "$mode" == published ]]; then
-  test_fqn='Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.PublishedArchives_InstallActivateAndExerciseEveryNativeWorkerThroughRuntimeHost'
-  test_filter="FullyQualifiedName=$test_fqn"
-fi
+expected="$(python3 -B - "$script_dir" "$mode" "$subject" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from native_runtime_evidence import tests
+print("\n".join(tests(sys.argv[2], sys.argv[3] or None)))
+PY
+)"
+expected="${expected//$'\r'/}"
+test_filter=''
+while IFS= read -r name; do
+  test_filter+="${test_filter:+|}FullyQualifiedName=$name"
+done <<< "$expected"
 discovered="$(dotnet test "$test_project" "${test_artifacts[@]}" -c Release --no-restore --settings "$test_settings" --list-tests --filter "$test_filter" | sed $'s/\r$//')"
-grep -Fqx "    $test_fqn" <<< "$discovered" \
-  || { printf 'Missing native Agent release smoke.\n' >&2; exit 1; }
-if [[ "$mode" == development && ( -z "$subject" || "$subject" == younics.sunder.package.maker ) ]]; then
-  grep -Fqx "    $maker_fqn" <<< "$discovered" \
-    || { printf 'Missing native standalone Maker journey.\n' >&2; exit 1; }
-fi
+while IFS= read -r name; do
+  grep -Fqx "    $name" <<< "$discovered" || { printf 'Missing native test: %s\n' "$name" >&2; exit 1; }
+done <<< "$expected"
 
 SUNDER_AGENT_NATIVE_ARCHIVE_DIR="$(native_path "$archive_directory")" \
 SUNDER_AGENT_REPOSITORY_ROOT="$(native_path "$script_dir/../..")" \

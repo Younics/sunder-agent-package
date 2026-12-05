@@ -34,6 +34,7 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
 
     public bool IsBusy => _operation.IsBusy;
     public bool IsDiscovering => IsBusy && _kind == McpSettingsOperationKind.Discovery;
+    public bool CanCancelConnection => IsBusy && _kind is McpSettingsOperationKind.Discovery or McpSettingsOperationKind.OAuth;
     public string StatusText => _operation.Message;
     public McpStatusKind StatusKind => _operation.Severity switch
     {
@@ -61,10 +62,8 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
                 Complete(operation,
                     diagnosticCount > 0
                         ? $"Loaded MCP servers with {diagnosticCount} malformed catalog {(diagnosticCount == 1 ? "entry" : "entries")} skipped."
-                        : _host.Servers.Count == 0
-                            ? "No MCP servers configured yet. Paste a bare MCP server object or start from a template."
-                            : string.Empty,
-                    diagnosticCount > 0 || _host.Servers.Count == 0 ? OperationSeverity.Warning : OperationSeverity.None);
+                        : string.Empty,
+                    diagnosticCount > 0 ? OperationSeverity.Warning : OperationSeverity.None);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -90,17 +89,12 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
         {
             var snapshot = _host.CaptureEditorSnapshot();
             var existing = snapshot.ExistingServer;
-            var parsed = _gateway.Parse(
+            var parsed = McpConfigurationDocument.Parse(
                 existing?.ServerId ?? Guid.NewGuid().ToString("N"),
-                snapshot.Name,
+                McpServerName.Normalize(snapshot.Name),
                 snapshot.EditorText,
                 existing);
-            string? savedDocument = null;
-            await _host.WithSuppressedCatalogEventsAsync(async () =>
-            {
-                savedDocument = await _gateway.SaveAsync(parsed, cancellation.Token)
-                    .WaitAsync(cancellation.Token);
-            });
+            var savedDocument = await _gateway.SaveAsync(parsed, cancellation.Token).WaitAsync(cancellation.Token);
             _host.DiscardPendingServerRefresh();
             await _host.ReloadServersAsync(
                 parsed.Server.ServerId,
@@ -118,17 +112,8 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
                 var editedDuringSave = _host.HasEditorChangedSince(snapshot.Revision);
                 if (!editedDuringSave)
                 {
-                    _host.ApplySavedDocument(parsed, savedDocument!, snapshot.Revision);
-                }
-
-                if (_host.IsCurrentMutationLayout(snapshot)
-                    && _host.IsCompactLayout
-                    && existing is not null
-                    && !editedDuringSave)
-                {
-                    _host.ShowListAfterMutation();
-                    Complete(operation);
-                    return;
+                    _host.ApplySavedDocument(parsed, savedDocument);
+                    _host.IsConfigurationExpanded = false;
                 }
 
                 var message = existing is null
@@ -168,8 +153,7 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
         var snapshot = _host.CaptureEditorSnapshot();
         try
         {
-            await _host.WithSuppressedCatalogEventsAsync(() =>
-                _gateway.DeleteAsync(server.ServerId, cancellation.Token).WaitAsync(cancellation.Token));
+            await _gateway.DeleteAsync(server.ServerId, cancellation.Token).WaitAsync(cancellation.Token);
             _host.DiscardPendingServerRefresh();
             await _host.ReloadServersAsync(null, cancellation.Token);
             await RunOnUiAsync(() =>
@@ -180,14 +164,7 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
                     return;
                 }
 
-                var currentLayout = _host.IsCurrentMutationLayout(snapshot);
-                Complete(
-                    operation,
-                    currentLayout && _host.IsCompactLayout
-                        ? string.Empty
-                        : $"Deleted MCP server '{server.DisplayName}'.",
-                    OperationSeverity.Success,
-                    autoClear: true);
+                Complete(operation, $"Deleted MCP server '{server.DisplayName}'.", OperationSeverity.Success, autoClear: true);
             }).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -206,29 +183,32 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
     [RelayCommand(CanExecute = nameof(CanUseServer))]
     private Task DiscoverToolsAsync() => RunDiscoveryAsync(reconnect: false);
 
-    [RelayCommand(CanExecute = nameof(IsDiscovering))]
+    [RelayCommand(CanExecute = nameof(CanCancelConnection))]
     private void CancelDiscovery()
     {
         _cancellation?.Cancel();
-        _operation.TryReport(_generation, "Canceling MCP discovery...", OperationSeverity.Warning);
+        _operation.TryReport(_generation, "Canceling…", OperationSeverity.Warning);
     }
 
     [RelayCommand(CanExecute = nameof(CanUseServer))]
     private async Task DisconnectMcpServerAsync()
     {
         if (_host.SelectedServer is not { } server
-            || !TryBegin(McpSettingsOperationKind.Connection, $"Disconnecting MCP server '{server.DisplayName}'...", false, out var operation, out _))
+            || !TryBegin(McpSettingsOperationKind.Connection, $"Disconnecting MCP server '{server.DisplayName}'...", false, out var operation, out var cancellation))
         {
             return;
         }
 
         try
         {
-            await _gateway.DisconnectAsync(server.ServerId);
+            var presentation = await _gateway.DisconnectAsync(server.ServerId, cancellation.Token);
             await RunOnUiAsync(() =>
             {
-                _host.RefreshConnectionStatus(server);
-                Complete(operation, $"Disconnected MCP server '{server.DisplayName}'.", OperationSeverity.Success, autoClear: true);
+                if (_operation.IsCurrent(operation))
+                {
+                    _host.ApplyConnectionResult(presentation);
+                    Complete(operation);
+                }
             }).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -272,11 +252,11 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
             McpStatusKind.Error => OperationSeverity.Error,
             _ => OperationSeverity.None,
         };
+        _statusTimer.Cancel();
         var operation = _operation.Begin(message, severity, canCancel: false);
         _operation.TryComplete(operation, message, severity);
         if (autoClear)
         {
-            _statusTimer.Cancel();
             _ = _statusTimer.ScheduleAsync(StatusDisplayDuration, ClearStatus);
         }
     }
@@ -349,9 +329,9 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
 
     private async Task RunDiscoveryAsync(bool reconnect)
     {
-        if (_host.SelectedServer is not { } server
+        if (!CanUseServer() || _host.SelectedServer is not { } server
             || !TryBegin(McpSettingsOperationKind.Discovery,
-                reconnect ? $"Reconnecting MCP server '{server.DisplayName}'..." : $"Discovering MCP tools from '{server.DisplayName}'...",
+                $"Checking tools on '{server.DisplayName}'…",
                 true, out var operation, out var cancellation))
         {
             return;
@@ -359,17 +339,14 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
 
         try
         {
-            var tools = await _gateway.DiscoverAsync(server, reconnect, cancellation.Token);
-            var presentation = await _gateway.GetPresentationAsync(server, cancellation.Token);
+            var presentation = await _gateway.DiscoverAsync(server, reconnect, cancellation.Token);
             await RunOnUiAsync(() =>
             {
-                _host.RefreshConnectionStatus(server);
-                var status = presentation.Status;
-                Complete(operation, status.Kind == McpConnectionStatusKind.Error
-                        ? status.Message
-                        : $"Discovered {tools.Count} MCP tool(s) from '{server.DisplayName}'.",
-                    status.Kind == McpConnectionStatusKind.Error ? OperationSeverity.Error : OperationSeverity.Success,
-                    autoClear: status.Kind != McpConnectionStatusKind.Error);
+                if (_operation.IsCurrent(operation))
+                {
+                    _host.ApplyConnectionResult(presentation);
+                    Complete(operation);
+                }
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -392,7 +369,7 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
 
     private async Task RunOAuthAsync(bool clear)
     {
-        if (_host.SelectedServer is not { } server
+        if (!CanUseOAuth() || _host.SelectedServer is not { } server
             || !TryBegin(McpSettingsOperationKind.OAuth,
                 clear ? $"Removing OAuth authorization for '{server.DisplayName}'..." : $"Starting browser authorization for '{server.DisplayName}'...",
                 true, out var operation, out var cancellation))
@@ -400,30 +377,45 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
             return;
         }
 
+        var signedIn = false;
         try
         {
+            McpConnectionPresentation presentation;
             if (clear)
             {
-                await _gateway.ClearAuthorizationAsync(server, cancellation.Token);
+                presentation = await _gateway.ClearAuthorizationAsync(server, cancellation.Token);
             }
             else
             {
                 await _gateway.AuthorizeAsync(server, cancellation.Token);
+                signedIn = true;
+                presentation = await _gateway.DiscoverAsync(server, reconnect: true, cancellation.Token);
             }
 
             await RunOnUiAsync(() =>
             {
-                _host.RefreshConnectionStatus(server);
-                Complete(operation, clear
-                    ? $"Removed OAuth authorization for MCP server '{server.DisplayName}'."
-                    : $"Authorized MCP server '{server.DisplayName}'.", OperationSeverity.Success, autoClear: true);
+                if (!_operation.IsCurrent(operation))
+                {
+                    return;
+                }
+                _host.ApplyConnectionResult(presentation);
+                if (signedIn && presentation.Status.Kind != McpConnectionStatusKind.Connected)
+                {
+                    Complete(operation, $"Signed in. {presentation.Status.Message}", OperationSeverity.Warning);
+                }
+                else
+                {
+                    Complete(operation, clear
+                        ? $"Removed OAuth authorization for MCP server '{server.DisplayName}'."
+                        : $"Signed in to '{server.DisplayName}'.", OperationSeverity.Success, autoClear: true);
+                }
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             await CompleteOnUiAsync(
                 operation,
-                "MCP OAuth operation canceled.",
+                signedIn ? "Signed in. Connection check canceled." : "MCP OAuth operation canceled.",
                 OperationSeverity.Warning,
                 autoClear: true).ConfigureAwait(false);
         }
@@ -432,7 +424,7 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
             await RunOnUiAsync(() =>
             {
                 _host.RefreshConnectionStatus(server);
-                Complete(operation, ex.Message, OperationSeverity.Error);
+                Complete(operation, signedIn ? $"Signed in. Connection check failed: {ex.Message}" : ex.Message, OperationSeverity.Error);
             }).ConfigureAwait(false);
         }
     }
@@ -472,10 +464,10 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
     }
 
     private bool CanStart() => !IsBusy && !_host.IsDocumentLoading;
-    private bool CanSave() => CanStart() && _host.IsDocumentReady;
+    private bool CanSave() => CanStart() && _host.IsDocumentReady && !string.IsNullOrWhiteSpace(_host.Name);
     private bool CanDelete() => _host.SelectedServer is not null && CanStart();
-    private bool CanUseServer() => _host.SelectedServer is not null && CanStart();
-    private bool CanUseOAuth() => _host.SelectedServer?.OAuthEnabled == true && CanStart();
+    private bool CanUseServer() => _host.SelectedServer?.IsEnabled == true && !_host.HasUnsavedChanges && CanStart();
+    private bool CanUseOAuth() => _host.SelectedServer?.OAuthEnabled == true && !_host.HasUnsavedChanges && CanStart();
 
     private Task CompleteOnUiAsync(
         OperationGeneration operation,
@@ -495,14 +487,20 @@ internal sealed partial class McpSettingsOperationsViewModel : ObservableObject,
 
     private void OnOperationPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        OnPropertyChanged(nameof(IsBusy));
-        OnPropertyChanged(nameof(IsDiscovering));
-        OnPropertyChanged(nameof(StatusText));
-        OnPropertyChanged(nameof(StatusKind));
-        SaveCommand.NotifyCanExecuteChanged();
-        ImportCommonConfigurationsCommand.NotifyCanExecuteChanged();
-        CancelDiscoveryCommand.NotifyCanExecuteChanged();
-        NotifyContextChanged();
+        switch (e.PropertyName)
+        {
+            case nameof(OperationState.IsBusy):
+                OnPropertyChanged(nameof(IsBusy));
+                CancelDiscoveryCommand.NotifyCanExecuteChanged();
+                NotifyContextChanged();
+                break;
+            case nameof(OperationState.Message):
+                OnPropertyChanged(nameof(StatusText));
+                break;
+            case nameof(OperationState.Severity):
+                OnPropertyChanged(nameof(StatusKind));
+                break;
+        }
     }
 }
 

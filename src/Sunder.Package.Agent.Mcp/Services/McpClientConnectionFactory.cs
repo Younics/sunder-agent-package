@@ -61,28 +61,8 @@ internal sealed class McpClientConnectionFactory(
         Action<string> standardError,
         CancellationToken cancellationToken)
     {
-        if (server.CommandParts.Length == 0)
-        {
-            throw new InvalidOperationException($"MCP server '{server.DisplayName}' is missing a command.");
-        }
-
-        var launch = await McpCommandResolver.ResolveAsync(
-            server.CommandParts[0],
-            server.WorkingDirectory,
-            environmentVariables,
-            _logger,
-            cancellationToken).ConfigureAwait(false);
-        var transport = new StdioClientTransport(
-            new StdioClientTransportOptions
-            {
-                Name = server.DisplayName,
-                Command = launch.Command,
-                Arguments = server.CommandParts.Skip(1).ToArray(),
-                WorkingDirectory = launch.WorkingDirectory,
-                EnvironmentVariables = launch.EnvironmentVariables.ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase),
-                StandardErrorLines = standardError,
-            },
-            loggerFactory);
+        var launch = await McpCommandResolver.ResolveAsync(server, environmentVariables, standardError, _logger, cancellationToken);
+        var transport = new StdioClientTransport(launch, loggerFactory);
         var client = await McpClient.CreateAsync(transport, CreateClientOptions(timeoutMilliseconds), loggerFactory, cancellationToken);
         return new SdkMcpClientConnection(client, ownedHttpClient: null);
     }

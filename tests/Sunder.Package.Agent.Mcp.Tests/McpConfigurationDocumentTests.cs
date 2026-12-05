@@ -10,31 +10,39 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class McpConfigurationDocumentTests
 {
     [Fact]
-    public void CreateTemplates_OmitOptionalToolTimeout()
+    public void TemplatesUseRealDiscoveryDefaultsAndDoNotSavePlaceholderCredentials()
     {
         using var localDocument = JsonDocument.Parse(McpConfigurationDocument.CreateLocalTemplate());
         using var remoteDocument = JsonDocument.Parse(McpConfigurationDocument.CreateRemoteTemplate());
 
         Assert.False(localDocument.RootElement.TryGetProperty("timeout", out _));
-        Assert.Equal(5000, localDocument.RootElement.GetProperty("discoveryTimeout").GetInt32());
+        Assert.False(localDocument.RootElement.TryGetProperty("discoveryTimeout", out _));
+        Assert.False(localDocument.RootElement.TryGetProperty("env", out _));
         Assert.False(localDocument.RootElement.TryGetProperty("toolTimeout", out _));
         Assert.False(remoteDocument.RootElement.TryGetProperty("timeout", out _));
-        Assert.Equal(5000, remoteDocument.RootElement.GetProperty("discoveryTimeout").GetInt32());
+        Assert.False(remoteDocument.RootElement.TryGetProperty("discoveryTimeout", out _));
+        Assert.False(remoteDocument.RootElement.TryGetProperty("headers", out _));
         Assert.False(remoteDocument.RootElement.TryGetProperty("toolTimeout", out _));
     }
 
     [Fact]
-    public void CreateLocalTemplate_IncludesGenericEnvPlaceholder()
+    public void FormatKeepsCredentialEditsAndDoesNotInsertConfigurationDefaults()
+    {
+        const string json = """{"type":"local","command":["example"],"env":{"KEEP":"","DELETE":null,"REPLACE":"new-value"}}""";
+        using var original = JsonDocument.Parse(json);
+        var formatted = McpConfigurationDocument.Format(json);
+        using var result = JsonDocument.Parse(formatted);
+        Assert.Contains('\n', formatted);
+        Assert.True(JsonElement.DeepEquals(original.RootElement, result.RootElement));
+    }
+
+    [Fact]
+    public void LocalTemplateStartsWithPortableNpxCommand()
     {
         var template = McpConfigurationDocument.CreateLocalTemplate();
         using var document = JsonDocument.Parse(template);
 
-        var env = document.RootElement.GetProperty("env");
-        Assert.Equal(JsonValueKind.Object, env.ValueKind);
-        Assert.Equal("<insert-your-api-key-here>", env.GetProperty("MY_API_KEY").GetString());
-        Assert.False(document.RootElement.TryGetProperty("environment", out _));
-        Assert.Contains("<insert-your-api-key-here>", template, StringComparison.Ordinal);
-        Assert.DoesNotContain("\\u003C", template, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("npx", document.RootElement.GetProperty("command")[0].GetString());
     }
 
     [Fact]
@@ -277,10 +285,19 @@ public sealed class McpConfigurationDocumentTests
         try
         {
             Directory.CreateDirectory(root);
-            var commandPath = Path.Combine(root, "npx");
+            var commandPath = Path.Combine(root, OperatingSystem.IsWindows() ? "npx.CMD" : "npx");
             File.WriteAllText(commandPath, string.Empty);
-
+            if (OperatingSystem.IsWindows())
+            {
+                File.WriteAllText(Path.Combine(root, "npx"), "Unix shim");
+            }
+            else
+            {
+                Assert.Null(McpCommandResolver.ResolveBareCommand("npx", root));
+                File.SetUnixFileMode(commandPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
             Assert.Equal(commandPath, McpCommandResolver.ResolveBareCommand("npx", root));
+            Assert.Equal(commandPath, McpCommandResolver.ResolveBareCommand("npx", ".", workingDirectory: root));
         }
         finally
         {

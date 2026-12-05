@@ -51,6 +51,10 @@ internal sealed class TestApplication : Application
         Styles.Add(new FluentTheme());
         Styles.Add(new StyleInclude(baseUri)
         {
+            Source = new Uri("avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml"),
+        });
+        Styles.Add(new StyleInclude(baseUri)
+        {
             Source = new Uri("avares://Sunder.App.Bridge/Themes/SunderPackageStyles.axaml"),
         });
 

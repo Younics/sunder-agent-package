@@ -61,7 +61,8 @@ public sealed class McpManagementSourceMigrationTests
         Assert.DoesNotContain("private MCP content failure", contentFailure.Message, StringComparison.Ordinal);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         gateway.ServersChanged += () => changed.TrySetResult();
-        var parsed = gatewayLifetime.Parse("source-server", "source_server", """{"type":"remote","url":"https://example.com/mcp","headers":{"X-Secret":"test-only-secret"}}""", null);
+        var parsed = McpApp::Sunder.Package.Agent.Mcp.McpConfigurationDocument.Parse(
+            "source-server", "source_server", """{"type":"remote","url":"https://example.com/mcp","headers":{"X-Secret":"test-only-secret"}}""");
         var saved = await gateway.SaveAsync(parsed);
         Assert.DoesNotContain("test-only-secret", saved, StringComparison.Ordinal);
         await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));

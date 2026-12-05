@@ -1,6 +1,8 @@
 extern alias McpApp;
 extern alias McpWorker;
 
+using System.Net;
+using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using McpApp::Sunder.Package.Agent.Mcp;
@@ -70,6 +72,38 @@ public sealed class McpCallbackFlowTests
         Assert.Equal(1, callbacks.OpenCount);
         Assert.Equal(1, callbacks.StatusCount);
         Assert.Equal(1, statusChanges);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BrowserAuthorizationDependsOnTokenExchangeEvenWhenTheMcpEndpointIsUnavailable(bool validState)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var http = new ProtectedMcpEndpoint();
+        await using var oauth = new McpWorker::Sunder.Package.Agent.Mcp.Services.McpOAuthService(
+            scope.Context, () => new HttpClient(http, disposeHandler: false));
+        var server = new McpWorker::Sunder.Package.Agent.Mcp.ConfiguredMcpServerRecord
+        {
+            ServerId = "remote-one", DisplayName = "Remote one", EndpointUrl = "https://mcp.example/mcp",
+            TransportType = McpWorker::Sunder.Package.Agent.Mcp.ConfiguredMcpTransportType.HttpSse,
+            OAuthEnabled = true, OAuthClientId = "test-client",
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var redirect = new Uri("http://localhost:1455/callbacks/test-session");
+        var launch = await oauth.StartAuthorizationAsync(server, "test-session", redirect, timeout.Token);
+        var query = System.Web.HttpUtility.ParseQueryString(launch.Query);
+        Assert.Equal(redirect.AbsoluteUri, query["redirect_uri"]);
+        Assert.Equal("S256", query["code_challenge_method"]);
+
+        var completion = await oauth.CompleteAsync("test-session", new Dictionary<string, string?>
+        {
+            ["code"] = "test-code", ["state"] = validState ? query["state"] : "unrelated-state", ["iss"] = "https://auth.example",
+        }, timeout.Token);
+
+        Assert.Equal(validState, completion.Success);
+        Assert.Equal(validState, await oauth.HasCachedAuthorizationAsync(server.ServerId, timeout.Token));
+        Assert.Equal(validState ? 1 : 0, http.TokenExchanges);
     }
 
     [FileSystemFact(
@@ -150,6 +184,48 @@ public sealed class McpCallbackFlowTests
         public IPackageSecrets Secrets => inner.Secrets;
         public IPackageCallbackClient Callbacks => callbacks;
         public Sunder.Sdk.Logging.IPackageLogging Logging => inner.Logging;
+    }
+
+    private sealed class ProtectedMcpEndpoint : HttpMessageHandler
+    {
+        public int TokenExchanges { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = request.RequestUri!.AbsoluteUri switch
+            {
+                "https://mcp.example/mcp" when request.Headers.Authorization is null => Challenge(),
+                "https://mcp.example/mcp" => new(HttpStatusCode.ServiceUnavailable),
+                "https://mcp.example/.well-known/oauth-protected-resource" => Json(new
+                {
+                    resource = "https://mcp.example/mcp", authorization_servers = new[] { "https://auth.example" },
+                }),
+                "https://auth.example/.well-known/oauth-authorization-server" => Json(new
+                {
+                    issuer = "https://auth.example", authorization_endpoint = "https://auth.example/authorize",
+                    token_endpoint = "https://auth.example/token", response_types_supported = new[] { "code" },
+                    code_challenge_methods_supported = new[] { "S256" },
+                }),
+                "https://auth.example/token" when request.Method == HttpMethod.Post => Exchange(),
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            };
+            return Task.FromResult(response);
+        }
+
+        private static HttpResponseMessage Challenge()
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            response.Headers.WwwAuthenticate.ParseAdd("Bearer resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource\"");
+            return response;
+        }
+
+        private HttpResponseMessage Exchange()
+        {
+            TokenExchanges++;
+            return Json(new { access_token = "test-token", token_type = "Bearer", expires_in = 3600 });
+        }
+
+        private static HttpResponseMessage Json<T>(T value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
     }
 
     private sealed class FakeCallbackClient : IPackageCallbackClient

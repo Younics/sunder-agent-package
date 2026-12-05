@@ -30,6 +30,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private long _loadedEditorRevision;
     private string? _loadedDocumentServerId;
     private bool _runtimeRefreshPending;
+    private bool _statusRefreshPending;
     private bool _suppressDocumentLoad;
     private Task _currentDocumentLoad = Task.CompletedTask;
     private Task _currentConnectionStatusLoad = Task.CompletedTask;
@@ -51,7 +52,10 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         _listDetail = new KeyedAdaptiveListDetailState<string, ConfiguredMcpServerRecord>(
             Servers,
             static server => server.ServerId,
-            keyComparer: StringComparer.OrdinalIgnoreCase);
+            keyComparer: StringComparer.OrdinalIgnoreCase,
+            itemComparer: EqualityComparer<ConfiguredMcpServerRecord>.Create(
+                SameCatalogVersion, server => StringComparer.OrdinalIgnoreCase.GetHashCode(server.ServerId)),
+            selectFirstInWideLayout: false);
         _listDetail.PropertyChanged += OnListDetailPropertyChanged;
         _runtimeRefresh = new SerializedRefreshLoop(
             cancellationToken => ReloadServersAsync(null, cancellationToken),
@@ -70,6 +74,12 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         _operations.PropertyChanged += OnOperationsPropertyChanged;
         _initialization = _operations.InitializeAsync();
     }
+
+    // A catalog read deserializes fresh arrays. A saved row only changes when a write advances its version.
+    private static bool SameCatalogVersion(ConfiguredMcpServerRecord? left, ConfiguredMcpServerRecord? right)
+        => left == right || left is { PersistenceVersion: > 0 } && right is not null
+            && left.PersistenceVersion == right.PersistenceVersion && left.UpdatedAtUtc == right.UpdatedAtUtc
+            && string.Equals(left.ServerId, right.ServerId, StringComparison.OrdinalIgnoreCase);
 
     public ObservableCollection<ConfiguredMcpServerRecord> Servers { get; } = [];
 
@@ -96,21 +106,27 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     }
 
     public bool HasSelectedServer => SelectedServer is not null;
-    public bool HasSelectedOAuthServer => SelectedServer?.OAuthEnabled == true;
-    public bool IsListActive => !IsEditorActive;
-    public bool ShowWideLayout => _listDetail.Layout == AdaptiveListDetailLayout.Wide;
+    public bool IsNewServer => _listDetail.IsNewDetail;
+    public string DetailTitle => SelectedServer?.DisplayName ?? "Add MCP server";
+    public bool IsListActive => _listDetail.IsList;
     public bool ShowCompactList => IsCompactLayout && IsListActive;
     public bool ShowCompactEditor => IsCompactLayout && IsEditorActive;
-    public bool ShowListPane => ShowWideLayout || ShowCompactList;
-    public bool ShowEditorPane => ShowWideLayout || ShowCompactEditor;
+    public bool ShowListPane => !IsCompactLayout || IsListActive;
+    public bool ShowEditorPane => !IsListActive;
+    public bool ShowSelectionHint => !IsCompactLayout && IsListActive;
     public bool IsBusy => _operations.IsBusy || IsDocumentLoading;
     public bool CanStartOperation => !IsBusy;
-    public bool CanNavigateServers => !_disposed;
+    private bool CanNavigateServers => !_disposed;
     public bool IsDocumentLoading => _listDetail.DetailPhase == AdaptiveDetailPhase.Loading;
     public bool IsDocumentReady => _listDetail.IsNewDetail
         || _listDetail.DetailPhase == AdaptiveDetailPhase.Ready;
-    public bool IsEditorReadOnly => IsDocumentLoading;
+    public bool IsEditorReadOnly => !IsDocumentReady;
     public bool IsDiscovering => _operations.IsDiscovering;
+    public bool CanCancelConnection => _operations.CanCancelConnection;
+    public bool HasUnsavedChanges => HasSelectedServer && _loadedEditorRevision != _editorRevision;
+    public bool ShowConnect => SelectedServer?.IsEnabled == true && !NeedsSignIn && !IsDiscovering;
+    public string ConnectLabel => IsConnectionStatusSuccess ? "Reconnect" : "Connect";
+    public bool NeedsSignIn => SelectedServer is { IsEnabled: true, OAuthEnabled: true } && !HasAuthorization;
     public bool IsRuntimeAvailable { get; private set; }
     public string StatusText => _operations.StatusText;
     public bool HasStatus => !string.IsNullOrWhiteSpace(StatusText);
@@ -119,8 +135,6 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     public bool IsStatusWarning => StatusKind == McpStatusKind.Warning;
     public bool IsStatusError => StatusKind == McpStatusKind.Error;
     public bool IsConnectionStatusSuccess => ConnectionStatusKind == McpConnectionStatusKind.Connected;
-    public bool IsConnectionStatusWarning => ConnectionStatusKind is McpConnectionStatusKind.Connecting
-        or McpConnectionStatusKind.DiscoveringTools or McpConnectionStatusKind.Disabled or McpConnectionStatusKind.Disconnected;
     public bool IsConnectionStatusError => ConnectionStatusKind == McpConnectionStatusKind.Error;
     public bool HasConnectionStatusDetail => !string.IsNullOrWhiteSpace(ConnectionStatusDetail);
     public IAsyncRelayCommand SaveCommand => _operations.SaveCommand;
@@ -138,9 +152,14 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         get => _listDetail.SelectedItem;
         set
         {
+            if (_listDetail.IsReconcilingItems || ReferenceEquals(value, SelectedServer))
+            {
+                return;
+            }
+
             if (value is null)
             {
-                CancelForUserNavigation();
+                _operations.CancelForNavigation();
                 _listDetail.ShowList();
             }
             else
@@ -158,7 +177,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             : AdaptiveListDetailLayout.Wide);
     }
 
-    public bool IsEditorActive => IsCompactLayout && !_listDetail.IsList;
+    public bool IsEditorActive => !_listDetail.IsList;
 
     internal AdaptiveListDetailRoute Route => _listDetail.Route;
 
@@ -168,8 +187,6 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
     internal long IntentRevision => _listDetail.IntentRevision;
 
-    internal long LayoutRevision => _listDetail.LayoutRevision;
-
     [ObservableProperty]
     private string _name = string.Empty;
 
@@ -177,8 +194,16 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private string _editorText = string.Empty;
 
     [ObservableProperty]
+    private bool _isConfigurationExpanded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NeedsSignIn))]
+    [NotifyPropertyChangedFor(nameof(ShowConnect))]
+    private bool _hasAuthorization;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConnectionStatusSuccess))]
-    [NotifyPropertyChangedFor(nameof(IsConnectionStatusWarning))]
+    [NotifyPropertyChangedFor(nameof(ConnectLabel))]
     [NotifyPropertyChangedFor(nameof(IsConnectionStatusError))]
     private McpConnectionStatusKind _connectionStatusKind = McpConnectionStatusKind.Idle;
 
@@ -199,32 +224,19 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     [RelayCommand(CanExecute = nameof(CanEdit))]
     private void CreateServer()
     {
-        CancelForUserNavigation();
+        _operations.CancelForNavigation();
         _listDetail.ShowNewDetail();
-        Name = "mcp_server";
-        EditorText = McpConfigurationDocument.CreateLocalTemplate();
-        RefreshConnectionStatus(null);
-        _operations.PresentStatus("Editing a new MCP server draft. Paste a bare MCP server object or start from a template.", McpStatusKind.Warning);
+        ApplyEditorDocument(string.Empty, McpConfigurationDocument.CreateLocalTemplate(), null);
+        IsConfigurationExpanded = true;
+        _operations.ClearStatus();
     }
 
     [RelayCommand(CanExecute = nameof(CanNavigateServers))]
     private void BackToServerList()
     {
-        CancelForUserNavigation();
+        _operations.CancelForNavigation();
         _listDetail.ShowList();
-        if (IsCompactLayout)
-        {
-            _operations.ClearStatus();
-        }
-    }
-
-    [RelayCommand]
-    private void OpenServerEditor(ConfiguredMcpServerRecord? server)
-    {
-        if (server is not null)
-        {
-            ActivateServer(server);
-        }
+        _operations.ClearStatus();
     }
 
     public void ActivateServer(ConfiguredMcpServerRecord server)
@@ -239,7 +251,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             return;
         }
 
-        CancelForUserNavigation();
+        _operations.CancelForNavigation();
+        _operations.ClearStatus();
         _listDetail.ShowExistingDetail(server);
     }
 
@@ -254,8 +267,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     {
         try
         {
-            Name = _gateway.NormalizeName(Name);
-            EditorText = _gateway.Format(SelectedServer?.ServerId ?? Guid.NewGuid().ToString("N"), Name, EditorText, SelectedServer);
+            EditorText = McpConfigurationDocument.Format(EditorText);
             _operations.PresentStatus("MCP configuration formatted.", McpStatusKind.Success, autoClear: true);
         }
         catch (Exception ex)
@@ -339,28 +351,24 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         }
     }
 
-    internal async Task WithSuppressedCatalogEventsAsync(Func<Task> action)
-        => await action();
-
     internal void RefreshConnectionStatus(ConfiguredMcpServerRecord? server)
     {
-        if (server is null
-            || !_listDetail.IsExistingDetail
-            || !string.Equals(
-                SelectedServer?.ServerId,
-                server.ServerId,
-                StringComparison.OrdinalIgnoreCase))
+        if (server is null)
         {
             _requests.Invalidate(ConnectionStatusChannel);
             ConnectionStatusKind = McpConnectionStatusKind.Idle;
-            ConnectionStatusText = "No saved MCP server selected.";
+            ConnectionStatusText = string.Empty;
             ConnectionStatusDetail = string.Empty;
             ConnectionDiagnosticsText = string.Empty;
+            HasAuthorization = false;
             _currentConnectionStatusLoad = Task.CompletedTask;
             return;
         }
 
-        _currentConnectionStatusLoad = RefreshConnectionStatusAsync(server);
+        if (_listDetail.IsExistingDetail && string.Equals(SelectedServer?.ServerId, server.ServerId, StringComparison.OrdinalIgnoreCase))
+        {
+            _currentConnectionStatusLoad = RefreshConnectionStatusAsync(server);
+        }
     }
 
     private async Task RefreshConnectionStatusAsync(ConfiguredMcpServerRecord server)
@@ -379,10 +387,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
                         server.ServerId,
                         StringComparison.OrdinalIgnoreCase))
                 {
-                    ConnectionStatusKind = presentation.Status.Kind;
-                    ConnectionStatusText = presentation.Status.Message;
-                    ConnectionStatusDetail = presentation.Detail;
-                    ConnectionDiagnosticsText = presentation.Diagnostics;
+                    ApplyPresentation(presentation);
                 }
             });
         }
@@ -413,31 +418,37 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         }
     }
 
+    internal void ApplyConnectionResult(McpConnectionPresentation presentation)
+    {
+        if (!string.Equals(SelectedServer?.ServerId, presentation.Status.ServerId, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _requests.Invalidate(ConnectionStatusChannel);
+        ApplyPresentation(presentation);
+    }
+
+    private void ApplyPresentation(McpConnectionPresentation presentation)
+    {
+        ConnectionStatusKind = presentation.Status.Kind;
+        ConnectionStatusText = presentation.Status.Message;
+        ConnectionStatusDetail = presentation.Detail;
+        ConnectionDiagnosticsText = presentation.Diagnostics;
+        HasAuthorization = presentation.HasAuthorization;
+    }
+
     internal McpEditorSnapshot CaptureEditorSnapshot() => new(
         SelectedServer,
         Name,
         EditorText,
         IntentRevision,
-        _editorRevision,
-        LayoutRevision);
+        _editorRevision);
 
     internal bool HasEditorChangedSince(long revision) => _editorRevision != revision;
 
-    internal void ApplySavedDocument(
-        ParsedMcpServerConfiguration parsed,
-        string editorDocument,
-        long revision)
-    {
-        if (_disposed || HasEditorChangedSince(revision))
-        {
-            return;
-        }
-
-        ApplyEditorDocument(
-            parsed.Server.Name,
-            editorDocument,
-            parsed.Server.ServerId);
-    }
+    internal void ApplySavedDocument(ParsedMcpServerConfiguration parsed, string editorDocument)
+        => ApplyEditorDocument(parsed.Server.Name, editorDocument, parsed.Server.ServerId);
 
     internal Task CurrentDocumentLoad => _currentDocumentLoad;
 
@@ -453,21 +464,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         }
     });
 
-    private void ClearEditor()
-    {
-        ApplyEditorDocument(
-            Servers.Count == 0 ? "mcp_server" : string.Empty,
-            Servers.Count == 0 ? McpConfigurationDocument.CreateLocalTemplate() : string.Empty,
-            serverId: null);
-    }
-
     private void LoadTemplate(string template, string status)
     {
-        if (string.IsNullOrWhiteSpace(Name))
-        {
-            Name = "mcp_server";
-        }
-
         EditorText = template;
         _operations.PresentStatus(status, McpStatusKind.Success, autoClear: true);
     }
@@ -478,8 +476,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     {
         if (!_suppressEditorTracking)
         {
-            _listDetail.PromoteSelectionToExplicit();
             _editorRevision++;
+            NotifyEditorChanged();
         }
     }
 
@@ -498,6 +496,13 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
         _loadedDocumentServerId = serverId;
         _loadedEditorRevision = _editorRevision;
+        NotifyEditorChanged();
+    }
+
+    private void NotifyEditorChanged()
+    {
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+        _operations.NotifyContextChanged();
     }
 
     private void OnServersChanged() => RunOnUiThread(() =>
@@ -506,7 +511,11 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         StartPendingRuntimeRefresh();
     });
 
-    private void OnConnectionStatusChanged() => RunOnUiThread(() => RefreshConnectionStatus(SelectedServer));
+    private void OnConnectionStatusChanged() => RunOnUiThread(() =>
+    {
+        _statusRefreshPending = true;
+        StartPendingRuntimeRefresh();
+    });
 
     private void OnOwnerStreamAvailabilityChanged(bool available)
         => RunOnUiThread(() =>
@@ -518,54 +527,58 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             }
         });
 
-    private void OnOperationsPropertyChanged(object? sender, PropertyChangedEventArgs e) => RunOnUiThread(() =>
+    private void OnOperationsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(IsBusy):
+                NotifyEditorAvailability();
+                StartPendingRuntimeRefresh();
+                break;
+            case nameof(StatusText):
+                OnPropertyChanged(nameof(StatusText));
+                OnPropertyChanged(nameof(HasStatus));
+                break;
+            case nameof(StatusKind):
+                OnPropertyChanged(nameof(StatusKind));
+                OnPropertyChanged(nameof(IsStatusSuccess));
+                OnPropertyChanged(nameof(IsStatusWarning));
+                OnPropertyChanged(nameof(IsStatusError));
+                break;
+        }
+    }
+
+    private void NotifyEditorAvailability()
     {
         OnPropertyChanged(nameof(IsBusy));
         OnPropertyChanged(nameof(CanStartOperation));
-        OnPropertyChanged(nameof(CanNavigateServers));
         OnPropertyChanged(nameof(IsDiscovering));
-        OnPropertyChanged(nameof(StatusText));
-        OnPropertyChanged(nameof(HasStatus));
-        OnPropertyChanged(nameof(StatusKind));
-        OnPropertyChanged(nameof(IsStatusSuccess));
-        OnPropertyChanged(nameof(IsStatusWarning));
-        OnPropertyChanged(nameof(IsStatusError));
+        OnPropertyChanged(nameof(CanCancelConnection));
+        OnPropertyChanged(nameof(ShowConnect));
         CreateServerCommand.NotifyCanExecuteChanged();
-        BackToServerListCommand.NotifyCanExecuteChanged();
         LoadLocalTemplateCommand.NotifyCanExecuteChanged();
         LoadRemoteTemplateCommand.NotifyCanExecuteChanged();
         FormatCommand.NotifyCanExecuteChanged();
-        StartPendingRuntimeRefresh();
-    });
+    }
 
     private void NotifyLayout()
     {
         OnPropertyChanged(nameof(IsListActive));
-        OnPropertyChanged(nameof(ShowWideLayout));
         OnPropertyChanged(nameof(ShowCompactList));
         OnPropertyChanged(nameof(ShowCompactEditor));
         OnPropertyChanged(nameof(ShowListPane));
         OnPropertyChanged(nameof(ShowEditorPane));
+        OnPropertyChanged(nameof(ShowSelectionHint));
     }
 
     internal bool IsCurrentIntent(McpEditorSnapshot snapshot)
         => !_disposed && snapshot.IntentRevision == IntentRevision;
 
-    internal bool IsCurrentMutationLayout(McpEditorSnapshot snapshot)
-        => IsCurrentIntent(snapshot) && snapshot.LayoutRevision == LayoutRevision;
-
-    internal void ShowListAfterMutation()
-        => _listDetail.ShowList();
-
     internal void DiscardPendingServerRefresh()
     {
+        _runtimeRefreshPending = false;
         _runtimeRefresh.DiscardPending();
         _requests.Invalidate(ListRefreshChannel);
-    }
-
-    private void CancelForUserNavigation()
-    {
-        _operations.CancelForNavigation();
     }
 
     private void OnListDetailPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -578,51 +591,60 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         {
             OnPropertyChanged(nameof(SelectedServer));
             OnPropertyChanged(nameof(HasSelectedServer));
-            OnPropertyChanged(nameof(HasSelectedOAuthServer));
+            OnPropertyChanged(nameof(DetailTitle));
+            OnPropertyChanged(nameof(NeedsSignIn));
+            OnPropertyChanged(nameof(ShowConnect));
             if (_listDetail.IsExistingDetail && SelectedServer is { } selected)
             {
-                RefreshConnectionStatus(selected);
-                var preserveCurrentDraft = string.Equals(
-                        _loadedDocumentServerId,
-                        selected.ServerId,
-                        StringComparison.OrdinalIgnoreCase)
-                    && _loadedEditorRevision != _editorRevision;
-                if (!preserveCurrentDraft)
+                var sameServer = string.Equals(_loadedDocumentServerId, selected.ServerId, StringComparison.OrdinalIgnoreCase);
+                if (!sameServer)
                 {
                     if (_suppressDocumentLoad)
                     {
-                        var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
-                        _listDetail.TrySetDetailReady(ticket);
-                        _currentDocumentLoad = Task.CompletedTask;
+                        _loadedDocumentServerId = selected.ServerId;
                     }
                     else
                     {
-                        _currentDocumentLoad = LoadSelectedServerAsync(
-                            selected,
-                            _lifetimeCancellation.Token);
+                        IsConfigurationExpanded = false;
+                        ApplyEditorDocument(selected.Name, string.Empty, null);
                     }
+                    RefreshConnectionStatus(null);
+                    ConnectionStatusText = "Checking connection status…";
+                }
+                RefreshConnectionStatus(selected);
+                if (_suppressDocumentLoad)
+                {
+                    var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
+                    _listDetail.TrySetDetailReady(ticket);
+                    _currentDocumentLoad = Task.CompletedTask;
+                }
+                else if (!sameServer || !HasUnsavedChanges)
+                {
+                    _currentDocumentLoad = LoadSelectedServerAsync(selected, _lifetimeCancellation.Token);
                 }
             }
             else if (_listDetail.IsList)
             {
-                ClearEditor();
+                ApplyEditorDocument(string.Empty, string.Empty, null);
                 RefreshConnectionStatus(null);
             }
-            _operations.NotifyContextChanged();
         }
 
-        OnPropertyChanged(nameof(IsCompactLayout));
-        OnPropertyChanged(nameof(IsEditorActive));
-        OnPropertyChanged(nameof(IsDocumentLoading));
-        OnPropertyChanged(nameof(IsDocumentReady));
-        OnPropertyChanged(nameof(IsEditorReadOnly));
-        OnPropertyChanged(nameof(IsBusy));
-        OnPropertyChanged(nameof(CanStartOperation));
-        OnPropertyChanged(nameof(CanNavigateServers));
-        NotifyLayout();
-        CreateServerCommand.NotifyCanExecuteChanged();
-        BackToServerListCommand.NotifyCanExecuteChanged();
-        _operations.NotifyContextChanged();
+        if (e.PropertyName is nameof(_listDetail.Route) or nameof(_listDetail.Layout))
+        {
+            OnPropertyChanged(nameof(IsNewServer));
+            OnPropertyChanged(nameof(IsCompactLayout));
+            OnPropertyChanged(nameof(IsEditorActive));
+            NotifyLayout();
+        }
+        if (e.PropertyName is nameof(_listDetail.Route) or nameof(_listDetail.DetailPhase) or nameof(_listDetail.SelectedItem))
+        {
+            OnPropertyChanged(nameof(IsDocumentLoading));
+            OnPropertyChanged(nameof(IsDocumentReady));
+            OnPropertyChanged(nameof(IsEditorReadOnly));
+            NotifyEditorAvailability();
+            _operations.NotifyContextChanged();
+        }
     }
 
     private void RunOnUiThread(Action action)
@@ -635,15 +657,22 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
     private void StartPendingRuntimeRefresh()
     {
-        if (_disposed || !_runtimeRefreshPending || _operations.IsBusy)
+        if (_disposed || _operations.IsBusy)
         {
             return;
         }
 
-        _runtimeRefreshPending = false;
-        _ = _runtimeRefresh.MarkDirty();
+        if (_statusRefreshPending)
+        {
+            _statusRefreshPending = false;
+            RefreshConnectionStatus(SelectedServer);
+        }
+        if (_runtimeRefreshPending)
+        {
+            _runtimeRefreshPending = false;
+            _ = _runtimeRefresh.MarkDirty();
+        }
     }
-
 }
 
 public enum McpStatusKind
@@ -659,5 +688,4 @@ internal sealed record McpEditorSnapshot(
     string Name,
     string EditorText,
     long IntentRevision,
-    long Revision,
-    long LayoutRevision);
+    long Revision);

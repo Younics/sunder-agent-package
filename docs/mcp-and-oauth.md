@@ -16,40 +16,33 @@ An MCP server is advertised only when it is enabled, selected on the active prof
 
 ## Server Configuration
 
-The settings editor accepts one bare server object, not an outer `mcp` or `$schema` wrapper.
+In **MCP servers**, choose **Add server**, enter a name and paste one server object (without an outer `mcp` or `$schema` wrapper). **Save** stores the configuration. **Connect** starts the server or contacts its URL and lists its tools. A connected server with available tools is ready to select on an agent profile. A successful connection with zero tools is reported separately.
+
+Selecting a saved server shows its connection state first. Expand **Server configuration** to edit it, **Diagnostics** for tool names or launch errors, or **Manage server** to sign out or delete it. With no selection, the editor stays closed.
 
 ### Local Stdio
 
 ```json
 {
   "type": "local",
-  "enabled": true,
-  "command": ["npx", "-y", "@modelcontextprotocol/server-everything"],
-  "workingDirectory": "/path/to/project",
-  "discoveryTimeout": 5000,
-  "env": {
-    "MY_API_KEY": "replace-in-settings"
-  }
+  "command": ["npx", "-y", "@modelcontextprotocol/server-everything"]
 }
 ```
 
 `command` must be a non-empty array of argument segments. The first segment is resolved as an executable; later segments remain separate arguments. Environment values are moved to package secret storage. A local server process runs with the Runtime host user's authority and is not sandboxed by MCP.
+
+An explicit executable runs as configured. For a bare command such as `node`, `npm`, or `npx`, MCP searches the server’s `env.PATH` if set, otherwise the Worker’s `PATH`. When the Worker has no `PATH`, MCP uses the Windows machine and user paths or the exported `PATH` from the host user’s interactive login shell. Install the commands you need for that user; a Node version manager works when its selected executable is on that path. Shell startup counts toward the server’s discovery timeout.
 
 ### Remote HTTP
 
 ```json
 {
   "type": "remote",
-  "enabled": true,
-  "url": "https://mcp.example.com",
-  "discoveryTimeout": 5000,
-  "headers": {
-    "Authorization": "Bearer replace-in-settings"
-  }
+  "url": "https://mcp.example.com"
 }
 ```
 
-Remote transport uses SDK auto-detection for supported HTTP modes, including streamable HTTP/SSE behavior. Header values are stored as package secrets; only their names remain in normal package state.
+Remote transport uses SDK auto-detection for supported HTTP modes, including streamable HTTP/SSE behavior. If the server requires an API key, add the `headers` entry its provider specifies. Header values are stored as package secrets; only their names remain in normal package state. For browser sign-in, see [OAuth configuration](#oauth-configuration).
 
 When editing a saved server, Runtime returns header and environment names with empty values; stored values are never returned to App. Leave an empty value to retain it, set a non-empty value to replace it, or set it to `null` (or remove the entry) to clear it. An enabled server cannot save a new empty entry because there is no stored value to retain.
 
@@ -106,6 +99,8 @@ Or provide scopes and an existing public client id:
 
 When no client id is configured, the MCP SDK may use dynamic client registration. Token caches, dynamic registration responses, and any explicit client secret are stored under server-scoped package secret keys. Clearing authorization deletes all three.
 
+Save the OAuth configuration and select **Auth**. Sign in in the browser; settings then reconnects and shows the tool count or connection error. If an existing authorization has expired, use **Manage server → Sign in again**. No terminal command is involved.
+
 ## Host-Owned Callback Flow
 
 Interactive OAuth uses the registered callback handler id `mcp.oauth.v1`:
@@ -120,6 +115,18 @@ Interactive OAuth uses the registered callback handler id `mcp.oauth.v1`:
 Packages never bind callback ports. The OAuth service rejects an SDK-provided redirect URI that differs from the host-owned URI, rejects multiple redirects for one flow, and allows only one in-progress flow per server. Normal MCP connections are non-interactive; if cached authorization is absent/expired, the user must start authorization from settings instead of a background tool call opening a browser.
 
 Do not put OAuth state, authorization codes, tokens, client secrets, or complete callback URLs in diagnostics.
+
+### Proposed: Auth from a remote URL
+
+[OpenCode V2](https://opencode.ai/docs/mcp-servers#oauth) lets a user add a URL, see that sign-in is needed, and open the browser from the [MCP dialog](https://github.com/anomalyco/opencode/blob/5b2875caf8c39163786e06fdcbad434b052fed55/packages/app/src/providers/connect/mcp-dialog.tsx). Its [OAuth implementation](https://github.com/anomalyco/opencode/blob/5b2875caf8c39163786e06fdcbad434b052fed55/packages/core/src/mcp/oauth.ts) uses the server's challenge to discover the issuer and scopes, signs in with PKCE, and checks the issuer before refreshing a credential.
+
+The remaining proposal is to detect OAuth on URL-only configurations: **Save URL → Needs sign-in → Auth → browser → Connected (tool count)**. Today the server must declare `"oauth": true` for **Auth** to appear.
+
+1. Default new URL-only remote servers to automatic detection. During connection, use an OAuth Bearer challenge and protected-resource metadata to distinguish sign-in from an invalid API key or a network error. Keep explicit `oauth: false` and header-based configurations working. Older records only store an on/off flag: offer **Use browser sign-in** in settings rather than silently changing their authentication mode.
+2. Expose **Auth** on the challenged server. Only a user click starts the existing `mcp.oauth.v1` host callback. After the SDK validates the returned state and issuer and exchanges the code, reconnect the managed connection and list tools. Report a reconnect error separately from a successful sign-in. Cancel, denial and expiry should allow retry without displacing a working credential.
+3. Bind tokens and client registrations to the server ID, resource URL, issuer and client, and refresh in the Worker. Keep the configured-client and dynamic-registration paths. To also support public Client ID Metadata Documents, publish Sunder's own HTTPS client document and first provide a stable, host-owned loopback callback path that routes by validated state. The current generic `/callbacks/{sessionId}` path changes each attempt. If registration is unavailable, explain how to supply a provider-issued client ID in settings.
+
+Qualify this with a test server: complete browser sign-in and discover a tool, refresh after restart without opening a browser, cancel and retry, and change the endpoint without sending it an old credential. Include a header-only server and verify that neither background discovery nor a tool call opens a browser.
 
 ## Failure And Recovery
 

@@ -10,19 +10,16 @@ internal interface IMcpManagementGateway
     IReadOnlyList<McpCatalogDiagnostic> Diagnostics { get; }
     Task<IReadOnlyList<ConfiguredMcpServerRecord>> ListAsync(CancellationToken cancellationToken = default);
     Task<string?> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default);
-    string NormalizeName(string? name);
-    ParsedMcpServerConfiguration Parse(string serverId, string name, string document, ConfiguredMcpServerRecord? existing);
-    string Format(string serverId, string name, string document, ConfiguredMcpServerRecord? existing);
     Task<string> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default);
     Task DeleteAsync(string serverId, CancellationToken cancellationToken = default);
     Task<McpConfigurationImportResult> InitializeAsync(CancellationToken cancellationToken = default);
     Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default);
     Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<string>> DiscoverAsync(ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken);
-    Task DisconnectAsync(string serverId, CancellationToken cancellationToken = default);
+    Task<McpConnectionPresentation> DiscoverAsync(ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken);
+    Task<McpConnectionPresentation> DisconnectAsync(string serverId, CancellationToken cancellationToken = default);
     Task<McpConnectionPresentation> GetPresentationAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken = default);
     Task AuthorizeAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken);
-    Task ClearAuthorizationAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken);
+    Task<McpConnectionPresentation> ClearAuthorizationAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken);
 }
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
