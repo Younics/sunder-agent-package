@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>2.1.0</Version>
+    <Version>2.1.1</Version>
     <AssemblyName>Sunder.Package.Agent.Mcp</AssemblyName>
     <RootNamespace>Sunder.Package.Agent.Mcp</RootNamespace>
     <SunderPackageFamilyId>younics.ai.agent.mcp</SunderPackageFamilyId>
@@ -16,6 +16,7 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderSdkCapability Include="installed-node-launcher.v1" Condition="'$(SunderPackageCompilationRole)' == 'worker'" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="ModelContextProtocol.Core" />

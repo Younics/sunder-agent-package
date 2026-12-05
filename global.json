@@ -5,6 +5,6 @@
     "allowPrerelease": false
   },
   "msbuild-sdks": {
-    "Sunder.Package.Build": "1.2.1"
+    "Sunder.Package.Build": "1.2.2"
   }
 }
