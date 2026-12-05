@@ -16,6 +16,11 @@ the complete API body and ABI must remain unchanged. Public contract versions an
 bytes are never projected. This does not edit the reviewed inventory/record files,
 re-freeze a public API, change a dependency lock or qualify untested artifacts.
 
+During extension release inspection, a retained dependency's private API is checked
+against the reviewed records at **its own producer commit**. Its pinned native
+evidence must identify the exact archive and version. Selected packages and all
+public descriptors still use the current reviewed expectations.
+
 Compact pagination added `read-compact-transcript` and `read-activity-members` to
 runtime-catalog `2.0.0`; its frozen evidence remains retained. The Agent
 owner and Subagents owner each gain the corresponding two App reads. These are
