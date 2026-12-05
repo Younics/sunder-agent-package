@@ -16,6 +16,7 @@ using McpWorker::Sunder.Package.Agent.Mcp;
 using McpWorker::Sunder.Package.Agent.Mcp.Runtime;
 using McpWorker::Sunder.Package.Agent.Mcp.Services;
 using AgentMcpSettingsViewModel = McpApp::Sunder.Package.Agent.Mcp.AgentMcpSettingsViewModel;
+using IMcpPresentationDispatcher = McpApp::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher;
 using McpAppRuntimeGateway = McpApp::Sunder.Package.Agent.Mcp.Runtime.McpAppRuntimeGateway;
 using McpAppManagementService = McpApp::Sunder.Generated.Packages.Younics_Ai_Agent_Mcp_Services.IManagementService;
 using AgentToolDispatchedEvent = McpWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentToolDispatchedEvent;
@@ -182,6 +183,36 @@ public sealed class McpRefactorTests
         finally
         {
             root.Delete(recursive: true);
+        }
+    }
+
+    [UnixFact("The login profile fixture requires an interactive POSIX shell.")]
+    public async Task CommandResolver_ReadsInteractiveProfilePathWithoutItsStartupBanner()
+    {
+        var home = Directory.CreateTempSubdirectory("sunder-mcp-profile-");
+        try
+        {
+            var profile = Path.Combine(home.FullName, "interactive.profile");
+            await File.WriteAllTextAsync(profile, """
+                printf 'Welcome to the interactive shell!\n'
+                export PATH="$MCP_TEST_BIN:/usr/bin:/bin"
+                """);
+            var bin = home.CreateSubdirectory("user node").FullName;
+            var environment = new Dictionary<string, string?>
+            {
+                ["HOME"] = home.FullName,
+                ["ENV"] = profile,
+                ["MCP_TEST_BIN"] = bin,
+            };
+
+            var path = await McpCommandResolver.TryReadLoginShellPathAsync(
+                "/bin/sh", environment, NullLogger.Instance, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+            Assert.Equal($"{bin}:/usr/bin:/bin", path);
+        }
+        finally
+        {
+            home.Delete(recursive: true);
         }
     }
 
@@ -1917,13 +1948,14 @@ public sealed class McpRefactorTests
     [Theory]
     [InlineData("env", """{"type":"local","command":["example-mcp"],"env":{"API_KEY":"test-key"}}""")]
     [InlineData("headers", """{"type":"remote","url":"https://example.com/mcp","headers":{"API_KEY":"test-key"}}""")]
-    public async Task SettingsSave_ReopenedBlankCredentialReachesConnection(string section, string configuration)
+    public Task SettingsSave_ReopenedBlankCredentialReachesConnection(string section, string configuration)
+        => SettingsDispatcher.RunAsync(async dispatcher =>
     {
         var context = new TestPackageContext();
         var catalog = new McpServerCatalogService(context);
         var factory = new FakeConnectionFactory();
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
-        using var fixture = CreateSettingsViewModel(context, catalog, manager);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
         var viewModel = fixture.ViewModel;
         await viewModel.Initialization;
         viewModel.CreateServerCommand.Execute(null);
@@ -1954,17 +1986,18 @@ public sealed class McpRefactorTests
         Assert.Equal("test-key", values["API_KEY"]);
         Assert.True(viewModel.IsConnectionStatusSuccess, viewModel.ConnectionStatusText);
         Assert.Contains("no tools", viewModel.ConnectionStatusDetail, StringComparison.Ordinal);
-    }
+    });
 
     [Fact]
-    public async Task SettingsCommands_DisableOverlappingOperationsUntilCancellationSettles()
+    public Task SettingsCommands_DisableOverlappingOperationsUntilCancellationSettles()
+        => SettingsDispatcher.RunAsync(async dispatcher =>
     {
         var context = new TestPackageContext();
         var catalog = new McpServerCatalogService(context);
         await catalog.SaveServerAsync(CreateServer("one", "one"), Empty, Empty);
         var factory = new FakeConnectionFactory { BlockConnect = true };
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
-        using var fixture = CreateSettingsViewModel(context, catalog, manager);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
         var viewModel = fixture.ViewModel;
         await viewModel.Initialization;
         viewModel.ActivateServer(Assert.Single(viewModel.Servers));
@@ -1981,17 +2014,18 @@ public sealed class McpRefactorTests
         Assert.False(viewModel.SaveCommand.CanExecute(null));
         await discovery;
         Assert.True(viewModel.SaveCommand.CanExecute(null));
-    }
+    });
 
     [Fact]
-    public async Task SettingsCatalogChange_WhileBusyReloadsAfterOperationSettles()
+    public Task SettingsCatalogChange_WhileBusyReloadsAfterOperationSettles()
+        => SettingsDispatcher.RunAsync(async dispatcher =>
     {
         var context = new TestPackageContext();
         var catalog = new McpServerCatalogService(context);
         await catalog.SaveServerAsync(CreateServer("one", "one"), Empty, Empty);
         var factory = new FakeConnectionFactory { BlockConnect = true };
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
-        using var fixture = CreateSettingsViewModel(context, catalog, manager);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
         var viewModel = fixture.ViewModel;
         await viewModel.Initialization;
 
@@ -2009,7 +2043,7 @@ public sealed class McpRefactorTests
         await WaitUntilAsync(() => viewModel.Servers.Count == 2);
 
         Assert.Contains(viewModel.Servers, server => server.ServerId == "two");
-    }
+    });
 
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>();
 
@@ -2090,7 +2124,8 @@ public sealed class McpRefactorTests
     private static McpSettingsViewModelFixture CreateSettingsViewModel(
         TestPackageContext context,
         McpServerCatalogService catalog,
-        McpClientConnectionManager connections)
+        McpClientConnectionManager connections,
+        IMcpPresentationDispatcher dispatcher)
     {
         var configuration = new McpConfigurationCoordinator(
             new McpEcosystemConfigurationImporter(catalog),
@@ -2107,7 +2142,7 @@ public sealed class McpRefactorTests
             NullPackageCallbackClient.Instance);
         return new McpSettingsViewModelFixture(
             new AgentMcpSettingsViewModel(
-                AgentRoleBoundary.As<McpApp::Sunder.Package.Agent.Mcp.Runtime.IMcpManagementGateway>(gateway)),
+                AgentRoleBoundary.As<McpApp::Sunder.Package.Agent.Mcp.Runtime.IMcpManagementGateway>(gateway), dispatcher),
             gateway,
             configuration);
     }
@@ -2316,6 +2351,22 @@ public sealed class McpRefactorTests
         public IPackageSettings Settings { get; } = new EmptySettings();
         IPackageSecrets IPackageContext.Secrets => Secrets;
         public IPackageLogging Logging { get; } = NullPackageLogging.Instance;
+    }
+
+    // Without an Avalonia App, the default dispatcher runs inline on the caller's thread.
+    // Keep UI commands and Worker change notifications on one queue, as in the actual App.
+    private sealed class SettingsDispatcher : IMcpPresentationDispatcher
+    {
+        private readonly TaskFactory _queue = new(new ConcurrentExclusiveSchedulerPair(TaskScheduler.Default).ExclusiveScheduler);
+
+        public bool CheckAccess() => TaskScheduler.Current == _queue.Scheduler;
+        public Task InvokeAsync(Action action) => _queue.StartNew(action);
+
+        internal static Task RunAsync(Func<SettingsDispatcher, Task> test)
+        {
+            var dispatcher = new SettingsDispatcher();
+            return dispatcher._queue.StartNew(() => test(dispatcher)).Unwrap();
+        }
     }
 
     private sealed class McpSettingsViewModelFixture(

@@ -22,6 +22,7 @@ internal static class SettingsLayoutFixtures
         public int CommonImports { get; private set; }
         public int FileImports { get; private set; }
         public IReadOnlyList<Mcp.ConfiguredMcpServerRecord> Servers { get; init; } = [];
+        public McpConnectionPresentation? DiscoveryResult { get; init; }
         public bool SignedIn { get; private set; }
         private bool _connected;
         public IReadOnlyList<McpCatalogDiagnostic> Diagnostics => [];
@@ -47,10 +48,16 @@ internal static class SettingsLayoutFixtures
             return GetPresentationAsync(Servers.Single(server => server.ServerId == serverId), cancellationToken);
         }
         public Task<McpConnectionPresentation> GetPresentationAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken = default)
-            => Task.FromResult(new McpConnectionPresentation(
+        {
+            if (_connected && DiscoveryResult is { } result)
+            {
+                return Task.FromResult(result with { HasAuthorization = SignedIn });
+            }
+            return Task.FromResult(new McpConnectionPresentation(
                 new(server.ServerId, _connected ? McpConnectionStatusKind.Connected : McpConnectionStatusKind.Idle,
                     _connected ? "Connected" : "Not connected", _connected ? 1 : 0, ToolCount: _connected ? 1 : null),
                 _connected ? "1 tool available." : string.Empty, string.Empty) { HasAuthorization = SignedIn });
+        }
         public Task AuthorizeAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken)
         {
             SignedIn = true;

@@ -141,22 +141,58 @@ internal static class McpCommandResolver
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        var shell = Environment.GetEnvironmentVariable("SHELL");
-        if (string.IsNullOrWhiteSpace(shell) || !File.Exists(shell))
+        var shell = baseEnvironment.GetValueOrDefault("SHELL");
+        if (!IsShellPath(shell))
         {
-            shell = OperatingSystem.IsMacOS() ? "/bin/zsh" : "/bin/sh";
+            // Desktop Workers may not inherit SHELL. Ask the account database, including directory users.
+            var mac = OperatingSystem.IsMacOS();
+            var lookup = mac ? "/usr/bin/id" : "/usr/bin/getent";
+            if (File.Exists(lookup))
+            {
+                var account = await ReadProbeOutputAsync(lookup, mac ? ["-P"] : ["passwd", Environment.UserName],
+                    baseEnvironment, logger, ShellProbeTimeout, cancellationToken).ConfigureAwait(false);
+                shell = account?.TrimEnd('\r', '\n').Split(':').LastOrDefault();
+            }
+            if (!IsShellPath(shell))
+            {
+                shell = mac ? "/bin/zsh" : "/bin/sh";
+            }
         }
 
         return await TryReadLoginShellPathAsync(
-            shell,
+            shell!,
             baseEnvironment,
             logger,
             ShellProbeTimeout,
             cancellationToken).ConfigureAwait(false);
     }
 
+    private static bool IsShellPath(string? shell)
+        => !string.IsNullOrWhiteSpace(shell) && Path.IsPathFullyQualified(shell) && File.Exists(shell);
+
     internal static async Task<string?> TryReadLoginShellPathAsync(
         string shell,
+        IReadOnlyDictionary<string, string?> baseEnvironment,
+        ILogger logger,
+        TimeSpan probeTimeout,
+        CancellationToken cancellationToken)
+    {
+        // Version managers commonly initialize in the interactive profile. Frame only the exported
+        // PATH so a welcome banner (or the login shell's list syntax) cannot alter command lookup.
+        const string printPath = """exec /bin/sh -c 'printf "\000%s\000" "$PATH"'""";
+        var output = await ReadProbeOutputAsync(shell, ["-ilc", printPath], baseEnvironment,
+            logger, probeTimeout, cancellationToken).ConfigureAwait(false);
+        if (output is not { Length: >= 2 } || output[^1] != '\0')
+        {
+            return null;
+        }
+        var start = output.LastIndexOf('\0', output.Length - 2);
+        return start < 0 ? null : output[(start + 1)..^1];
+    }
+
+    private static async Task<string?> ReadProbeOutputAsync(
+        string executable,
+        string[] arguments,
         IReadOnlyDictionary<string, string?> baseEnvironment,
         ILogger logger,
         TimeSpan probeTimeout,
@@ -166,20 +202,23 @@ internal static class McpCommandResolver
         timeout.CancelAfter(probeTimeout);
         Process? process = null;
         Task<string>? outputTask = null;
-        Task<string>? errorTask = null;
+        Task? errorTask = null;
         try
         {
             process = new Process
             {
-                StartInfo = new ProcessStartInfo(shell)
+                StartInfo = new ProcessStartInfo(executable)
                 {
+                    RedirectStandardInput = true,
                     RedirectStandardError = true,
                     RedirectStandardOutput = true,
                     UseShellExecute = false,
                 },
             };
-            process.StartInfo.ArgumentList.Add("-lc");
-            process.StartInfo.ArgumentList.Add("printf '%s' \"$PATH\"");
+            foreach (var argument in arguments)
+            {
+                process.StartInfo.ArgumentList.Add(argument);
+            }
             process.StartInfo.Environment.Clear();
             foreach (var item in baseEnvironment)
             {
@@ -194,11 +233,12 @@ internal static class McpCommandResolver
                 return null;
             }
 
+            process.StandardInput.Close();
             outputTask = process.StandardOutput.ReadToEndAsync();
-            errorTask = process.StandardError.ReadToEndAsync();
+            errorTask = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             await Task.WhenAll(outputTask, errorTask).WaitAsync(timeout.Token).ConfigureAwait(false);
-            return process.ExitCode == 0 ? (await outputTask.ConfigureAwait(false)).Trim() : null;
+            return process.ExitCode == 0 ? await outputTask.ConfigureAwait(false) : null;
         }
         catch (OperationCanceledException)
         {
@@ -221,8 +261,8 @@ internal static class McpCommandResolver
 
     private static async Task TerminateAndDrainAsync(
         Process? process,
-        Task<string>? outputTask,
-        Task<string>? errorTask,
+        Task? outputTask,
+        Task? errorTask,
         ILogger logger)
     {
         if (process is null)

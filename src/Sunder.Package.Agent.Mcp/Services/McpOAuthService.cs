@@ -11,6 +11,7 @@ public sealed class McpOAuthService : IAsyncDisposable
     private static readonly Uri NonInteractiveRedirectUri = new("https://sunder.invalid/mcp/oauth/callback");
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IPackageContext _packageContext;
+    private readonly Func<HttpClient> _createHttpClient;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<McpOAuthService> _logger;
     private readonly object _syncRoot = new();
@@ -19,9 +20,14 @@ public sealed class McpOAuthService : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
 
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public McpOAuthService(IPackageContext packageContext)
+        : this(packageContext, static () => new HttpClient()) { }
+
+    internal McpOAuthService(IPackageContext packageContext, Func<HttpClient> createHttpClient)
     {
         _packageContext = packageContext;
+        _createHttpClient = createHttpClient;
         _loggerFactory = packageContext.Logging.LoggerFactory;
         _logger = _loggerFactory.CreateLogger<McpOAuthService>();
     }
@@ -198,6 +204,7 @@ public sealed class McpOAuthService : IAsyncDisposable
 
     private async Task RunAuthorizationAsync(ConfiguredMcpServerRecord server, McpOAuthFlow flow)
     {
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(flow.Lifetime.Token);
         var options = new HttpClientTransportOptions
         {
             Name = server.DisplayName,
@@ -209,16 +216,28 @@ public sealed class McpOAuthService : IAsyncDisposable
                 flow.RedirectUri,
                 (context, cancellationToken) =>
                     HandleAuthorizationCallbackAsync(flow, context, cancellationToken),
-                flow.Lifetime.Token),
+                flow.Lifetime.Token,
+                onTokensStored: probe.Cancel),
         };
-        using var httpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var transport = new HttpClientTransport(options, httpClient, _loggerFactory);
-        await using var client = await McpClient.CreateAsync(
-            transport,
-            new McpClientOptions { InitializationTimeout = Timeout.InfiniteTimeSpan },
-            _loggerFactory,
-            flow.Lifetime.Token).ConfigureAwait(false);
-        await client.ListToolsAsync(cancellationToken: flow.Lifetime.Token).ConfigureAwait(false);
+        using var httpClient = _createHttpClient();
+        httpClient.Timeout = Timeout.InfiniteTimeSpan;
+        await using var transport = new HttpClientTransport(options, httpClient, _loggerFactory);
+        try
+        {
+            // Some servers challenge initialize, others challenge tools/list. Stop this probe
+            // once the SDK has validated the callback and persisted its token. Settings makes
+            // a separate connection to report the actual discovery outcome.
+            await using var client = await McpClient.CreateAsync(
+                transport,
+                new McpClientOptions { InitializationTimeout = Timeout.InfiniteTimeSpan },
+                _loggerFactory,
+                probe.Token).ConfigureAwait(false);
+            await client.ListToolsAsync(cancellationToken: probe.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (probe.IsCancellationRequested && !flow.Lifetime.IsCancellationRequested && !IsFatal(error))
+        {
+            // The SDK may surface transport shutdown as an HTTP or protocol error.
+        }
     }
 
     private static async Task<AuthorizationResult?> HandleAuthorizationCallbackAsync(
@@ -252,7 +271,8 @@ public sealed class McpOAuthService : IAsyncDisposable
         ConfiguredMcpServerRecord server,
         Uri redirectUri,
         Func<AuthorizationCallbackContext, CancellationToken, Task<AuthorizationResult?>> callback,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? onTokensStored = null)
     {
         var registration = await ReadClientRegistrationAsync(server.ServerId, redirectUri, cancellationToken);
         var explicitClientSecret = await _packageContext.Secrets.GetSecretAsync(
@@ -263,7 +283,7 @@ public sealed class McpOAuthService : IAsyncDisposable
             ClientId = string.IsNullOrWhiteSpace(server.OAuthClientId) ? registration?.ClientId : server.OAuthClientId,
             ClientSecret = string.IsNullOrWhiteSpace(explicitClientSecret) ? registration?.ClientSecret : explicitClientSecret,
             Scopes = server.OAuthScopes.Length == 0 ? null : server.OAuthScopes,
-            TokenCache = new SecretTokenCache(_packageContext, server.ServerId),
+            TokenCache = new SecretTokenCache(_packageContext, server.ServerId, onTokensStored),
             AuthorizationCallbackHandler = callback,
             DynamicClientRegistration = string.IsNullOrWhiteSpace(server.OAuthClientId)
                 ? new DynamicClientRegistrationOptions
@@ -360,13 +380,16 @@ public sealed class McpOAuthService : IAsyncDisposable
 
     private sealed record StoredOAuthClientRegistration(string? ClientId, string? ClientSecret, string? RedirectUri);
 
-    private sealed class SecretTokenCache(IPackageContext packageContext, string serverId) : ITokenCache
+    private sealed class SecretTokenCache(IPackageContext packageContext, string serverId, Action? onTokensStored) : ITokenCache
     {
         public async ValueTask StoreTokensAsync(TokenContainer tokens, CancellationToken cancellationToken)
-            => await packageContext.Secrets.SetSecretAsync(
+        {
+            await packageContext.Secrets.SetSecretAsync(
                 McpOAuthSecretKeys.TokenCache(serverId),
                 JsonSerializer.Serialize(tokens, JsonOptions),
                 cancellationToken);
+            onTokensStored?.Invoke();
+        }
 
         public async ValueTask<TokenContainer?> GetTokensAsync(CancellationToken cancellationToken)
         {

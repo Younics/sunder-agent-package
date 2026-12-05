@@ -8,6 +8,7 @@ using Avalonia.VisualTree;
 using AvaloniaEdit;
 using BuilderApp::Sunder.Package.Agent.Builder;
 using McpApp::Sunder.Package.Agent.Mcp;
+using McpApp::Sunder.Package.Agent.Mcp.Services;
 using Sunder.Sdk.Abstractions;
 using Xunit;
 
@@ -15,6 +16,43 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed partial class SettingsLayoutTests
 {
+    [AvaloniaTheory]
+    [InlineData(McpConnectionStatusKind.Connected, "Connected", "Connected, but the server returned no tools.")]
+    [InlineData(McpConnectionStatusKind.Error, "Tool discovery failed.", "")]
+    public async Task BrowserSignInShowsTheActualDiscoveryOutcome(McpConnectionStatusKind kind, string message, string detail)
+    {
+        var connected = kind == McpConnectionStatusKind.Connected;
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [new() { ServerId = "remote", Name = "remote", DisplayName = "Remote", OAuthEnabled = true,
+                TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }],
+            DiscoveryResult = new(new("remote", kind, message, connected ? 1 : 0, ToolCount: connected ? 0 : null), detail, ""),
+        };
+        using var model = new AgentMcpSettingsViewModel(gateway);
+        await model.InitializeAsync();
+        using var view = new AgentMcpSettingsView(model);
+        var window = new Window { Width = 620, Height = 720, Content = view };
+        window.Show();
+        try
+        {
+            model.ActivateServer(Assert.Single(model.Servers));
+            await model.CurrentDocumentLoad;
+            await model.CurrentConnectionStatusLoad;
+            await model.AuthorizeMcpServerCommand.ExecuteAsync(null);
+            window.UpdateLayout();
+
+            Assert.True(model.HasAuthorization);
+            Assert.Equal(connected, model.IsConnectionStatusSuccess);
+            var rendered = view.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible)
+                .Select(block => block.Text).ToArray();
+            Assert.Contains(message, rendered);
+            Assert.Contains(connected ? detail : "Signed in. Tool discovery failed.", rendered);
+            Assert.Equal(!connected, model.IsStatusWarning);
+            Assert.DoesNotContain(view.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible && Equals(button.Content, "Auth"));
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTheory]
     [InlineData(360)]
     [InlineData(620)]
