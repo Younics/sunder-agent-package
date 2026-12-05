@@ -144,14 +144,15 @@ def tests(state_path, lane):
                 and (lane != "package" or "PackageCompatibility" in row.get("lanes", []))]
     artifact = POLICY["artifactProducer"]
     owners = {row["owner"] for row in inventory["projects"]}
-    required_linux = [name for name in POLICY["requiredLinux"] if POLICY["requiredLinuxOwners"][name] in owners
-                      and (state.get("selectedPackages") is None or POLICY["requiredLinuxOwners"][name] in state["selectedPackages"])]
+    selected = state.get("selectedPackages")
+    required_linux = [name for name, owner in POLICY["requiredLinuxOwners"].items()
+                      if owner in owners and (selected is None or owner in selected)]
     directory = source / "artifacts/test-results" / ("artifact" if lane == "artifact" else "required" if lane == "required-linux" else "full")
     if lane == "source":
         projects = [row["path"] for row in inventory["projects"] if mode in row["modes"] and not row.get("requiredOnly")]
         filter_value = "FullyQualifiedName!~" + artifact
         if sys.platform == "linux":
-            filter_value += "".join("&FullyQualifiedName!~" + name for name in POLICY["requiredLinux"])
+            filter_value += "".join("&FullyQualifiedName!~" + name for name in POLICY["requiredLinuxOwners"])
     elif lane == "artifact":
         projects = ["tests/Sunder.Package.Agent.Integration.Tests/Sunder.Package.Agent.Integration.Tests.csproj"]
         filter_value = "FullyQualifiedName~" + artifact
@@ -252,12 +253,13 @@ def validate(state_path, mode, stress=False, *, rid=None, pack_source=True):
                     tests(state_path, "artifact")
                 if platform == "linux":
                     os.environ.update(SUNDER_DOCKER_INTEGRATION="1", SUNDER_REQUIRE_TEST_PREREQUISITES="1")
-                    owners = {row["owner"] for row in json.loads((source / "artifacts/reports/test-inventory.json").read_text())["projects"]}
-                    required_owners = owners & set(POLICY["requiredLinuxOwners"].values())
-                    if state.get("selectedPackages") is not None:
-                        required_owners &= set(state["selectedPackages"])
-                    if required_owners:
-                        if "younics.ai.agent.execution.docker" in required_owners:
+                    inventory = json.loads((source / "artifacts/reports/test-inventory.json").read_text())
+                    required_owners = set(POLICY["requiredLinuxOwners"].values())
+                    selected = state.get("selectedPackages")
+                    required_projects = [row for row in inventory["projects"] if row["owner"] in required_owners
+                                         and (selected is None or row["owner"] in selected)]
+                    if required_projects:
+                        if any("Docker" in row["capabilities"] for row in required_projects):
                             # The test deliberately inspects an already-provisioned
                             # image. Acquisition belongs to the owning CI lane.
                             run("docker", "pull", "--", os.environ.get("SUNDER_DOCKER_INTEGRATION_IMAGE", "node:22-alpine"),

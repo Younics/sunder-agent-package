@@ -88,7 +88,7 @@ public sealed class PackageFamilyArchiveContractTests
                 package,
                 package.Version,
                 inventory.Versions,
-                inventory.ContractIdentities);
+                ReadContractIdentities(package));
         }
 
         Assert.InRange(familyBytes, 1, MaxFamilyBytes);
@@ -100,6 +100,7 @@ public sealed class PackageFamilyArchiveContractTests
     [Trait("Capability", "PackageArchive")]
     [Trait("OS", "Any")]
     [Trait("Size", "Large")]
+    [Trait("ReleasePhase", "InstalledProjection")]
     public void ReleaseArchives_MeetInstalledProjectionBudget()
         => VerifyMeasuredInstalledProjectionGate(ResolveArchiveDirectory(), LoadInventory());
 
@@ -135,7 +136,7 @@ public sealed class PackageFamilyArchiveContractTests
                     package,
                     package.Version,
                     inventory.Versions,
-                    inventory.ContractIdentities);
+                    ReadContractIdentities(package));
             });
         Assert.Contains("SHA-256", exception.Message, StringComparison.Ordinal);
     }
@@ -171,7 +172,7 @@ public sealed class PackageFamilyArchiveContractTests
                 package,
                 package.Version,
                 inventory.Versions,
-                inventory.ContractIdentities);
+                ReadContractIdentities(package));
         });
         Assert.Contains("noncanonical", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -195,7 +196,7 @@ public sealed class PackageFamilyArchiveContractTests
             using var manifest = ReadJson(archive, ManifestPath, package.PackageId);
             VerifyContractHashes(archive, manifest.RootElement,
                 manifest.RootElement.GetProperty("provides").EnumerateArray().ToArray(),
-                package.PackageId, inventory.ContractIdentities);
+                package.PackageId, ReadContractIdentities(package));
         }
         using (var source = ZipFile.OpenRead(sourcePath))
         {
@@ -711,14 +712,17 @@ public sealed class PackageFamilyArchiveContractTests
             if (contractIdentities.TryGetValue(ContractKey(contractId, version), out var candidate))
             {
                 Require(
-                    descriptorSha256 == candidate.DescriptorSha256 && abiSha256 == candidate.AbiSha256,
+                    RequiredString(bundle, "exposure") == candidate.Exposure
+                    && descriptorSha256 == candidate.DescriptorSha256 && abiSha256 == candidate.AbiSha256,
                     $"{packageId}: descriptor identity for '{contractId}@{version}' does not match the compatibility candidate.");
             }
             else
             {
                 Require(
-                    !contractId.StartsWith("younics.ai.agent.", StringComparison.Ordinal)
-                    && !contractId.StartsWith("younics.sunder.package.maker.", StringComparison.Ordinal),
+                    RequiredString(bundle, "exposure") != "package"
+                    && !CurrentContractInventory.Packages.Any(owner =>
+                        RequiredString(bundle, "authorityId") == owner.PackageId
+                        || contractId.StartsWith(owner.PackageId + ".", StringComparison.Ordinal)),
                     $"{packageId}: Agent descriptor '{contractId}@{version}' is absent from the compatibility candidate.");
             }
         }
@@ -947,7 +951,7 @@ public sealed class PackageFamilyArchiveContractTests
             Assert.Contains(CurrentContractInventory.Packages, package => package.PackageId == subject);
         if (planRows is not null)
             Assert.Equal(CurrentContractInventory.Packages.Select(package => package.PackageId)
-                    .Where(id => subject == null || id == subject || id == "younics.ai.agent").Order(StringComparer.Ordinal),
+                    .Where(id => subject == null || id == subject || id == CurrentContractInventory.AgentId).Order(StringComparer.Ordinal),
                 planRows.Keys.Order(StringComparer.Ordinal));
         var framework = XDocument.Load(Path.Combine(source, "Directory.Build.props"))
             .Root!.Elements("PropertyGroup").Elements("TargetFramework").Single().Value;
@@ -980,7 +984,7 @@ public sealed class PackageFamilyArchiveContractTests
             packages.ToDictionary(package => package.PackageId, package => package.Version, StringComparer.Ordinal));
     }
 
-    private static Dictionary<string, SunderRpcContractDescriptor> ReadRetainedPrivateRecords(PackageExpectation package)
+    private static IEnumerable<SunderRpcContractDescriptor> ReadRetainedPrivateRecords(PackageExpectation package)
     {
         var directory = Environment.GetEnvironmentVariable("SUNDER_AGENT_RETAINED_ARCHIVE_DIR")
             ?? throw new InvalidDataException("Missing retained contract records directory.");
@@ -989,39 +993,40 @@ public sealed class PackageFamilyArchiveContractTests
             Path.Combine(directory, $"contract-records-{package.RetainedEvidenceSha256}.json")));
         return records.RootElement.GetProperty("contracts").EnumerateArray()
             .Where(entry => RequiredString(entry, "packageId") == package.PackageId && RequiredString(entry, "exposure") == "package")
-            .Select(CurrentContractRecords.ParseReviewedRecord)
-            .ToDictionary(descriptor => descriptor.ContractId, StringComparer.Ordinal);
+            .Select(entry => CurrentContractRecords.ReadPrivateRecord(entry, package.Version))
+            .ToArray();
     }
 
-    private static IReadOnlyDictionary<string, ContractIdentity> ReadContractIdentities(
-        IReadOnlyList<PackageExpectation> packages, IReadOnlyDictionary<string, string> versions)
+    private static IReadOnlyDictionary<string, ContractIdentity> ReadContractIdentities(PackageExpectation package)
     {
-        var retainedPrivate = packages.Where(package => package.RetainedEvidenceSha256 is not null)
-            .ToDictionary(package => package.PackageId, ReadRetainedPrivateRecords, StringComparer.Ordinal);
-        var identities = new List<ContractIdentity>();
+        var identities = new Dictionary<string, ContractIdentity>(StringComparer.Ordinal);
+        void Add(SunderRpcContractDescriptor descriptor, string exposure)
+            => identities.Add(ContractKey(descriptor.ContractId, descriptor.Version),
+                new(exposure, descriptor.Sha256, descriptor.AbiSha256));
+
         foreach (var expected in CurrentContractInventory.Contracts)
         {
-            // An older dependency can have a different private API body. Only its
-            // producer's reviewed record can be projected to the retained version.
-            var descriptor = expected.Exposure == "package" && retainedPrivate.TryGetValue(expected.PackageId, out var records)
-                ? records[expected.ContractId] : CurrentContractRecords.Get(expected.ContractId);
-            if (expected.Exposure == "package" && versions.TryGetValue(expected.PackageId, out var version) && descriptor.Version != version)
-                descriptor = CurrentContractRecords.ProjectPrivateVersion(descriptor, version);
-            identities.Add(new(descriptor.ContractId, descriptor.Version, descriptor.Sha256, descriptor.AbiSha256));
+            if (expected.Exposure == "package" && (expected.PackageId != package.PackageId || package.RetainedEvidenceSha256 is not null))
+                continue;
+            var descriptor = CurrentContractRecords.Get(expected.ContractId);
+            if (expected.Exposure == "package" && descriptor.Version != package.Version)
+                descriptor = CurrentContractRecords.ProjectPrivateVersion(descriptor, package.Version);
+            Add(descriptor, expected.Exposure);
         }
-        var stack = Sunder.Sdk.Stacks.SunderStackContributorRpc.Descriptor;
-        identities.Add(new(stack.ContractId, stack.Version, stack.Sha256, stack.AbiSha256));
-        return identities.ToDictionary(
-            static identity => ContractKey(identity.ContractId, identity.Version), StringComparer.Ordinal);
+        // Private contracts can be added, removed or changed between releases.
+        // A retained archive owns the whole private surface from its producer.
+        if (package.RetainedEvidenceSha256 is not null)
+        {
+            foreach (var descriptor in ReadRetainedPrivateRecords(package))
+                Add(descriptor, "package");
+        }
+        Add(Sunder.Sdk.Stacks.SunderStackContributorRpc.Descriptor, "public");
+        return identities;
     }
 
     private sealed record PackageInventory(
         IReadOnlyList<PackageExpectation> Packages,
-        IReadOnlyDictionary<string, string> Versions)
-    {
-        private readonly Lazy<IReadOnlyDictionary<string, ContractIdentity>> _identities = new(() => ReadContractIdentities(Packages, Versions));
-        public IReadOnlyDictionary<string, ContractIdentity> ContractIdentities => _identities.Value;
-    }
+        IReadOnlyDictionary<string, string> Versions);
 
     private static IReadOnlyDictionary<string, string> ReadDependencyRanges(string path)
     {
@@ -1041,8 +1046,7 @@ public sealed class PackageFamilyArchiveContractTests
         string? RetainedEvidenceSha256 = null);
 
     private sealed record ContractIdentity(
-        string ContractId,
-        string Version,
+        string Exposure,
         string DescriptorSha256,
         string AbiSha256);
 

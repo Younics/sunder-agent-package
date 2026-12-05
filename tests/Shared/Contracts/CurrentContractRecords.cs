@@ -26,6 +26,18 @@ internal static class CurrentContractRecords
     internal static SunderRpcContractDescriptor ProjectPrivateVersion(SunderRpcContractDescriptor reviewed, string version)
     {
         Assert.Equal("package", CurrentContractInventory.Find(reviewed.ContractId).Exposure);
+        return WithPrivateVersion(reviewed, version);
+    }
+
+    internal static SunderRpcContractDescriptor ReadPrivateRecord(JsonElement entry, string version)
+    {
+        Assert.Equal("package", entry.GetProperty("exposure").GetString());
+        return WithPrivateVersion(ParseReviewedRecord(entry), version);
+    }
+
+    private static SunderRpcContractDescriptor WithPrivateVersion(SunderRpcContractDescriptor reviewed, string version)
+    {
+        if (reviewed.Version == version) return reviewed;
         var document = JsonNode.Parse(reviewed.GetCanonicalUtf8())!;
         document["version"] = version;
         var projected = SunderRpcContractDescriptor.Parse(JsonSerializer.SerializeToUtf8Bytes(document));

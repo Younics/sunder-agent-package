@@ -115,9 +115,8 @@ def main(args):
         prepare_retained_contract_records(plan, context / "retained")
         env = dict(os.environ, SUNDER_REQUIRE_TEST_PREREQUISITES="1", SUNDER_AGENT_REPOSITORY_ROOT=str(ROOT),
                    SUNDER_AGENT_PACKAGE_ARCHIVE_DIR=str(family))
-        test_filter = "(FullyQualifiedName~PackageFamilyArchiveContractTests|FullyQualifiedName~AppNativeAssetContractTests)&FullyQualifiedName!~MeetInstalledProjectionBudget"
         run(["dotnet", "vstest", "artifacts/package-test-binaries/Sunder.Package.Agent.Archive.Tests.dll",
-             "--TestCaseFilter:" + test_filter,
+             "--TestCaseFilter:ReleasePhase!=InstalledProjection",
              "--Logger:trx", "--ResultsDirectory:artifacts/archive-results"], env=env)
         run([sys.executable, "-B", "scripts/test/generate-test-duration-report.py", "artifacts/archive-results", "--expected-skips", "0"])
         output("index_sha256", release.file_sha(family / "archive-set.json"))
@@ -136,7 +135,7 @@ def main(args):
                                 family / "native-test-evidence.json", ROOT, family / "package-output-audit.json"))
         release.verify_family(ROOT, family, plan["registryOrigin"])
         run(["dotnet", "vstest", "artifacts/package-test-binaries/Sunder.Package.Agent.Archive.Tests.dll",
-             "--TestCaseFilter:FullyQualifiedName~MeetInstalledProjectionBudget", "--Logger:trx",
+             "--TestCaseFilter:ReleasePhase=InstalledProjection", "--Logger:trx",
              "--ResultsDirectory:artifacts/budget-results"], env=dict(os.environ, SUNDER_REQUIRE_TEST_PREREQUISITES="1",
                  SUNDER_AGENT_REPOSITORY_ROOT=str(ROOT), SUNDER_AGENT_PACKAGE_ARCHIVE_DIR=str(family),
                  SUNDER_AGENT_PACKAGE_OUTPUT_AUDIT_REQUIRED="1"))
