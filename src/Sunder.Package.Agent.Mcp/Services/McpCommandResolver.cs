@@ -14,8 +14,7 @@ internal static class McpCommandResolver
         IReadOnlyDictionary<string, string> environmentVariables,
         Action<string> standardError,
         ILogger logger,
-        CancellationToken cancellationToken,
-        string? installedNodeExecutable = null)
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (server.CommandParts.Length == 0)
@@ -52,15 +51,7 @@ internal static class McpCommandResolver
 
         var workingDirectory = ResolveWorkingDirectory(server.WorkingDirectory);
         var command = server.CommandParts[0];
-        if (!serverSetsPath && IsNodeCommand(command) && installedNodeExecutable is { Length: > 0 }
-            && Path.IsPathFullyQualified(installedNodeExecutable) && IsExecutableFile(installedNodeExecutable))
-        {
-            command = installedNodeExecutable;
-            var nodeDirectory = Path.GetDirectoryName(command)!;
-            var userPath = environment.GetValueOrDefault("PATH");
-            environment["PATH"] = string.IsNullOrEmpty(userPath) ? nodeDirectory : nodeDirectory + Path.PathSeparator + userPath;
-        }
-        else if (!HasPathSeparator(command))
+        if (!HasPathSeparator(command))
         {
             command = ResolveBareCommand(command, environment.GetValueOrDefault("PATH"), environment.GetValueOrDefault("PATHEXT"), workingDirectory)
                 ?? throw new FileNotFoundException($"Could not find '{command}' on the Runtime host user's PATH.");
@@ -113,26 +104,17 @@ internal static class McpCommandResolver
                     }
                 }
             }
-            else if (IsExecutableFile(candidate))
+            else if (File.Exists(candidate))
             {
-                return candidate;
+                const UnixFileMode executeBits = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+                if ((File.GetUnixFileMode(candidate) & executeBits) != 0)
+                {
+                    return candidate;
+                }
             }
         }
 
         return null;
-    }
-
-    private static bool IsNodeCommand(string command)
-        => OperatingSystem.IsWindows()
-            ? command.Equals("node", StringComparison.OrdinalIgnoreCase) || command.Equals("node.exe", StringComparison.OrdinalIgnoreCase)
-            : command == "node";
-
-    private static bool IsExecutableFile(string path)
-    {
-        if (!File.Exists(path)) return false;
-        if (OperatingSystem.IsWindows()) return true;
-        const UnixFileMode executeBits = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
-        return (File.GetUnixFileMode(path) & executeBits) != 0;
     }
 
     internal static string? ResolveWorkingDirectory(string? configuredWorkingDirectory)

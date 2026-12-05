@@ -16,7 +16,6 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
-    <SunderSdkCapability Include="installed-node-launcher.v1" Condition="'$(SunderPackageCompilationRole)' == 'worker'" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="ModelContextProtocol.Core" />
