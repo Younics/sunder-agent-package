@@ -11,6 +11,7 @@ import agent_ci as ci
 import agent_release as release
 import agent_selection as selection
 import release_inputs as inputs
+from version_selection import ensure_commit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,6 +20,37 @@ def output(name, value):
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             stream.write(f"{name}={value}\n")
+
+
+def prepare_retained_contract_records(plan, directory):
+    """Inspect a retained dependency against the reviewed records from its producer."""
+    for row in plan["packages"]:
+        if row["selected"]:
+            continue
+        locator = row["retainedEvidence"]
+        evidence = selection.load_retained_evidence(locator, directory)
+        archive = row["retainedArchive"]
+        produced_version = evidence["packageVersions"].get(row["packageId"]) if "packageVersions" in evidence else evidence.get("version")
+        inputs.require(dict(path=archive["name"], size=archive["size"], sha256=archive["sha256"]) in evidence["finalArtifacts"]
+                       and produced_version == row["version"],
+                       "Retained contract records require the original producer of the selected archive")
+        producer = release.digest(evidence["agentCommit"], 40)
+        ensure_commit(ROOT, producer)
+
+        def reviewed_file(name):
+            return subprocess.check_output(["git", "show", f"{producer}:compatibility/{name}"], cwd=ROOT)
+
+        inventory = reviewed_file("agent-current-inventory.json")
+        records = reviewed_file("agent-current-contracts.json")
+        document = release.decode(records)
+        inputs.require(document["schemaVersion"] == 1 and document["inventorySha256"] == release.sha(inventory),
+                       "Retained producer's contract records do not match its reviewed inventory")
+        path = directory / f"contract-records-{locator['sha256']}.json"
+        if path.exists():
+            inputs.require(inputs.regular(path).read_bytes() == records, "Retained producer's contract records changed")
+        else:
+            with path.open("xb") as output:
+                output.write(records)
 
 
 def main(args):
@@ -80,6 +112,7 @@ def main(args):
                 os.link(deps / name, context / "retained" / name)
         run([*native, "gather", candidate, family, plan_path, commit, ROOT])
         run([*helper, "prepare-verifier"])
+        prepare_retained_contract_records(plan, context / "retained")
         env = dict(os.environ, SUNDER_REQUIRE_TEST_PREREQUISITES="1", SUNDER_AGENT_REPOSITORY_ROOT=str(ROOT),
                    SUNDER_AGENT_PACKAGE_ARCHIVE_DIR=str(family))
         test_filter = "(FullyQualifiedName~PackageFamilyArchiveContractTests|FullyQualifiedName~AppNativeAssetContractTests)&FullyQualifiedName!~MeetInstalledProjectionBudget"

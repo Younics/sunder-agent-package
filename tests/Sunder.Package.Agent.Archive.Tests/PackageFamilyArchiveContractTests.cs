@@ -971,40 +971,57 @@ public sealed class PackageFamilyArchiveContractTests
                     package.GetProperty("providerIds").EnumerateArray()
                         .Select(static providerId => providerId.GetString()!)
                         .Order(StringComparer.Ordinal)
-                        .ToArray());
+                        .ToArray(),
+                    selected ? null : RequiredString(planRows![id].GetProperty("retainedEvidence"), "sha256"));
             })
             .OrderBy(static package => package.PackageId, StringComparer.Ordinal)
             .ToArray();
-        // Independently reviewed current records; never infer expected bytes from
-        // the archives under test or use a predecessor identity translation.
-        var currentIdentities = new List<ContractIdentity>();
+        return new PackageInventory(packages,
+            packages.ToDictionary(package => package.PackageId, package => package.Version, StringComparer.Ordinal));
+    }
+
+    private static Dictionary<string, SunderRpcContractDescriptor> ReadRetainedPrivateRecords(PackageExpectation package)
+    {
+        var directory = Environment.GetEnvironmentVariable("SUNDER_AGENT_RETAINED_ARCHIVE_DIR")
+            ?? throw new InvalidDataException("Missing retained contract records directory.");
+        AssertSha256(package.RetainedEvidenceSha256!);
+        using var records = JsonDocument.Parse(File.ReadAllBytes(
+            Path.Combine(directory, $"contract-records-{package.RetainedEvidenceSha256}.json")));
+        return records.RootElement.GetProperty("contracts").EnumerateArray()
+            .Where(entry => RequiredString(entry, "packageId") == package.PackageId && RequiredString(entry, "exposure") == "package")
+            .Select(CurrentContractRecords.ParseReviewedRecord)
+            .ToDictionary(descriptor => descriptor.ContractId, StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyDictionary<string, ContractIdentity> ReadContractIdentities(
+        IReadOnlyList<PackageExpectation> packages, IReadOnlyDictionary<string, string> versions)
+    {
+        var retainedPrivate = packages.Where(package => package.RetainedEvidenceSha256 is not null)
+            .ToDictionary(package => package.PackageId, ReadRetainedPrivateRecords, StringComparer.Ordinal);
+        var identities = new List<ContractIdentity>();
         foreach (var expected in CurrentContractInventory.Contracts)
         {
-            var descriptor = CurrentContractRecords.Get(expected.ContractId);
-            if (planRows is not null && planRows.ContainsKey(expected.PackageId) && expected.Exposure == "package")
-            {
-                var version = RequiredString(planRows[expected.PackageId], "version");
-                if (descriptor.Version != version)
-                    descriptor = CurrentContractRecords.ProjectPrivateVersion(descriptor, version);
-            }
-            currentIdentities.Add(new(descriptor.ContractId, descriptor.Version, descriptor.Sha256, descriptor.AbiSha256));
+            // An older dependency can have a different private API body. Only its
+            // producer's reviewed record can be projected to the retained version.
+            var descriptor = expected.Exposure == "package" && retainedPrivate.TryGetValue(expected.PackageId, out var records)
+                ? records[expected.ContractId] : CurrentContractRecords.Get(expected.ContractId);
+            if (expected.Exposure == "package" && versions.TryGetValue(expected.PackageId, out var version) && descriptor.Version != version)
+                descriptor = CurrentContractRecords.ProjectPrivateVersion(descriptor, version);
+            identities.Add(new(descriptor.ContractId, descriptor.Version, descriptor.Sha256, descriptor.AbiSha256));
         }
         var stack = Sunder.Sdk.Stacks.SunderStackContributorRpc.Descriptor;
-        currentIdentities.Add(new(stack.ContractId, stack.Version, stack.Sha256, stack.AbiSha256));
-        var contractIdentities = currentIdentities
-            .ToDictionary(
-                static identity => ContractKey(identity.ContractId, identity.Version),
-                StringComparer.Ordinal);
-        return new PackageInventory(
-            packages,
-            packages.ToDictionary(package => package.PackageId, package => package.Version, StringComparer.Ordinal),
-            contractIdentities);
+        identities.Add(new(stack.ContractId, stack.Version, stack.Sha256, stack.AbiSha256));
+        return identities.ToDictionary(
+            static identity => ContractKey(identity.ContractId, identity.Version), StringComparer.Ordinal);
     }
 
     private sealed record PackageInventory(
         IReadOnlyList<PackageExpectation> Packages,
-        IReadOnlyDictionary<string, string> Versions,
-        IReadOnlyDictionary<string, ContractIdentity> ContractIdentities);
+        IReadOnlyDictionary<string, string> Versions)
+    {
+        private readonly Lazy<IReadOnlyDictionary<string, ContractIdentity>> _identities = new(() => ReadContractIdentities(Packages, Versions));
+        public IReadOnlyDictionary<string, ContractIdentity> ContractIdentities => _identities.Value;
+    }
 
     private static IReadOnlyDictionary<string, string> ReadDependencyRanges(string path)
     {
@@ -1020,7 +1037,8 @@ public sealed class PackageFamilyArchiveContractTests
         bool HasApp,
         string TargetFramework,
         IReadOnlyDictionary<string, string>? DependencyRanges,
-        IReadOnlyList<string> ProviderIds);
+        IReadOnlyList<string> ProviderIds,
+        string? RetainedEvidenceSha256 = null);
 
     private sealed record ContractIdentity(
         string ContractId,

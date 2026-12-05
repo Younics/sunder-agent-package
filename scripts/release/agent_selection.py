@@ -393,18 +393,26 @@ def evidence_name(locator):
     return f"native-evidence-{locator['sha256']}.json"
 
 
+def load_retained_evidence(locator, directory):
+    from native_release_inputs import parse, read_bytes
+    path = r.regular(Path(directory) / evidence_name(locator))
+    size = locator["size"]
+    r.require(path.stat().st_size == size and size <= 256 * 1024 * 1024, "Retained native evidence changed")
+    data = read_bytes(path.resolve(), size)
+    r.require(len(data) == size and r.sha(data) == locator["sha256"], "Retained native evidence changed")
+    return parse(data, size, 24 * 1024 * 1024)
+
+
 def retained_role_uses(plan, directory):
     """Carry prior source-backed consumer evidence, never infer grants from output."""
-    from native_release_inputs import json_file, RIDS
+    from native_release_inputs import RIDS
     result, documents = {}, {}
     for row in plan["packages"]:
         if row["selected"]:
             continue
         locator = row["retainedEvidence"]
-        path = Path(directory) / evidence_name(locator)
         if locator["sha256"] not in documents:
-            r.require(path.stat().st_size == locator["size"] and r.file_sha(path) == locator["sha256"], "Retained native evidence changed")
-            documents[locator["sha256"]] = json_file(path.resolve(), 256 * 1024 * 1024, 24 * 1024 * 1024)
+            documents[locator["sha256"]] = load_retained_evidence(locator, directory)
         evidence = documents[locator["sha256"]]
         archive = row["retainedArchive"]
         r.require(dict(path=archive["name"], size=archive["size"], sha256=archive["sha256"]) in evidence["finalArtifacts"],

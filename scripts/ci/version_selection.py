@@ -24,13 +24,16 @@ def package_ids(source, value):
     return sorted(value)
 
 
-def changed_paths(source, base):
-    r.digest(base, 40)
-    # Fetch the event's immutable base in shallow Actions checkouts. A missing
-    # base is an error, never a reason to silently select all or skip tests.
-    if subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], cwd=source,
+def ensure_commit(source, commit):
+    r.digest(commit, 40)
+    if subprocess.run(["git", "cat-file", "-e", commit + "^{commit}"], cwd=source,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", base], cwd=source, check=True)
+        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", commit], cwd=source, check=True)
+
+
+def changed_paths(source, base):
+    # A missing event base is an error, never a reason to silently select all or skip tests.
+    ensure_commit(source, base)
     # A rename affects both ends, including a deletion from an owning package.
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"], cwd=source)
     return [os.fsdecode(path) for path in raw.split(b"\0") if path]
