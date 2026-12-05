@@ -1885,6 +1885,38 @@ public sealed class McpRefactorTests
         }
     }
 
+    [Theory]
+    [InlineData("env", """{"type":"local","command":["example-mcp"],"env":{"API_KEY":"test-key"}}""")]
+    [InlineData("headers", """{"type":"remote","url":"https://example.com/mcp","headers":{"API_KEY":"test-key"}}""")]
+    public async Task SettingsSave_ReopenedBlankCredentialReachesConnection(string section, string configuration)
+    {
+        var context = new TestPackageContext();
+        var catalog = new McpServerCatalogService(context);
+        var factory = new FakeConnectionFactory();
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager);
+        var viewModel = fixture.ViewModel;
+        await viewModel.Initialization;
+        viewModel.CreateServerCommand.Execute(null);
+        viewModel.EditorText = configuration;
+        await viewModel.SaveCommand.ExecuteAsync(null);
+        Assert.DoesNotContain("test-key", viewModel.EditorText, StringComparison.Ordinal);
+
+        var saved = Assert.Single(viewModel.Servers);
+        viewModel.BackToServerListCommand.Execute(null);
+        viewModel.OpenServerEditorCommand.Execute(saved);
+        await viewModel.CurrentDocumentLoad;
+        using var reopened = JsonDocument.Parse(viewModel.EditorText);
+        Assert.Equal(string.Empty, reopened.RootElement.GetProperty(section).GetProperty("API_KEY").GetString());
+        await viewModel.SaveCommand.ExecuteAsync(null);
+        Assert.False(viewModel.IsStatusError, viewModel.StatusText);
+        Assert.Equal(saved.PersistenceVersion + 1, Assert.Single(viewModel.Servers).PersistenceVersion);
+
+        await viewModel.DiscoverToolsCommand.ExecuteAsync(null);
+        var values = section == "env" ? factory.LastEnvironmentVariables : factory.LastHeaders;
+        Assert.Equal("test-key", values["API_KEY"]);
+    }
+
     [Fact]
     public async Task SettingsCommands_DisableOverlappingOperationsUntilCancellationSettles()
     {
@@ -2103,6 +2135,8 @@ public sealed class McpRefactorTests
     private sealed class FakeConnectionFactory : IMcpClientConnectionFactory
     {
         public int ConnectCount { get; private set; }
+        public IReadOnlyDictionary<string, string> LastHeaders { get; private set; } = Empty;
+        public IReadOnlyDictionary<string, string> LastEnvironmentVariables { get; private set; } = Empty;
         public bool BlockConnect { get; init; }
         public Exception? DiscoveryFailure { get; init; }
         public TaskCompletionSource ConnectStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2118,6 +2152,8 @@ public sealed class McpRefactorTests
             CancellationToken cancellationToken)
         {
             ConnectCount++;
+            LastHeaders = headers;
+            LastEnvironmentVariables = environmentVariables;
             ConnectStarted.TrySetResult();
             if (ConnectCount == 2)
             {

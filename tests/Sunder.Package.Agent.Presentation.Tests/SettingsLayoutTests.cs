@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using AvaloniaEdit;
 using BuilderApp::Sunder.Package.Agent.Builder;
 using McpApp::Sunder.Package.Agent.Mcp;
 using Sunder.Sdk.Abstractions;
@@ -54,6 +55,8 @@ public sealed partial class SettingsLayoutTests
             Assert.True(editor.IsEffectivelyVisible);
             Assert.DoesNotContain(editor.GetVisualDescendants().OfType<Button>(), button => button.Content is string text && text.StartsWith("Import", StringComparison.Ordinal));
             Assert.Contains(editor.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Local Template"));
+            var configEditor = view.FindControl<TextEditor>("ConfigEditor")!;
+            Assert.Same(Avalonia.Application.Current!.Resources["Sunder.Brush.Accent"], configEditor.TextArea.TextView.LinkTextForegroundBrush);
             UiCapture.Save(window, $"mcp-editor-{width:0}");
         }
         finally { window.Close(); }

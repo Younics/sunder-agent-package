@@ -5,6 +5,7 @@
              xmlns:vm="using:Sunder.Package.Agent.Mcp"
              xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
              xmlns:ae="clr-namespace:AvaloniaEdit;assembly=AvaloniaEdit"
+             xmlns:rendering="clr-namespace:AvaloniaEdit.Rendering;assembly=AvaloniaEdit"
              x:Class="Sunder.Package.Agent.Mcp.AgentMcpSettingsView"
              x:DataType="vm:AgentMcpSettingsViewModel"
              mc:Ignorable="d" Classes="agent-page">
@@ -228,6 +229,8 @@
                                Margin="0,0,10,10"
                                Command="{Binding FormatCommand}" />
                     </WrapPanel>
+                    <TextBlock Classes="mcp-field-help"
+                               Text="Saved values in env and headers are hidden. Leave &quot;&quot; to keep a stored value, enter a new value to replace it, or remove the entry to delete it." />
                   </StackPanel>
 
                 <Border Grid.Row="2"
@@ -251,7 +254,13 @@
                                   MinHeight="0"
                                   HorizontalAlignment="Stretch"
                                   VerticalAlignment="Stretch"
-                                  WordWrap="False" />
+                                  WordWrap="False">
+                    <ae:TextEditor.Styles>
+                      <Style Selector="rendering|TextView">
+                        <Setter Property="LinkTextForegroundBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
+                      </Style>
+                    </ae:TextEditor.Styles>
+                  </ae:TextEditor>
                 </Border>
 
                   <StackPanel Grid.Row="3" Spacing="6">

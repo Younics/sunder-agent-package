@@ -106,6 +106,8 @@ Or provide scopes and an existing public client id:
 
 When no client id is configured, the MCP SDK may use dynamic client registration. Token caches, dynamic registration responses, and any explicit client secret are stored under server-scoped package secret keys. Clearing authorization deletes all three.
 
+In the current settings editor, save the OAuth configuration, select **Authorize OAuth**, and sign in in the browser. Then select **Discover Tools** to check the connection. Omit the remote template's example `Authorization` header when the server uses OAuth instead.
+
 ## Host-Owned Callback Flow
 
 Interactive OAuth uses the registered callback handler id `mcp.oauth.v1`:
@@ -120,6 +122,18 @@ Interactive OAuth uses the registered callback handler id `mcp.oauth.v1`:
 Packages never bind callback ports. The OAuth service rejects an SDK-provided redirect URI that differs from the host-owned URI, rejects multiple redirects for one flow, and allows only one in-progress flow per server. Normal MCP connections are non-interactive; if cached authorization is absent/expired, the user must start authorization from settings instead of a background tool call opening a browser.
 
 Do not put OAuth state, authorization codes, tokens, client secrets, or complete callback URLs in diagnostics.
+
+### Proposed: Auth from a remote URL
+
+[OpenCode V2](https://opencode.ai/docs/mcp-servers#oauth) lets a user add a URL, see that sign-in is needed, and open the browser from the [MCP dialog](https://github.com/anomalyco/opencode/blob/5b2875caf8c39163786e06fdcbad434b052fed55/packages/app/src/providers/connect/mcp-dialog.tsx). Its [OAuth implementation](https://github.com/anomalyco/opencode/blob/5b2875caf8c39163786e06fdcbad434b052fed55/packages/core/src/mcp/oauth.ts) uses the server's challenge to discover the issuer and scopes, signs in with PKCE, and checks the issuer before refreshing a credential.
+
+For Sunder, the proposed flow is **Save URL → Needs sign-in → Auth → browser → Connected (tool count)**:
+
+1. Default new URL-only remote servers to automatic detection. During connection, use an OAuth Bearer challenge and protected-resource metadata to distinguish sign-in from an invalid API key or a network error. Keep explicit `oauth: false` and header-based configurations working. Older records only store an on/off flag: offer **Use browser sign-in** in settings rather than silently changing their authentication mode.
+2. Expose **Auth** on the challenged server. Only a user click starts the existing `mcp.oauth.v1` host callback. After the SDK validates the returned state and issuer and exchanges the code, reconnect the managed connection and list tools. Report a reconnect error separately from a successful sign-in. Cancel, denial and expiry should allow retry without displacing a working credential.
+3. Bind tokens and client registrations to the server ID, resource URL, issuer and client, and refresh in the Worker. Keep the configured-client and dynamic-registration paths. To also support public Client ID Metadata Documents, publish Sunder's own HTTPS client document and first provide a stable, host-owned loopback callback path that routes by validated state. The current generic `/callbacks/{sessionId}` path changes each attempt. If registration is unavailable, explain how to supply a provider-issued client ID in settings.
+
+Qualify this with a test server: complete browser sign-in and discover a tool, refresh after restart without opening a browser, cancel and retry, and change the endpoint without sending it an old credential. Include a header-only server and verify that neither background discovery nor a tool call opens a browser.
 
 ## Failure And Recovery
 
