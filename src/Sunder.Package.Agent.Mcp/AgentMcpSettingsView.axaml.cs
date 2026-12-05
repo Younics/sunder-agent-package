@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
+using AvaloniaEdit.Rendering;
 using AvaloniaEdit.TextMate;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
@@ -68,6 +69,7 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
 
     private void ConfigureEditor()
     {
+        ConfigEditor.TextArea.TextView.Bind(TextView.LinkTextForegroundBrushProperty, this.GetResourceObservable("Sunder.Brush.Accent"));
         var registryOptions = new RegistryOptions(ThemeName.DarkPlus);
         var textMateInstallation = ConfigEditor.InstallTextMate(registryOptions);
         var language = registryOptions.GetLanguageByExtension(".json");
