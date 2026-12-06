@@ -15,6 +15,7 @@ namespace Sunder.Package.Agent.Mcp;
 public partial class AgentMcpSettingsView : UserControl, IDisposable
 {
     private readonly AdaptiveMasterDetail _adaptiveLayout;
+    private readonly McpEditorSecretMask _secretMask = new();
     private PresentationOperationObserver _operations;
     private AgentMcpSettingsViewModel? _viewModel;
     private AgentMcpSettingsViewModel? _ownedViewModel;
@@ -68,6 +69,7 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
 
     private void ConfigureEditor()
     {
+        ConfigEditor.TextArea.TextView.ElementGenerators.Add(_secretMask);
         ConfigEditor.TextArea.TextView.Bind(TextView.LinkTextForegroundBrushProperty, this.GetResourceObservable("Sunder.Brush.Accent"));
         var registryOptions = new RegistryOptions(ThemeName.DarkPlus);
         var textMateInstallation = ConfigEditor.InstallTextMate(registryOptions);
@@ -94,6 +96,7 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
         }
 
         ApplyViewModelText();
+        RefreshSecretMask();
     }
 
     private void OnAttachedToVisualTree(object? sender, Avalonia.VisualTreeAttachmentEventArgs e)
@@ -115,6 +118,9 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
         DataContextChanged -= OnDataContextChanged;
         AttachedToVisualTree -= OnAttachedToVisualTree;
         ConfigEditor.TextChanged -= OnEditorTextChanged;
+        ConfigEditor.TextArea.TextView.ElementGenerators.Remove(_secretMask);
+        ConfigEditor.Text = string.Empty;
+        ConfigEditor.Document.UndoStack.ClearAll();
         if (_viewModel is INotifyPropertyChanged viewModel)
         {
             viewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -178,10 +184,16 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
         {
             ApplyViewModelText();
         }
+        if (e.PropertyName == nameof(AgentMcpSettingsViewModel.LoadedDocument))
+        {
+            ConfigEditor.Document.UndoStack.ClearAll();
+            RefreshSecretMask();
+        }
     }
 
     private void OnEditorTextChanged(object? sender, EventArgs e)
     {
+        RefreshSecretMask();
         if (_viewModel is null || _syncingEditor)
         {
             return;
@@ -196,6 +208,12 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
         _syncingViewModel = true;
         _viewModel.EditorText = editorText;
         _syncingViewModel = false;
+    }
+
+    private void RefreshSecretMask()
+    {
+        _secretMask.Update(ConfigEditor.Text ?? string.Empty, _viewModel?.LoadedDocument);
+        ConfigEditor.TextArea.TextView.Redraw();
     }
 
     private void ApplyViewModelText()

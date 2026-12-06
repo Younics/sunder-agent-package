@@ -11,7 +11,7 @@ public sealed class McpOAuthService : IAsyncDisposable
     private static readonly Uri NonInteractiveRedirectUri = new("https://sunder.invalid/mcp/oauth/callback");
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IPackageContext _packageContext;
-    private readonly Func<HttpClient> _createHttpClient;
+    private readonly Func<HttpMessageHandler> _createTransport;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<McpOAuthService> _logger;
     private readonly object _syncRoot = new();
@@ -22,12 +22,12 @@ public sealed class McpOAuthService : IAsyncDisposable
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public McpOAuthService(IPackageContext packageContext)
-        : this(packageContext, static () => new HttpClient()) { }
+        : this(packageContext, static () => new HttpClientHandler()) { }
 
-    internal McpOAuthService(IPackageContext packageContext, Func<HttpClient> createHttpClient)
+    internal McpOAuthService(IPackageContext packageContext, Func<HttpMessageHandler> createTransport)
     {
         _packageContext = packageContext;
-        _createHttpClient = createHttpClient;
+        _createTransport = createTransport;
         _loggerFactory = packageContext.Logging.LoggerFactory;
         _logger = _loggerFactory.CreateLogger<McpOAuthService>();
     }
@@ -219,8 +219,7 @@ public sealed class McpOAuthService : IAsyncDisposable
                 flow.Lifetime.Token,
                 onTokensStored: probe.Cancel),
         };
-        using var httpClient = _createHttpClient();
-        httpClient.Timeout = Timeout.InfiniteTimeSpan;
+        using var httpClient = McpJsonRequestHandler.CreateClient(_createTransport());
         await using var transport = new HttpClientTransport(options, httpClient, _loggerFactory);
         try
         {

@@ -18,7 +18,9 @@ An MCP server is advertised only when it is enabled, selected on the active prof
 
 In **MCP servers**, choose **Add server**, enter a name and paste one server object (without an outer `mcp` or `$schema` wrapper). **Save** stores the configuration. **Connect** starts the server or contacts its URL and lists its tools. A connected server with available tools is ready to select on an agent profile. A successful connection with zero tools is reported separately.
 
-Selecting a saved server shows its connection state first. Expand **Server configuration** to edit it, **Diagnostics** for tool names or launch errors, or **Manage server** to sign out or delete it. With no selection, the editor stays closed.
+Each row shows the current connection: green **Connected**, yellow **Processing**, red **Failed**, or gray **Disconnected**. Gray **Unavailable** means the Runtime cannot currently report status. Select a connected server to see the expanded **Tools (N)** list. **Diagnostics** contains launch and discovery errors. **Import servers** is below the list and accepts OpenCode V2 `mcp.servers` as well as legacy `mcp`, `mcpServers`, and `servers` maps. Entries with unresolved credential references are skipped and reported.
+
+Connection, sign-in, save, delete, and import jobs appear in the Settings background queue. You can switch servers or close Settings while a job runs. To stop a connection, use **Cancel** on the server or cancel the same job in the queue.
 
 ### Local Stdio
 
@@ -44,9 +46,11 @@ An explicit executable runs as configured. For a bare command such as `node`, `n
 
 Remote transport uses SDK auto-detection for supported HTTP modes, including streamable HTTP/SSE behavior. If the server requires an API key, add the `headers` entry its provider specifies. Header values are stored as package secrets; only their names remain in normal package state. For browser sign-in, see [OAuth configuration](#oauth-configuration).
 
-When editing a saved server, Runtime returns header and environment names with empty values; stored values are never returned to App. Leave an empty value to retain it, set a non-empty value to replace it, or set it to `null` (or remove the entry) to clear it. An enabled server cannot save a new empty entry because there is no stored value to retain.
+The editor shows `"***"` for each header or environment variable whose value is saved. Leave it alone to keep it, type a replacement (including a literal `***`), or use `null` or remove the entry to delete it. Copying the masked JSON gives `""`; the App never receives the saved value. An empty entry without a stored value must be filled or removed before saving an enabled server. A mask confirms storage; **Connected** confirms that the peer answered.
 
 `timeout` is accepted as a legacy fallback for both phases. Timeout values must be non-negative integers. Discovery defaults to 15 seconds and is capped at 120 seconds; zero `discoveryTimeout` (or legacy `timeout`) uses that discovery default. `toolTimeout` is optional milliseconds and is capped at 30 minutes. Zero `toolTimeout` explicitly disables the local tool timer even when legacy `timeout` is positive; zero legacy `timeout` disables the tool timer when `toolTimeout` is absent. Tool execution has no MCP-specific local timer when neither the server configuration nor the agent request supplies a limit. Stop and caller/RPC cancellation still apply; the default behavior loop has no cumulative run-time cutoff.
+
+For stdio, command lookup, process startup, the MCP handshake, and tool listing share the discovery deadline. Sunder reserves time for classic `initialize` if a server ignores `server/discover`. If **Diagnostics** shows that a short explicit `discoveryTimeout` expired, increase it or remove it to use the default.
 
 ## Transport Security
 

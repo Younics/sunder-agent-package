@@ -8,9 +8,9 @@ internal interface IMcpManagementGateway
     event Action? ServersChanged;
     event Action? StatusChanged;
     IReadOnlyList<McpCatalogDiagnostic> Diagnostics { get; }
-    Task<IReadOnlyList<ConfiguredMcpServerRecord>> ListAsync(CancellationToken cancellationToken = default);
-    Task<string?> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default);
-    Task<string> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<McpServerSummary>> ListAsync(CancellationToken cancellationToken = default);
+    Task<McpEditorDocument> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default);
+    Task<McpEditorDocument> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default);
     Task DeleteAsync(string serverId, CancellationToken cancellationToken = default);
     Task<McpConfigurationImportResult> InitializeAsync(CancellationToken cancellationToken = default);
     Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default);
@@ -23,10 +23,16 @@ internal interface IMcpManagementGateway
 }
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record McpServerSummary(ConfiguredMcpServerRecord Server, McpConnectionStatusKind Kind);
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record McpEditorDocument(string Text, ConfiguredMcpServerRecord Server, string[] SavedHeaders, string[] SavedEnvironment);
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record McpProjection(
-    IReadOnlyList<ConfiguredMcpServerRecord>? Servers = null,
+    IReadOnlyList<McpServerSummary>? Servers = null,
     IReadOnlyList<McpCatalogDiagnostic>? Diagnostics = null,
-    string? Document = null,
+    McpEditorDocument? Document = null,
     McpConnectionPresentation? Presentation = null,
     McpConfigurationImportResult? ImportResult = null,
     IReadOnlyList<string>? ToolNames = null);

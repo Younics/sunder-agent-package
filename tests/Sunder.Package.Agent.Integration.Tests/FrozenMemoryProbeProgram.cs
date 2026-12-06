@@ -7,6 +7,8 @@ internal static class FrozenMemoryProbeProgram
 
     private static async Task<int> Main(string[] args)
     {
+        if (args is [McpStdioPeer.Argument, "modern" or "legacy"])
+            return await McpStdioPeer.RunAsync(args[1] == "modern");
         if (args is not [Argument])
         {
             Console.Error.WriteLine($"Expected {Argument}; run ordinary tests with dotnet test.");

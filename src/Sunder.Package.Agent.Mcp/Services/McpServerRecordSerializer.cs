@@ -91,7 +91,7 @@ internal static class McpServerRecordSerializer
                 LastImportedHash = TrimOrNull(ReadString(root, "LastImportedHash")),
                 IsExternallyManaged = ReadBool(root, "IsExternallyManaged") ?? false,
                 CreatedAtUtc = ReadDateTimeOffset(root, "CreatedAtUtc") ?? DateTimeOffset.UtcNow,
-                UpdatedAtUtc = ReadDateTimeOffset(root, "UpdatedAtUtc") ?? DateTimeOffset.UtcNow,
+                UpdatedAtUtc = ReadDateTimeOffset(root, "UpdatedAtUtc") ?? DateTimeOffset.UnixEpoch,
             };
             return new(server, null);
         }

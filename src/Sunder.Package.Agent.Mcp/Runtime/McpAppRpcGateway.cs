@@ -51,7 +51,7 @@ internal sealed partial class McpAppRuntimeGateway :
 
     internal Task ObservationTask => _observationTask;
 
-    public async Task<IReadOnlyList<ConfiguredMcpServerRecord>> ListAsync(
+    public async Task<IReadOnlyList<McpServerSummary>> ListAsync(
         CancellationToken cancellationToken = default)
     {
         var result = await McpManagementContent.ReadResponseAsync<McpProjection>(_client.CatalogAsync(cancellationToken), cancellationToken);
@@ -59,12 +59,13 @@ internal sealed partial class McpAppRuntimeGateway :
         return result.Servers ?? [];
     }
 
-    public async Task<string?> LoadDocumentAsync(
+    public async Task<McpEditorDocument> LoadDocumentAsync(
         string serverId,
         CancellationToken cancellationToken = default)
-        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DocumentAsync(serverId, cancellationToken), cancellationToken)).Document;
+        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DocumentAsync(serverId, cancellationToken), cancellationToken)).Document
+            ?? throw new InvalidDataException("Runtime returned no MCP editor document.");
 
-    public async Task<string> SaveAsync(
+    public async Task<McpEditorDocument> SaveAsync(
         ParsedMcpServerConfiguration parsed,
         CancellationToken cancellationToken = default)
     {

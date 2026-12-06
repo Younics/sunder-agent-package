@@ -21,12 +21,11 @@ public sealed partial class AgentMcpSettingsViewModel
     {
         try
         {
-            var text = await _gateway.LoadDocumentAsync(
+            var document = await _gateway.LoadDocumentAsync(
                     server.ServerId,
                     ticket.Request.CancellationToken)
                 .WaitAsync(ticket.Request.CancellationToken)
-                .ConfigureAwait(false)
-                ?? throw new InvalidOperationException("This server no longer exists. Return to the server list.");
+                .ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (!_listDetail.IsCurrentDetail(ticket))
@@ -34,9 +33,15 @@ public sealed partial class AgentMcpSettingsViewModel
                     return;
                 }
 
+                if (!SameCatalogVersion(document.Server, server))
+                {
+                    _listDetail.TryCancelDetailLoad(ticket);
+                    _ = RefreshCatalogAsync();
+                    return;
+                }
                 if (_editorRevision == editRevision)
                 {
-                    ApplyEditorDocument(server.Name, text, server.ServerId);
+                    ApplyEditorDocument(document.Server.Name, document.Text, document);
                 }
 
                 _listDetail.TrySetDetailReady(ticket);
@@ -53,7 +58,7 @@ public sealed partial class AgentMcpSettingsViewModel
             {
                 if (_listDetail.TrySetDetailError(ticket, ex))
                 {
-                    _operations.PresentStatus(ex.Message, McpStatusKind.Error);
+                    PresentNotice(ex.Message, McpStatusKind.Error);
                 }
             }).ConfigureAwait(false);
         }

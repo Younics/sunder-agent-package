@@ -25,6 +25,11 @@ internal static class McpTransportSecurity
                 "Remote MCP endpoint URLs must not contain user-info credentials. Use secret-backed headers or OAuth over HTTPS.");
         }
 
+        if (server.HeaderNames.Concat(headers?.Keys ?? []).Any(name =>
+                string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)))
+            throw new McpManagementOperationException("Remove Content-Length and Transfer-Encoding from custom headers. The MCP transport sets request framing.");
+
         var hasCredentials = server.OAuthEnabled
                              || server.HeaderNames.Length > 0
                              || headers is { Count: > 0 }

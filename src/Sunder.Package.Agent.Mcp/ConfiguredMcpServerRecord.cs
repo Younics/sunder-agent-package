@@ -53,3 +53,10 @@ public sealed record ConfiguredMcpServerRecord
 
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record McpServerRevision(int Version, DateTimeOffset UpdatedAtUtc)
+{
+    internal static McpServerRevision? Of(ConfiguredMcpServerRecord? server)
+        => server is null ? null : new(server.PersistenceVersion, server.UpdatedAtUtc);
+}

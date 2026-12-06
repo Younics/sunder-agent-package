@@ -15,32 +15,51 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 // Observation-only fixtures: no live Runtime, files, network, SDK jobs or project mutations.
 internal static class SettingsLayoutFixtures
 {
-    internal sealed class McpGateway : IMcpManagementGateway
+    internal sealed class McpGateway : IMcpManagementGateway, McpApp::Sunder.Package.Agent.Shared.Presentation.IOwnerStreamAvailability
     {
         public event Action? ServersChanged { add { } remove { } }
         public event Action? StatusChanged { add { } remove { } }
         public int CommonImports { get; private set; }
         public int FileImports { get; private set; }
-        public IReadOnlyList<Mcp.ConfiguredMcpServerRecord> Servers { get; init; } = [];
-        public McpConnectionPresentation? DiscoveryResult { get; init; }
+        public IReadOnlyList<Mcp.ConfiguredMcpServerRecord> Servers { get; set; } = [];
+        public McpConnectionPresentation? DiscoveryResult { get; set; }
+        internal Task? HoldReads { get; set; }
+        public Func<Mcp.ConfiguredMcpServerRecord, CancellationToken, Task>? BeforeConnect { get; init; }
+        public bool IsOwnerStreamAvailable { get; private set; } = true;
+        public event Action<bool>? OwnerStreamAvailabilityChanged;
+        internal void SetAvailable(bool available)
+        {
+            IsOwnerStreamAvailable = available;
+            OwnerStreamAvailabilityChanged?.Invoke(available);
+        }
         public bool SignedIn { get; private set; }
         private bool _connected;
         public IReadOnlyList<McpCatalogDiagnostic> Diagnostics => [];
-        public Task<IReadOnlyList<Mcp.ConfiguredMcpServerRecord>> ListAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(Servers);
+        public Task<IReadOnlyList<McpServerSummary>> ListAsync(CancellationToken cancellationToken = default)
+            => ReturnSnapshot<IReadOnlyList<McpServerSummary>>(Servers.Select(server => new McpServerSummary(server,
+                _connected ? DiscoveryResult?.Status.Kind ?? McpConnectionStatusKind.Connected : McpConnectionStatusKind.Idle)).ToArray());
+        private async Task<T> ReturnSnapshot<T>(T value)
+        {
+            if (HoldReads is { } release) await release;
+            return value;
+        }
         public Task<McpConfigurationImportResult> InitializeAsync(CancellationToken cancellationToken = default) => Task.FromResult(new McpConfigurationImportResult(0, 0, []));
         public Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default)
         { CommonImports++; return Task.FromResult(new McpConfigurationImportResult(2, 0, [])); }
         public Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default)
         { FileImports++; return Task.FromResult(new McpConfigurationImportResult(1, 0, [])); }
-        public Task<string?> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default)
-            => Task.FromResult<string?>(Mcp.McpConfigurationDocument.BuildRedactedEditorText(Servers.Single(server => server.ServerId == serverId)));
-        public Task<string> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task DeleteAsync(string serverId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<McpConnectionPresentation> DiscoverAsync(Mcp.ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken)
+        public Task<McpEditorDocument> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default)
         {
+            var server = Servers.Single(server => server.ServerId == serverId);
+            return ReturnSnapshot(new McpEditorDocument(Mcp.McpConfigurationDocument.BuildRedactedEditorText(server), server, [], []));
+        }
+        public Task<McpEditorDocument> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string serverId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public async Task<McpConnectionPresentation> DiscoverAsync(Mcp.ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken)
+        {
+            if (BeforeConnect != null) await BeforeConnect(server, cancellationToken);
             _connected = true;
-            return GetPresentationAsync(server, cancellationToken);
+            return await GetPresentationAsync(server, cancellationToken);
         }
         public Task<McpConnectionPresentation> DisconnectAsync(string serverId, CancellationToken cancellationToken = default)
         {
@@ -51,12 +70,12 @@ internal static class SettingsLayoutFixtures
         {
             if (_connected && DiscoveryResult is { } result)
             {
-                return Task.FromResult(result with { HasAuthorization = SignedIn });
+                return ReturnSnapshot(result with { HasAuthorization = SignedIn, Revision = Mcp.McpServerRevision.Of(server) });
             }
-            return Task.FromResult(new McpConnectionPresentation(
+            return ReturnSnapshot(new McpConnectionPresentation(
                 new(server.ServerId, _connected ? McpConnectionStatusKind.Connected : McpConnectionStatusKind.Idle,
-                    _connected ? "Connected" : "Not connected", _connected ? 1 : 0, ToolCount: _connected ? 1 : null),
-                _connected ? "1 tool available." : string.Empty, string.Empty) { HasAuthorization = SignedIn });
+                    _connected ? "Connected" : "Not connected", _connected ? 1 : 0, ToolCount: _connected ? 1 : null, ToolNames: _connected ? ["echo"] : null),
+                _connected ? "1 tool available." : string.Empty, string.Empty) { HasAuthorization = SignedIn, Revision = Mcp.McpServerRevision.Of(server) });
         }
         public Task AuthorizeAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken)
         {

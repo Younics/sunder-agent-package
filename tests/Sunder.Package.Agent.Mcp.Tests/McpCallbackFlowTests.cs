@@ -82,7 +82,7 @@ public sealed class McpCallbackFlowTests
         using var scope = RegressionTestPackageScope.Create();
         using var http = new ProtectedMcpEndpoint();
         await using var oauth = new McpWorker::Sunder.Package.Agent.Mcp.Services.McpOAuthService(
-            scope.Context, () => new HttpClient(http, disposeHandler: false));
+            scope.Context, () => http);
         var server = new McpWorker::Sunder.Package.Agent.Mcp.ConfiguredMcpServerRecord
         {
             ServerId = "remote-one", DisplayName = "Remote one", EndpointUrl = "https://mcp.example/mcp",
@@ -104,6 +104,7 @@ public sealed class McpCallbackFlowTests
         Assert.Equal(validState, completion.Success);
         Assert.Equal(validState, await oauth.HasCachedAuthorizationAsync(server.ServerId, timeout.Token));
         Assert.Equal(validState ? 1 : 0, http.TokenExchanges);
+        Assert.True(http.McpPosts > 0);
     }
 
     [FileSystemFact(
@@ -189,9 +190,17 @@ public sealed class McpCallbackFlowTests
     private sealed class ProtectedMcpEndpoint : HttpMessageHandler
     {
         public int TokenExchanges { get; private set; }
+        public int McpPosts { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri!.AbsoluteUri == "https://mcp.example/mcp" && request.Method == HttpMethod.Post)
+            {
+                McpPosts++;
+                var length = request.Content!.Headers.ContentLength;
+                Assert.Equal((await request.Content.ReadAsByteArrayAsync(cancellationToken)).LongLength, length);
+                Assert.NotEqual(true, request.Headers.TransferEncodingChunked);
+            }
             var response = request.RequestUri!.AbsoluteUri switch
             {
                 "https://mcp.example/mcp" when request.Headers.Authorization is null => Challenge(),
@@ -209,7 +218,7 @@ public sealed class McpCallbackFlowTests
                 "https://auth.example/token" when request.Method == HttpMethod.Post => Exchange(),
                 _ => new HttpResponseMessage(HttpStatusCode.NotFound),
             };
-            return Task.FromResult(response);
+            return response;
         }
 
         private static HttpResponseMessage Challenge()

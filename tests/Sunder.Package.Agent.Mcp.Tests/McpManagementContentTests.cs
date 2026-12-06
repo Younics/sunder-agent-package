@@ -42,7 +42,7 @@ public sealed class McpManagementContentTests
         var projection = await McpManagementContent.ReadResponseAsync<McpProjection>(
             ValueTask.FromResult(response),
             CancellationToken.None);
-        Assert.Equal(document, projection.Document);
+        Assert.Equal(document, projection.Document!.Text);
         Assert.Equal(Digest(JsonSerializer.SerializeToUtf8Bytes(projection, ContentJson)), response.Sha256);
         await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
             await McpManagementContent.ReadResponseAsync<McpProjection>(
@@ -95,7 +95,7 @@ public sealed class McpManagementContentTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             return McpManagementContent.Create(
-                new McpProjection(Document: await McpManagementContent.ReadDocumentAsync(document, cancellationToken)),
+                new McpProjection(Document: new(await McpManagementContent.ReadDocumentAsync(document, cancellationToken), new(), [], [])),
                 "mcp-projection.json");
         }
 

@@ -71,6 +71,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         private readonly JsonElement[] _providers;
         private readonly IReadOnlyDictionary<string, string?>? _settings;
         private readonly IReadOnlySet<string>? _allowedSecretReads;
+        private readonly McpProcessStorage? _mcpStorage;
+        private readonly string _temporary;
         private readonly HashSet<string> _streams = new(StringComparer.Ordinal);
         private readonly HashSet<string> _scopes = new(StringComparer.Ordinal);
         private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(90));
@@ -86,7 +88,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
         internal PackageWorkerPeer(string root, string runtimeRoot, string workspace, JsonElement manifest,
             IReadOnlyDictionary<string, string?>? settings = null, IReadOnlySet<string>? allowedSecretReads = null,
-            Action<ProcessStartInfo>? configureStart = null)
+            Action<ProcessStartInfo>? configureStart = null, McpProcessStorage? mcpStorage = null)
         {
             _workspace = workspace;
             _packageId = manifest.GetProperty("id").GetString()!;
@@ -94,7 +96,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
             _providers = manifest.GetProperty("provides").EnumerateArray().Select(value => value.Clone()).ToArray();
             _settings = settings;
             _allowedSecretReads = allowedSecretReads;
+            _mcpStorage = mcpStorage;
             var temporary = Directory.CreateDirectory(Path.Combine(root, "process-" + _activation)).FullName;
+            _temporary = temporary;
             var start = new ProcessStartInfo("dotnet")
             {
                 WorkingDirectory = Path.Combine(runtimeRoot, "lib"), RedirectStandardInput = true,
@@ -162,7 +166,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var declaration = Assert.Single(_providers, value => value.GetProperty("providerId").GetString() == providerId);
             var id = "invoke-" + ++_call;
             await Send(new { type = "host.invoke", id, kind = "unary", providerId, serviceId, methodId, request,
-                context = new { callerPackageId = "younics.ai.agent", callerPackageVersion = CurrentContractInventory.PackageVersionFor("younics.ai.agent"), deadlineUtc = DateTimeOffset.UtcNow.AddMinutes(1).UtcDateTime.ToString("O", CultureInfo.InvariantCulture), callDepth = 1,
+                context = new { callerPackageId = providerId == "mcp.management" ? _packageId : "younics.ai.agent", callerPackageVersion = providerId == "mcp.management" ? _packageVersion : CurrentContractInventory.PackageVersionFor("younics.ai.agent"), deadlineUtc = DateTimeOffset.UtcNow.AddMinutes(1).UtcDateTime.ToString("O", CultureInfo.InvariantCulture), callDepth = 1,
                     provider = new { packageId = _packageId, packageVersion = _packageVersion, providerId,
                         contractId = declaration.GetProperty("contractId").GetString(), contractVersion = declaration.GetProperty("contractVersion").GetString(),
                         descriptorSha256 = declaration.GetProperty("descriptorSha256").GetString(), abiSha256 = declaration.GetProperty("abiSha256").GetString(),
@@ -190,6 +194,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 if (type == expected) return message.Clone();
                 Assert.True(_active, $"Worker '{_packageId}' performed '{type}' before activation: {message}");
                 var id = message.TryGetProperty("id", out var correlation) ? correlation.GetString() : null;
+                if (_mcpStorage != null && _mcpStorage.TryHandle(message, _temporary, out var response))
+                {
+                    await Send(new { type = "host.result", id, value = response });
+                    continue;
+                }
                 switch (type)
                 {
                     case "worker.scope-open":

@@ -9,6 +9,8 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Reflection;
 using Sunder.Package.Agent.Tests;
+using Sunder.App.Services;
+using Sunder.Sdk.Abstractions;
 using LocalApp::Sunder.Package.Agent.Execution.Local;
 using McpApp::Sunder.Package.Agent.Mcp;
 using Xunit;
@@ -17,6 +19,44 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed partial class SettingsLayoutTests
 {
+    [AvaloniaFact]
+    public async Task McpRealQueue_SurvivesCloseAndCancelsOnlyTheSelectedConnection()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [new() { ServerId = "one", Name = "one" }, new() { ServerId = "two", Name = "two" }],
+            BeforeConnect = async (server, token) =>
+            {
+                if (server.ServerId != "one") return;
+                entered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            },
+        };
+        await using var queue = new BackgroundTaskQueueService(maxParallelism: 2);
+        using var jobs = new McpSettingsJobs(queue);
+        using var first = new AgentMcpSettingsViewModel(gateway, jobs);
+        await first.InitializeAsync();
+        first.ActivateServer(first.Servers.Single(row => row.ServerId == "one"));
+        await first.CurrentDocumentLoad;
+        var pending = first.DiscoverToolsCommand.ExecuteAsync(null);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await first.DiscoverToolsCommand.ExecuteAsync(null);
+        Assert.Single(queue.ListTasks());
+        first.Dispose();
+        using var second = new AgentMcpSettingsViewModel(gateway, jobs);
+        await second.InitializeAsync();
+        second.ActivateServer(second.Servers.Single(row => row.ServerId == "two"));
+        await second.CurrentDocumentLoad;
+        await second.DiscoverToolsCommand.ExecuteAsync(null);
+        second.ActivateServer(second.Servers.Single(row => row.ServerId == "one"));
+        Assert.Equal("Processing", second.SelectedServer?.Status);
+        second.CancelDiscoveryCommand.Execute(null);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(BackgroundTaskState.Cancelled, Assert.Single(queue.ListTasks("mcp.server.one")).State);
+        Assert.Equal(BackgroundTaskState.Completed, Assert.Single(queue.ListTasks("mcp.server.two")).State);
+    }
+
     [AvaloniaTheory]
     [InlineData("local")]
     [InlineData("mcp")]
@@ -33,7 +73,7 @@ public sealed partial class SettingsLayoutTests
             view = new LocalExecutionSettingsView(model);
         }
         else if (package == "mcp")
-            view = new AgentMcpSettingsView(new AgentMcpSettingsViewModel(new SettingsLayoutFixtures.McpGateway()));
+            view = new AgentMcpSettingsView(new AgentMcpSettingsViewModel(new SettingsLayoutFixtures.McpGateway(), new(new SettingsTaskQueueFixture())));
         else view = new SkillSettingsView(new SkillSettingsViewModel(new SettingsLayoutFixtures.SkillGateway()));
         await using var hosted = new HostedSettingsWindow(view, scope.RootPath);
         await hosted.ShowAsync();

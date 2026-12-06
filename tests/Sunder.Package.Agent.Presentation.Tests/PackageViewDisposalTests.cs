@@ -158,7 +158,7 @@ public sealed class PackageViewDisposalTests
         var catalog = new McpServerCatalogService(scope.Context);
         await using var connections = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = McpManagementGatewayFixture.Create(scope.Context, catalog, connections);
-        var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         Assert.Same(viewModel.InitializeAsync(), viewModel.InitializeAsync());
         await viewModel.InitializeAsync();
         var view = new AgentMcpSettingsView(viewModel);
