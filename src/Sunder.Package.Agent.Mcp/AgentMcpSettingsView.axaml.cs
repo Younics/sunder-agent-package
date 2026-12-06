@@ -1,8 +1,8 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Platform.Storage;
+using AvaloniaEdit.Rendering;
 using AvaloniaEdit.TextMate;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
@@ -68,6 +68,7 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
 
     private void ConfigureEditor()
     {
+        ConfigEditor.TextArea.TextView.Bind(TextView.LinkTextForegroundBrushProperty, this.GetResourceObservable("Sunder.Brush.Accent"));
         var registryOptions = new RegistryOptions(ThemeName.DarkPlus);
         var textMateInstallation = ConfigEditor.InstallTextMate(registryOptions);
         var language = registryOptions.GetLanguageByExtension(".json");
@@ -99,10 +100,6 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
     {
         _adaptiveLayout.Apply();
         ApplyViewModelText();
-        if (McpEditorPane.IsVisible)
-        {
-            ConfigEditor.Focus();
-        }
     }
 
     public void Dispose()
@@ -127,17 +124,6 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
         _viewModel = null;
         _ownedViewModel?.Dispose();
         _ownedViewModel = null;
-    }
-
-    private void OnServerItemTapped(object? sender, TappedEventArgs e)
-    {
-        if ((sender as Control)?.DataContext is not ConfiguredMcpServerRecord server)
-        {
-            return;
-        }
-
-        var viewModel = _viewModel ?? DataContext as AgentMcpSettingsViewModel;
-        viewModel?.ActivateServer(server);
     }
 
     private void OnImportConfigFileClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

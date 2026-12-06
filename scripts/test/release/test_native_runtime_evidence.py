@@ -118,8 +118,11 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
         for subject, inputs in ((None, records), ("younics.ai.agent.skills", records), (package, records[:1])):
             with self.subTest(subject=subject), self.assertRaises(ValueError):
                 evidence.validate_receipt(value, "published", inputs, app, rid, package=subject)
-        self.assertIn(evidence.CLASS + "." + evidence.MAKER, evidence.tests("development", evidence.MAKER_ID))
-        self.assertNotIn(evidence.CLASS + "." + evidence.MAKER, evidence.tests("development", evidence.OWNER))
+        journey = "Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.MakerArchive_CurrentRidCreatesBuildsPacksAndInvokesWithoutAgent"
+        self.assertIn(journey, evidence.tests("development", evidence.MAKER_ID))
+        self.assertNotIn(journey, evidence.tests("development", evidence.OWNER))
+        self.assertTrue(any(row.get("authoringFeed") for row in evidence.native_scenarios("development", evidence.MAKER_ID)))
+        self.assertFalse(any(row.get("authoringFeed") for row in evidence.native_scenarios("published", evidence.MAKER_ID)))
         with self.assertRaisesRegex(ValueError, "Installed-size budget"):
             evidence.check_installed_size(evidence.OWNER, 360003313)
 
@@ -262,7 +265,7 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
                 (root.find("ResultSummary"), "outcome", "Aborted"),
                 (root.find("ResultSummary/Counters"), "error", "1"),
                 (root.find("TestDefinitions/UnitTest/TestMethod"), "className", "Wrong.Owner"),
-                (root.find("TestDefinitions/UnitTest/TestMethod"), "name", evidence.PUBLISHED),
+                (root.find("TestDefinitions/UnitTest/TestMethod"), "name", evidence.tests("published")[0].rsplit(".", 1)[1]),
             ]
         for index in range(5):
             root = trx("development")

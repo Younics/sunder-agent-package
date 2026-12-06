@@ -10,10 +10,6 @@ from family_policy import FAMILY_PACKAGE_IDS
 from native_release_inputs import RIDS, compact, digest, file_record, integer, json_file, keys, parse, read_bytes, relative, require, scan_tar, sha, write_tar
 from release_inputs import archive_metadata
 
-CLASS = "Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests"
-DEVELOPMENT = "CurrentRidArchives_ExerciseEveryNativeWorkerThroughRuntimeHost"
-PUBLISHED = "PublishedArchives_InstallActivateAndExerciseEveryNativeWorkerThroughRuntimeHost"
-MAKER = "MakerArchive_CurrentRidCreatesBuildsPacksAndInvokesWithoutAgent"
 PROFILES = {"development": "unpublished-development-import", "published": "published-installed"}
 OPERATIONS = ["create", "author", "build", "archive", "validate-extract", "activate-development", "invoke", "unload-development", "worker-stopped"]
 RECEIPT = "native-runtime-qualification.json"
@@ -180,10 +176,22 @@ def verify_reports(value, loader):
                 check_installed_size(archive["packageId"], metric["measurement"]["currentRidInstalledBytes"])
 
 
-def tests(mode, package=None):
+def native_scenarios(mode, package=None):
     require(mode in PROFILES, "Unknown native execution mode")
-    return [CLASS + "." + method for method in (
-        ([DEVELOPMENT, MAKER] if package in (None, MAKER_ID) else [DEVELOPMENT]) if mode == "development" else [PUBLISHED])]
+    require(package is None or package in FAMILY_PACKAGE_IDS, "Unknown package under test")
+    policy = json_file(Path(__file__).resolve().parents[1] / "test/ci-scenarios.json")["native"][mode]
+    for row in policy:
+        require(not (row.keys() - {"test", "package", "authoringFeed"})
+                and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", row["test"])
+                and ("package" not in row or row["package"] in FAMILY_PACKAGE_IDS)
+                and type(row.get("authoringFeed", False)) is bool, "Invalid native test policy")
+    selected = [row for row in policy if package is None or row.get("package", package) == package]
+    require(selected and len({row["test"] for row in selected}) == len(selected), "Empty or duplicate native test scope")
+    return selected
+
+
+def tests(mode, package=None):
+    return [row["test"] for row in native_scenarios(mode, package)]
 
 
 def validate_trx(data, mode, package=None):

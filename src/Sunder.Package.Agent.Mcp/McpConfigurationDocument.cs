@@ -32,27 +32,25 @@ internal static class McpConfigurationDocument
         => Serialize(new
         {
             type = "local",
-            enabled = true,
             command = new[] { "npx", "-y", "@modelcontextprotocol/server-everything" },
-            discoveryTimeout = 5000,
-            env = new Dictionary<string, string>
-            {
-                ["MY_API_KEY"] = "<insert-your-api-key-here>",
-            },
         });
 
     public static string CreateRemoteTemplate()
         => Serialize(new
         {
             type = "remote",
-            enabled = true,
-            url = "https://my-mcp-server.com",
-            discoveryTimeout = 5000,
-            headers = new Dictionary<string, string>
-            {
-                ["Authorization"] = "Bearer MY_API_KEY",
-            },
+            url = "https://example.com/mcp",
         });
+
+    public static string Format(string rawJson)
+    {
+        if (rawJson.Length > McpConfigurationSourceReader.MaxDocumentBytes)
+        {
+            throw new McpManagementOperationException("The MCP configuration is too large to format.");
+        }
+        using var document = JsonDocument.Parse(rawJson, JsonDocumentOptions);
+        return Serialize(document.RootElement);
+    }
 
     public static ParsedMcpServerConfiguration Parse(
         string serverId,

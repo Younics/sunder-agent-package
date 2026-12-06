@@ -198,12 +198,23 @@ public sealed class AgentEventDeliveryReliabilityTests
     }
 
     [Fact]
+    public async Task McpChangeQueue_StatusDoesNotInvalidateTheEditorDocument()
+    {
+        var queue = new McpChangeQueue();
+        queue.Publish(McpChangeKind.Status);
+        queue.Complete();
+
+        var changes = await queue.ReadAllAsync().ToListAsync();
+        Assert.Equal(McpChangeKind.Status, Assert.Single(changes).Kind);
+    }
+
+    [Fact]
     public async Task McpChangeQueue_SaturationCoalescesToBothProjectionInvalidations()
     {
         var queue = new McpChangeQueue();
         for (var index = 0; index < 300; index++)
         {
-            queue.Publish();
+            queue.Publish(index % 2 == 0 ? McpChangeKind.Servers : McpChangeKind.Status);
         }
         queue.Complete();
 

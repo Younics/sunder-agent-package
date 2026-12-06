@@ -16,6 +16,7 @@ using McpWorker::Sunder.Package.Agent.Mcp;
 using McpWorker::Sunder.Package.Agent.Mcp.Runtime;
 using McpWorker::Sunder.Package.Agent.Mcp.Services;
 using AgentMcpSettingsViewModel = McpApp::Sunder.Package.Agent.Mcp.AgentMcpSettingsViewModel;
+using IMcpPresentationDispatcher = McpApp::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher;
 using McpAppRuntimeGateway = McpApp::Sunder.Package.Agent.Mcp.Runtime.McpAppRuntimeGateway;
 using McpAppManagementService = McpApp::Sunder.Generated.Packages.Younics_Ai_Agent_Mcp_Services.IManagementService;
 using AgentToolDispatchedEvent = McpWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentToolDispatchedEvent;
@@ -140,40 +141,100 @@ public sealed class McpRefactorTests
         Assert.NotEmpty(inheritedNames);
 
         var resolution = await McpCommandResolver.ResolveAsync(
-            OperatingSystem.IsWindows()
-                ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe"
-                : "/bin/sh",
-            workingDirectory: null,
+            new ConfiguredMcpServerRecord { DisplayName = "test", CommandParts = [OperatingSystem.IsWindows()
+                ? Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe" : "/bin/sh"] },
             new Dictionary<string, string> { [configuredName] = "configured-secret" },
+            _ => { },
             NullLogger.Instance,
             CancellationToken.None);
 
-        Assert.Equal("configured-secret", resolution.EnvironmentVariables[configuredName]);
-        Assert.All(inheritedNames, name =>
+        Assert.False(resolution.InheritEnvironmentVariables);
+        Assert.Equal("configured-secret", resolution.EnvironmentVariables![configuredName]);
+        Assert.All(inheritedNames, name => Assert.False(resolution.EnvironmentVariables.ContainsKey(name)));
+    }
+
+    [Fact]
+    public async Task LocalLaunchHonorsTheConfiguredSearchPathAndExplicitExecutable()
+    {
+        var root = Directory.CreateTempSubdirectory("sunder-mcp-launch-");
+        try
         {
-            Assert.True(resolution.EnvironmentVariables.TryGetValue(name, out var value));
-            Assert.Null(value);
-        });
+            var bin = root.CreateSubdirectory("tools with spaces").FullName;
+            var node = Path.Combine(bin, OperatingSystem.IsWindows() ? "node.EXE" : "node");
+            await File.WriteAllTextAsync(node, string.Empty);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(node, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+            var environment = new Dictionary<string, string> { ["PATH"] = bin };
+            var server = new ConfiguredMcpServerRecord { CommandParts = ["node", "a script with spaces.js"], WorkingDirectory = root.FullName };
+            var launch = await McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default);
+            Assert.Equal(node, launch.Command, ignoreCase: OperatingSystem.IsWindows());
+            Assert.Equal(["a script with spaces.js"], launch.Arguments);
+            Assert.Equal(bin, launch.EnvironmentVariables!["PATH"]);
+            Assert.Equal(root.FullName, launch.WorkingDirectory);
+
+            environment["PATH"] = root.FullName;
+            await Assert.ThrowsAsync<FileNotFoundException>(() => McpCommandResolver.ResolveAsync(server, environment, _ => { }, NullLogger.Instance, default));
+            var explicitCommand = server with { CommandParts = [Path.GetRelativePath(root.FullName, node)] };
+            launch = await McpCommandResolver.ResolveAsync(explicitCommand, environment, _ => { }, NullLogger.Instance, default);
+            Assert.Equal(node, launch.Command);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [UnixFact("The login profile fixture requires an interactive POSIX shell.")]
+    public async Task CommandResolver_ReadsInteractiveProfilePathWithoutItsStartupBanner()
+    {
+        var home = Directory.CreateTempSubdirectory("sunder-mcp-profile-");
+        try
+        {
+            var profile = Path.Combine(home.FullName, "interactive.profile");
+            await File.WriteAllTextAsync(profile, """
+                printf 'Welcome to the interactive shell!\n'
+                /bin/sleep 3
+                export PATH="$MCP_TEST_BIN:/usr/bin:/bin"
+                """);
+            var bin = home.CreateSubdirectory("user node").FullName;
+            var environment = new Dictionary<string, string?>
+            {
+                ["HOME"] = home.FullName,
+                ["SHELL"] = "/bin/sh",
+                ["ENV"] = profile,
+                ["MCP_TEST_BIN"] = bin,
+            };
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(McpTimeoutResolver.DefaultDiscoveryTimeoutMilliseconds));
+            var path = await McpCommandResolver.TryReadLoginShellPathAsync(environment, NullLogger.Instance, deadline.Token);
+
+            Assert.Equal($"{bin}:/usr/bin:/bin", path);
+        }
+        finally
+        {
+            home.Delete(recursive: true);
+        }
     }
 
     [UnixFact("The login-shell process-tree fixture requires a POSIX shell.")]
     public async Task CommandResolver_LoginShellTimeoutKillsAndDrainsProcessTree()
     {
         var fixture = CreateBlockingShellProbe();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
             var probe = McpCommandResolver.TryReadLoginShellPathAsync(
-                fixture.ScriptPath,
-                ShellProbeEnvironment(),
+                ShellProbeEnvironment(fixture.ScriptPath),
                 NullLogger.Instance,
-                TimeSpan.FromSeconds(5),
-                CancellationToken.None);
+                deadline.Token);
             // Source-build fixtures can delay shell startup beyond the default
             // polling budget. Keep the five-second probe timeout and drain limits.
             await WaitUntilAsync(() => File.Exists(fixture.ProcessIdsPath), TimeSpan.FromSeconds(10));
             fixture.ProcessIds.AddRange(ReadProcessIds(fixture.ProcessIdsPath));
 
-            Assert.Null(await probe.WaitAsync(TimeSpan.FromSeconds(10)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe.WaitAsync(TimeSpan.FromSeconds(10)));
             await WaitUntilAsync(() => fixture.ProcessIds.All(static processId => !IsProcessRunning(processId)));
         }
         finally
@@ -191,10 +252,8 @@ public sealed class McpRefactorTests
         try
         {
             var probe = McpCommandResolver.TryReadLoginShellPathAsync(
-                fixture.ScriptPath,
-                ShellProbeEnvironment(),
+                ShellProbeEnvironment(fixture.ScriptPath),
                 NullLogger.Instance,
-                TimeSpan.FromSeconds(30),
                 cancellation.Token);
             // Process startup competes with source-build fixtures in the full
             // suite. Give readiness its own bounded budget; cancellation and
@@ -1885,17 +1944,63 @@ public sealed class McpRefactorTests
         }
     }
 
+    [Theory]
+    [InlineData("env", """{"type":"local","command":["example-mcp"],"env":{"API_KEY":"test-key"}}""")]
+    [InlineData("headers", """{"type":"remote","url":"https://example.com/mcp","headers":{"API_KEY":"test-key"}}""")]
+    public Task SettingsSave_ReopenedBlankCredentialReachesConnection(string section, string configuration)
+        => SettingsDispatcher.RunAsync(async dispatcher =>
+    {
+        var context = new TestPackageContext();
+        var catalog = new McpServerCatalogService(context);
+        var factory = new FakeConnectionFactory();
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
+        var viewModel = fixture.ViewModel;
+        await viewModel.Initialization;
+        viewModel.CreateServerCommand.Execute(null);
+        viewModel.Name = "portable_test";
+        viewModel.EditorText = configuration;
+        await viewModel.SaveCommand.ExecuteAsync(null);
+        Assert.DoesNotContain("test-key", viewModel.EditorText, StringComparison.Ordinal);
+
+        var saved = Assert.Single(viewModel.Servers);
+        viewModel.BackToServerListCommand.Execute(null);
+        viewModel.ActivateServer(saved);
+        await viewModel.CurrentDocumentLoad;
+        using var reopened = JsonDocument.Parse(viewModel.EditorText);
+        Assert.Equal(string.Empty, reopened.RootElement.GetProperty(section).GetProperty("API_KEY").GetString());
+        // A late catalog invalidation after save returns fresh records for the same persisted revision.
+        await viewModel.ReloadServersAsync(null, CancellationToken.None);
+        Assert.Same(saved, viewModel.SelectedServer);
+        Assert.True(viewModel.SaveCommand.CanExecute(null), viewModel.StatusText);
+        await viewModel.SaveCommand.ExecuteAsync(null);
+        Assert.False(viewModel.IsStatusError, viewModel.StatusText);
+        Assert.Equal(saved.PersistenceVersion + 1, Assert.Single(viewModel.Servers).PersistenceVersion);
+        Assert.Equal(saved.PersistenceVersion + 1, (await catalog.GetServerAsync(saved.ServerId))!.PersistenceVersion);
+
+        Assert.True(viewModel.ReconnectMcpServerCommand.CanExecute(null), viewModel.StatusText);
+        await viewModel.ReconnectMcpServerCommand.ExecuteAsync(null);
+        Assert.Equal(1, factory.ConnectCount);
+        var values = section == "env" ? factory.LastEnvironmentVariables : factory.LastHeaders;
+        Assert.Equal("test-key", values["API_KEY"]);
+        Assert.True(viewModel.IsConnectionStatusSuccess, viewModel.ConnectionStatusText);
+        Assert.Contains("no tools", viewModel.ConnectionStatusDetail, StringComparison.Ordinal);
+    });
+
     [Fact]
-    public async Task SettingsCommands_DisableOverlappingOperationsUntilCancellationSettles()
+    public Task SettingsCommands_DisableOverlappingOperationsUntilCancellationSettles()
+        => SettingsDispatcher.RunAsync(async dispatcher =>
     {
         var context = new TestPackageContext();
         var catalog = new McpServerCatalogService(context);
         await catalog.SaveServerAsync(CreateServer("one", "one"), Empty, Empty);
         var factory = new FakeConnectionFactory { BlockConnect = true };
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
-        using var fixture = CreateSettingsViewModel(context, catalog, manager);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
         var viewModel = fixture.ViewModel;
-        await WaitUntilAsync(() => viewModel.SelectedServer is not null);
+        await viewModel.Initialization;
+        viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+        await viewModel.CurrentDocumentLoad;
 
         var discovery = viewModel.DiscoverToolsCommand.ExecuteAsync(null);
         await factory.ConnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -1908,20 +2013,23 @@ public sealed class McpRefactorTests
         Assert.False(viewModel.SaveCommand.CanExecute(null));
         await discovery;
         Assert.True(viewModel.SaveCommand.CanExecute(null));
-    }
+    });
 
     [Fact]
-    public async Task SettingsCatalogChange_WhileBusyReloadsAfterOperationSettles()
+    public Task SettingsCatalogChange_WhileBusyReloadsAfterOperationSettles()
+        => SettingsDispatcher.RunAsync(async dispatcher =>
     {
         var context = new TestPackageContext();
         var catalog = new McpServerCatalogService(context);
         await catalog.SaveServerAsync(CreateServer("one", "one"), Empty, Empty);
         var factory = new FakeConnectionFactory { BlockConnect = true };
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
-        using var fixture = CreateSettingsViewModel(context, catalog, manager);
+        using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
         var viewModel = fixture.ViewModel;
         await viewModel.Initialization;
 
+        viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+        await viewModel.CurrentDocumentLoad;
         var discovery = viewModel.DiscoverToolsCommand.ExecuteAsync(null);
         await factory.ConnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await WaitUntilAsync(() => viewModel.IsBusy);
@@ -1934,13 +2042,14 @@ public sealed class McpRefactorTests
         await WaitUntilAsync(() => viewModel.Servers.Count == 2);
 
         Assert.Contains(viewModel.Servers, server => server.ServerId == "two");
-    }
+    });
 
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>();
 
-    private static IReadOnlyDictionary<string, string?> ShellProbeEnvironment()
+    private static IReadOnlyDictionary<string, string?> ShellProbeEnvironment(string shell)
         => new Dictionary<string, string?>
         {
+            ["SHELL"] = shell,
             ["HOME"] = Path.GetTempPath(),
             ["PATH"] = "/usr/bin:/bin",
         };
@@ -2015,7 +2124,8 @@ public sealed class McpRefactorTests
     private static McpSettingsViewModelFixture CreateSettingsViewModel(
         TestPackageContext context,
         McpServerCatalogService catalog,
-        McpClientConnectionManager connections)
+        McpClientConnectionManager connections,
+        IMcpPresentationDispatcher dispatcher)
     {
         var configuration = new McpConfigurationCoordinator(
             new McpEcosystemConfigurationImporter(catalog),
@@ -2032,7 +2142,7 @@ public sealed class McpRefactorTests
             NullPackageCallbackClient.Instance);
         return new McpSettingsViewModelFixture(
             new AgentMcpSettingsViewModel(
-                AgentRoleBoundary.As<McpApp::Sunder.Package.Agent.Mcp.Runtime.IMcpManagementGateway>(gateway)),
+                AgentRoleBoundary.As<McpApp::Sunder.Package.Agent.Mcp.Runtime.IMcpManagementGateway>(gateway), dispatcher),
             gateway,
             configuration);
     }
@@ -2103,6 +2213,8 @@ public sealed class McpRefactorTests
     private sealed class FakeConnectionFactory : IMcpClientConnectionFactory
     {
         public int ConnectCount { get; private set; }
+        public IReadOnlyDictionary<string, string> LastHeaders { get; private set; } = Empty;
+        public IReadOnlyDictionary<string, string> LastEnvironmentVariables { get; private set; } = Empty;
         public bool BlockConnect { get; init; }
         public Exception? DiscoveryFailure { get; init; }
         public TaskCompletionSource ConnectStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2118,6 +2230,8 @@ public sealed class McpRefactorTests
             CancellationToken cancellationToken)
         {
             ConnectCount++;
+            LastHeaders = headers;
+            LastEnvironmentVariables = environmentVariables;
             ConnectStarted.TrySetResult();
             if (ConnectCount == 2)
             {
@@ -2237,6 +2351,22 @@ public sealed class McpRefactorTests
         public IPackageSettings Settings { get; } = new EmptySettings();
         IPackageSecrets IPackageContext.Secrets => Secrets;
         public IPackageLogging Logging { get; } = NullPackageLogging.Instance;
+    }
+
+    // Without an Avalonia App, the default dispatcher runs inline on the caller's thread.
+    // Keep UI commands and Worker change notifications on one queue, as in the actual App.
+    private sealed class SettingsDispatcher : IMcpPresentationDispatcher
+    {
+        private readonly TaskFactory _queue = new(new ConcurrentExclusiveSchedulerPair(TaskScheduler.Default).ExclusiveScheduler);
+
+        public bool CheckAccess() => TaskScheduler.Current == _queue.Scheduler;
+        public Task InvokeAsync(Action action) => _queue.StartNew(action);
+
+        internal static Task RunAsync(Func<SettingsDispatcher, Task> test)
+        {
+            var dispatcher = new SettingsDispatcher();
+            return dispatcher._queue.StartNew(() => test(dispatcher)).Unwrap();
+        }
     }
 
     private sealed class McpSettingsViewModelFixture(

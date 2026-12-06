@@ -1396,7 +1396,7 @@ public sealed partial class AgentRunCoordinatorTests
 
             Assert.Null(viewModel.SelectedServer);
             Assert.True(viewModel.ShowListPane);
-            Assert.True(viewModel.ShowEditorPane);
+            Assert.False(viewModel.ShowEditorPane);
         }
         finally
         {
@@ -1405,7 +1405,7 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
-    public async Task AgentMcpSettingsViewModel_Save_CompactLayout_ReturnsToListAndClearSelection()
+    public async Task AgentMcpSettingsViewModel_Save_CompactLayout_ShowsConnectionAction()
     {
         var rootPath = Path.Combine(
             Path.GetTempPath(),
@@ -1436,13 +1436,14 @@ public sealed partial class AgentRunCoordinatorTests
             viewModel.ActivateServer(
                 viewModel.Servers.Single(server => server.ServerId == "local-mcp")
             );
-            await WaitUntilAsync(() => viewModel.Name == "local_mcp");
+            await viewModel.CurrentDocumentLoad;
 
             await viewModel.SaveCommand.ExecuteAsync(null);
 
-            Assert.False(viewModel.IsEditorActive);
-            Assert.Null(viewModel.SelectedServer);
-            Assert.Empty(viewModel.StatusText);
+            Assert.True(viewModel.ShowCompactEditor);
+            Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
+            Assert.True(viewModel.IsStatusSuccess, viewModel.StatusText);
+            Assert.True(viewModel.ShowConnect);
             Assert.Contains(
                 await serverCatalogService.ListServersAsync(),
                 server => server.ServerId == "local-mcp"
@@ -1481,15 +1482,13 @@ public sealed partial class AgentRunCoordinatorTests
             );
             var viewModel = viewModelScope.ViewModel;
 
-            await WaitUntilAsync(
-                () =>
-                    viewModel.SelectedServer?.ServerId == "local-mcp"
-                    && viewModel.Name == "local_mcp"
-            );
+            await viewModel.InitializeAsync();
+            viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+            await viewModel.CurrentDocumentLoad;
 
             await viewModel.SaveCommand.ExecuteAsync(null);
 
-            Assert.False(viewModel.IsEditorActive);
+            Assert.True(viewModel.IsEditorActive);
             Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
             Assert.Equal("local_mcp", viewModel.Name);
             Assert.Contains("Saved MCP server", viewModel.StatusText, StringComparison.Ordinal);

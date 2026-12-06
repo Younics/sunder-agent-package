@@ -162,6 +162,8 @@ public sealed class McpSettingsRaceTests
         await using var runtime = CreateRuntime(context, catalog, manager);
         using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
         await GetTask(viewModel, "Initialization");
+        viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+        await viewModel.CurrentDocumentLoad;
         var write = context.State.BlockNextWrite();
         var newerEdit = """
             {
@@ -188,7 +190,7 @@ public sealed class McpSettingsRaceTests
     }
 
     [AvaloniaFact]
-    public async Task EditedAutomaticSelection_SurvivesCompactResizeAndLateSaveCompletion()
+    public async Task EditedSelection_SurvivesCompactResizeAndLateSaveCompletion()
     {
         var context = new ControlledMcpPackageContext();
         var catalog = new McpServerCatalogService(context);
@@ -197,7 +199,10 @@ public sealed class McpSettingsRaceTests
         await using var runtime = CreateRuntime(context, catalog, manager);
         using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
         await GetTask(viewModel, "Initialization");
-        var selected = Assert.IsType<McpApp::Sunder.Package.Agent.Mcp.ConfiguredMcpServerRecord>(viewModel.SelectedServer);
+        Assert.Null(viewModel.SelectedServer);
+        var selected = Assert.Single(viewModel.Servers);
+        viewModel.ActivateServer(selected);
+        await viewModel.CurrentDocumentLoad;
         viewModel.EditorText = """
             {
               "type": "remote",
@@ -250,7 +255,7 @@ public sealed class McpSettingsRaceTests
                 await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
                 Assert.False(read.Release.Task.IsCompleted);
                 Assert.True(viewModel.IsDocumentReady);
-                Assert.Equal("mcp_server", viewModel.Name);
+                Assert.Empty(viewModel.Name);
             },
             () => read.Release.TrySetResult(),
             read.Completed.Task.WaitAsync(TimeSpan.FromSeconds(2)));
@@ -258,7 +263,7 @@ public sealed class McpSettingsRaceTests
         Assert.True(viewModel.IsDocumentReady);
         Assert.False(viewModel.IsDocumentLoading);
         Assert.True(viewModel.IsEditorActive || !viewModel.IsCompactLayout);
-        Assert.Equal("mcp_server", viewModel.Name);
+        Assert.Empty(viewModel.Name);
     }
 
     [AvaloniaFact]

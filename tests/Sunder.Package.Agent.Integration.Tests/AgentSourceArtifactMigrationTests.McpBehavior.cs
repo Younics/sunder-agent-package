@@ -16,8 +16,10 @@ using Xunit;
 
 namespace Sunder.Package.Agent.Tests;
 
+extern alias McpApp;
 extern alias McpWorker;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
+using McpConfigurationDocument = McpApp::Sunder.Package.Agent.Mcp.McpConfigurationDocument;
 using McpWorker::Sunder.Package.Agent.Mcp.Runtime;
 
 public sealed partial class AgentSourceArtifactMigrationTests
@@ -83,7 +85,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Empty(((IEnumerable)(await Call("ListAsync", CancellationToken.None))!).Cast<object>());
             await using var peer = new McpLoopbackPeer();
             var document = JsonSerializer.Serialize(new { type = "remote", url = peer.Endpoint, headers = new Dictionary<string, string> { ["X-Fixture-Secret"] = "test-secret" } });
-            var parsed = gateway.GetType().GetMethod("Parse")!.Invoke(gateway, ["artifact-mcp", "Artifact MCP", document, null])!;
+            var documentType = presentation.GetType(typeof(McpConfigurationDocument).FullName!, throwOnError: true)!;
+            var parse = documentType.GetMethod(nameof(McpConfigurationDocument.Parse), BindingFlags.Public | BindingFlags.Static);
+            Assert.NotNull(parse);
+            var parsed = parse.Invoke(null, ["artifact-mcp", "artifact_mcp", document, null])!;
             Assert.Same(presentation, parsed.GetType().Assembly);
             await Call("SaveAsync", parsed, CancellationToken.None);
             var server = Assert.Single(((IEnumerable)(await Call("ListAsync", CancellationToken.None))!).Cast<object>());

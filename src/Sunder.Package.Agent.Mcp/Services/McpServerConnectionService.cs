@@ -38,26 +38,30 @@ public sealed class McpServerConnectionService(
         CancellationToken cancellationToken = default)
     {
         var status = connections.GetStatus(server);
-        var oauth = server.OAuthEnabled
-            ? oauthService is not null && await oauthService.HasCachedAuthorizationAsync(server.ServerId, cancellationToken)
-                ? "Cached" : "Required"
-            : null;
-        var detail = new List<string>
+        var authorized = server.OAuthEnabled && oauthService is not null
+            && await oauthService.HasCachedAuthorizationAsync(server.ServerId, cancellationToken);
+        var detail = status.Kind switch
         {
-            $"Active connection: {(status.ActiveConnectionCount > 0 ? "Yes" : "No")}",
-            $"Discovered tools: {status.ToolCount ?? 0}",
+            McpConnectionStatusKind.Disabled => "Set enabled to true in the configuration to connect.",
+            _ when server.OAuthEnabled && !authorized => "Sign in with your browser before connecting.",
+            McpConnectionStatusKind.Connected when status.ToolCount == 0 => "Connected, but the server returned no tools.",
+            McpConnectionStatusKind.Connected when status.ToolCount == 1 => "1 tool available. Select this server on an agent profile to use it.",
+            McpConnectionStatusKind.Connected => $"{status.ToolCount} tools available. Select this server on an agent profile to use them.",
+            McpConnectionStatusKind.Idle or McpConnectionStatusKind.Disconnected => "Connect to verify the saved configuration and list its tools.",
+            _ => string.Empty,
         };
-        if (oauth is not null)
-        {
-            detail.Add($"OAuth authorization: {oauth}");
-        }
 
         List<string> diagnostics =
         [
             $"Status: {status.Kind}",
             $"Message: {status.Message}",
-            .. detail,
+            $"Active connections: {status.ActiveConnectionCount}",
+            $"Discovered tools: {status.ToolCount?.ToString() ?? "Not checked"}",
         ];
+        if (server.OAuthEnabled)
+        {
+            diagnostics.Add($"OAuth authorization: {(authorized ? "Cached" : "Required")}");
+        }
         if (status.LastChangedAtUtc is not null)
         {
             diagnostics.Add($"Updated: {status.LastChangedAtUtc.Value:yyyy-MM-dd HH:mm:ss} UTC");
@@ -66,7 +70,7 @@ public sealed class McpServerConnectionService(
         AddSection(diagnostics, "Tools:", status.ToolNames?.Select(name => "- " + name));
         AddSection(diagnostics, "Error:", string.IsNullOrWhiteSpace(status.Error) ? null : [status.Error]);
         AddSection(diagnostics, "stderr:", status.StandardErrorTail);
-        return new McpConnectionPresentation(status, string.Join(Environment.NewLine, detail), string.Join(Environment.NewLine, diagnostics));
+        return new McpConnectionPresentation(status, detail, string.Join(Environment.NewLine, diagnostics)) { HasAuthorization = authorized };
     }
 
     private static void AddSection(ICollection<string> lines, string heading, IEnumerable<string>? values)

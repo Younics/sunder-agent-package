@@ -36,5 +36,16 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--host-only", action="store_true", help="Prepare the exact App/catalog without downloading Maker's authoring NuGets.")
     parser.add_argument("--installed", action="store_true", help="Use the installed-acceptance App pin.")
+    parser.add_argument("--for-tests", choices=("development", "published"), help="Prepare the prerequisites declared by the selected native cases.")
+    parser.add_argument("--package", help="Limit native cases to one package and its shared checks.")
     args = parser.parse_args()
+    if args.for_tests:
+        from native_runtime_evidence import native_scenarios
+        scenarios = native_scenarios(args.for_tests, args.package)
+        if args.host_only or args.installed:
+            parser.error("--for-tests selects its own feed and App inputs")
+        args.host_only = not any(row.get("authoringFeed") for row in scenarios)
+        args.installed = args.for_tests == "published"
+    elif args.package:
+        parser.error("--package needs --for-tests")
     print(prepare(args.output, host_only=args.host_only, installed=args.installed))

@@ -5,8 +5,10 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using AvaloniaEdit;
 using BuilderApp::Sunder.Package.Agent.Builder;
 using McpApp::Sunder.Package.Agent.Mcp;
+using McpApp::Sunder.Package.Agent.Mcp.Services;
 using Sunder.Sdk.Abstractions;
 using Xunit;
 
@@ -15,12 +17,53 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 public sealed partial class SettingsLayoutTests
 {
     [AvaloniaTheory]
+    [InlineData(McpConnectionStatusKind.Connected, "Connected", "Connected, but the server returned no tools.")]
+    [InlineData(McpConnectionStatusKind.Error, "Tool discovery failed.", "")]
+    public async Task BrowserSignInShowsTheActualDiscoveryOutcome(McpConnectionStatusKind kind, string message, string detail)
+    {
+        var connected = kind == McpConnectionStatusKind.Connected;
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [new() { ServerId = "remote", Name = "remote", DisplayName = "Remote", OAuthEnabled = true,
+                TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }],
+            DiscoveryResult = new(new("remote", kind, message, connected ? 1 : 0, ToolCount: connected ? 0 : null), detail, ""),
+        };
+        using var model = new AgentMcpSettingsViewModel(gateway);
+        await model.InitializeAsync();
+        using var view = new AgentMcpSettingsView(model);
+        var window = new Window { Width = 620, Height = 720, Content = view };
+        window.Show();
+        try
+        {
+            model.ActivateServer(Assert.Single(model.Servers));
+            await model.CurrentDocumentLoad;
+            await model.CurrentConnectionStatusLoad;
+            await model.AuthorizeMcpServerCommand.ExecuteAsync(null);
+            window.UpdateLayout();
+
+            Assert.True(model.HasAuthorization);
+            Assert.Equal(connected, model.IsConnectionStatusSuccess);
+            var rendered = view.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible)
+                .Select(block => block.Text).ToArray();
+            Assert.Contains(message, rendered);
+            Assert.Contains(connected ? detail : "Signed in. Tool discovery failed.", rendered);
+            Assert.Equal(!connected, model.IsStatusWarning);
+            Assert.DoesNotContain(view.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible && Equals(button.Content, "Auth"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
     [InlineData(360)]
     [InlineData(620)]
     [InlineData(1000)]
     public async Task McpImportsBelongToOverviewAndTheirFeedbackRemainsVisible(double width)
     {
-        var gateway = new SettingsLayoutFixtures.McpGateway();
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [new() { ServerId = "remote", Name = "remote", DisplayName = "Remote", OAuthEnabled = true,
+                TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }]
+        };
         var model = new AgentMcpSettingsViewModel(gateway);
         await model.InitializeAsync();
         using var view = new AgentMcpSettingsView(model);
@@ -28,6 +71,13 @@ public sealed partial class SettingsLayoutTests
         window.Show();
         try
         {
+            window.UpdateLayout();
+            var editor = view.FindControl<Border>("McpEditorPane")!;
+            var imports = view.FindControl<Expander>("ImportOptions")!;
+            Assert.False(editor.IsEffectivelyVisible);
+            Assert.False(imports.IsExpanded);
+            Assert.Null(model.SelectedServer);
+            imports.IsExpanded = true;
             window.UpdateLayout();
             foreach (var name in new[] { "ImportCommonConfigsButton", "ImportConfigFileButton" })
             {
@@ -50,11 +100,37 @@ public sealed partial class SettingsLayoutTests
             Assert.False(model.IsEditorActive);
             model.CreateServerCommand.Execute(null);
             window.UpdateLayout();
-            var editor = view.FindControl<Border>("McpEditorPane")!;
             Assert.True(editor.IsEffectivelyVisible);
             Assert.DoesNotContain(editor.GetVisualDescendants().OfType<Button>(), button => button.Content is string text && text.StartsWith("Import", StringComparison.Ordinal));
-            Assert.Contains(editor.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Local Template"));
+            Assert.True(IsActionVisible("Local command"));
+            Assert.False(view.FindControl<StackPanel>("ConnectionSection")!.IsEffectivelyVisible);
+            Assert.False(IsActionVisible("Delete server"));
+            var configEditor = view.FindControl<TextEditor>("ConfigEditor")!;
+            Assert.Contains("npx", configEditor.Text, StringComparison.Ordinal);
+            Assert.Contains(configEditor.TextArea.TextView, configEditor.GetVisualDescendants());
+            Assert.Same(Avalonia.Application.Current!.Resources["Sunder.Brush.Accent"], configEditor.TextArea.TextView.LinkTextForegroundBrush);
             UiCapture.Save(window, $"mcp-editor-{width:0}");
+
+            model.BackToServerListCommand.Execute(null);
+            view.FindControl<ListBox>("ServerList")!.SelectedItem = Assert.Single(model.Servers);
+            await model.CurrentDocumentLoad;
+            await model.CurrentConnectionStatusLoad;
+            window.UpdateLayout();
+            Assert.True(IsActionVisible("Auth"));
+            Assert.False(IsActionVisible("Connect"));
+            Assert.False(configEditor.IsEffectivelyVisible);
+            await model.AuthorizeMcpServerCommand.ExecuteAsync(null);
+            Assert.True(gateway.SignedIn);
+            Assert.True(IsActionVisible("Reconnect"));
+            Assert.True(IsActionVisible("Disconnect"));
+            Assert.False(IsActionVisible("Cancel"));
+            Assert.Contains(editor.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "1 tool available.");
+            UiCapture.Save(window, $"mcp-connected-{width:0}");
+            model.BackToServerListCommand.Execute(null);
+            Assert.False(editor.IsEffectivelyVisible);
+
+            bool IsActionVisible(string label) => editor.GetVisualDescendants().OfType<Button>()
+                .Any(button => button.IsEffectivelyVisible && Equals(button.Content, label));
         }
         finally { window.Close(); }
     }

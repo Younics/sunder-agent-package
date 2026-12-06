@@ -41,6 +41,7 @@ internal sealed class KeyedAdaptiveListDetailState<TKey, TItem> : INotifyPropert
     private readonly Action<TItem, TItem>? _updateItem;
     private readonly IEqualityComparer<TKey> _keyComparer;
     private readonly IEqualityComparer<TItem> _itemComparer;
+    private readonly bool _selectFirstInWideLayout;
     private readonly LatestRequestCoordinator _detailRequests = new();
     private AdaptiveListDetailRoute _route;
     private AdaptiveListDetailLayout _layout;
@@ -66,13 +67,15 @@ internal sealed class KeyedAdaptiveListDetailState<TKey, TItem> : INotifyPropert
         Func<TItem, TKey> keySelector,
         Action<TItem, TItem>? updateItem = null,
         IEqualityComparer<TKey>? keyComparer = null,
-        IEqualityComparer<TItem>? itemComparer = null)
+        IEqualityComparer<TItem>? itemComparer = null,
+        bool selectFirstInWideLayout = true)
     {
         Items = items ?? throw new ArgumentNullException(nameof(items));
         _keySelector = keySelector ?? throw new ArgumentNullException(nameof(keySelector));
         _updateItem = updateItem;
         _keyComparer = keyComparer ?? EqualityComparer<TKey>.Default;
         _itemComparer = itemComparer ?? EqualityComparer<TItem>.Default;
+        _selectFirstInWideLayout = selectFirstInWideLayout;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -102,6 +105,8 @@ internal sealed class KeyedAdaptiveListDetailState<TKey, TItem> : INotifyPropert
     public long LayoutRevision => _layoutRevision;
 
     public bool IsSelectionAutomatic => _selectionIsAutomatic;
+
+    public bool IsReconcilingItems => _isReconcilingItems;
 
     public bool IsList => Route == AdaptiveListDetailRoute.List;
 
@@ -139,6 +144,7 @@ internal sealed class KeyedAdaptiveListDetailState<TKey, TItem> : INotifyPropert
             }
             else if (layout == AdaptiveListDetailLayout.Wide
                      && Route == AdaptiveListDetailRoute.List
+                     && _selectFirstInWideLayout
                      && !_explicitListIntent
                      && Items.FirstOrDefault() is { } first)
             {
@@ -335,9 +341,7 @@ internal sealed class KeyedAdaptiveListDetailState<TKey, TItem> : INotifyPropert
         return true;
     }
 
-    public void Reconcile(
-        IReadOnlyList<TItem> snapshot,
-        bool selectFirstWhenUnrouted = true)
+    public void Reconcile(IReadOnlyList<TItem> snapshot)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -393,14 +397,14 @@ internal sealed class KeyedAdaptiveListDetailState<TKey, TItem> : INotifyPropert
             switch (Route)
             {
                 case AdaptiveListDetailRoute.ExistingDetail:
-                    EnsureExistingRouteResolves(selectFallback: Layout == AdaptiveListDetailLayout.Wide);
+                    EnsureExistingRouteResolves(selectFallback: _selectFirstInWideLayout && Layout == AdaptiveListDetailLayout.Wide);
                     break;
                 case AdaptiveListDetailRoute.NewDetail:
                     SetSelectedItem(ResolveCurrentItem(SelectedItem));
                     break;
                 case AdaptiveListDetailRoute.List:
                     SetSelectedItem(null);
-                    if (selectFirstWhenUnrouted
+                    if (_selectFirstInWideLayout
                         && !_explicitListIntent
                         && Layout == AdaptiveListDetailLayout.Wide
                         && Items.FirstOrDefault() is { } first)

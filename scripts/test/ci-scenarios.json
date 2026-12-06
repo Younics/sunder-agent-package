@@ -1,12 +1,17 @@
 {
   "artifactProducer": "CompleteOwnerArtifact_DerivesConsumerAndProviderLocksFromFreshSourcePayload",
-  "requiredLinux": [
-    "ApplyPatch_ExistingFileUpdate_PreservesTheOriginalObject",
-    "DockerExecutionTarget_RealDaemon_VerifiesMountAndContainerCanReadNestedHostCreation"
-  ],
   "requiredLinuxOwners": {
     "ApplyPatch_ExistingFileUpdate_PreservesTheOriginalObject": "younics.ai.agent.tools.files",
     "DockerExecutionTarget_RealDaemon_VerifiesMountAndContainerCanReadNestedHostCreation": "younics.ai.agent.execution.docker"
+  },
+  "native": {
+    "development": [
+      { "test": "Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.CurrentRidArchives_ExerciseEveryNativeWorkerThroughRuntimeHost" },
+      { "test": "Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.MakerArchive_CurrentRidCreatesBuildsPacksAndInvokesWithoutAgent", "package": "younics.sunder.package.maker", "authoringFeed": true }
+    ],
+    "published": [
+      { "test": "Sunder.Runtime.Host.Tests.AgentNativeReleaseSmokeTests.PublishedArchives_InstallActivateAndExerciseEveryNativeWorkerThroughRuntimeHost" }
+    ]
   },
   "stress": {
     "repetitions": 3,

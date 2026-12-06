@@ -26,6 +26,18 @@ internal static class CurrentContractRecords
     internal static SunderRpcContractDescriptor ProjectPrivateVersion(SunderRpcContractDescriptor reviewed, string version)
     {
         Assert.Equal("package", CurrentContractInventory.Find(reviewed.ContractId).Exposure);
+        return WithPrivateVersion(reviewed, version);
+    }
+
+    internal static SunderRpcContractDescriptor ReadPrivateRecord(JsonElement entry, string version)
+    {
+        Assert.Equal("package", entry.GetProperty("exposure").GetString());
+        return WithPrivateVersion(ParseReviewedRecord(entry), version);
+    }
+
+    private static SunderRpcContractDescriptor WithPrivateVersion(SunderRpcContractDescriptor reviewed, string version)
+    {
+        if (reviewed.Version == version) return reviewed;
         var document = JsonNode.Parse(reviewed.GetCanonicalUtf8())!;
         document["version"] = version;
         var projected = SunderRpcContractDescriptor.Parse(JsonSerializer.SerializeToUtf8Bytes(document));
@@ -60,14 +72,20 @@ internal static class CurrentContractRecords
             var expected = CurrentContractInventory.Find(entry.GetProperty("contractId").GetString()!);
             Assert.Equal(expected.PackageId, entry.GetProperty("packageId").GetString());
             Assert.Equal(expected.Exposure, entry.GetProperty("exposure").GetString());
-            var bytes = Encoding.UTF8.GetBytes(entry.GetProperty("canonicalDescriptor").GetString()!);
-            var descriptor = SunderRpcContractDescriptor.Parse(bytes);
-            Assert.Equal(expected.ContractId, descriptor.ContractId);
+            var descriptor = ParseReviewedRecord(entry);
             CurrentContractInventory.AssertDescriptor(descriptor, reviewed: true);
-            Assert.Equal(bytes, descriptor.GetCanonicalUtf8());
-            Assert.Equal(entry.GetProperty("descriptorSha256").GetString(), descriptor.Sha256);
-            Assert.Equal(entry.GetProperty("abiSha256").GetString(), descriptor.AbiSha256);
             return descriptor;
         }, StringComparer.Ordinal);
+    }
+
+    internal static SunderRpcContractDescriptor ParseReviewedRecord(JsonElement entry)
+    {
+        var bytes = Encoding.UTF8.GetBytes(entry.GetProperty("canonicalDescriptor").GetString()!);
+        var descriptor = SunderRpcContractDescriptor.Parse(bytes);
+        Assert.Equal(entry.GetProperty("contractId").GetString(), descriptor.ContractId);
+        Assert.Equal(bytes, descriptor.GetCanonicalUtf8());
+        Assert.Equal(entry.GetProperty("descriptorSha256").GetString(), descriptor.Sha256);
+        Assert.Equal(entry.GetProperty("abiSha256").GetString(), descriptor.AbiSha256);
+        return descriptor;
     }
 }

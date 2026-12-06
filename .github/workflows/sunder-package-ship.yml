@@ -81,7 +81,6 @@ jobs:
     steps:
       - *checkout
       - uses: ./sunder-agent-package/.github/actions/setup
-        with: { node: "${{ inputs.package == 'younics.sunder.package.maker' && 'true' || 'false' }}" }
       - &context
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

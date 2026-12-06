@@ -64,28 +64,6 @@ internal sealed partial class McpAppRuntimeGateway :
         CancellationToken cancellationToken = default)
         => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DocumentAsync(serverId, cancellationToken), cancellationToken)).Document;
 
-    public string NormalizeName(string? name) => McpServerName.Normalize(name);
-
-    public ParsedMcpServerConfiguration Parse(
-        string serverId,
-        string name,
-        string document,
-        ConfiguredMcpServerRecord? existing)
-        => McpConfigurationDocument.Parse(serverId, NormalizeName(name), document, existing);
-
-    public string Format(
-        string serverId,
-        string name,
-        string document,
-        ConfiguredMcpServerRecord? existing)
-    {
-        var parsed = Parse(serverId, name, document, existing);
-        return McpConfigurationDocument.BuildEditorText(
-            parsed.Server,
-            parsed.Headers,
-            parsed.EnvironmentVariables);
-    }
-
     public async Task<string> SaveAsync(
         ParsedMcpServerConfiguration parsed,
         CancellationToken cancellationToken = default)
@@ -122,17 +100,21 @@ internal sealed partial class McpAppRuntimeGateway :
         return (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.ImportDocumentAsync(content, cancellationToken), cancellationToken)).ImportResult!;
     }
 
-    public async Task<IReadOnlyList<string>> DiscoverAsync(
+    public async Task<McpConnectionPresentation> DiscoverAsync(
         ConfiguredMcpServerRecord server,
         bool reconnect,
         CancellationToken cancellationToken)
-        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DiscoverAsync(server.ServerId, reconnect, cancellationToken), cancellationToken)).ToolNames
-           ?? [];
+    {
+        var result = await McpManagementContent.ReadResponseAsync<McpProjection>(
+            _client.DiscoverAsync(server.ServerId, reconnect, cancellationToken), cancellationToken);
+        // Older Workers only return tool names; an empty list can also mean that discovery failed.
+        return result.Presentation ?? await GetPresentationAsync(server, cancellationToken);
+    }
 
-    public async Task DisconnectAsync(
+    public async Task<McpConnectionPresentation> DisconnectAsync(
         string serverId,
         CancellationToken cancellationToken = default)
-        => _ = await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DisconnectAsync(serverId, cancellationToken), cancellationToken);
+        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DisconnectAsync(serverId, cancellationToken), cancellationToken)).Presentation!;
 
     public async Task<McpConnectionPresentation> GetPresentationAsync(
         ConfiguredMcpServerRecord server,
@@ -154,10 +136,10 @@ internal sealed partial class McpAppRuntimeGateway :
         StatusChanged?.Invoke();
     }
 
-    public async Task ClearAuthorizationAsync(
+    public async Task<McpConnectionPresentation> ClearAuthorizationAsync(
         ConfiguredMcpServerRecord server,
         CancellationToken cancellationToken)
-        => _ = await McpManagementContent.ReadResponseAsync<McpProjection>(_client.ClearAuthorizationAsync(server.ServerId, cancellationToken), cancellationToken);
+        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.ClearAuthorizationAsync(server.ServerId, cancellationToken), cancellationToken)).Presentation!;
 
     private async Task ObserveChangesOnceAsync(
         Action markAvailable,

@@ -21,25 +21,49 @@ internal static class SettingsLayoutFixtures
         public event Action? StatusChanged { add { } remove { } }
         public int CommonImports { get; private set; }
         public int FileImports { get; private set; }
+        public IReadOnlyList<Mcp.ConfiguredMcpServerRecord> Servers { get; init; } = [];
+        public McpConnectionPresentation? DiscoveryResult { get; init; }
+        public bool SignedIn { get; private set; }
+        private bool _connected;
         public IReadOnlyList<McpCatalogDiagnostic> Diagnostics => [];
         public Task<IReadOnlyList<Mcp.ConfiguredMcpServerRecord>> ListAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<Mcp.ConfiguredMcpServerRecord>>([]);
+            => Task.FromResult(Servers);
         public Task<McpConfigurationImportResult> InitializeAsync(CancellationToken cancellationToken = default) => Task.FromResult(new McpConfigurationImportResult(0, 0, []));
         public Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default)
         { CommonImports++; return Task.FromResult(new McpConfigurationImportResult(2, 0, [])); }
         public Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default)
         { FileImports++; return Task.FromResult(new McpConfigurationImportResult(1, 0, [])); }
-        public Task<string?> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public string NormalizeName(string? name) => name ?? string.Empty;
-        public ParsedMcpServerConfiguration Parse(string serverId, string name, string document, Mcp.ConfiguredMcpServerRecord? existing) => throw new NotSupportedException();
-        public string Format(string serverId, string name, string document, Mcp.ConfiguredMcpServerRecord? existing) => document;
+        public Task<string?> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default)
+            => Task.FromResult<string?>(Mcp.McpConfigurationDocument.BuildRedactedEditorText(Servers.Single(server => server.ServerId == serverId)));
         public Task<string> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteAsync(string serverId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<string>> DiscoverAsync(Mcp.ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task DisconnectAsync(string serverId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<McpConnectionPresentation> GetPresentationAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task AuthorizeAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task ClearAuthorizationAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<McpConnectionPresentation> DiscoverAsync(Mcp.ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken)
+        {
+            _connected = true;
+            return GetPresentationAsync(server, cancellationToken);
+        }
+        public Task<McpConnectionPresentation> DisconnectAsync(string serverId, CancellationToken cancellationToken = default)
+        {
+            _connected = false;
+            return GetPresentationAsync(Servers.Single(server => server.ServerId == serverId), cancellationToken);
+        }
+        public Task<McpConnectionPresentation> GetPresentationAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken = default)
+        {
+            if (_connected && DiscoveryResult is { } result)
+            {
+                return Task.FromResult(result with { HasAuthorization = SignedIn });
+            }
+            return Task.FromResult(new McpConnectionPresentation(
+                new(server.ServerId, _connected ? McpConnectionStatusKind.Connected : McpConnectionStatusKind.Idle,
+                    _connected ? "Connected" : "Not connected", _connected ? 1 : 0, ToolCount: _connected ? 1 : null),
+                _connected ? "1 tool available." : string.Empty, string.Empty) { HasAuthorization = SignedIn });
+        }
+        public Task AuthorizeAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken)
+        {
+            SignedIn = true;
+            return Task.CompletedTask;
+        }
+        public Task<McpConnectionPresentation> ClearAuthorizationAsync(Mcp.ConfiguredMcpServerRecord server, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     internal sealed class SkillGateway : ISkillManagementGateway
