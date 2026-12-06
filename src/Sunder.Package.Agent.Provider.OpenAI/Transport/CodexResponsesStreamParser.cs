@@ -21,7 +21,9 @@ internal static class CodexResponsesStreamParser
         Action<string>? responseIdObserver = null,
         bool chatGptPlan = false)
     {
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var timeoutCode = chatGptPlan ? "openai-timeout" : "codex-timeout";
+        await using var stream = await OpenAiExceptionMapper.ReadTransportAsync(response.Content.ReadAsStreamAsync(cancellationToken),
+            cancellationToken, timeoutCode);
         using var reader = new StreamReader(stream);
         var lineReader = new BoundedSseLineReader(reader, OpenAiExternalInputLimits.MaximumSseLineBytes);
         var toolCalls = new CodexStreamingToolCallCollector(options?.AllowMultipleToolCalls == true);
@@ -45,6 +47,10 @@ internal static class CodexResponsesStreamParser
                     $"OpenAI stream line exceeded the {OpenAiExternalInputLimits.MaximumSseLineBytes}-byte limit.",
                     partialTextCharacters,
                     emittedToolCalls);
+            }
+            catch (Exception error) when (OpenAiExceptionMapper.IsTransportFailure(error))
+            {
+                throw OpenAiExceptionMapper.TransportFailure(error, cancellationToken, timeoutCode);
             }
             if (line is null)
             {

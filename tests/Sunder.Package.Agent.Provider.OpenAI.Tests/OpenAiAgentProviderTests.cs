@@ -10,10 +10,12 @@ using OpenAI.Responses;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Provider.OpenAI.Auth;
 using Sunder.Package.Agent.Provider.OpenAI.Transport;
+using Sunder.Package.Agent.Provider.Shared;
 using Sunder.Package.Agent.Provider.TestSupport;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Storage;
 using Xunit;
+using Wire = Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Tests;
 
@@ -387,6 +389,46 @@ public sealed partial class OpenAiAgentProviderTests
 
         Assert.Equal("codex-timeout", exception.ErrorCode);
         ProviderConformanceHarness.VerifyProviderTimeout("OpenAI", exception.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CodexConnectionDropIsDeliveredAsARetryableChatEvent(bool afterText)
+    {
+        using var auth = new CodexConnectedAuthStrategy(new TestPackageContext(new Dictionary<string, string>(), new Dictionary<string, string>()));
+        using var http = new HttpClient(new CapturingHttpMessageHandler(_ => afterText
+            ? new(HttpStatusCode.OK) { Content = new StreamContent(new DisconnectingStream()) }
+            : throw new HttpRequestException(HttpRequestError.NameResolutionError, "private upstream address")))
+            { BaseAddress = new Uri("https://chatgpt.com/backend-api/") };
+        using var transport = new CodexConnectedTransport(auth, http);
+        var request = new Wire.AgentChatStreamRequest
+        {
+            ProviderId = "openai", ModelId = "openai/gpt-5.5", Messages = [],
+            Options = new()
+            {
+                Instructions = null, ConversationId = null, ModelId = null, Temperature = null, MaxOutputTokens = null,
+                TopP = null, TopK = null, FrequencyPenalty = null, PresencePenalty = null, Seed = null,
+                AllowMultipleToolCalls = null, ReasoningEffort = null, Tools = [], AdditionalProperties = null, ContinuationHandle = null,
+            },
+        };
+        var stream = ProviderChatStream.ReadAsync((context, _) =>
+            ValueTask.FromResult<IChatClient>(new OpenAiCodexChatClient(context, "OpenAI", transport, new(),
+                new("access", "refresh", DateTimeOffset.UtcNow.AddHours(1), "account"))), request, default);
+        var events = await stream.ToListAsync();
+        var error = Assert.IsType<Wire.AgentChatErrorEvent>(events[^1]);
+        Assert.Equal("openai-connection-interrupted", error.ErrorCode);
+        Assert.Equal("Transient", error.ErrorFailureKind.ToString());
+        Assert.DoesNotContain("private", error.ErrorContent);
+        Assert.Equal(afterText, events.OfType<Wire.AgentChatUpdateEvent>()
+            .Any(update => update.ContentItems?.Any(item => item.Text == "Hello") == true));
+    }
+
+    private sealed class DisconnectingStream() : MemoryStream(
+        Encoding.UTF8.GetBytes("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n"))
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+            => Position == Length ? ValueTask.FromException<int>(new IOException("private socket detail")) : base.ReadAsync(buffer, token);
     }
 
     [Fact]

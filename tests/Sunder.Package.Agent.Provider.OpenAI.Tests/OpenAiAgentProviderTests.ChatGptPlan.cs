@@ -156,6 +156,37 @@ public sealed partial class OpenAiAgentProviderTests
         Assert.Equal(2, handler.Requests.Count);
     }
 
+    [Theory]
+    [InlineData("catalog")]
+    [InlineData("send")]
+    [InlineData("stream")]
+    [InlineData("stop")]
+    public async Task ChatGptPlan_ConnectionLossIsTypedAndStopWins(string stage)
+    {
+        using var stop = new CancellationTokenSource();
+        using var handler = new CapturingHttpMessageHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get && stage != "catalog")
+                return new(HttpStatusCode.OK) { Content = new StringContent(PlanCatalog) };
+            if (stage == "stream") return new(HttpStatusCode.OK) { Content = new StreamContent(new DisconnectingStream()) };
+            if (stage == "stop") stop.Cancel();
+            throw new HttpRequestException(HttpRequestError.ConnectionError, "private address");
+        });
+        var transport = new ChatGptPlanTransport(() => new HttpClient(handler, disposeHandler: false));
+        var stream = transport.StreamAsync(PlanAccount("disconnect"), new("openai", "openai/account-model"),
+            [new(ChatRole.User, "Hello")], null, stop.Token);
+        if (stage == "stop")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DrainAsync(stream));
+        else
+        {
+            var error = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(stream));
+            Assert.Equal(AgentChatProviderFailureKind.Transient, error.FailureKind);
+            Assert.Equal("openai-connection-interrupted", error.ErrorCode);
+            Assert.DoesNotContain("private", error.Content);
+        }
+        Assert.Equal(stage == "catalog" ? 1 : 2, handler.Requests.Count);
+    }
+
     private static ChatGptRegistration PlanAccount(string client)
         => new(client, "subject-" + client, null, new("id-" + client, "access-" + client, "refresh-" + client,
             ChatGptOAuthClient.RequestedScopes.Split(' '), DateTimeOffset.UtcNow.AddHours(1), null));
