@@ -31,12 +31,7 @@ internal sealed class OpenAiModelOptionsChatClient(IChatClient inner, AgentChatC
         }
         catch (Exception ex)
         {
-            if (cancellationToken.IsCancellationRequested) throw;
-            if (OpenAiExceptionMapper.TryMapContextWindowExceeded(ex, out var providerException))
-            {
-                throw providerException;
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             throw OpenAiExceptionMapper.MapRequest(ex);
         }
     }
@@ -57,12 +52,7 @@ internal sealed class OpenAiModelOptionsChatClient(IChatClient inner, AgentChatC
         }
         catch (Exception ex)
         {
-            if (cancellationToken.IsCancellationRequested) throw;
-            if (OpenAiExceptionMapper.TryMapContextWindowExceeded(ex, out var providerException))
-            {
-                throw providerException;
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             throw OpenAiExceptionMapper.MapRequest(ex);
         }
 
@@ -83,12 +73,7 @@ internal sealed class OpenAiModelOptionsChatClient(IChatClient inner, AgentChatC
                 }
                 catch (Exception ex)
                 {
-                    if (cancellationToken.IsCancellationRequested) throw;
-                    if (OpenAiExceptionMapper.TryMapContextWindowExceeded(ex, out var providerException))
-                    {
-                        throw providerException;
-                    }
-
+                    cancellationToken.ThrowIfCancellationRequested();
                     throw OpenAiExceptionMapper.MapRequest(ex);
                 }
 

@@ -107,7 +107,7 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
                         "openai.codex.auth_refresh.start",
                         "Refreshing Codex auth session.",
                         cancellationToken: cancellationToken);
-                    var refreshedSession = await _codexConnectedAuthStrategy.TryRefreshSessionAsync(
+                    var refreshedSession = await _codexConnectedAuthStrategy.GetChatSessionAsync(
                         attemptPolicy.Session,
                         cancellationToken);
                     await LogAsync(

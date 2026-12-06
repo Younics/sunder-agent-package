@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Provider.OpenAI.Auth;
 using Sunder.Package.Agent.Provider.TestSupport;
 using Sunder.Sdk.Authentication;
@@ -491,6 +492,22 @@ public sealed class CodexConnectedAuthStrategyTests
         var refreshed = await strategy.TryRefreshSessionAsync(existing);
 
         Assert.Null(refreshed);
+        Assert.Equal(existing, await strategy.GetCachedSessionAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatRefreshDisconnect_RetainsCredentialAndReportsRecoverableFailure(bool afterUnauthorized)
+    {
+        var existing = CreateExpiredSession();
+        using var strategy = CreateStrategy(CreateContext(existing), new StubHttpMessageHandler((_, _) =>
+            throw new HttpRequestException(HttpRequestError.ConnectionError, "private upstream address")));
+
+        var error = await Assert.ThrowsAsync<AgentChatProviderException>(() =>
+            strategy.GetChatSessionAsync(afterUnauthorized ? existing : null, default));
+        Assert.Equal("openai-connection-interrupted", error.ErrorCode);
+        Assert.Equal(AgentChatProviderFailureKind.Transient, error.FailureKind);
         Assert.Equal(existing, await strategy.GetCachedSessionAsync());
     }
 

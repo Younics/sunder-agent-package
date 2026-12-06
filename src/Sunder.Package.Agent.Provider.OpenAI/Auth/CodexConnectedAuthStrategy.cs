@@ -50,48 +50,19 @@ public sealed class CodexConnectedAuthStrategy : IDisposable
     public Task<OpenAiCodexSession?> GetCachedSessionAsync(CancellationToken cancellationToken = default)
         => _sessionStore.GetAsync(cancellationToken);
 
-    public async Task<OpenAiCodexSession?> TryEnsureAuthenticatedSilentlyAsync(CancellationToken cancellationToken = default)
-    {
-        using var operation = BeginOperation(cancellationToken);
-        var enteredGate = false;
-        try
-        {
-            await _sessionGate.WaitAsync(operation.Token);
-            enteredGate = true;
-            var cached = await _sessionStore.GetAsync(operation.Token);
-            if (cached is null)
-            {
-                return null;
-            }
+    public Task<OpenAiCodexSession?> TryEnsureAuthenticatedSilentlyAsync(CancellationToken cancellationToken = default)
+        => GetSessionAsync(null, forceRefresh: false, forChat: false, cancellationToken);
 
-            if (!RequiresRefresh(cached))
-            {
-                return cached;
-            }
-
-            await _telemetry.WriteAsync(
-                PackageLogLevel.Information,
-                "openai.codex.auth.silent.refresh_required",
-                "Cached Codex session is expired or near expiry; refreshing silently.",
-                attributes: new Dictionary<string, object?> { ["auth.expires_at"] = cached.ExpiresAtUtc });
-            return await RefreshAndSaveAsync(cached, "silent_refresh", operation.Generation, operation.Token);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && operation.Token.IsCancellationRequested)
-        {
-            return null;
-        }
-        finally
-        {
-            if (enteredGate)
-            {
-                _sessionGate.Release();
-            }
-        }
-    }
-
-    public async Task<OpenAiCodexSession?> TryRefreshSessionAsync(
+    public Task<OpenAiCodexSession?> TryRefreshSessionAsync(
         OpenAiCodexSession? expectedSession,
         CancellationToken cancellationToken = default)
+        => GetSessionAsync(expectedSession, forceRefresh: true, forChat: false, cancellationToken);
+
+    internal Task<OpenAiCodexSession?> GetChatSessionAsync(OpenAiCodexSession? rejectedSession, CancellationToken cancellationToken)
+        => GetSessionAsync(rejectedSession, forceRefresh: rejectedSession is not null, forChat: true, cancellationToken);
+
+    private async Task<OpenAiCodexSession?> GetSessionAsync(OpenAiCodexSession? expectedSession, bool forceRefresh,
+        bool forChat, CancellationToken cancellationToken)
     {
         using var operation = BeginOperation(cancellationToken);
         var enteredGate = false;
@@ -105,14 +76,21 @@ public sealed class CodexConnectedAuthStrategy : IDisposable
                 return null;
             }
 
-            if (expectedSession is not null
-                && !string.Equals(cached.AccessToken, expectedSession.AccessToken, StringComparison.Ordinal))
+            if ((!forceRefresh && !RequiresRefresh(cached)) || (expectedSession is not null
+                && !string.Equals(cached.AccessToken, expectedSession.AccessToken, StringComparison.Ordinal)))
             {
                 return cached;
             }
 
-            var refreshToken = cached.RefreshToken;
-            if (string.IsNullOrWhiteSpace(refreshToken))
+            if (!forceRefresh)
+            {
+                await _telemetry.WriteAsync(
+                    PackageLogLevel.Information,
+                    "openai.codex.auth.silent.refresh_required",
+                    "Cached Codex session is expired or near expiry; refreshing silently.",
+                    attributes: new Dictionary<string, object?> { ["auth.expires_at"] = cached.ExpiresAtUtc });
+            }
+            else if (string.IsNullOrWhiteSpace(cached.RefreshToken))
             {
                 await _telemetry.WriteAsync(
                     PackageLogLevel.Warning,
@@ -121,7 +99,7 @@ public sealed class CodexConnectedAuthStrategy : IDisposable
                 return null;
             }
 
-            return await RefreshAndSaveAsync(cached, "explicit_refresh", operation.Generation, operation.Token);
+            return await RefreshAndSaveAsync(cached, forceRefresh ? "explicit_refresh" : "silent_refresh", operation.Generation, forChat, operation.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && operation.Token.IsCancellationRequested)
         {
@@ -253,6 +231,7 @@ public sealed class CodexConnectedAuthStrategy : IDisposable
         OpenAiCodexSession existingSession,
         string flow,
         long generation,
+        bool forChat,
         CancellationToken cancellationToken)
     {
         var result = await _oauthClient.RefreshAsync(existingSession, cancellationToken);
@@ -279,6 +258,8 @@ public sealed class CodexConnectedAuthStrategy : IDisposable
                 "openai.codex.auth.refresh.transient_failure",
                 "Codex refresh failed transiently; the cached session was retained.",
                 attributes: StatusAttributes(result.StatusCode));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (forChat && result.TransportError is { } error) throw error;
         }
 
         return null;

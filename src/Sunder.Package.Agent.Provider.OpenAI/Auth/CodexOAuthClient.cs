@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Logging;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Auth;
@@ -101,7 +103,7 @@ internal sealed class CodexOAuthClient
                 stopwatch.ElapsedMilliseconds);
             throw;
         }
-        catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested)
+        catch (OperationCanceledException error) when (deadlineCancellation.IsCancellationRequested)
         {
             await _telemetry.WriteAsync(
                 PackageLogLevel.Warning,
@@ -109,16 +111,16 @@ internal sealed class CodexOAuthClient
                 "Codex auth session refresh timed out while reading the provider response.",
                 stopwatch.ElapsedMilliseconds,
                 StatusAttributes(responseStatusCode));
-            return CodexRefreshResult.Failure(ClassifyStatus(responseStatusCode), responseStatusCode);
+            return Interrupted(error);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException error)
         {
             await _telemetry.WriteAsync(
                 PackageLogLevel.Warning,
                 "openai.codex.auth.refresh.network_failure",
                 "Codex auth session refresh was canceled by the provider.",
                 stopwatch.ElapsedMilliseconds);
-            return CodexRefreshResult.Failure(ClassifyStatus(responseStatusCode), responseStatusCode);
+            return Interrupted(error);
         }
         catch (HttpRequestException ex)
         {
@@ -128,9 +130,7 @@ internal sealed class CodexOAuthClient
                 "Codex auth session refresh failed transiently.",
                 stopwatch.ElapsedMilliseconds,
                 StatusAttributes(responseStatusCode ?? ex.StatusCode));
-            return CodexRefreshResult.Failure(
-                ClassifyStatus(responseStatusCode ?? ex.StatusCode),
-                responseStatusCode ?? ex.StatusCode);
+            return Interrupted(ex);
         }
         catch (InvalidDataException)
         {
@@ -142,7 +142,7 @@ internal sealed class CodexOAuthClient
                 StatusAttributes(responseStatusCode));
             return CodexRefreshResult.Failure(ClassifyStatus(responseStatusCode), responseStatusCode);
         }
-        catch (IOException)
+        catch (Exception error) when (error is IOException or SocketException or TimeoutException)
         {
             await _telemetry.WriteAsync(
                 PackageLogLevel.Warning,
@@ -150,7 +150,7 @@ internal sealed class CodexOAuthClient
                 "Codex auth session refresh failed while reading the response.",
                 stopwatch.ElapsedMilliseconds,
                 StatusAttributes(responseStatusCode));
-            return CodexRefreshResult.Failure(ClassifyStatus(responseStatusCode), responseStatusCode);
+            return Interrupted(error);
         }
         catch (DecoderFallbackException)
         {
@@ -161,6 +161,13 @@ internal sealed class CodexOAuthClient
                 stopwatch.ElapsedMilliseconds,
                 StatusAttributes(responseStatusCode));
             return CodexRefreshResult.Failure(ClassifyStatus(responseStatusCode), responseStatusCode);
+        }
+
+        CodexRefreshResult Interrupted(Exception error)
+        {
+            var status = responseStatusCode ?? (error as HttpRequestException)?.StatusCode;
+            return CodexRefreshResult.Failure(ClassifyStatus(status), status) with
+                { TransportError = OpenAiExceptionMapper.TransportFailure(error, cancellationToken, "codex-timeout", status) };
         }
     }
 
@@ -575,6 +582,8 @@ internal sealed record CodexRefreshResult(
     CodexAuthFailureKind? FailureKind,
     HttpStatusCode? StatusCode)
 {
+    internal AgentChatProviderException? TransportError { get; init; }
+
     public static CodexRefreshResult Success(OpenAiCodexSession session) => new(session, null, null);
 
     public static CodexRefreshResult Failure(CodexAuthFailureKind failureKind, HttpStatusCode? statusCode)

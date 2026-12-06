@@ -53,6 +53,8 @@ internal static class OpenAiExceptionMapper
     {
         if (TryMapContextWindowExceeded(exception, out var overflow)) return overflow;
         if (exception is AgentChatProviderException existing) return AgentProviderFailureClassifier.Normalize(existing);
+        if (exception is ClientResultException { Status: <= 0, InnerException: { } inner } && IsTransportFailure(inner))
+            return TransportFailure(inner, CancellationToken.None, "openai-timeout");
         if (IsTransportFailure(exception) && exception is not HttpRequestException { StatusCode: not null })
             return TransportFailure(exception, CancellationToken.None, "openai-timeout");
         var status = exception is ClientResultException { Status: > 0 } result ? (int?)result.Status

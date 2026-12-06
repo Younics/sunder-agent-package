@@ -188,7 +188,7 @@ public sealed partial class OpenAiAgentProvider(
                 cancellationToken: cancellationToken);
             return new ChatGptPlanChatClient(context, account.ClientId, _chatGpt, _planTransport);
         }
-        var session = await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
+        var session = await codexConnectedAuthStrategy.GetChatSessionAsync(null, cancellationToken);
         if (session is null)
         {
             throw new AgentChatProviderException(

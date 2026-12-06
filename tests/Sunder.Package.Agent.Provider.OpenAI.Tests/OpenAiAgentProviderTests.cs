@@ -58,6 +58,24 @@ public sealed partial class OpenAiAgentProviderTests
     }
 
     [Fact]
+    public async Task ApiKeyDisconnect_UsesOneSdkAttemptAndReportsARetryableFailure()
+    {
+        var handler = new CapturingHttpMessageHandler(_ => throw new HttpRequestException(HttpRequestError.ConnectionError, "private upstream address"));
+        using var http = new HttpClient(handler);
+        var options = OpenAiAgentProvider.CreateChatClientOptions();
+        options.Transport = new HttpClientPipelineTransport(http);
+        var sdk = new global::OpenAI.OpenAIClient(new ApiKeyCredential("fixed-test-key"), options);
+        using var client = new OpenAiModelOptionsChatClient(sdk.GetResponsesClient().AsIChatClient("gpt-6.1"));
+        var error = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(client.GetStreamingResponseAsync(
+            [new ChatMessage(ChatRole.User, "Test disconnect")])));
+
+        Assert.Single(handler.Requests);
+        Assert.Equal("openai-connection-interrupted", error.ErrorCode);
+        Assert.Equal(AgentChatProviderFailureKind.Transient, error.FailureKind);
+        Assert.DoesNotContain("private", error.Content);
+    }
+
+    [Fact]
     public async Task CodexOverload_PreservesStatusAndMinimumRetryTiming()
     {
         var error = await SendCodexFailureAsync("""{"error":{"type":"server_error","message":"Servers overloaded"}}""",
