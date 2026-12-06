@@ -18,7 +18,10 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
 
     private static readonly JsonSerializerOptions RequestOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    internal async Task<IReadOnlyList<AgentModelDescriptor>> ListModelsAsync(ChatGptRegistration account, CancellationToken token)
+    internal Task<IReadOnlyList<AgentModelDescriptor>> ListModelsAsync(ChatGptRegistration account, CancellationToken token)
+        => OpenAiExceptionMapper.ReadTransportAsync(ReadModelCatalogAsync(account, token), token);
+
+    private async Task<IReadOnlyList<AgentModelDescriptor>> ReadModelCatalogAsync(ChatGptRegistration account, CancellationToken token)
     {
         using var client = createClient();
         using var request = Request(HttpMethod.Get, "models", account);
@@ -99,7 +102,8 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
             parallel_tool_calls = tools.Count == 0 ? (bool?)null : options?.AllowMultipleToolCalls,
         }, options: RequestOptions);
         using var client = createClient();
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        using var response = await OpenAiExceptionMapper.ReadTransportAsync(
+            client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token), token);
         await EnsureSuccessAsync(response, token);
         var responseId = Guid.NewGuid().ToString("N");
         await foreach (var update in CodexResponsesStreamParser.ParseAsync(response, context, options, responseId, responseId,
@@ -124,7 +128,8 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken token)
     {
         if (response.IsSuccessStatusCode) return;
-        var body = await CodexOAuthClient.ReadTokenPayloadAsync(response.Content, token);
+        var body = await OpenAiExceptionMapper.ReadTransportAsync(CodexOAuthClient.ReadTokenPayloadAsync(response.Content, token),
+            token, responseStatus: response.StatusCode);
         JsonDocument? document = null;
         try { document = JsonDocument.Parse(body); }
         catch (JsonException) { }

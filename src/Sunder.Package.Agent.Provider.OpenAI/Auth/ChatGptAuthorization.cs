@@ -136,7 +136,7 @@ internal sealed class ChatGptAuthorization
             token.ThrowIfCancellationRequested();
             refreshed = account.Tokens.RefreshToken is null
                 ? account with { Tokens = null }
-                : await _oauth.RefreshAsync(account, CancellationToken.None);
+                : await OpenAiExceptionMapper.ReadTransportAsync(_oauth.RefreshAsync(account, CancellationToken.None), token);
         }
         catch (ChatGptTokenException ex) when (ex.Unusable)
         {

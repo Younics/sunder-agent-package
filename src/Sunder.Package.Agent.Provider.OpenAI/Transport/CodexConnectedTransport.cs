@@ -85,7 +85,8 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
                 yield break;
             }
 
-            var responseContent = await attempt.Response.Content.ReadAsStringAsync(cancellationToken);
+            var responseContent = await OpenAiExceptionMapper.ReadTransportAsync(attempt.Response.Content.ReadAsStringAsync(cancellationToken),
+                cancellationToken, "codex-timeout", attempt.Response.StatusCode);
             switch (attemptPolicy.Decide(attempt.Request, attempt.Response.StatusCode, responseContent))
             {
                 case CodexAttemptAction.RetryWithoutContinuation:
@@ -106,7 +107,7 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
                         "openai.codex.auth_refresh.start",
                         "Refreshing Codex auth session.",
                         cancellationToken: cancellationToken);
-                    var refreshedSession = await _codexConnectedAuthStrategy.TryRefreshSessionAsync(
+                    var refreshedSession = await _codexConnectedAuthStrategy.GetChatSessionAsync(
                         attemptPolicy.Session,
                         cancellationToken);
                     await LogAsync(
@@ -219,7 +220,8 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
                 ["network.address_family"] = CodexHttpClientFactory.NetworkAddressFamily,
             },
             cancellationToken: cancellationToken);
-        var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var response = await OpenAiExceptionMapper.ReadTransportAsync(
+            _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken), cancellationToken, "codex-timeout");
         await LogAsync(
             context,
             response.IsSuccessStatusCode ? PackageLogLevel.Debug : PackageLogLevel.Warning,
