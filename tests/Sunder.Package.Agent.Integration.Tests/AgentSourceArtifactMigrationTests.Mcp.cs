@@ -71,5 +71,6 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.True((await active.Invoke("mcp.stack", "stack-contributor", "metadata", new { })).GetProperty("supportsImport").GetBoolean());
             await active.Shutdown();
         }
+        await VerifyRestartedMcpCredentials(root, runtimeRoot, workspace, value);
     }
 }

@@ -1336,8 +1336,12 @@ public sealed class McpRefactorTests
             new McpManagementClient(management),
             NullPackageCallbackClient.Instance);
 
-        var remoteDocument = (await appGateway.LoadDocumentAsync(remote.Server.ServerId))!;
-        var localDocument = (await appGateway.LoadDocumentAsync(local.Server.ServerId))!;
+        var remoteEditor = await appGateway.LoadDocumentAsync(remote.Server.ServerId);
+        var localEditor = await appGateway.LoadDocumentAsync(local.Server.ServerId);
+        Assert.Equal(["X-Clear", "X-Replace", "X-Retain"], remoteEditor.SavedHeaders.Order(StringComparer.Ordinal));
+        Assert.Equal(["ENV_CLEAR", "ENV_REPLACE", "ENV_RETAIN"], localEditor.SavedEnvironment.Order(StringComparer.Ordinal));
+        var remoteDocument = remoteEditor.Text;
+        var localDocument = localEditor.Text;
 
         Assert.DoesNotContain(retainedCanary, remoteDocument, StringComparison.Ordinal);
         Assert.DoesNotContain(clearedCanary, remoteDocument, StringComparison.Ordinal);
@@ -1393,12 +1397,13 @@ public sealed class McpRefactorTests
         Assert.DoesNotContain(replacementCanary, responseJson, StringComparison.Ordinal);
         var saved = Assert.IsType<ConfiguredMcpServerRecord>(
             await catalog.GetServerAsync(remote.Server.ServerId));
+        await Assert.ThrowsAsync<McpManagementOperationException>(() => editor.SaveAsync(update, CancellationToken.None));
         var storedHeaders = await catalog.GetHeadersAsync(saved);
         Assert.Equal(retainedCanary, storedHeaders["X-Retain"]);
         Assert.False(storedHeaders.ContainsKey("X-Clear"));
         Assert.Equal(replacementCanary, storedHeaders["X-Replace"]);
         Assert.Null(await context.Secrets.GetSecretAsync(clearedSecretKey));
-        using var savedDocument = JsonDocument.Parse(saveProjection.Document!);
+        using var savedDocument = JsonDocument.Parse(saveProjection.Document!.Text);
         var savedHeaders = savedDocument.RootElement.GetProperty("headers");
         Assert.Equal(string.Empty, savedHeaders.GetProperty("X-Retain").GetString());
         Assert.False(savedHeaders.TryGetProperty("X-Clear", out _));
@@ -1449,6 +1454,45 @@ public sealed class McpRefactorTests
         Assert.False(storedEnvironment.ContainsKey("ENV_CLEAR"));
         Assert.Equal(environmentReplacementCanary, storedEnvironment["ENV_REPLACE"]);
         Assert.Null(await context.Secrets.GetSecretAsync(clearedEnvironmentKey));
+    }
+
+    [Fact]
+    public async Task SettingsConnection_UsesLivePeerEvenWhenToolMetadataIsCached()
+    {
+        var catalog = new McpServerCatalogService(new TestPackageContext());
+        var factory = new FakeConnectionFactory();
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
+        var service = new McpServerConnectionService(catalog, manager, null);
+        var server = CreateServer("peer", "peer");
+        await service.DiscoverAsync(server, false, CancellationToken.None);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.StatusChanged += () => exited.TrySetResult();
+        await factory.Connections[0].DisposeAsync();
+        await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.NotNull(manager.GetCachedTools(server));
+        Assert.Equal(McpConnectionStatusKind.Disconnected, Assert.Single(service.Summarize([server])).Kind);
+        await service.DiscoverAsync(server, false, CancellationToken.None);
+        Assert.Equal(2, factory.ConnectCount);
+        Assert.Equal(McpConnectionStatusKind.Connected, Assert.Single(service.Summarize([server])).Kind);
+        Assert.Equal(McpConnectionStatusKind.Idle, Assert.Single(service.Summarize([server with { PersistenceVersion = 2 }])).Kind);
+    }
+
+    [Fact]
+    public async Task ExitOfRetiredTransportLeavesReplacementConnected()
+    {
+        var factory = new FakeConnectionFactory();
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
+        var server = CreateServer("peer", "peer");
+        await manager.ConnectForSettingsAsync(server, Empty, Empty, CancellationToken.None);
+        var retired = Assert.Single(factory.Connections);
+        retired.DelayExit = true;
+        var replacement = server with { PersistenceVersion = server.PersistenceVersion + 1 };
+        await manager.ConnectForSettingsAsync(replacement, Empty, Empty, CancellationToken.None);
+        Assert.False(retired.Completion.IsCompleted);
+        retired.ReportExit();
+        Assert.Equal(McpConnectionStatusKind.Connected, manager.GetStatus(replacement).Kind);
+        Assert.Equal(McpConnectionStatusKind.Connected, Assert.Single(manager.Summarize([replacement])).Kind);
+        Assert.NotEqual(McpConnectionStatusKind.Connected, manager.GetStatus(server).Kind);
     }
 
     [Fact]
@@ -1970,7 +2014,7 @@ public sealed class McpRefactorTests
         using var reopened = JsonDocument.Parse(viewModel.EditorText);
         Assert.Equal(string.Empty, reopened.RootElement.GetProperty(section).GetProperty("API_KEY").GetString());
         // A late catalog invalidation after save returns fresh records for the same persisted revision.
-        await viewModel.ReloadServersAsync(null, CancellationToken.None);
+        await viewModel.RefreshCatalogAsync();
         Assert.Same(saved, viewModel.SelectedServer);
         Assert.True(viewModel.SaveCommand.CanExecute(null), viewModel.StatusText);
         await viewModel.SaveCommand.ExecuteAsync(null);
@@ -1984,7 +2028,8 @@ public sealed class McpRefactorTests
         var values = section == "env" ? factory.LastEnvironmentVariables : factory.LastHeaders;
         Assert.Equal("test-key", values["API_KEY"]);
         Assert.True(viewModel.IsConnectionStatusSuccess, viewModel.ConnectionStatusText);
-        Assert.Contains("no tools", viewModel.ConnectionStatusDetail, StringComparison.Ordinal);
+        Assert.True(viewModel.IsToolsExpanded);
+        Assert.Empty(viewModel.ToolNames);
     });
 
     [Fact]
@@ -2007,7 +2052,7 @@ public sealed class McpRefactorTests
         await WaitUntilAsync(() => viewModel.IsDiscovering);
 
         Assert.False(viewModel.SaveCommand.CanExecute(null));
-        Assert.False(viewModel.ImportCommonConfigurationsCommand.CanExecute(null));
+        Assert.True(viewModel.ImportCommonConfigurationsCommand.CanExecute(null));
         Assert.False(viewModel.DisconnectMcpServerCommand.CanExecute(null));
         viewModel.CancelDiscoveryCommand.Execute(null);
         Assert.False(viewModel.SaveCommand.CanExecute(null));
@@ -2016,13 +2061,13 @@ public sealed class McpRefactorTests
     });
 
     [Fact]
-    public Task SettingsCatalogChange_WhileBusyReloadsAfterOperationSettles()
+    public Task SettingsCatalogChange_WhileBusyUpdatesIndependentRows()
         => SettingsDispatcher.RunAsync(async dispatcher =>
     {
         var context = new TestPackageContext();
         var catalog = new McpServerCatalogService(context);
         await catalog.SaveServerAsync(CreateServer("one", "one"), Empty, Empty);
-        var factory = new FakeConnectionFactory { BlockConnect = true };
+        var factory = new FakeConnectionFactory { BlockServer = "one" };
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
         using var fixture = CreateSettingsViewModel(context, catalog, manager, dispatcher);
         var viewModel = fixture.ViewModel;
@@ -2033,15 +2078,29 @@ public sealed class McpRefactorTests
         var discovery = viewModel.DiscoverToolsCommand.ExecuteAsync(null);
         await factory.ConnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await WaitUntilAsync(() => viewModel.IsBusy);
+        await viewModel.DiscoverToolsCommand.ExecuteAsync(null);
+        Assert.Single(fixture.Queue.ListTasks());
 
         await catalog.SaveServerAsync(CreateServer("two", "two"), Empty, Empty);
-        Assert.DoesNotContain(viewModel.Servers, server => server.ServerId == "two");
-
-        viewModel.CancelDiscoveryCommand.Execute(null);
-        await discovery;
         await WaitUntilAsync(() => viewModel.Servers.Count == 2);
-
-        Assert.Contains(viewModel.Servers, server => server.ServerId == "two");
+        viewModel.ActivateServer(viewModel.Servers.Single(row => row.ServerId == "two"));
+        await viewModel.CurrentDocumentLoad;
+        Assert.True(viewModel.DiscoverToolsCommand.CanExecute(null));
+        Assert.True(viewModel.Servers.Single(row => row.ServerId == "one").Processing);
+        await viewModel.DiscoverToolsCommand.ExecuteAsync(null);
+        Assert.Equal("Connected", viewModel.SelectedServer?.Status);
+        viewModel.Dispose();
+        using var reopened = new AgentMcpSettingsViewModel(fixture.Gateway, fixture.Jobs, dispatcher);
+        await reopened.InitializeAsync();
+        reopened.ActivateServer(reopened.Servers.Single(row => row.ServerId == "one"));
+        Assert.Equal("Processing", reopened.SelectedServer?.Status);
+        Assert.True(reopened.CancelDiscoveryCommand.CanExecute(null));
+        reopened.CancelDiscoveryCommand.Execute(null);
+        await discovery;
+        await reopened.RefreshCatalogAsync();
+        Assert.Equal("Disconnected", reopened.SelectedServer?.Status);
+        Assert.Equal(BackgroundTaskState.Cancelled, Assert.Single(fixture.Queue.ListTasks("mcp.server.one")).State);
+        Assert.Equal(BackgroundTaskState.Completed, Assert.Single(fixture.Queue.ListTasks("mcp.server.two")).State);
     });
 
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>();
@@ -2140,11 +2199,9 @@ public sealed class McpRefactorTests
         var gateway = new McpAppRuntimeGateway(
             new McpManagementClient(management),
             NullPackageCallbackClient.Instance);
-        return new McpSettingsViewModelFixture(
-            new AgentMcpSettingsViewModel(
-                AgentRoleBoundary.As<McpApp::Sunder.Package.Agent.Mcp.Runtime.IMcpManagementGateway>(gateway), dispatcher),
-            gateway,
-            configuration);
+        var queue = new SettingsTaskQueueFixture();
+        var jobs = new McpApp::Sunder.Package.Agent.Mcp.McpSettingsJobs(queue);
+        return new(new AgentMcpSettingsViewModel(gateway, jobs, dispatcher), gateway, configuration, jobs, queue);
     }
 
     private static ConfiguredMcpServerRecord CreateServer(string id, string name)
@@ -2216,6 +2273,7 @@ public sealed class McpRefactorTests
         public IReadOnlyDictionary<string, string> LastHeaders { get; private set; } = Empty;
         public IReadOnlyDictionary<string, string> LastEnvironmentVariables { get; private set; } = Empty;
         public bool BlockConnect { get; init; }
+        public string? BlockServer { get; init; }
         public Exception? DiscoveryFailure { get; init; }
         public TaskCompletionSource ConnectStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondConnectStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2237,7 +2295,7 @@ public sealed class McpRefactorTests
             {
                 SecondConnectStarted.TrySetResult();
             }
-            if (BlockConnect)
+            if (BlockConnect || server.ServerId == BlockServer)
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             }
@@ -2254,6 +2312,8 @@ public sealed class McpRefactorTests
         public McpClient? Client => null;
         public Task Completion => _completion.Task;
         public int DisposeCount { get; private set; }
+        internal bool DelayExit { get; set; }
+        internal void ReportExit() => _completion.TrySetResult();
 
         public Task<IReadOnlyList<McpClientTool>> ListToolsAsync(CancellationToken cancellationToken)
             => discoveryFailure is null
@@ -2263,7 +2323,7 @@ public sealed class McpRefactorTests
         public ValueTask DisposeAsync()
         {
             DisposeCount++;
-            _completion.TrySetResult();
+            if (!DelayExit) ReportExit();
             return ValueTask.CompletedTask;
         }
     }
@@ -2372,14 +2432,20 @@ public sealed class McpRefactorTests
     private sealed class McpSettingsViewModelFixture(
         AgentMcpSettingsViewModel viewModel,
         McpAppRuntimeGateway gateway,
-        McpConfigurationCoordinator configuration) : IDisposable
+        McpConfigurationCoordinator configuration,
+        McpApp::Sunder.Package.Agent.Mcp.McpSettingsJobs jobs,
+        SettingsTaskQueueFixture queue) : IDisposable
     {
         public AgentMcpSettingsViewModel ViewModel { get; } = viewModel;
+        public McpAppRuntimeGateway Gateway { get; } = gateway;
+        public McpApp::Sunder.Package.Agent.Mcp.McpSettingsJobs Jobs { get; } = jobs;
+        public SettingsTaskQueueFixture Queue { get; } = queue;
 
         public void Dispose()
         {
             ViewModel.Dispose();
-            gateway.Dispose();
+            Jobs.Dispose();
+            Gateway.Dispose();
             configuration.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }

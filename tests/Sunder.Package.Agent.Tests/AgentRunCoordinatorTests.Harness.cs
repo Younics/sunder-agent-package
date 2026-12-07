@@ -541,11 +541,12 @@ public sealed partial class AgentRunCoordinatorTests
         var receiver = new GeneratedServiceTestScope(extensions.RpcForCaller("younics.ai.agent.mcp"));
         var selected = Assert.Single((await receiver.Providers<McpAppManagementService>().ListAsync()).Providers);
         var gateway = new McpAppRuntimeGateway(selected.Service, NullPackageCallbackClient.Instance);
-        return new(new AgentMcpSettingsViewModel(gateway), gateway, receiver, configuration, extensions);
+        var queue = new SettingsTaskQueueFixture();
+        return new(new AgentMcpSettingsViewModel(gateway, new(queue)), gateway, receiver, configuration, extensions, queue);
     }
 
     private sealed record McpSettingsTestScope(AgentMcpSettingsViewModel ViewModel, McpAppRuntimeGateway Gateway,
-        GeneratedServiceTestScope Receiver, McpConfigurationCoordinator Configuration, RegressionTestExtensionCatalog Extensions) : IAsyncDisposable
+        GeneratedServiceTestScope Receiver, McpConfigurationCoordinator Configuration, RegressionTestExtensionCatalog Extensions, SettingsTaskQueueFixture Queue) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
         {

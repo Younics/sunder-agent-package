@@ -10,6 +10,30 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class McpConfigurationDocumentTests
 {
     [Fact]
+    public void OpenCodeV2ImportsServersAndReportsUnresolvedCredentialsWithoutTheirValues()
+    {
+        using var source = JsonDocument.Parse("""
+            {"mcp":{"timeout":{"startup":45000},"servers":{
+              "local":{"type":"local","command":["example","serve"],"cwd":".","disabled":true,"environment":{"MODE":"test"},"discoveryTimeout":5000,"toolTimeout":0},
+              "remote":{"type":"remote","url":"https://example.com/mcp","headers":{"Authorization":"Bearer {env:TEST_ONLY}"}},
+              "url":{"type":"remote","url":"https://example.com/mcp","oauth":false}
+            }}}
+            """);
+        var result = McpConfigurationFileParser.Parse(source.RootElement, "opencode.json", null);
+        Assert.Equal(["local", "url"], result.Servers.Select(entry => entry.Name));
+        Assert.Equal(1, result.SkippedCount);
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains("unresolved credential reference", warning);
+        Assert.DoesNotContain("TEST_ONLY", warning);
+        var local = McpConfigurationDocument.Parse("local", "local", result.Servers[0].Json);
+        Assert.False(local.Server.IsEnabled);
+        Assert.Equal(".", local.Server.WorkingDirectory);
+        Assert.Equal("test", local.EnvironmentVariables["MODE"]);
+        Assert.Equal(5000, local.Server.DiscoveryTimeoutMilliseconds);
+        Assert.Equal(0, local.Server.ToolTimeoutMilliseconds);
+    }
+
+    [Fact]
     public void TemplatesUseRealDiscoveryDefaultsAndDoNotSavePlaceholderCredentials()
     {
         using var localDocument = JsonDocument.Parse(McpConfigurationDocument.CreateLocalTemplate());

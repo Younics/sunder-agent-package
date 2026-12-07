@@ -10,6 +10,7 @@ using BuilderApp::Sunder.Package.Agent.Builder;
 using McpApp::Sunder.Package.Agent.Mcp;
 using McpApp::Sunder.Package.Agent.Mcp.Services;
 using Sunder.Sdk.Abstractions;
+using SettingsTaskQueueFixture = Sunder.Package.Agent.Tests.SettingsTaskQueueFixture;
 using Xunit;
 
 namespace Sunder.Package.Agent.Presentation.Tests;
@@ -28,7 +29,8 @@ public sealed partial class SettingsLayoutTests
                 TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }],
             DiscoveryResult = new(new("remote", kind, message, connected ? 1 : 0, ToolCount: connected ? 0 : null), detail, ""),
         };
-        using var model = new AgentMcpSettingsViewModel(gateway);
+        var queue = new SettingsTaskQueueFixture();
+        using var model = new AgentMcpSettingsViewModel(gateway, new(queue));
         await model.InitializeAsync();
         using var view = new AgentMcpSettingsView(model);
         var window = new Window { Width = 620, Height = 720, Content = view };
@@ -39,16 +41,57 @@ public sealed partial class SettingsLayoutTests
             await model.CurrentDocumentLoad;
             await model.CurrentConnectionStatusLoad;
             await model.AuthorizeMcpServerCommand.ExecuteAsync(null);
+            await model.CurrentConnectionStatusLoad;
             window.UpdateLayout();
 
             Assert.True(model.HasAuthorization);
             Assert.Equal(connected, model.IsConnectionStatusSuccess);
             var rendered = view.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible)
                 .Select(block => block.Text).ToArray();
-            Assert.Contains(message, rendered);
-            Assert.Contains(connected ? detail : "Signed in. Tool discovery failed.", rendered);
-            Assert.Equal(!connected, model.IsStatusWarning);
+            Assert.Contains(connected ? "Connected" : "Failed", rendered);
+            if (connected) Assert.Contains("This server exposes no tools.", rendered);
+            var job = Assert.Single(queue.ListTasks());
+            Assert.Equal(BackgroundTaskIndicator.Settings, job.Indicator);
+            Assert.Equal(connected ? BackgroundTaskState.Completed : BackgroundTaskState.Failed, job.State);
             Assert.DoesNotContain(view.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible && Equals(button.Content, "Auth"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(420)]
+    [InlineData(1000)]
+    public async Task McpToolNamesFollowLiveStatusAndRetainUserCollapse(double width)
+    {
+        var names = Enumerable.Range(1, 41).Select(i => $"tool_{i:00}").Reverse().ToArray();
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [new() { Name = "many", ServerId = "many", DisplayName = "Many" }],
+            DiscoveryResult = new(new("many", McpConnectionStatusKind.Connected, "Connected", 1, names.Length, names), "", ""),
+        };
+        using var model = new AgentMcpSettingsViewModel(gateway, new(new SettingsTaskQueueFixture()));
+        using var view = new AgentMcpSettingsView(model);
+        var window = new Window { Content = view, Width = width, Height = 720 };
+        window.Show();
+        try
+        {
+            await model.InitializeAsync();
+            model.ActivateServer(Assert.Single(model.Servers));
+            await model.CurrentDocumentLoad;
+            await model.ReconnectMcpServerCommand.ExecuteAsync(null);
+            window.UpdateLayout();
+            var tools = view.FindControl<Expander>("ConnectedTools")!;
+            Assert.True(tools.IsEffectivelyVisible && tools.IsExpanded);
+            Assert.Equal("Tools (41)", tools.Header);
+            Assert.Equal(names.Reverse(), tools.GetVisualDescendants().OfType<ItemsControl>().Single().Items.Cast<string>());
+            tools.IsExpanded = false;
+            await model.RefreshCatalogAsync();
+            Assert.False(tools.IsExpanded);
+            gateway.SetAvailable(false);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Assert.Equal("Unavailable", model.SelectedServer?.Status);
+            Assert.Empty(model.ToolNames);
+            Assert.False(tools.IsVisible);
         }
         finally { window.Close(); }
     }
@@ -64,7 +107,8 @@ public sealed partial class SettingsLayoutTests
             Servers = [new() { ServerId = "remote", Name = "remote", DisplayName = "Remote", OAuthEnabled = true,
                 TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }]
         };
-        var model = new AgentMcpSettingsViewModel(gateway);
+        var queue = new SettingsTaskQueueFixture();
+        var model = new AgentMcpSettingsViewModel(gateway, new(queue));
         await model.InitializeAsync();
         using var view = new AgentMcpSettingsView(model);
         var window = new Window { Width = width, Height = 720, Content = view };
@@ -88,13 +132,12 @@ public sealed partial class SettingsLayoutTests
             }
             await model.ImportCommonConfigurationsCommand.ExecuteAsync(null);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            var status = view.FindControl<TextBlock>("McpOperationStatus")!;
-            Assert.True(status.IsEffectivelyVisible);
-            Assert.Contains("Imported 2", status.Text, StringComparison.Ordinal);
+            Assert.Null(view.FindControl<TextBlock>("McpOperationStatus"));
+            Assert.Contains("Imported 2", Assert.Single(queue.ListTasks()).StatusText, StringComparison.Ordinal);
             await model.ImportConfigurationFileAsync("/synthetic/config.json");
-            Assert.Contains("Imported 1", model.StatusText, StringComparison.Ordinal);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            Assert.Contains("Imported 1", status.Text, StringComparison.Ordinal);
+            Assert.Contains(queue.ListTasks(), task => task.StatusText.Contains("Imported 1", StringComparison.Ordinal));
+            Assert.Equal(2, Grid.GetRow(imports));
             Assert.Equal(1, gateway.CommonImports);
             Assert.Equal(1, gateway.FileImports);
             Assert.False(model.IsEditorActive);
@@ -124,7 +167,9 @@ public sealed partial class SettingsLayoutTests
             Assert.True(IsActionVisible("Reconnect"));
             Assert.True(IsActionVisible("Disconnect"));
             Assert.False(IsActionVisible("Cancel"));
-            Assert.Contains(editor.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "1 tool available.");
+            Assert.Equal("Tools (1)", model.ToolsHeader);
+            Assert.True(view.FindControl<Expander>("ConnectedTools")!.IsExpanded);
+            Assert.Contains(editor.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "echo");
             UiCapture.Save(window, $"mcp-connected-{width:0}");
             model.BackToServerListCommand.Execute(null);
             Assert.False(editor.IsEffectivelyVisible);

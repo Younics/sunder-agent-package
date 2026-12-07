@@ -23,30 +23,29 @@ public sealed class McpServerConnectionService(
             await connections.ReconnectServerAsync(server.ServerId).ConfigureAwait(false);
         }
 
-        return await connections.GetToolsAsync(
+        return await connections.ConnectForSettingsAsync(
             server,
             await catalog.GetHeadersAsync(server, cancellationToken),
             await catalog.GetEnvironmentVariablesAsync(server, cancellationToken),
-            McpTimeoutResolver.ResolveDiscoveryTimeoutMilliseconds(server),
             cancellationToken).ConfigureAwait(false);
     }
 
     internal Task DisconnectAsync(string serverId) => connections.DisconnectServerAsync(serverId);
 
+    internal IReadOnlyList<Runtime.McpServerSummary> Summarize(IReadOnlyList<ConfiguredMcpServerRecord> servers)
+        => connections.Summarize(servers);
+
     internal async Task<McpConnectionPresentation> GetPresentationAsync(
         ConfiguredMcpServerRecord server,
         CancellationToken cancellationToken = default)
     {
-        var status = connections.GetStatus(server);
         var authorized = server.OAuthEnabled && oauthService is not null
             && await oauthService.HasCachedAuthorizationAsync(server.ServerId, cancellationToken);
+        var status = connections.GetStatus(server);
         var detail = status.Kind switch
         {
             McpConnectionStatusKind.Disabled => "Set enabled to true in the configuration to connect.",
             _ when server.OAuthEnabled && !authorized => "Sign in with your browser before connecting.",
-            McpConnectionStatusKind.Connected when status.ToolCount == 0 => "Connected, but the server returned no tools.",
-            McpConnectionStatusKind.Connected when status.ToolCount == 1 => "1 tool available. Select this server on an agent profile to use it.",
-            McpConnectionStatusKind.Connected => $"{status.ToolCount} tools available. Select this server on an agent profile to use them.",
             McpConnectionStatusKind.Idle or McpConnectionStatusKind.Disconnected => "Connect to verify the saved configuration and list its tools.",
             _ => string.Empty,
         };
@@ -67,10 +66,10 @@ public sealed class McpServerConnectionService(
             diagnostics.Add($"Updated: {status.LastChangedAtUtc.Value:yyyy-MM-dd HH:mm:ss} UTC");
         }
 
-        AddSection(diagnostics, "Tools:", status.ToolNames?.Select(name => "- " + name));
         AddSection(diagnostics, "Error:", string.IsNullOrWhiteSpace(status.Error) ? null : [status.Error]);
         AddSection(diagnostics, "stderr:", status.StandardErrorTail);
-        return new McpConnectionPresentation(status, detail, string.Join(Environment.NewLine, diagnostics)) { HasAuthorization = authorized };
+        return new McpConnectionPresentation(status, detail, string.Join(Environment.NewLine, diagnostics))
+            { HasAuthorization = authorized, Revision = McpServerRevision.Of(server) };
     }
 
     private static void AddSection(ICollection<string> lines, string heading, IEnumerable<string>? values)

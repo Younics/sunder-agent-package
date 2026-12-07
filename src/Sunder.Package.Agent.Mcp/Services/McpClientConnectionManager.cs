@@ -21,7 +21,7 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
     private readonly ReferenceCountedKeyedLock<string> _locks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task> _backgroundRefreshes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeConnectionCancellations = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, McpConnectionStatus> _statuses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (McpServerRevision? Revision, McpConnectionStatus Status)> _statuses = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _standardErrorLines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, byte> _cleanedSessionScopes = new();
     private readonly CancellationTokenSource _disposeCancellation = new();
@@ -69,29 +69,10 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
             : null;
     }
 
-    public McpConnectionStatus GetStatus(ConfiguredMcpServerRecord server)
-    {
-        if (!server.IsEnabled)
-        {
-            return new McpConnectionStatus(server.ServerId, McpConnectionStatusKind.Disabled, "Disabled in MCP settings.", 0, StandardErrorTail: GetStandardErrorTail(server.ServerId));
-        }
-
-        var activeCount = CountActiveConnections(server.ServerId);
-        var stderr = GetStandardErrorTail(server.ServerId);
-        if (_statuses.TryGetValue(server.ServerId, out var status))
-        {
-            return status.Kind == McpConnectionStatusKind.Connected && activeCount == 0
-                ? status with { Kind = McpConnectionStatusKind.Disconnected, Message = "Disconnected from MCP server.", ActiveConnectionCount = 0, StandardErrorTail = stderr }
-                : status with { ActiveConnectionCount = activeCount, StandardErrorTail = stderr };
-        }
-
-        if (_toolMetadata.TryGetValue(server.ServerId, out var metadata))
-        {
-            return new McpConnectionStatus(server.ServerId, McpConnectionStatusKind.Idle, "MCP tool metadata is available.", activeCount, metadata.Tools.Count, metadata.Tools.Select(tool => tool.Name).ToArray(), StandardErrorTail: stderr);
-        }
-
-        return new McpConnectionStatus(server.ServerId, McpConnectionStatusKind.Idle, "Configured but not connected yet.", 0, StandardErrorTail: stderr);
-    }
+    internal async Task<IReadOnlyList<McpClientTool>> ConnectForSettingsAsync(ConfiguredMcpServerRecord server,
+        IReadOnlyDictionary<string, string> headers, IReadOnlyDictionary<string, string> environment, CancellationToken token)
+        => (await GetConnectionAccessAsync(server, headers, environment, McpTimeoutResolver.ResolveDiscoveryTimeoutMilliseconds(server),
+            McpConnectionScope.Shared, acquireInvocationLease: false, token, allowMetadataOnly: false).ConfigureAwait(false)).Tools;
 
     public void RefreshToolsInBackground(
         ConfiguredMcpServerRecord server,
@@ -196,11 +177,12 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
         int? discoveryTimeoutMilliseconds,
         McpConnectionScope scope,
         bool acquireInvocationLease,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowMetadataOnly = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ThrowIfScopeWasCleaned(scope);
-        if (!acquireInvocationLease
+        if (allowMetadataOnly && !acquireInvocationLease
             && _toolMetadata.TryGetValue(server.ServerId, out var metadata)
             && IsReusable(metadata, server))
         {
@@ -250,7 +232,7 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
                     }
                 }
 
-                if (!acquireInvocationLease
+                if (allowMetadataOnly && !acquireInvocationLease
                     && _toolMetadata.TryGetValue(server.ServerId, out metadata)
                     && IsReusable(metadata, server))
                 {
@@ -262,6 +244,9 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
                 using var operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCancellation.Token);
                 _activeConnectionCancellations[key] = operationCancellation;
                 using var timeout = CreateTimeoutScope(discoveryTimeoutMilliseconds, operationCancellation.Token);
+                var phase = "MCP handshake";
+                var redactions = headers.Values.Concat(environmentVariables.Values).Where(value => value.Length > 0)
+                    .Distinct(StringComparer.Ordinal).OrderByDescending(value => value.Length).ToArray();
                 try
                 {
                     SetStatus(server, McpConnectionStatusKind.Connecting, $"Connecting to MCP server '{server.DisplayName}'.");
@@ -270,12 +255,14 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
                         headers,
                         environmentVariables,
                         discoveryTimeoutMilliseconds,
-                        line => RecordStandardErrorLine(server.ServerId, line),
+                        line => RecordStandardErrorLine(server.ServerId, Redact(line, redactions)),
                         timeout.Token);
+                    phase = "tool listing";
                     SetStatus(server, McpConnectionStatusKind.DiscoveringTools, $"Discovering tools from MCP server '{server.DisplayName}'.");
                     var tools = (await connection.ListToolsAsync(timeout.Token)).ToArray();
                     ValidateDiscoveredTools(server, tools);
                     ThrowIfScopeWasCleaned(scope);
+                    timeout.Token.ThrowIfCancellationRequested();
                     var cached = new CachedMcpConnection(server.ServerId, scope, connection, tools, server.PersistenceVersion, server.UpdatedAtUtc);
                     McpClientInvocationLease? lease = null;
                     if (acquireInvocationLease && !cached.TryAcquireLease(out lease))
@@ -287,6 +274,7 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
                     _toolMetadata[server.ServerId] = new CachedMcpToolMetadata(tools, server.PersistenceVersion, server.UpdatedAtUtc);
                     connection = null;
                     SetStatus(server, McpConnectionStatusKind.Connected, $"Connected to MCP server '{server.DisplayName}'.", toolCount: tools.Length, toolNames: tools.Select(tool => tool.Name).ToArray());
+                    _ = ObserveExitAsync(key, cached);
                     return new McpConnectionAccess(tools, lease);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _disposeCancellation.IsCancellationRequested || operationCancellation.IsCancellationRequested)
@@ -295,10 +283,16 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
                     SetStatus(server, McpConnectionStatusKind.Disconnected, $"Connection to MCP server '{server.DisplayName}' was canceled.");
                     throw;
                 }
-                catch (OperationCanceledException ex)
+                catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
                 {
                     await DisposeFailedConnectionAsync(connection);
-                    SetStatus(server, McpConnectionStatusKind.Error, $"MCP server '{server.DisplayName}' timed out during discovery.", ex.Message);
+                    operationCancellation.Token.ThrowIfCancellationRequested();
+                    if (ex is McpPhaseCanceledException) phase = ex.Message;
+                    var limit = McpTimeoutResolver.ResolveEffectiveTimeoutMilliseconds(discoveryTimeoutMilliseconds);
+                    var message = $"{phase} timed out after a discovery budget of {limit} ms.";
+                    if (limit < McpTimeoutResolver.DefaultDiscoveryTimeoutMilliseconds && server.TimeoutMilliseconds is not > 0)
+                        message += " Remove discoveryTimeout to use the 15-second default.";
+                    SetStatus(server, McpConnectionStatusKind.Error, message, message);
                     return new McpConnectionAccess([], null);
                 }
                 catch (InvalidOperationException) when (IsScopeCleaned(scope))
@@ -309,8 +303,9 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
                 catch (Exception ex)
                 {
                     await DisposeFailedConnectionAsync(connection);
-                    SetStatus(server, McpConnectionStatusKind.Error, $"MCP server '{server.DisplayName}' is unavailable: {ex.Message}", ex.Message);
-                    _logger.LogWarning(ex, "Failed to connect to MCP server '{ServerId}'.", server.ServerId);
+                    var detail = Redact(ex.Message, redactions);
+                    SetStatus(server, McpConnectionStatusKind.Error, $"MCP server '{server.DisplayName}' is unavailable: {detail}", detail);
+                    _logger.LogWarning("Failed to connect to MCP server '{ServerId}' ({ErrorType}).", server.ServerId, ex.GetType().Name);
                     return new McpConnectionAccess([], null);
                 }
                 finally
@@ -543,6 +538,12 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
         }
     }
 
+    private static string Redact(string text, string[] values)
+    {
+        foreach (var value in values) text = text.Replace(value, "***", StringComparison.Ordinal);
+        return text;
+    }
+
     private void RecordStandardErrorLine(string serverId, string line)
     {
         var queue = _standardErrorLines.GetOrAdd(serverId, _ => new ConcurrentQueue<string>());
@@ -559,33 +560,6 @@ public sealed partial class McpClientConnectionManager : IAsyncDisposable
 
     private IReadOnlyList<string> GetStandardErrorTail(string serverId)
         => _standardErrorLines.TryGetValue(serverId, out var queue) ? queue.ToArray() : [];
-
-    private void SetStatus(ConfiguredMcpServerRecord server, McpConnectionStatusKind kind, string message, string? error = null, int? toolCount = null, IReadOnlyList<string>? toolNames = null)
-        => SetStatus(server.ServerId, kind, message, error, toolCount, toolNames);
-
-    private void SetStatus(string serverId, McpConnectionStatusKind kind, string message, string? error = null, int? toolCount = null, IReadOnlyList<string>? toolNames = null)
-    {
-        _statuses[serverId] = new McpConnectionStatus(serverId, kind, message, CountActiveConnections(serverId), toolCount, toolNames, DateTimeOffset.UtcNow, error, GetStandardErrorTail(serverId));
-        TrimStatusCaches();
-        StatusChanged?.Invoke();
-    }
-
-    private void TrimStatusCaches()
-    {
-        if (_statuses.Count <= MaxStatusCacheEntries)
-        {
-            return;
-        }
-
-        foreach (var candidate in _statuses.Values
-                     .Where(status => CountActiveConnections(status.ServerId) == 0)
-                     .OrderBy(status => status.LastChangedAtUtc ?? DateTimeOffset.MinValue)
-                     .Take(_statuses.Count - MaxStatusCacheEntries))
-        {
-            _statuses.TryRemove(candidate.ServerId, out _);
-            _standardErrorLines.TryRemove(candidate.ServerId, out _);
-        }
-    }
 
     private TimeoutScope CreateTimeoutScope(int? milliseconds, CancellationToken cancellationToken)
     {

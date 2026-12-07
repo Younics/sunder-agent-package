@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -61,10 +62,32 @@ internal sealed class McpClientConnectionFactory(
         Action<string> standardError,
         CancellationToken cancellationToken)
     {
-        var launch = await McpCommandResolver.ResolveAsync(server, environmentVariables, standardError, _logger, cancellationToken);
-        var transport = new StdioClientTransport(launch, loggerFactory);
-        var client = await McpClient.CreateAsync(transport, CreateClientOptions(timeoutMilliseconds), loggerFactory, cancellationToken);
-        return new SdkMcpClientConnection(client, ownedHttpClient: null);
+        var start = Stopwatch.GetTimestamp();
+        var options = CreateClientOptions(timeoutMilliseconds);
+        var phase = "command lookup";
+        try
+        {
+            var launch = await McpCommandResolver.ResolveAsync(server, environmentVariables, standardError, _logger, cancellationToken);
+            phase = "process startup";
+            var transport = new StdioStartup(new StdioClientTransport(launch, loggerFactory), () =>
+            {
+                phase = "MCP handshake";
+                var remaining = options.InitializationTimeout - Stopwatch.GetElapsedTime(start);
+                // The outer deadline still covers lookup, process creation, negotiation and tools/list.
+                // Reserve at least half the remaining budget for a peer that ignores server/discover.
+                options.DiscoverProbeTimeout = TimeSpan.FromMilliseconds(Math.Clamp(remaining.TotalMilliseconds / 2, 1, 5000));
+            });
+            var client = await McpClient.CreateAsync(transport, options, loggerFactory, cancellationToken);
+            return new SdkMcpClientConnection(client, ownedHttpClient: null);
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new McpPhaseCanceledException(phase, ex, cancellationToken);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new McpPhaseCanceledException(phase, ex, cancellationToken);
+        }
     }
 
     private async Task<IMcpClientConnection> ConnectHttpAsync(
@@ -90,7 +113,7 @@ internal sealed class McpClientConnectionFactory(
                 ? null
                 : await oauthService.CreateClientOptionsAsync(server, allowInteractive: false, cancellationToken),
         };
-        var httpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var httpClient = McpJsonRequestHandler.CreateClient();
         try
         {
             var transport = new HttpClientTransport(options, httpClient, loggerFactory);
@@ -106,6 +129,18 @@ internal sealed class McpClientConnectionFactory(
 
     private static McpClientOptions CreateClientOptions(int? timeoutMilliseconds)
         => new() { InitializationTimeout = ToDiscoveryTimeout(timeoutMilliseconds) };
+
+    private sealed class StdioStartup(StdioClientTransport transport, Action started) : IClientTransport
+    {
+        public string Name => transport.Name;
+
+        public async Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
+        {
+            var session = await transport.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            started();
+            return session;
+        }
+    }
 
     private static TimeSpan ToDiscoveryTimeout(int? timeoutMilliseconds)
         => TimeSpan.FromMilliseconds(timeoutMilliseconds is > 0
@@ -145,5 +180,28 @@ internal sealed class McpClientConnectionFactory(
                 ownedHttpClient?.Dispose();
             }
         }
+    }
+}
+
+internal sealed class McpPhaseCanceledException(string phase, Exception inner, CancellationToken token)
+    : OperationCanceledException(phase, inner, token);
+
+internal sealed class McpJsonRequestHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+{
+    internal const int MaximumRequestBytes = 8 * 1024 * 1024;
+
+    internal static HttpClient CreateClient(HttpMessageHandler? transport = null)
+        => new(new McpJsonRequestHandler(transport ?? new HttpClientHandler())) { Timeout = Timeout.InfiniteTimeSpan };
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Method == HttpMethod.Post && request.Content is { } content
+            && string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+        {
+            // HttpContent computes Content-Length from the serialized buffer. Leave the response stream to the SDK.
+            await content.LoadIntoBufferAsync(MaximumRequestBytes, cancellationToken).ConfigureAwait(false);
+            request.Headers.TransferEncodingChunked = false;
+        }
+        return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
 }

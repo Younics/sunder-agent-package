@@ -28,6 +28,8 @@ public sealed class AgentMcpSettingsViewConstructionTests
             && descriptor.ImplementationFactory is not null);
         Assert.Contains(services, descriptor =>
             descriptor.ServiceType == typeof(McpAppRuntimeGateway));
+        Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(McpSettingsJobs)
+            && descriptor.Lifetime == ServiceLifetime.Singleton);
         Assert.DoesNotContain(services, descriptor =>
             descriptor.ServiceType.Namespace?.StartsWith(
                 "Sunder.Package.Agent.Mcp.Services",

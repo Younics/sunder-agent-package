@@ -128,6 +128,11 @@ internal static class CurrentPackagePolicyAssertions
             var runtime = Assert.Single(targets, target => Text(target, "role") == "runtime");
             Assert.Contains("rpc.call-ownership.v1", runtime.GetProperty("requiredHostCapabilities").EnumerateArray().Select(value => value.GetString()));
         }
+        if (package.PackageId == "younics.ai.agent.mcp")
+        {
+            Assert.All(targets, target => Assert.Equal(Text(target, "role") == "app",
+                target.GetProperty("requiredHostCapabilities").EnumerateArray().Any(value => value.GetString() == "background-processes.v1")));
+        }
         if (package.PackageId == "younics.sunder.package.maker")
         {
             var app = Assert.Single(targets, target => Text(target, "role") == "app");

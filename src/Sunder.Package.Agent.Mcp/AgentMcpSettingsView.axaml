@@ -22,28 +22,32 @@
     <Style Selector="TextBlock.error">
       <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Danger}" />
     </Style>
+    <Style Selector="TextBlock.mcp-status">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Muted}" />
+    </Style>
+    <Style Selector="TextBlock.mcp-status.success">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Success}" />
+    </Style>
+    <Style Selector="TextBlock.mcp-status.warning">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Warning}" />
+    </Style>
+    <Style Selector="TextBlock.mcp-status.error">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Danger}" />
+    </Style>
     <Style Selector="WrapPanel.actions > Button">
       <Setter Property="Margin" Value="0,0,8,6" />
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="*,Auto" ClipToBounds="True">
-    <Grid x:Name="McpAdaptiveLayout" ColumnDefinitions="320,*">
+    <Grid x:Name="McpAdaptiveLayout" ColumnDefinitions="320,*" ClipToBounds="True">
       <Border x:Name="McpListPane" IsVisible="{Binding ShowListPane}"
               BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" Padding="{DynamicResource Sunder.Padding.Panel}">
-        <Grid RowDefinitions="Auto,*" RowSpacing="12">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
           <StackPanel Spacing="8">
             <p:SectionHeader Title="MCP servers" IsPageTitle="True" />
             <TextBlock Classes="mcp-help" Text="Add a tool server, check its connection, then select it on an agent profile." />
             <Button Content="Add server" Classes="primary-action" Command="{Binding CreateServerCommand}" />
-            <Expander x:Name="ImportOptions" Header="Import servers">
-              <WrapPanel Classes="actions">
-                <Button x:Name="ImportConfigFileButton" Content="From file…" Classes="secondary-action compact-action"
-                        IsEnabled="{Binding CanStartOperation}" Click="OnImportConfigFileClick" />
-                <Button x:Name="ImportCommonConfigsButton" Content="From other apps" Classes="secondary-action compact-action"
-                        Command="{Binding ImportCommonConfigurationsCommand}" />
-              </WrapPanel>
-            </Expander>
+            <TextBlock Classes="mcp-help warning" Text="{Binding StatusText}" IsVisible="{Binding ShowListNotice}" />
           </StackPanel>
           <Grid Grid.Row="1">
             <TextBlock Classes="mcp-help" Text="No servers added yet." IsVisible="{Binding !Servers.Count}" />
@@ -51,15 +55,29 @@
                      ItemsSource="{Binding Servers}" SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
                      Background="Transparent" BorderThickness="0" IsVisible="{Binding !!Servers.Count}">
               <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:ConfiguredMcpServerRecord">
-                  <StackPanel Spacing="3">
-                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
-                    <TextBlock Classes="mcp-help" Text="Disabled" IsVisible="{Binding !IsEnabled}" />
-                  </StackPanel>
+                <DataTemplate x:DataType="vm:McpServerRow">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" AutomationProperties.Name="{Binding AccessibleName}" ToolTip.Tip="{Binding AccessibleName}">
+                    <TextBlock x:Name="ServerStatusDot" Text="●" Classes="mcp-status" VerticalAlignment="Center"
+                               Classes.success="{Binding Connected}" Classes.warning="{Binding Processing}" Classes.error="{Binding Failed}" />
+                    <StackPanel Grid.Column="1" Spacing="3">
+                      <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding Status}" Classes="mcp-help mcp-status"
+                                 Classes.success="{Binding Connected}" Classes.warning="{Binding Processing}" Classes.error="{Binding Failed}" />
+                      <TextBlock Classes="mcp-help" Text="Disabled" IsVisible="{Binding !IsEnabled}" />
+                    </StackPanel>
+                  </Grid>
                 </DataTemplate>
               </ListBox.ItemTemplate>
             </ListBox>
           </Grid>
+          <Expander Grid.Row="2" x:Name="ImportOptions" Header="Import servers">
+            <WrapPanel Classes="actions">
+              <Button x:Name="ImportConfigFileButton" Content="From file…" Classes="secondary-action compact-action"
+                      IsEnabled="{Binding CanImport}" Click="OnImportConfigFileClick" />
+              <Button x:Name="ImportCommonConfigsButton" Content="From other apps" Classes="secondary-action compact-action"
+                      Command="{Binding ImportCommonConfigurationsCommand}" />
+            </WrapPanel>
+          </Expander>
         </Grid>
       </Border>
 
@@ -74,10 +92,9 @@
               <Button Content="All servers" Classes="secondary-action compact-action" Command="{Binding BackToServerListCommand}" />
               <p:SectionHeader Title="{Binding DetailTitle}" IsPageTitle="True" />
               <StackPanel x:Name="ConnectionSection" IsVisible="{Binding HasSelectedServer}" Spacing="6">
-                <p:SectionHeader Title="Connection" />
-                <TextBlock Text="{Binding ConnectionStatusText}" TextWrapping="Wrap" FontWeight="SemiBold"
-                           Classes.success="{Binding IsConnectionStatusSuccess}" Classes.error="{Binding IsConnectionStatusError}" />
-                <TextBlock Classes="mcp-help" Text="{Binding ConnectionStatusDetail}" IsVisible="{Binding HasConnectionStatusDetail}" />
+                <TextBlock Text="{Binding SelectedServer.Status}" Classes="mcp-status" FontWeight="SemiBold"
+                           Classes.success="{Binding SelectedServer.Connected}" Classes.warning="{Binding SelectedServer.Processing}"
+                           Classes.error="{Binding SelectedServer.Failed}" />
                 <TextBlock Classes="mcp-help warning" Text="Save your changes before testing the connection." IsVisible="{Binding HasUnsavedChanges}" />
                 <WrapPanel Classes="actions">
                   <Button Content="{Binding ConnectLabel}" Classes="primary-action" IsVisible="{Binding ShowConnect}"
@@ -90,6 +107,18 @@
                           Command="{Binding DisconnectMcpServerCommand}" />
                 </WrapPanel>
               </StackPanel>
+
+              <Expander x:Name="ConnectedTools" Header="{Binding ToolsHeader}" IsVisible="{Binding IsConnectionStatusSuccess}"
+                        IsExpanded="{Binding IsToolsExpanded, Mode=TwoWay}">
+                <StackPanel Spacing="4">
+                  <TextBlock Classes="mcp-help" Text="This server exposes no tools." IsVisible="{Binding !HasTools}" />
+                  <ItemsControl ItemsSource="{Binding ToolNames}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="x:String"><TextBlock Text="{Binding .}" TextWrapping="Wrap" /></DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Expander>
 
               <Expander Header="Server configuration" IsExpanded="{Binding IsConfigurationExpanded, Mode=TwoWay}">
                 <StackPanel Spacing="8">
@@ -110,7 +139,9 @@
                                    Height="220" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
                   </Border>
                   <TextBlock Classes="mcp-help" IsVisible="{Binding HasSelectedServer}"
-                             Text="Saved env and header values are hidden. Leave &quot;&quot; to keep one, type a replacement, or remove its entry to delete it." />
+                             Text="*** means a value is saved. Type between the quotes to replace it, or remove the entry to delete it. An empty value keeps an existing secret." />
+                  <TextBlock x:Name="EditorNotice" Classes="mcp-help warning" Classes.error="{Binding IsStatusError}"
+                             Text="{Binding StatusText}" IsVisible="{Binding HasStatus}" />
                   <WrapPanel Classes="actions">
                     <Button Content="Save" Classes="primary-action" Command="{Binding SaveCommand}" />
                     <Button Content="Format JSON" Classes="secondary-action compact-action" Command="{Binding FormatCommand}" />
@@ -138,11 +169,4 @@
       </Border>
     </Grid>
 
-    <StackPanel Grid.Row="1" Spacing="6">
-      <ProgressBar IsVisible="{Binding IsBusy}" IsIndeterminate="True" Height="3" />
-      <TextBlock x:Name="McpOperationStatus" Classes="mcp-help" Margin="{DynamicResource Sunder.Padding.Panel}"
-                 Classes.success="{Binding IsStatusSuccess}" Classes.warning="{Binding IsStatusWarning}"
-                 Classes.error="{Binding IsStatusError}" Text="{Binding StatusText}" IsVisible="{Binding HasStatus}" />
-    </StackPanel>
-  </Grid>
 </UserControl>

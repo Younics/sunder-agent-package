@@ -64,10 +64,11 @@ public sealed class McpManagementSourceMigrationTests
         var parsed = McpApp::Sunder.Package.Agent.Mcp.McpConfigurationDocument.Parse(
             "source-server", "source_server", """{"type":"remote","url":"https://example.com/mcp","headers":{"X-Secret":"test-only-secret"}}""");
         var saved = await gateway.SaveAsync(parsed);
-        Assert.DoesNotContain("test-only-secret", saved, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-only-secret", saved.Text, StringComparison.Ordinal);
+        Assert.Equal(["X-Secret"], saved.SavedHeaders);
         await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var document = await gateway.LoadDocumentAsync("source-server");
-        Assert.DoesNotContain("test-only-secret", document!, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-only-secret", document.Text, StringComparison.Ordinal);
         var missing = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.LoadDocumentAsync("missing"));
         Assert.Equal("mcp.management.failed", missing.Error.Code);
         using (var cancelled = new CancellationTokenSource())

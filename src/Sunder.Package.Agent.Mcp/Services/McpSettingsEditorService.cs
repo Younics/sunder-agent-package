@@ -13,21 +13,11 @@ public sealed class McpSettingsEditorService(McpServerCatalogService catalog)
     internal Task<IReadOnlyList<ConfiguredMcpServerRecord>> ListAsync(CancellationToken cancellationToken = default)
         => catalog.ListServersAsync(cancellationToken);
 
-    internal Task<string?> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default)
-        => catalog.ExportServerJsonAsync(serverId, cancellationToken);
+    internal Task<Runtime.McpEditorDocument> LoadDocumentAsync(string serverId, CancellationToken cancellationToken)
+        => catalog.GetEditorDocumentAsync(serverId, cancellationToken);
 
-    internal async Task<string> SaveAsync(
-        ParsedMcpServerConfiguration parsed,
-        CancellationToken cancellationToken = default)
-    {
-        await catalog.SaveEditorServerAsync(
-            parsed.Server,
-            parsed.Headers,
-            parsed.EnvironmentVariables,
-            cancellationToken).ConfigureAwait(false);
-        return await LoadDocumentAsync(parsed.Server.ServerId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The saved MCP server could not be reloaded.");
-    }
+    internal Task<Runtime.McpEditorDocument> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken)
+        => catalog.SaveEditorServerAsync(parsed, cancellationToken);
 
     internal Task DeleteAsync(string serverId, CancellationToken cancellationToken = default)
         => catalog.DeleteServerAsync(serverId, cancellationToken);

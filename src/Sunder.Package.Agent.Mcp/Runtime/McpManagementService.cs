@@ -25,7 +25,7 @@ internal sealed partial class McpManagementService(
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> DocumentAsync(string serverId, CancellationToken token = default)
         => ProjectAsync(async () => new McpProjection(
-            Document: McpConfigurationDocument.BuildRedactedEditorText(await GetServerAsync(serverId, token))));
+            Document: await editor.LoadDocumentAsync(Require(serverId), token).ConfigureAwait(false)));
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> PresentationAsync(string serverId, CancellationToken token = default)
@@ -42,7 +42,7 @@ internal sealed partial class McpManagementService(
             var parsed = await McpManagementContent.ReadRequestAsync<ParsedMcpServerConfiguration>(configurationDocument, token).ConfigureAwait(false);
             var document = await editor.SaveAsync(parsed, token).ConfigureAwait(false);
             await connections.DisconnectAsync(parsed.Server.ServerId).ConfigureAwait(false);
-            return (await CatalogCoreAsync(token).ConfigureAwait(false)) with { Document = document };
+            return new McpProjection(Document: document);
         });
 
     [SunderMethod(Errors = ["mcp.management.failed"])]
@@ -140,7 +140,7 @@ internal sealed partial class McpManagementService(
     }
 
     private async Task<McpProjection> CatalogCoreAsync(CancellationToken token)
-        => new(Servers: await editor.ListAsync(token).ConfigureAwait(false), Diagnostics: editor.Diagnostics);
+        => new(Servers: connections.Summarize(await editor.ListAsync(token).ConfigureAwait(false)), Diagnostics: editor.Diagnostics);
 
     private async Task<ConfiguredMcpServerRecord> GetServerAsync(string? serverId, CancellationToken token)
         => await catalog.GetServerAsync(Require(serverId), token).ConfigureAwait(false)

@@ -9,7 +9,8 @@ namespace Sunder.Package.Agent.Mcp
     public sealed partial class AgentMcpSettingsViewModel
     {
         [ActivatorUtilitiesConstructor]
-        internal AgentMcpSettingsViewModel(McpAppRuntimeGateway gateway) : this((IMcpManagementGateway)gateway, PresentationDispatcher.Capture()) { }
+        internal AgentMcpSettingsViewModel(McpAppRuntimeGateway gateway, McpSettingsJobs jobs)
+            : this((IMcpManagementGateway)gateway, jobs, PresentationDispatcher.Capture()) { }
     }
 }
 

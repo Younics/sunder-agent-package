@@ -9,7 +9,8 @@ namespace Sunder.Package.Agent.Mcp;
 internal sealed record ParsedMcpServerConfiguration(
     ConfiguredMcpServerRecord Server,
     IReadOnlyDictionary<string, string> Headers,
-    IReadOnlyDictionary<string, string> EnvironmentVariables);
+    IReadOnlyDictionary<string, string> EnvironmentVariables,
+    McpServerRevision? ExpectedRevision = null);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal static class McpConfigurationDocument
@@ -116,7 +117,8 @@ internal static class McpConfigurationDocument
         return new ParsedMcpServerConfiguration(
             server,
             parsed.Headers.Replacements,
-            parsed.EnvironmentVariables.Replacements);
+            parsed.EnvironmentVariables.Replacements,
+            McpServerRevision.Of(existingServer));
     }
 
     public static string BuildRedactedEditorText(ConfiguredMcpServerRecord server)

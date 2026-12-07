@@ -1442,7 +1442,7 @@ public sealed partial class AgentRunCoordinatorTests
 
             Assert.True(viewModel.ShowCompactEditor);
             Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
-            Assert.True(viewModel.IsStatusSuccess, viewModel.StatusText);
+            Assert.Equal(Sunder.Sdk.Abstractions.BackgroundTaskState.Completed, Assert.Single(viewModelScope.Queue.ListTasks()).State);
             Assert.True(viewModel.ShowConnect);
             Assert.Contains(
                 await serverCatalogService.ListServersAsync(),
@@ -1456,7 +1456,7 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
-    public async Task AgentMcpSettingsViewModel_Save_WideLayout_KeepsEditorLoadedAndAutoClearsSuccess()
+    public async Task AgentMcpSettingsViewModel_Save_WideLayout_KeepsEditorLoadedAndReportsToSettings()
     {
         var rootPath = Path.Combine(
             Path.GetTempPath(),
@@ -1491,16 +1491,9 @@ public sealed partial class AgentRunCoordinatorTests
             Assert.True(viewModel.IsEditorActive);
             Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
             Assert.Equal("local_mcp", viewModel.Name);
-            Assert.Contains("Saved MCP server", viewModel.StatusText, StringComparison.Ordinal);
-            Assert.True(viewModel.IsStatusSuccess);
-            Assert.False(viewModel.IsStatusWarning);
-            Assert.False(viewModel.IsStatusError);
-
-            await WaitUntilAsync(
-                () => string.IsNullOrWhiteSpace(viewModel.StatusText),
-                TimeSpan.FromSeconds(4)
-            );
-
+            var job = Assert.Single(viewModelScope.Queue.ListTasks());
+            Assert.Equal(Sunder.Sdk.Abstractions.BackgroundTaskIndicator.Settings, job.Indicator);
+            Assert.Equal(Sunder.Sdk.Abstractions.BackgroundTaskState.Completed, job.State);
             Assert.Empty(viewModel.StatusText);
             Assert.Equal(McpStatusKind.None, viewModel.StatusKind);
         }

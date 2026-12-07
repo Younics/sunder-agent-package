@@ -40,6 +40,12 @@ internal static class McpConfigurationFileParser
             }
 
             foundWrapper = true;
+            if (propertyName == "mcp" && map.TryGetProperty("servers", out var nested)
+                && nested.ValueKind == JsonValueKind.Object && !LooksLikeBareServerObject(nested))
+            {
+                // Native OpenCode V2. Its sibling fields (such as timeout) are settings, not servers.
+                map = nested;
+            }
             ParseNamedMap(map, sourcePath, servers, warnings, ref skipped);
         }
 
@@ -89,6 +95,16 @@ internal static class McpConfigurationFileParser
     {
         json = string.Empty;
         error = null;
+        foreach (var section in new[] { "env", "environment", "headers", "oauth" })
+        {
+            if (source.TryGetProperty(section, out var entries) && entries.ValueKind == JsonValueKind.Object
+                && entries.EnumerateObject().Any(entry => entry.Value.ValueKind == JsonValueKind.String
+                    && IsUnresolvedReference(entry.Value.GetString()!)))
+            {
+                error = $"'{section}' contains an unresolved credential reference. Enter its value in Sunder settings.";
+                return false;
+            }
+        }
         var type = ReadString(source, "type")?.Trim().ToLowerInvariant();
         var enabled = ReadBool(source, "enabled") ?? !(ReadBool(source, "disabled") ?? false);
         if (type is "local" or "stdio" || source.TryGetProperty("command", out _))
@@ -110,6 +126,7 @@ internal static class McpConfigurationFileParser
             AddIfNotNull(payload, "env", ReadStringMap(source, "env") ?? ReadStringMap(source, "environment"));
             AddIfNotNull(payload, "workingDirectory", ReadString(source, "workingDirectory") ?? ReadString(source, "cwd"));
             AddIfNotNull(payload, "description", ReadString(source, "description"));
+            CopyTimeouts(source, payload);
             json = Serialize(payload);
             return true;
         }
@@ -133,6 +150,7 @@ internal static class McpConfigurationFileParser
             AddIfNotNull(payload, "headers", ReadStringMap(source, "headers"));
             AddIfNotNull(payload, "oauth", ReadOAuth(source));
             AddIfNotNull(payload, "description", ReadString(source, "description"));
+            CopyTimeouts(source, payload);
             json = Serialize(payload);
             return true;
         }
@@ -202,6 +220,13 @@ internal static class McpConfigurationFileParser
             ? value.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
             : null;
 
+    private static void CopyTimeouts(JsonElement source, Dictionary<string, object?> payload)
+    {
+        foreach (var property in new[] { "timeout", "discoveryTimeout", "toolTimeout" })
+            if (source.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number)
+                payload.Add(property, value);
+    }
+
     private static void AddIfNotNull(IDictionary<string, object?> target, string key, object? value)
     {
         if (value is not null)
@@ -210,8 +235,13 @@ internal static class McpConfigurationFileParser
         }
     }
 
+    private static bool IsUnresolvedReference(string value)
+        => value.Contains("{env:", StringComparison.Ordinal) || value.Contains("{file:", StringComparison.Ordinal)
+            || value.Contains("${", StringComparison.Ordinal);
+
     private static bool LooksLikeBareServerObject(JsonElement root)
-        => root.TryGetProperty("type", out _) || root.TryGetProperty("command", out _) || root.TryGetProperty("url", out _);
+        => ReadString(root, "type") != null || ReadString(root, "url") != null
+            || root.TryGetProperty("command", out var command) && command.ValueKind is JsonValueKind.String or JsonValueKind.Array;
 
     private static string Serialize(object value) => JsonSerializer.Serialize(value, SerializerOptions);
 }

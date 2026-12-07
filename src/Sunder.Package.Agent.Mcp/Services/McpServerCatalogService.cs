@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
+using Sunder.Package.Agent.Mcp.Runtime;
 using Sunder.Package.Agent.Shared.Storage;
 using Sunder.Sdk.Abstractions;
 
@@ -112,19 +113,41 @@ public sealed class McpServerCatalogService
             [],
             cancellationToken).ConfigureAwait(false);
 
-    internal async Task SaveEditorServerAsync(
-        ConfiguredMcpServerRecord server,
-        IReadOnlyDictionary<string, string> headerReplacements,
-        IReadOnlyDictionary<string, string> environmentReplacements,
+    internal async Task<McpEditorDocument> GetEditorDocumentAsync(string serverId, CancellationToken cancellationToken)
+    {
+        var server = await GetServerAsync(serverId, cancellationToken).ConfigureAwait(false)
+            ?? throw new McpManagementOperationException("The selected MCP server was not found.");
+        var headers = await GetHeadersAsync(server, cancellationToken).ConfigureAwait(false);
+        var environment = await GetEnvironmentVariablesAsync(server, cancellationToken).ConfigureAwait(false);
+        var revision = McpServerRevision.Of(server)!;
+        if ((server.HeaderNames.Length > 0 || server.EnvironmentVariableNames.Length > 0)
+            && McpServerRevision.Of(await GetServerAsync(serverId, cancellationToken).ConfigureAwait(false)) != revision)
+            throw new McpManagementOperationException("The server changed while reading credentials. Reopen its configuration.");
+
+        return new(McpConfigurationDocument.BuildRedactedEditorText(server), server, [.. headers.Keys], [.. environment.Keys]);
+    }
+
+    internal async Task<McpEditorDocument> SaveEditorServerAsync(
+        ParsedMcpServerConfiguration parsed,
         CancellationToken cancellationToken = default)
-        => await ApplyBatchAsync(
-            [new McpServerCatalogWrite(
-                server,
-                headerReplacements,
-                environmentReplacements,
-                RetainMissingSecretValues: true)],
-            [],
-            cancellationToken).ConfigureAwait(false);
+    {
+        await _mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var current = await GetServerAsync(parsed.Server.ServerId, cancellationToken).ConfigureAwait(false);
+            if (McpServerRevision.Of(current) != parsed.ExpectedRevision)
+                throw new McpManagementOperationException("This server changed after the editor was opened. Reopen it before saving.");
+            var writes = await ApplyBatchCoreAsync([new(parsed.Server, parsed.Headers, parsed.EnvironmentVariables, RetainMissingSecretValues: true)],
+                [], cancellationToken).ConfigureAwait(false);
+            var committed = writes[0];
+            return new(McpConfigurationDocument.BuildRedactedEditorText(committed.Persisted), committed.Persisted,
+                [.. committed.Write.Headers.Keys], [.. committed.Write.EnvironmentVariables.Keys]);
+        }
+        finally
+        {
+            _mutationGate.Release();
+        }
+    }
 
     internal async Task ApplyBatchAsync(
         IReadOnlyList<McpServerCatalogWrite> writes,
@@ -145,7 +168,7 @@ public sealed class McpServerCatalogService
     public async Task DeleteServerAsync(string serverId, CancellationToken cancellationToken = default)
         => await ApplyBatchAsync([], [serverId], cancellationToken).ConfigureAwait(false);
 
-    private async Task ApplyBatchCoreAsync(
+    private async Task<IReadOnlyList<StagedCatalogWrite>> ApplyBatchCoreAsync(
         IReadOnlyList<McpServerCatalogWrite> writes,
         IReadOnlyCollection<string> deletedServerIds,
         CancellationToken cancellationToken)
@@ -287,6 +310,7 @@ public sealed class McpServerCatalogService
         {
             ServersChanged?.Invoke();
         }
+        return stagedWrites;
     }
 
     private static string[] NormalizeSecretNames(IEnumerable<string> names, string kind)

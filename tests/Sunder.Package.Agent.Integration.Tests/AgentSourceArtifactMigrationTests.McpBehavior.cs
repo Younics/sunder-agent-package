@@ -79,7 +79,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.Equal(descriptor.Sha256, provider.DescriptorSha256); Assert.Equal(descriptor.AbiSha256, provider.AbiSha256);
                 state.Add("younics.ai.agent.mcp", descriptor, provider.Handler, provider.Handler, Noop.Instance, provider.ProviderId, context.Version);
             }
-            await using var appProvider = CreateGeneratedApp(presentation, context, rpc);
+            await using var appProvider = CreateGeneratedApp(presentation, context, rpc, new CompositionBackgroundTaskQueue());
             var gateway = appProvider.GetRequiredService(presentation.GetType("Sunder.Package.Agent.Mcp.Runtime.McpAppRuntimeGateway", true)!);
             await Call("InitializeAsync", CancellationToken.None);
             Assert.Empty(((IEnumerable)(await Call("ListAsync", CancellationToken.None))!).Cast<object>());
@@ -91,9 +91,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var parsed = parse.Invoke(null, ["artifact-mcp", "artifact_mcp", document, null])!;
             Assert.Same(presentation, parsed.GetType().Assembly);
             await Call("SaveAsync", parsed, CancellationToken.None);
-            var server = Assert.Single(((IEnumerable)(await Call("ListAsync", CancellationToken.None))!).Cast<object>());
+            var summary = Assert.Single(((IEnumerable)(await Call("ListAsync", CancellationToken.None))!).Cast<object>());
+            var server = summary.GetType().GetProperty("Server")!.GetValue(summary)!;
             Assert.Same(presentation, server.GetType().Assembly);
-            Assert.DoesNotContain("test-secret", (string)(await Call("LoadDocumentAsync", "artifact-mcp", CancellationToken.None))!, StringComparison.Ordinal);
+            var editor = await Call("LoadDocumentAsync", "artifact-mcp", CancellationToken.None);
+            Assert.DoesNotContain("test-secret", JsonSerializer.Serialize(editor), StringComparison.Ordinal);
             var catalogType = runtime.GetType("Sunder.Package.Agent.Mcp.Services.McpServerCatalogService", true)!;
             var catalog = composition.Services.GetRequiredService(catalogType);
             var list = (Task)catalogType.GetMethod("ListServersAsync")!.Invoke(catalog, [CancellationToken.None])!;
@@ -129,6 +131,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var executed = await Rpc("mcp.tools", "tool-source", "execute", Request("normal"));
             Assert.False(executed.GetProperty("isError").GetBoolean());
             Assert.Contains("artifact:normal", executed.GetProperty("content").GetString()!, StringComparison.Ordinal);
+            var callsBeforeRejection = peer.ToolCalls;
+            var rejected = await Rpc("mcp.tools", "tool-source", "execute", Request("reject-length"));
+            Assert.True(rejected.GetProperty("isError").GetBoolean());
+            Assert.Equal(callsBeforeRejection + 1, peer.ToolCalls);
             var observedEndpoint = (await Select("mcp.tools.observed")).Endpoint;
             var before = peer.ToolCalls;
             await using (var observed = rpc.SubscribeAsync(observedEndpoint, "tool-execution-observed", "execute", JsonSerializer.SerializeToElement(Request("observed"), wireJson)).GetAsyncEnumerator())

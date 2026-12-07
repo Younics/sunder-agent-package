@@ -7,6 +7,8 @@ public sealed record McpConnectionPresentation(
     string Diagnostics)
 {
     public bool HasAuthorization { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal McpServerRevision? Revision { get; init; }
 }
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]

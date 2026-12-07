@@ -3,8 +3,12 @@ extern alias McpWorker;
 
 using System.Collections.Concurrent;
 using System.Reflection;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input.Platform;
 using Avalonia.Threading;
+using AvaloniaEdit;
+using AvaloniaEdit.Rendering;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using McpWorker::Sunder.Package.Agent.Mcp;
@@ -29,7 +33,7 @@ public sealed class McpSettingsRaceTests
         var catalog = new McpServerCatalogService(context);
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = CreateRuntime(context, catalog, manager);
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
 
         var first = viewModel.InitializeAsync();
         var second = viewModel.InitializeAsync();
@@ -50,7 +54,7 @@ public sealed class McpSettingsRaceTests
         await catalog.SaveServerAsync(Server("beta"), Empty, Empty, TestContext.Current.CancellationToken);
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = CreateRuntime(context, catalog, manager);
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         await GetTask(viewModel, "Initialization");
         var read = context.State.BlockRead(ServerStorageKey("beta"));
 
@@ -86,7 +90,7 @@ public sealed class McpSettingsRaceTests
         await using var runtime = CreateRuntime(context, catalog, manager);
         McpFixturePhaseLog.Mark("RapidSelection:after-CreateRuntime");
         McpFixturePhaseLog.Mark("RapidSelection:before-view-model-construction");
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         McpFixturePhaseLog.Mark("RapidSelection:after-view-model-construction");
         await AwaitPhaseAsync(GetTask(viewModel, "Initialization"), "initialization");
         McpFixturePhaseLog.Mark("RapidSelection:after-initialization");
@@ -134,7 +138,7 @@ public sealed class McpSettingsRaceTests
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var oauth = new McpOAuthService(context);
         await using var runtime = CreateRuntime(context, catalog, manager, oauth);
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         await GetTask(viewModel, "Initialization");
         var blockedSecret = context.SecretsStore.BlockNextRead();
 
@@ -149,7 +153,135 @@ public sealed class McpSettingsRaceTests
 
         Assert.Equal("gamma", viewModel.SelectedServer?.ServerId);
         Assert.Equal(McpApp::Sunder.Package.Agent.Mcp.Services.McpConnectionStatusKind.Idle, viewModel.ConnectionStatusKind);
-        Assert.Equal("Configured but not connected yet.", viewModel.ConnectionStatusText);
+        Assert.Equal("Disconnected", viewModel.ConnectionStatusText);
+    }
+
+    [AvaloniaFact]
+    public async Task MaskedEditor_CopiesRedactedTextAndClearsSubmittedTextAndUndoWhileAnotherEditIsIncomplete()
+    {
+        var context = new ControlledMcpPackageContext();
+        var catalog = new McpServerCatalogService(context);
+        await catalog.SaveServerAsync(Server("alpha") with { HeaderNames = ["X-Test"] },
+            new Dictionary<string, string> { ["X-Test"] = "initial-canary" }, Empty);
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
+        await using var runtime = CreateRuntime(context, catalog, manager);
+        var model = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
+        using var view = new McpApp::Sunder.Package.Agent.Mcp.AgentMcpSettingsView(model);
+        var window = new Window { Content = view, Width = 1000, Height = 780 };
+        window.Show();
+        try
+        {
+            await model.InitializeAsync();
+            model.ActivateServer(Assert.Single(model.Servers));
+            await model.CurrentDocumentLoad;
+            model.IsConfigurationExpanded = true;
+            window.UpdateLayout();
+            var editor = view.FindControl<TextEditor>("ConfigEditor")!;
+            var textView = editor.TextArea.TextView;
+            textView.EnsureVisualLines();
+            Assert.Single(textView.VisualLines.SelectMany(line => line.Elements).OfType<FormattedTextElement>(),
+                element => element.DocumentLength == 0);
+            editor.Select(0, editor.Text.Length);
+            editor.Copy();
+            var copied = await window.Clipboard!.TryGetTextAsync();
+            Assert.Equal(editor.SelectedText, copied);
+            Assert.Contains("\"X-Test\": \"\"", copied);
+            Assert.DoesNotContain("initial-canary", copied);
+            editor.Select(editor.Text.IndexOf("\"\"", StringComparison.Ordinal) + 1, 0);
+            editor.TextArea.PerformTextInput("***");
+            Assert.Contains("\"X-Test\": \"***\"", model.EditorText);
+
+            var write = context.State.BlockNextWrite();
+            var save = model.SaveCommand.ExecuteAsync(null);
+            await write.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            editor.Select(1, 0);
+            editor.TextArea.PerformTextInput("incomplete");
+            write.Release.SetResult();
+            await save.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains("incomplete", editor.Text);
+            Assert.DoesNotContain("***", editor.Text);
+            Assert.Contains("\"X-Test\": \"\"", editor.Text);
+            Assert.False(editor.Document.UndoStack.CanUndo);
+            var record = (await catalog.GetServerAsync("alpha"))!;
+            Assert.Equal("***", (await catalog.GetHeadersAsync(record))["X-Test"]);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task LateCatalogDocumentAndPresentationCannotRestoreAReplacedServerRevision()
+    {
+        var original = new McpApp::Sunder.Package.Agent.Mcp.ConfiguredMcpServerRecord
+        {
+            ServerId = "alpha", Name = "old", PersistenceVersion = 1,
+            TransportType = McpApp::Sunder.Package.Agent.Mcp.ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://old.example/mcp",
+        };
+        var replacement = original with { Name = "new", PersistenceVersion = 2, EndpointUrl = "https://new.example/mcp" };
+        var gateway = new SettingsLayoutFixtures.McpGateway
+        {
+            Servers = [original],
+            DiscoveryResult = new(new("alpha", McpApp::Sunder.Package.Agent.Mcp.Services.McpConnectionStatusKind.Error, "Old failure", 0), "", "Old failure"),
+        };
+        await gateway.DiscoverAsync(original, false, CancellationToken.None);
+        using var model = new AgentMcpSettingsViewModel(gateway, new(new SettingsTaskQueueFixture()));
+        await model.InitializeAsync();
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.HoldReads = release.Task;
+        var oldCatalog = model.ReloadServersAsync(CancellationToken.None);
+        model.ActivateServer(Assert.Single(model.Servers));
+        var oldDocument = model.CurrentDocumentLoad;
+        var oldPresentation = model.CurrentConnectionStatusLoad;
+        try
+        {
+            Assert.All(new[] { oldCatalog, oldDocument, oldPresentation }, task => Assert.False(task.IsCompleted));
+            gateway.HoldReads = null;
+            gateway.Servers = [replacement];
+            gateway.DiscoveryResult = new(new("alpha", McpApp::Sunder.Package.Agent.Mcp.Services.McpConnectionStatusKind.Connected,
+                "Connected", 1, ToolCount: 1, ToolNames: ["replacement_tool"]), "", "New connection");
+            await model.RefreshCatalogAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(oldCatalog, oldDocument, oldPresentation);
+
+        Assert.Equal(2, Assert.Single(model.Servers).PersistenceVersion);
+        Assert.Equal("Connected", model.SelectedServer?.Status);
+        Assert.Equal("New connection", model.ConnectionDiagnosticsText);
+        Assert.Equal(["replacement_tool"], model.ToolNames);
+        Assert.Equal("new", model.Name);
+        Assert.Contains(replacement.EndpointUrl!, model.EditorText, StringComparison.Ordinal);
+        Assert.Equal(2, model.LoadedDocument?.Server.PersistenceVersion);
+    }
+
+    [AvaloniaFact]
+    public async Task DirtyEditorCannotOverwriteAReplacementRevisionOfTheSameServer()
+    {
+        var context = new ControlledMcpPackageContext();
+        var catalog = new McpServerCatalogService(context);
+        var original = Server("alpha") with { HeaderNames = ["X-Test"] };
+        await catalog.SaveServerAsync(original, new Dictionary<string, string> { ["X-Test"] = "first" }, Empty);
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
+        await using var runtime = CreateRuntime(context, catalog, manager);
+        using var jobs = new McpApp::Sunder.Package.Agent.Mcp.McpSettingsJobs(new SettingsTaskQueueFixture());
+        using var model = new AgentMcpSettingsViewModel(runtime.Gateway, jobs);
+        await model.InitializeAsync();
+        model.ActivateServer(Assert.Single(model.Servers));
+        await model.CurrentDocumentLoad;
+        model.Name = "pending_edit";
+        var editedRevision = model.LoadedDocument!.Server.PersistenceVersion;
+
+        await catalog.SaveServerAsync(original with { HeaderNames = ["X-New"] },
+            new Dictionary<string, string> { ["X-New"] = "replacement" }, Empty);
+        await model.RefreshCatalogAsync();
+        Assert.True(model.SelectedServer!.PersistenceVersion > editedRevision);
+        Assert.Equal(editedRevision, model.LoadedDocument.Server.PersistenceVersion);
+        Assert.Equal(["X-Test"], model.LoadedDocument.SavedHeaders);
+        await model.SaveCommand.ExecuteAsync(null);
+        Assert.Contains("changed", model.StatusText, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("pending_edit", model.Name);
+        var stored = (await catalog.GetServerAsync("alpha"))!;
+        Assert.Equal("alpha", stored.Name);
+        Assert.Equal("replacement", (await catalog.GetHeadersAsync(stored))["X-New"]);
     }
 
     [AvaloniaFact]
@@ -160,7 +292,7 @@ public sealed class McpSettingsRaceTests
         await catalog.SaveServerAsync(Server("alpha"), Empty, Empty, TestContext.Current.CancellationToken);
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = CreateRuntime(context, catalog, manager);
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         await GetTask(viewModel, "Initialization");
         viewModel.ActivateServer(Assert.Single(viewModel.Servers));
         await viewModel.CurrentDocumentLoad;
@@ -197,7 +329,7 @@ public sealed class McpSettingsRaceTests
         await catalog.SaveServerAsync(Server("alpha"), Empty, Empty, TestContext.Current.CancellationToken);
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = CreateRuntime(context, catalog, manager);
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         await GetTask(viewModel, "Initialization");
         Assert.Null(viewModel.SelectedServer);
         var selected = Assert.Single(viewModel.Servers);
@@ -235,7 +367,7 @@ public sealed class McpSettingsRaceTests
         await catalog.SaveServerAsync(Server("beta"), Empty, Empty, TestContext.Current.CancellationToken);
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = CreateRuntime(context, catalog, manager);
-        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        using var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         await GetTask(viewModel, "Initialization");
         var read = context.State.BlockRead(ServerStorageKey("beta"));
         viewModel.SelectedServer = viewModel.Servers.Single(server => server.ServerId == "beta");
@@ -275,7 +407,7 @@ public sealed class McpSettingsRaceTests
         await catalog.SaveServerAsync(Server("beta"), Empty, Empty, TestContext.Current.CancellationToken);
         await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance);
         await using var runtime = CreateRuntime(context, catalog, manager);
-        var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway);
+        var viewModel = new AgentMcpSettingsViewModel(runtime.Gateway, new(new SettingsTaskQueueFixture()));
         await GetTask(viewModel, "Initialization");
         var read = context.State.BlockRead(ServerStorageKey("beta"));
         viewModel.SelectedServer = viewModel.Servers.Single(server => server.ServerId == "beta");
@@ -510,6 +642,7 @@ public sealed class McpSettingsRaceTests
 
     public sealed class ControlledSecrets : IPackageSecrets
     {
+        private readonly ConcurrentDictionary<string, string> _values = new(StringComparer.Ordinal);
         private SecretReadBlock? _nextRead;
 
         public SecretReadBlock BlockNextRead()
@@ -530,7 +663,7 @@ public sealed class McpSettingsRaceTests
                 block.Started.TrySetResult();
                 await block.Release.Task;
             }
-            return null;
+            return _values.GetValueOrDefault(key);
         }
 
         public Task SetSecretAsync(
@@ -540,12 +673,14 @@ public sealed class McpSettingsRaceTests
         {
             TestPackageStorageGuards.Key(key);
             TestPackageStorageGuards.Value(value);
+            _values[key] = value;
             return Task.CompletedTask;
         }
 
         public Task DeleteSecretAsync(string key, CancellationToken cancellationToken = default)
         {
             TestPackageStorageGuards.Key(key);
+            _values.TryRemove(key, out _);
             return Task.CompletedTask;
         }
     }
