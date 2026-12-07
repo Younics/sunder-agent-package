@@ -32,6 +32,15 @@ public sealed partial class AgentSourceArtifactMigrationTests
         IBackgroundTaskQueue? background = null, IPackageWorkerExecutionObservations? executionObservations = null)
         => GeneratedPackageCompositionFixture.CreateGeneratedApp(app, context, rpc, background, executionObservations);
 
+    [Fact]
+    public Task GeneratedMemoryAppViewProbe_ReleasesItsTemporaryProject()
+        => VerifyInArtifactDirectory(root =>
+        {
+            const string family = "Memory.Semantic";
+            CopyDirectory(SingleProjectRoleOutput(CanonicalPackageRoles.Source(family), "app"), SingleProjectRoleOutput(root, "app"));
+            return VerifyGeneratedAppView(root, family);
+        });
+
     private static async Task VerifyGeneratedAppView(string root, string family)
     {
         var output = SingleProjectRoleOutput(root, "app");
