@@ -103,14 +103,21 @@ internal sealed class SubagentDelegationOrchestrator(
         }
 
         var executions = resolvedTasks
-            .Select(task => _childRunCoordinator.RunAsync(
+            .Select((task, slot) => _childRunCoordinator.RunAsync(
                 environment!,
                 SubagentConstants.DelegateTasksToolId,
                 task.Request,
                 task.Subagent,
-                cancellationToken).AsTask())
+                cancellationToken, slot).AsTask())
             .ToArray();
         var results = await Task.WhenAll(executions);
+        if (results.Any(result => result.State == SubagentTaskResultState.Queued)
+            && results.Any(result => result.State != SubagentTaskResultState.Queued))
+        {
+            var failure = results.First(result => result.State != SubagentTaskResultState.Queued).ToolResult;
+            return _permissionStatusAdapter.CreateError(SubagentConstants.DelegateTasksToolId,
+                $"The batch could not be admitted. No child was started. {failure.Summary}", "subagent-batch-not-admitted");
+        }
         return _resultRenderer.BuildBatchResult(results);
     }
 

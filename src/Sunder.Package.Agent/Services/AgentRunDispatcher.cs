@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
+using Sunder.Package.Agent.Shared.Execution;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Services;
@@ -17,6 +18,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
     private readonly AgentActiveRunRegistry _activeRunRegistry;
     private readonly AgentSessionTransitionGate _transitionGate;
     private readonly AgentSessionDeletionFence _deletionFence;
+    private readonly AgentParentRunContinuationService? _parentContinuations;
     private readonly object _syncRoot = new();
     private readonly SemaphoreSlim _wakeSignal = new(0, 1);
     private readonly SemaphoreSlim _concurrency = new(MaximumConcurrency, MaximumConcurrency);
@@ -35,7 +37,8 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         AgentRunExecutionService executionService,
         AgentActiveRunRegistry activeRunRegistry,
         AgentSessionTransitionGate? transitionGate = null,
-        AgentSessionDeletionFence? deletionFence = null)
+        AgentSessionDeletionFence? deletionFence = null,
+        AgentParentRunContinuationService? parentContinuations = null)
     {
         _sessionService = sessionService;
         _preparationService = preparationService;
@@ -44,6 +47,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         _activeRunRegistry = activeRunRegistry;
         _transitionGate = transitionGate ?? AgentSessionTransitionGate.Shared;
         _deletionFence = deletionFence ?? AgentSessionDeletionFence.Shared;
+        _parentContinuations = parentContinuations;
     }
 
     public Task StartAsync(CancellationToken cancellationToken = default)
@@ -131,7 +135,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             var run = _sessionService.GetRun(runId)
                 ?? throw new InvalidOperationException($"Admitted run '{runId}' was not found.");
-            if (run.Status != AgentDurableRunStatus.Preparing)
+            if (run.Status is not (AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline))
             {
                 return await WaitForCurrentDispatchAsync(run, cancellationToken).ConfigureAwait(false);
             }
@@ -159,6 +163,23 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task<AgentRunCheckpointRecord> DispatchInlineChildAsync(AgentDurableRunRecord admission,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DispatchAndWaitAsync(admission.Key.RunId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancellation can win before a dispatcher slot is available.
+            // This admission belongs to the RPC and must not become background work.
+            _sessionService.TryTransitionRun(new AgentDurableRunLease(admission), AgentRunStatus.Interrupted,
+                "The calling run ended before the child could start.");
+            throw;
         }
     }
 
@@ -203,7 +224,8 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
 
     private void DispatchAvailable(CancellationToken cancellationToken)
     {
-        foreach (var run in _sessionService.Store.ListPreparingAdmissions(64))
+        var parents = _parentContinuations is null ? [] : _sessionService.Store.ListParentsWithFinishedChildren();
+        foreach (var run in parents.Concat(_sessionService.Store.ListPreparingAdmissions(64)))
         {
             if (_concurrency.CurrentCount == 0 || !TryReserve(run))
             {
@@ -228,6 +250,11 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         {
             await _concurrency.WaitAsync(cancellationToken).ConfigureAwait(false);
             acquired = true;
+            if (run.Status == AgentDurableRunStatus.WaitingForChildren)
+            {
+                await _parentContinuations!.ReconcileChildrenAsync(run, cancellationToken).ConfigureAwait(false);
+                return;
+            }
             await DispatchCoreAsync(
                 run,
                 cancellationToken,
@@ -269,7 +296,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         bool preservePreparingOnCancellation)
     {
         var run = _sessionService.GetRun(candidate.Key.RunId) ?? candidate;
-        if (run.Status != AgentDurableRunStatus.Preparing || run.FinishedAtUtc is not null)
+        if (run.Status is not (AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline) || run.FinishedAtUtc is not null)
         {
             return await WaitForCurrentDispatchAsync(run, cancellationToken).ConfigureAwait(false);
         }
@@ -307,6 +334,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
             runCancellation)
         {
             DurableLease = new AgentDurableRunLease(run),
+            IsCallerOwned = run.Status == AgentDurableRunStatus.PreparingInline,
         };
 
         AgentRunActivationResult activation;
@@ -400,6 +428,8 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         finally
         {
             providerRetirementRegistration.Dispose();
+            // Release the active handle and signal its completion together. A
+            // continuation may immediately activate the same run and revision.
             _activeRunRegistry.Complete(run.Key.SessionId, run.Key.RunId, run.Key.RunRevision);
             if (_sessionService.GetRun(run.Key.RunId)?.Status == AgentDurableRunStatus.WaitingForApproval)
             {
@@ -415,7 +445,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         while (true)
         {
             var current = _sessionService.GetRun(run.Key.RunId) ?? run;
-            if (current.Status is not (AgentDurableRunStatus.Preparing or AgentDurableRunStatus.Running))
+            if (current.Status is not (AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline or AgentDurableRunStatus.Running))
             {
                 return LatestCheckpoint(current);
             }

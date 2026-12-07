@@ -342,7 +342,7 @@ public sealed partial class AgentLocalStore
               AND SessionId = $sessionId
               AND RunRevision = $runRevision
               AND Epoch = $expectedEpoch
-              AND Status IN ('Running', 'WaitingForApproval')
+              AND Status IN ('Running', 'WaitingForApproval', 'WaitingForChildren')
               AND FinishedAtUtc IS NULL
               AND NOT EXISTS (
                   SELECT 1

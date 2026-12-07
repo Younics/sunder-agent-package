@@ -10,6 +10,8 @@ public static class AgentToolResultErrorCodes
     public const string PermissionReapprovalRequired = "permission-reapproval-required";
     /// <summary>Signals that a child agent run suspended for approval and the parent must wait rather than treat the tool as complete.</summary>
     public const string ChildWaitingForApproval = "child-waiting-for-approval";
+    /// <summary>The child admissions must be joined before they become runnable.</summary>
+    public const string ChildAdmitted = "child-admitted";
 
     /// <summary>Indicates that a delegated subagent run reached a terminal failure.</summary>
     public const string SubagentRunFailed = "subagent-run-failed";

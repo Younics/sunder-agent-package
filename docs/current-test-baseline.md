@@ -67,9 +67,9 @@ pre-V1 history or publication record is inherited. Docker's current capability s
 omits `role-local-workspace.v1`, confirmed by its generated role closure after the
 storage-validation cleanup. SDK freeze and native/release acceptance remain separate.
 
-Agent explicitly opts into `rpc.call-ownership.v1` for activation-owned run work.
+Agent and Subagents explicitly opt into `rpc.call-ownership.v1` for activation-owned work.
 The reviewed `packages.json` capability union includes that declaration; the shared
-current-output/archive oracle also requires it on Agent's Worker target, not merely
+current-output/archive oracle also requires it on both Worker targets, not merely
 somewhere in the package union. Other families' capability sets, all 31 descriptor/ABI
 records, the fifteen project/package pairs and the 12 App / 15 Worker role counts are
 unchanged. This capability authorizes independent roots while preserving named-parent

@@ -147,10 +147,14 @@ internal sealed partial class SubagentDescriptorSchema(
                                          || string.Equals(agent.DisplayName, subagentType, StringComparison.OrdinalIgnoreCase));
 
     public async ValueTask<bool> SupportsSubagentFeatureAsync(AgentProfileRecord? profile, CancellationToken token)
+        => (await GetDelegationSupportAsync(profile, token).ConfigureAwait(false)).SupportsSubagents;
+
+    internal async ValueTask<(bool SupportsSubagents, bool DurableAdmission)> GetDelegationSupportAsync(
+        AgentProfileRecord? profile, CancellationToken token)
     {
         if (profile is null)
         {
-            return false;
+            return default;
         }
 
         var requestedLoopId = string.IsNullOrWhiteSpace(profile.BehaviorLoopId)
@@ -159,16 +163,20 @@ internal sealed partial class SubagentDescriptorSchema(
         var requestedSourceId = string.IsNullOrWhiteSpace(profile.BehaviorLoopSourceId)
             ? null
             : profile.BehaviorLoopSourceId.Trim();
-        var loops = (await SubagentCatalogSelection.SnapshotAsync(behaviorLoops, token,
-            static (service, cancellation) => service.DescribeAsync(cancellation)).ConfigureAwait(false)).Select(item => item.Metadata).ToArray();
-        var behaviorLoop = loops.FirstOrDefault(loop =>
-                               string.Equals(loop.LoopId, requestedLoopId, StringComparison.OrdinalIgnoreCase)
+        var entries = await SubagentCatalogSelection.SnapshotAsync(behaviorLoops, token,
+            static (service, cancellation) => service.DescribeAsync(cancellation)).ConfigureAwait(false);
+        var selected = entries.FirstOrDefault(entry =>
+                               string.Equals(entry.Metadata.LoopId, requestedLoopId, StringComparison.OrdinalIgnoreCase)
                                && (requestedSourceId is null
-                                   || string.Equals(loop.SourceId, requestedSourceId, StringComparison.OrdinalIgnoreCase)))
-                           ?? loops.FirstOrDefault(loop =>
-                               string.Equals(loop.LoopId, AgentBehaviorLoopIds.Default, StringComparison.OrdinalIgnoreCase));
-        return behaviorLoop?.FeatureKinds?.Any(kind =>
-            string.Equals(kind, SubagentConstants.FeatureKind, StringComparison.OrdinalIgnoreCase)) == true;
+                                   || string.Equals(entry.Metadata.SourceId, requestedSourceId, StringComparison.OrdinalIgnoreCase)))
+                           ?? entries.FirstOrDefault(entry =>
+                               string.Equals(entry.Metadata.LoopId, AgentBehaviorLoopIds.Default, StringComparison.OrdinalIgnoreCase));
+        var durable = selected?.PackageId == SubagentConstants.PackageId
+            && selected.Provider.ProviderId == "subagents.behavior.loop"
+            && selected.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.OwnerDefaultLoop) == true
+            && entries.Any(entry => entry.PackageId == "younics.ai.agent" && entry.Provider.ProviderId == "agent.behavior.loop"
+                && entry.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.DurableAdmission) == true);
+        return (selected?.Metadata.FeatureKinds?.Contains(SubagentConstants.FeatureKind, StringComparer.OrdinalIgnoreCase) == true, durable);
     }
 
     private async ValueTask<AgentProfileRecord?> ResolveProfileAsync(string profileId, CancellationToken token)

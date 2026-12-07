@@ -1173,6 +1173,123 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal("✓", refreshedLink.StatusIconText);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedDelegation_OpensRecordedRevisionAndContinuesOnlyWhenSent(bool childCompleted)
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("Continued from the saved work."));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var parentId = await runtime.CreateSessionAsync();
+        var store = runtime.Store;
+
+        AgentDurableRunRecord StartRun(Guid sessionId, string message)
+        {
+            var fingerprint = AgentUserTurnRequestFingerprint.Compute(sessionId, runtime.CurrentProfileId,
+                runtime.CurrentWorkspaceId, message, AgentRunAdmissionKind.Normal, null, []);
+            var admission = store.AdmitUserTurn(new(Guid.NewGuid(), sessionId, runtime.CurrentProfileId,
+                runtime.CurrentWorkspaceId, message, AgentRunAdmissionKind.Normal, null, fingerprint, []));
+            return store.TryBeginAdmittedRunExecution(admission.Run.Key, admission.Run.Epoch, "Running.")!.Run;
+        }
+
+        AgentToolExecutionRecord StartTool(AgentDurableRunRecord run, string toolId, string owner)
+        {
+            var call = new AgentToolCallRequest($"{toolId}-call", toolId, "{}");
+            var preparation = new AgentToolExecutionPreparation(call, false, AgentToolInvocationFingerprint.Create(toolId, "{}"), owner);
+            var execution = Assert.Single(store.TryPrepareToolExecutions(run.Key, run.Epoch, [preparation])!).Execution;
+            return store.TryStartToolExecution(run.Key, run.Epoch, execution.ExecutionId, execution.InvocationFingerprint)!.Execution;
+        }
+
+        var director = StartRun(parentId, "Check the saved game.");
+        var delegation = StartTool(director, "task", "younics.ai.agent.subagents");
+        var child = runtime.SessionService.CreateSession("Mobile QA", parentSessionId: parentId, rootSessionId: parentId,
+            parentRunId: director.Key.RunId, parentRunRevision: director.Key.RunRevision, parentToolCallId: delegation.CallId,
+            taskId: "qa", profileId: runtime.CurrentProfileId, agentKind: "subagent");
+        var qa = StartRun(child.SessionId, "Test the lower route.");
+        var patch = StartTool(qa, "apply_patch", "younics.ai.agent.tools.files");
+        Assert.NotNull(store.TryCompleteToolExecution(qa.Key, qa.Epoch, patch.ExecutionId, AgentToolExecutionStatus.Completed,
+            new("apply_patch", "Updated spike/sim.js"), "completed"));
+        var check = StartTool(qa, "shell", "younics.ai.agent.tools.shell");
+        Assert.NotNull(store.TryCompleteToolExecution(qa.Key, qa.Epoch, check.ExecutionId, AgentToolExecutionStatus.Failed,
+            new("shell", "Exit 1", Content: "Mallow result (-2700)", IsError: true), "failed"));
+        if (childCompleted)
+        {
+            Assert.NotNull(store.TryAppendTextTurn(qa.Key, qa.Epoch, AgentMessageRole.Assistant, "QA found the curled route."));
+            Assert.NotNull(store.TryTransitionRun(qa.Key, qa.Epoch, AgentRunStatus.Completed, "QA complete."));
+            Assert.NotNull(store.TryCompleteToolExecution(director.Key, director.Epoch, delegation.ExecutionId,
+                AgentToolExecutionStatus.Completed, new("task", "Subagent completed.", Content: "QA found the curled route.",
+                    BackendId: child.SessionId.ToString("N")), "completed"));
+            // Legacy reuse overwrites the session's parent-call pointer. The completed
+            // result still identifies the session, and the dispatch window identifies the run.
+            runtime.SessionService.UpdateSession(child with { ParentToolCallId = "later-task" });
+        }
+        else
+        {
+            StartTool(qa, "write", "younics.ai.agent.tools.files");
+            Assert.NotNull(store.TryTransitionRun(qa.Key, qa.Epoch, AgentRunStatus.Interrupted, "Child timed out."));
+        }
+        Assert.NotNull(store.TryTransitionRun(director.Key, director.Epoch, AgentRunStatus.Interrupted, "Delegation timed out."));
+        var later = StartRun(child.SessionId, "Different work.");
+        Assert.NotNull(store.TryAppendTextTurn(later.Key, later.Epoch, AgentMessageRole.Assistant, "Unrelated later result."));
+        Assert.NotNull(store.TryTransitionRun(later.Key, later.Epoch, AgentRunStatus.Completed, "Unrelated later checkpoint."));
+        var laterParent = StartRun(parentId, "An unrelated Director turn.");
+        Assert.NotNull(store.TryTransitionRun(laterParent.Key, laterParent.Epoch, AgentRunStatus.Completed, "Done."));
+
+        var shell = new CapturingShellViewService();
+        using var view = RegressionTestAppViews.Chat(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService,
+            runtime.PermissionService, runtime.RunCoordinator, shellViewService: shell);
+        await view.InitializeAsync();
+        await RevealCompactGroupsAsync(view);
+        var row = Assert.Single(view.Messages.OfType<AgentToolInvocationRowViewModel>());
+        Assert.Empty(row.ChildSessionLinks);
+        Assert.False(row.HasMaterializedDetails);
+        var detail = await TranscriptToolTestHarness.ExpandAsync(row);
+        var link = Assert.Single(row.ChildSessionLinks);
+        Assert.Equal(qa.Key.RunRevision, link.RunRevision);
+        var authoritative = runtime.SessionService.GetTranscriptToolDetail(new(parentId, delegation.ExecutionId))!;
+        var bounded = AgentRuntimePayloadLimits.FitToolDetail(authoritative with { OutputText = new string('a', 50_000) }, 16_384);
+        Assert.True(bounded.WasTransportTruncated);
+        Assert.Contains(qa.UserTurnId!.Value.ToString(), bounded.StructuredPayloadJson);
+        Assert.Equal(childCompleted ? "Done" : "Interrupted", link.StatusText);
+        Assert.Equal(!childCompleted, detail.HasAmbiguousWarning);
+        Assert.Contains("Updated spike/sim.js", detail.OutputText);
+        Assert.Contains("Mallow result (-2700)", detail.OutputText);
+        Assert.Contains(childCompleted ? "QA found the curled route." : "write: Ambiguous", detail.OutputText);
+        Assert.DoesNotContain("Unrelated later", detail.OutputText);
+        await view.OpenChildSessionCommand.ExecuteAsync(link);
+        Assert.Equal(child.SessionId.ToString("D"), shell.Parameters!["sessionId"]);
+        var anchor = store.GetTurn(Guid.Parse(shell.Parameters["turnId"]!));
+        Assert.Equal(qa.Key.RunRevision, anchor!.RunRevision);
+        using var gateway = WorkerBackedSubagentManagementGateway.ForRuntime(
+            new TestPackageContext(runtime.RootPath), runtime.ExtensionCatalog);
+        using var subsessions = new SubsessionsViewModel(gateway, gateway, gateway, gateway, InlineAgentPresentationDispatcher.Instance);
+        await subsessions.OnNavigatedToAsync(new PackageViewNavigationContext(SubagentConstants.SubsessionsViewId, shell.Parameters));
+        Assert.Equal(child.SessionId, subsessions.SelectedSubsession?.SessionId);
+        Assert.Contains(subsessions.Messages.OfType<SubsessionTextTranscriptRowViewModel>(),
+            text => text.Content == "Test the lower route." && Equals(text.AnchorKey, subsessions.NavigationAnchorKey));
+        Assert.True(row.CanContinueFromRecordedWork);
+        view.DraftMessage = "Keep my notes.  ";
+        view.ContinueFromRecordedWorkCommand.Execute(row);
+        var draft = view.DraftMessage;
+        Assert.StartsWith("Keep my notes.  \n\n", draft);
+        Assert.Contains(child.SessionId.ToString("D"), draft);
+        Assert.Contains("Mallow result (-2700)", draft);
+        Assert.DoesNotContain("Unrelated later", draft);
+        view.ContinueFromRecordedWorkCommand.Execute(row);
+        Assert.Equal(draft, view.DraftMessage);
+        Assert.Empty(provider.Requests);
+        Assert.Equal(laterParent.Key, store.GetLatestRun(parentId)!.Key);
+        await view.SendMessageCommand.ExecuteAsync(null);
+        await WaitUntilAsync(() => provider.Requests.Count > 0);
+        var request = Assert.Single(provider.Requests);
+        var result = Assert.Single(request.Turns.SelectMany(turn => turn.Items),
+            item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == delegation.CallId);
+        Assert.Contains("Mallow result (-2700)", result.TextContent);
+        Assert.Contains(childCompleted ? "QA found the curled route." : "write: Ambiguous", result.TextContent);
+        Assert.DoesNotContain("Unrelated later", result.TextContent);
+        Assert.Equal(qa.Key.RunRevision + 1, store.GetLatestRun(child.SessionId)!.Key.RunRevision);
+    }
+
     [Fact]
     public async Task AgentChatViewModel_DelegateTasksRowLinksChildSessionsBeforeTaskResult()
     {

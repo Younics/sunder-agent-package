@@ -652,6 +652,15 @@ public sealed partial class AgentChatViewModel
         {
             return [];
         }
+        // A reused session's latest checkpoint may describe a different call.
+        // For durable historical rows, expansion reads the exact recorded revision.
+        if (turn.RunRevision is { } revision && item.ToolExecutionId.HasValue)
+        {
+            var checkpoint = _sessionService.GetLatestCheckpoint(turn.SessionId)
+                ?? _snapshotSessions.GetValueOrDefault(turn.SessionId)?.Checkpoint;
+            if (checkpoint?.RunRevision != revision || checkpoint.Status is not (AgentRunStatus.Running or AgentRunStatus.WaitingForApproval))
+                return [];
+        }
 
         var workspaceSessions = _sessionService.ListSessionsForWorkspace(
             parentSession.WorkspaceId ?? string.Empty);
@@ -668,6 +677,8 @@ public sealed partial class AgentChatViewModel
 
         return workspaceSessions
             .Where(session => session.ParentSessionId == parentSession.SessionId
+                              && (turn.RunId is null || session.ParentRunId == turn.RunId)
+                              && (turn.RunRevision is null || session.ParentRunRevision == turn.RunRevision)
                               && string.Equals(
                                   session.ParentToolCallId,
                                   item.CallId,
@@ -679,6 +690,8 @@ public sealed partial class AgentChatViewModel
 
     private AgentChildSessionLinkViewModel CreateChildSessionLink(AgentSessionRecord childSession)
     {
+        var checkpoint = _sessionService.GetLatestCheckpoint(childSession.SessionId)
+                         ?? _snapshotSessions.GetValueOrDefault(childSession.SessionId)?.Checkpoint;
         var childProfile = string.IsNullOrWhiteSpace(childSession.ProfileId)
             ? null
             : Profiles.FirstOrDefault(profile => string.Equals(
@@ -689,9 +702,25 @@ public sealed partial class AgentChatViewModel
             childSession.SessionId,
             childSession.Title,
             FormatChildSessionSubtitle(childProfile?.DisplayName, childSession.AgentKind),
-            (_sessionService.GetLatestCheckpoint(childSession.SessionId)
-             ?? _snapshotSessions.GetValueOrDefault(childSession.SessionId)?.Checkpoint)?.Status
-            ?? AgentRunStatus.Idle);
+            checkpoint?.Status ?? AgentRunStatus.Idle, checkpoint?.Summary);
+    }
+
+    [RelayCommand]
+    private void ContinueFromRecordedWork(AgentToolInvocationRowViewModel? row)
+    {
+        if (row is not { CanContinueFromRecordedWork: true } || SelectedSession?.SessionId != row.SessionId
+            || IsRollbackPending) return;
+        var children = string.Join(", ", row.ChildSessionLinks.Select(child =>
+            $"{child.Title} ({child.SessionId:D}{(child.RunRevision is { } revision ? $", run {revision}" : "")}, {child.StatusText})"));
+        var instruction = $"Continue from recorded work in {children}. Use the recorded results, check unconfirmed edits, and do not repeat completed tasks.";
+        if (!DraftMessage.Contains(instruction, StringComparison.Ordinal))
+        {
+            // Preserve selected evidence even when compaction omits the historical tool exchange.
+            var excerpt = row.ExpandedDetails?.OutputText.Trim();
+            if (!string.IsNullOrEmpty(excerpt))
+                instruction += "\n\nRecorded tool output:\n" + (excerpt.Length <= 4000 ? excerpt : excerpt[..4000] + "\n[See child transcript.]");
+            DraftMessage = DraftMessage.Length == 0 ? instruction : $"{DraftMessage}\n\n{instruction}";
+        }
     }
 
     private static bool IsSubagentTool(string? toolId)

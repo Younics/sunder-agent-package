@@ -14,6 +14,7 @@ public sealed class AgentParentRunContinuationService(
     AgentBehaviorLoopHostFactory behaviorLoopHostFactory,
     AgentBehaviorLoopResolver behaviorLoopResolver,
     AgentChildRunSessionService childRunSessionService,
+    AgentRunEventLogger runEventLogger,
     AgentSessionTransitionGate? transitionGate = null,
     AgentSessionDeletionFence? deletionFence = null,
     AgentBackgroundWorkService? backgroundWork = null)
@@ -50,21 +51,54 @@ public sealed class AgentParentRunContinuationService(
             return null;
         }
 
+        // The dispatcher owns ordinary joins. A child's approval RPC and its
+        // cancellation must never own an already-admitted parent continuation.
+        if (_sessionService.GetRun(parentRunId)?.Status == AgentDurableRunStatus.WaitingForChildren)
+            return null;
+        return await RecordCompletionAsync(new(parentRunId, parentSessionId, parentRunRevision),
+            BuildChildTaskResult(childSession, childCheckpoint), AgentDurableRunStatus.WaitingForApproval, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task ReconcileChildrenAsync(AgentDurableRunRecord parent, CancellationToken cancellationToken)
+    {
+        if (parent.Suspension is not AgentChildJoinRunSuspension join) return;
+        foreach (var task in join.OutstandingTasks.Where(task => task.ChildRunRevision.HasValue))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var revision = task.ChildRunRevision!.Value;
+            var session = _sessionService.GetSession(task.ChildSessionId);
+            var checkpoint = _sessionService.GetLatestCheckpoint(task.ChildSessionId, revision);
+            AgentChildJoinTaskResult result;
+            if (session is null || checkpoint is null)
+                result = new(task.ChildSessionId, task.ToolCallId, AgentRunStatus.Interrupted,
+                    "The recorded child session or run was removed.", null, task.Title);
+            else if (IsTerminal(checkpoint.Status))
+                result = BuildChildTaskResult(session, checkpoint) with { ToolCallId = task.ToolCallId };
+            else continue;
+            await RecordCompletionAsync(parent.Key, result with { ChildRunRevision = revision },
+                AgentDurableRunStatus.WaitingForChildren, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<AgentRunCheckpointRecord?> RecordCompletionAsync(AgentDurableRunKey key,
+        AgentChildJoinTaskResult result, AgentDurableRunStatus waitingStatus, CancellationToken cancellationToken)
+    {
+        var (parentRunId, parentSessionId, parentRunRevision) = key;
         AgentParentContinuationDispatchResult? dispatch = null;
         AgentDurableRunLease? lease = null;
         using (await _transitionGate.EnterAsync(parentSessionId, cancellationToken).ConfigureAwait(false))
         {
-            var key = new AgentDurableRunKey(parentRunId, parentSessionId, parentRunRevision);
             var parentRun = _sessionService.GetRun(parentRunId);
             if (parentRun?.Key != key
-                || parentRun.Status != AgentDurableRunStatus.WaitingForApproval
+                || parentRun.Status != waitingStatus
                 || parentRun.Suspension is not AgentChildJoinRunSuspension childJoin
                 || string.IsNullOrWhiteSpace(parentRun.ContinuationToken)
                 || !childJoin.OutstandingTasks.Any(task =>
-                    task.ChildSessionId == childSession.SessionId
+                    task.ChildSessionId == result.ChildSessionId
+                    && (task.ChildRunRevision is null || task.ChildRunRevision == result.ChildRunRevision)
                     && string.Equals(
                         task.ToolCallId,
-                        childSession.ParentToolCallId,
+                        result.ToolCallId,
                         StringComparison.Ordinal)))
             {
                 return _sessionService.GetLatestCheckpoint(parentSessionId);
@@ -74,7 +108,7 @@ public sealed class AgentParentRunContinuationService(
             var transition = _sessionService.CompleteChildJoinTask(
                 lease,
                 parentRun.ContinuationToken,
-                BuildChildTaskResult(childSession, childCheckpoint));
+                result);
             switch (transition.Outcome)
             {
                 case AgentChildJoinTransitionOutcome.Rejected:
@@ -176,7 +210,7 @@ public sealed class AgentParentRunContinuationService(
                     work.WorkId,
                     lease,
                     run.ContinuationToken ?? string.Empty);
-                if (dispatch is null)
+                if (dispatch is null && _sessionService.GetLatestRun(run.Key.SessionId)?.Key != run.Key)
                 {
                     InterruptStaleDispatch(
                         work.WorkId,
@@ -198,6 +232,7 @@ public sealed class AgentParentRunContinuationService(
         CancellationToken cancellationToken)
     {
         var key = dispatch.Run.Key;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var parentSession = _sessionService.GetSession(key.SessionId);
         var parentProfile = ResolveProfile(dispatch.Run.ProfileId);
         var parentUserTurn = _sessionService.GetTurn(dispatch.Join.UserTurnId);
@@ -216,21 +251,16 @@ public sealed class AgentParentRunContinuationService(
                 "The durable parent continuation context is no longer available.");
         }
 
-        var providerSelection = await _providerResolver.ResolveChatProviderAsync(parentProfile, cancellationToken).ConfigureAwait(false);
-        var chatBinding = providerSelection.ChatBinding;
-        if (!providerSelection.IsAvailable
-            || chatBinding is null
-            || string.IsNullOrWhiteSpace(chatBinding.ModelId))
-        {
-            return FailDispatch(
-                dispatch.Work.WorkId,
-                lease,
-                "No installed provider matches the durable parent profile, or no model is selected.");
-        }
-
+        AgentRunProviderSelection providerSelection;
         AgentRunProviderMetadata metadata;
         try
         {
+            providerSelection = await _providerResolver.ResolveChatProviderAsync(parentProfile, cancellationToken).ConfigureAwait(false);
+            if (!providerSelection.IsAvailable || string.IsNullOrWhiteSpace(providerSelection.ChatBinding?.ModelId))
+            {
+                return FailDispatch(dispatch.Work.WorkId, lease,
+                    "No installed provider matches the durable parent profile, or no model is selected.");
+            }
             metadata = await _providerResolver
                 .ResolveRunMetadataAsync(providerSelection, cancellationToken)
                 .ConfigureAwait(false);
@@ -244,7 +274,7 @@ public sealed class AgentParentRunContinuationService(
         }
         catch (Exception ex)
         {
-            return FailDispatch(dispatch.Work.WorkId, lease, ex.Message);
+            return EndDispatchOnError(dispatch.Work.WorkId, lease, ex);
         }
 
         var runHandle = new AgentActiveRunHandle(
@@ -276,7 +306,7 @@ public sealed class AgentParentRunContinuationService(
                 if (activation.CurrentRun.RunId == key.RunId
                     && activation.CurrentRun.RunRevision == key.RunRevision)
                 {
-                    ScheduleRetryAfterActiveUnwind(key, dispatch.Work.WorkId);
+                    ScheduleRetryAfterActiveUnwind(activation.CurrentRun, dispatch.Work.WorkId);
                 }
                 else
                 {
@@ -299,11 +329,14 @@ public sealed class AgentParentRunContinuationService(
                        .EnterAsync(key.SessionId, runCancellationToken)
                        .ConfigureAwait(false))
             {
-                if (!_activeRunRegistry.IsCurrent(key.SessionId, key.RunId, key.RunRevision)
-                    || !_sessionService.MarkParentContinuationExecutionStarted(
-                        dispatch.Work.WorkId))
+                if (!_activeRunRegistry.IsCurrent(key.SessionId, key.RunId, key.RunRevision))
                 {
                     throw new OperationCanceledException(runCancellationToken);
+                }
+                if (!_sessionService.MarkParentContinuationExecutionStarted(dispatch.Work.WorkId))
+                {
+                    // Another claim already dispatched this join. Its outcome is authoritative.
+                    return _sessionService.GetLatestCheckpoint(key.SessionId, key.RunRevision);
                 }
             }
 
@@ -339,7 +372,7 @@ public sealed class AgentParentRunContinuationService(
                     parentSession,
                     parentProfile,
                     providerSelection.Descriptor!.ProviderId,
-                    chatBinding.ModelId,
+                    providerSelection.ChatBinding!.ModelId!,
                     metadata.RunCapabilities,
                     workspace,
                     ResolveExecutionBinding(workspace),
@@ -369,6 +402,7 @@ public sealed class AgentParentRunContinuationService(
                         AgentBehaviorLoopCompletionKind.Interrupted);
                 }
             }
+            runEventLogger.LogRunCompletion(key.SessionId, key.RunId, key.RunRevision, loopResult, stopwatch.ElapsedMilliseconds);
             _sessionService.CompleteParentContinuationWork(
                 dispatch.Work.WorkId,
                 failed: loopResult.CompletionKind == AgentBehaviorLoopCompletionKind.Interrupted,
@@ -408,7 +442,7 @@ public sealed class AgentParentRunContinuationService(
         }
         catch (Exception ex)
         {
-            return FailDispatch(dispatch.Work.WorkId, lease, ex.Message);
+            return EndDispatchOnError(dispatch.Work.WorkId, lease, ex);
         }
         finally
         {
@@ -420,6 +454,11 @@ public sealed class AgentParentRunContinuationService(
             runHandle.CancellationTokenSource.Dispose();
         }
     }
+
+    private AgentRunCheckpointRecord? EndDispatchOnError(string workId, AgentDurableRunLease lease, Exception exception)
+        => AgentFailurePresentationPolicy.IsDeadline(exception)
+            ? InterruptStaleDispatch(workId, lease, AgentFailurePresentationPolicy.Create(exception).CheckpointSummary)
+            : FailDispatch(workId, lease, exception.Message);
 
     private AgentRunCheckpointRecord? FailDispatch(
         string workId,
@@ -453,24 +492,14 @@ public sealed class AgentParentRunContinuationService(
         return checkpoint;
     }
 
-    private void ScheduleRetryAfterActiveUnwind(AgentDurableRunKey key, string workId)
+    private void ScheduleRetryAfterActiveUnwind(AgentActiveRunHandle activeRun, string workId)
     {
         var queued = _backgroundWork?.TryQueue(async cancellationToken =>
         {
             try
             {
-                for (var attempt = 0; attempt < 100; attempt++)
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken).ConfigureAwait(false);
-                    if (!_activeRunRegistry.IsCurrent(
-                            key.SessionId,
-                            key.RunId,
-                            key.RunRevision))
-                    {
-                        await ProcessPendingWorkAsync(cancellationToken).ConfigureAwait(false);
-                        return;
-                    }
-                }
+                await activeRun.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await ProcessPendingWorkAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
             {
@@ -490,18 +519,22 @@ public sealed class AgentParentRunContinuationService(
         AgentRunCheckpointRecord childCheckpoint)
     {
         var content = childCheckpoint.Status == AgentRunStatus.Completed
-            ? _childRunSessionService.RenderLastAssistantText(childSession.SessionId)
+            ? _childRunSessionService.RenderLastAssistantText(childSession.SessionId, childCheckpoint.RunRevision)
+              ?? (childSession.ParentRunId.HasValue && _sessionService.GetLatestRun(childSession.SessionId) is null
+                  ? _childRunSessionService.RenderLastAssistantText(childSession.SessionId) : null)
               ?? childCheckpoint.Summary
               ?? "Subagent completed without visible output."
             : $"Subagent '{childSession.Title}' {childCheckpoint.Status.ToString().ToLowerInvariant()}: "
-              + (childCheckpoint.Summary ?? "No additional details were recorded.");
+              + (childCheckpoint.Summary ?? "No additional details were recorded.")
+              + _sessionService.Store.DescribeRecordedChildWork(childSession.SessionId, childCheckpoint.RunRevision)
+              + "\nContinue from recorded work. Inspect ambiguous writes before requesting them again.";
         return new AgentChildJoinTaskResult(
             childSession.SessionId,
             childSession.ParentToolCallId!,
             childCheckpoint.Status,
             childCheckpoint.Summary ?? childCheckpoint.Status.ToString(),
             content,
-            childSession.Title);
+            childSession.Title, ChildRunRevision: childCheckpoint.RunRevision);
     }
 
     private void AppendChildJoinResult(
@@ -514,12 +547,22 @@ public sealed class AgentParentRunContinuationService(
             .Distinct(StringComparer.Ordinal)
             .Single();
         var hasFailure = suspension.CompletedTasks.Any(task => task.Status != AgentRunStatus.Completed);
+        var tasks = suspension.CompletedTasks.Select(task => new
+        {
+            childSessionId = task.ChildSessionId, childSessionTitle = task.Title, state = task.Status.ToString().ToLowerInvariant(),
+            childRunRevision = task.ChildRunRevision,
+            resultSummary = task.Summary,
+        }).ToArray();
+        var content = string.Join("\n\n", suspension.CompletedTasks.Select(RenderTaskResult));
         var result = new AgentToolResult(
             suspension.ToolId,
             hasFailure
                 ? "One or more subagent tasks ended without completing."
                 : "Subagent tasks completed.",
-            Content: string.Join("\n\n", suspension.CompletedTasks.Select(RenderTaskResult)),
+            Content: content.Length > 32_000 ? content[..32_000] + "\n[Open the child sessions for their full results.]" : content,
+            StructuredPayloadJson: tasks.Length == 1 && suspension.ToolId == "task"
+                ? System.Text.Json.JsonSerializer.Serialize(tasks[0]) : System.Text.Json.JsonSerializer.Serialize(new { tasks }),
+            BackendId: tasks.Length == 1 ? tasks[0].childSessionId.ToString("N") : null,
             IsError: hasFailure,
             ErrorCode: hasFailure ? AgentToolResultErrorCodes.SubagentRunFailed : null);
         if (_sessionService.TryReplaceChildSuspensionToolResult(lease, toolCallId, result) is not null)
@@ -528,6 +571,7 @@ public sealed class AgentParentRunContinuationService(
         }
 
         var existingResult = _sessionService.ListTurns(parentSessionId)
+            .Where(turn => turn.RunRevision is null || turn.RunRevision == lease.Key.RunRevision)
             .SelectMany(turn => turn.Items)
             .FirstOrDefault(item => item.Kind == AgentTurnItemKind.ToolResult
                                     && string.Equals(item.CallId, toolCallId, StringComparison.Ordinal));
@@ -543,12 +587,12 @@ public sealed class AgentParentRunContinuationService(
             suspension.ArgumentsJson,
             result.Content,
             result.Summary,
-            structuredPayloadJson: null,
+            structuredPayloadJson: result.StructuredPayloadJson,
             sourcesJson: null,
             wasTruncated: false,
             isError: result.IsError,
             errorCode: result.ErrorCode,
-            backendId: null);
+            backendId: result.BackendId);
     }
 
     private static string RenderTaskResult(AgentChildJoinTaskResult task)

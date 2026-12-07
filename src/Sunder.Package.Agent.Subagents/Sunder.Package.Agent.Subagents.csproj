@@ -13,6 +13,8 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderSdkCapability Include="rpc.call-ownership.v1" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs;$(_AgentSource)Runtime\AgentDelegationProtocol.cs" LinkBase="Runtime" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Controls.ItemsRepeater" />

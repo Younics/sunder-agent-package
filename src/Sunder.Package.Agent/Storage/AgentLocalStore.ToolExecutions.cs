@@ -245,6 +245,8 @@ public sealed partial class AgentLocalStore
         connection.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
+        if (suspension is AgentChildJoinRunSuspension join && result.ErrorCode == AgentToolResultErrorCodes.ChildAdmitted)
+            suspension = ActivateChildAdmissions(connection, transaction, executionId, join);
         var suspended = SuspendRun(
             connection,
             transaction,
@@ -328,6 +330,7 @@ public sealed partial class AgentLocalStore
             return null;
         }
 
+        CloseUnjoinedChildren(connection, transaction, execution);
         var boundedCode = Bound(outcomeCode, MaxToolExecutionOutcomeCodeLength);
         var boundedSummary = Bound(result.Summary, MaxToolExecutionOutcomeSummaryLength);
         using (var command = connection.CreateCommand())

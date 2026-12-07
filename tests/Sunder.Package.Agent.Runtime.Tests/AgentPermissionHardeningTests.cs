@@ -999,7 +999,8 @@ internal sealed class PermissionHardeningRuntime : IAsyncDisposable
                 activeRunRegistry,
                 hostFactory,
                 behaviorLoopResolver,
-                childRunSessionService);
+                childRunSessionService,
+                runEventLogger);
             var resumeCoordinator = new AgentPermissionResumeCoordinator(
                 sessionService,
                 workspaceService,

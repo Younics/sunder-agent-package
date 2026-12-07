@@ -126,7 +126,7 @@ public sealed partial class AgentLocalStore
                 SELECT RunId, SessionId, RunRevision
                 FROM AgentRuns
                 WHERE FinishedAtUtc IS NULL
-                  AND (Status = 'Running'
+                  AND (Status IN ('Running', 'AwaitingParent', 'PreparingInline')
                        OR (Status = 'Preparing' AND UserTurnId IS NULL))
                   AND NOT EXISTS (
                       SELECT 1
@@ -160,7 +160,7 @@ public sealed partial class AgentLocalStore
                 WHERE RunId = $runId
                   AND SessionId = $sessionId
                   AND RunRevision = $runRevision
-                   AND (Status = 'Running'
+                   AND (Status IN ('Running', 'AwaitingParent', 'PreparingInline')
                          OR (Status = 'Preparing' AND UserTurnId IS NULL))
                    AND NOT EXISTS (
                        SELECT 1
@@ -272,9 +272,9 @@ public sealed partial class AgentLocalStore
                   AND Epoch = $expectedEpoch
                   AND FinishedAtUtc IS NULL
                   AND (
-                      (Status IN ('Preparing', 'Idle') AND $status IN ('Running', 'Interrupted', 'Stopped', 'Failed'))
+                      (Status IN ('Preparing', 'PreparingInline', 'Idle') AND $status IN ('Running', 'Interrupted', 'Stopped', 'Failed'))
                       OR (Status = 'Running' AND $status IN ('Running', 'Interrupted', 'Stopped', 'Completed', 'Failed'))
-                      OR (Status = 'WaitingForApproval' AND $status IN ('Interrupted', 'Stopped', 'Failed'))
+                      OR (Status IN ('WaitingForApproval', 'WaitingForChildren', 'AwaitingParent') AND $status IN ('Interrupted', 'Stopped', 'Failed'))
                   )
                   AND (
                       $isTerminal = 1
@@ -471,7 +471,7 @@ public sealed partial class AgentLocalStore
         if (run is null
             || run.Key != key
             || run.Epoch != expectedEpoch
-            || run.Status != AgentDurableRunStatus.WaitingForApproval
+            || run.Status is not (AgentDurableRunStatus.WaitingForApproval or AgentDurableRunStatus.WaitingForChildren)
             || run.FinishedAtUtc is not null
             || !string.Equals(run.ContinuationToken, continuationToken, StringComparison.Ordinal)
             || run.Suspension is not AgentChildJoinRunSuspension childJoin
@@ -483,6 +483,7 @@ public sealed partial class AgentLocalStore
 
         var outstandingTask = childJoin.OutstandingTasks.FirstOrDefault(task =>
             task.ChildSessionId == completedTask.ChildSessionId
+            && (task.ChildRunRevision is null || task.ChildRunRevision == completedTask.ChildRunRevision)
             && string.Equals(task.ToolCallId, completedTask.ToolCallId, StringComparison.Ordinal));
         if (outstandingTask is null)
         {
@@ -495,7 +496,8 @@ public sealed partial class AgentLocalStore
             OutstandingTasks = childJoin.OutstandingTasks
                 .Where(task => task != outstandingTask)
                 .ToArray(),
-            CompletedTasks = childJoin.CompletedTasks.Append(completedTask).ToArray(),
+            CompletedTasks = childJoin.CompletedTasks.Append(completedTask with { AdmissionSlot = outstandingTask.AdmissionSlot })
+                .OrderBy(task => task.AdmissionSlot).ToArray(),
         };
         var now = DateTimeOffset.UtcNow;
         var isReady = updatedSuspension.OutstandingTasks.Count == 0;
@@ -518,7 +520,7 @@ public sealed partial class AgentLocalStore
                   AND SessionId = $sessionId
                   AND RunRevision = $runRevision
                   AND Epoch = $expectedEpoch
-                  AND Status = 'WaitingForApproval'
+                  AND Status IN ('WaitingForApproval', 'WaitingForChildren')
                   AND SuspensionKind = 'ChildJoin'
                   AND ContinuationToken = $continuationToken
                   AND FinishedAtUtc IS NULL;
@@ -614,13 +616,15 @@ public sealed partial class AgentLocalStore
         string continuationToken)
     {
         var now = DateTimeOffset.UtcNow;
+        var waitingForChildren = suspension is AgentChildJoinRunSuspension join
+            && join.OutstandingTasks.Any(task => task.ChildRunRevision.HasValue);
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
             command.CommandText = """
                 UPDATE AgentRuns
                 SET Epoch = Epoch + 1,
-                    Status = 'WaitingForApproval',
+                    Status = $waitingStatus,
                     UpdatedAtUtc = $updatedAtUtc,
                     SuspensionKind = $suspensionKind,
                     ContinuationToken = $continuationToken,
@@ -639,6 +643,7 @@ public sealed partial class AgentLocalStore
                         AND newer.RunRevision > $runRevision);
                 """;
             command.Parameters.AddWithValue("$updatedAtUtc", now.ToString("O"));
+            command.Parameters.AddWithValue("$waitingStatus", waitingForChildren ? "WaitingForChildren" : "WaitingForApproval");
             command.Parameters.AddWithValue("$suspensionKind", suspension.Kind.ToString());
             command.Parameters.AddWithValue("$continuationToken", continuationToken);
             command.Parameters.AddWithValue("$suspensionDataJson", AgentRunSuspensionSerializer.Serialize(suspension));
@@ -656,7 +661,7 @@ public sealed partial class AgentLocalStore
             Guid.NewGuid(),
             key.SessionId,
             key.RunRevision,
-            AgentRunStatus.WaitingForApproval,
+            waitingForChildren ? AgentRunStatus.Running : AgentRunStatus.WaitingForApproval,
             summary,
             now);
         InsertCheckpoint(connection, transaction, checkpoint);

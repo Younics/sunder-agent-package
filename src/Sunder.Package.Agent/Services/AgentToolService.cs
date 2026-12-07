@@ -170,6 +170,15 @@ public sealed partial class AgentToolService(
             { return new(toolId, "Tool image rejected", Content: "The returned image could not be validated or stored. No image was sent to the model.", IsError: true, ErrorCode: "tool-image-invalid"); }
         }
         catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
+            && AgentFailurePresentationPolicy.IsDeadline(ex)
+            && advertisedOwnerPackageId == AgentDelegationProtocol.SubagentsPackage && toolId is "task" or "delegate_tasks"
+            && sessionId.HasValue && runId.HasValue && runRevision.HasValue && toolCallId is not null
+            && Volatile.Read(ref dispatchObserved) != 0)
+        {
+            return _sessionService.Store.ReadChildAdmissionReceipts(new(runId.Value, sessionId.Value, runRevision.Value), toolCallId)
+                ?? throw new AgentDelegationDeadlineException(ex);
+        }
+        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
             && (ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
             && (Volatile.Read(ref dispatchObserved) != 0
                 || ex.Error.DispatchState == SunderRpcDispatchState.PossiblyDispatched

@@ -36,6 +36,7 @@
   <ItemGroup>
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentExecutionFacetIds.cs"
              Link="Models\AgentExecutionFacetIds.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs" Link="Runtime\AgentServiceOwnedTask.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Storage\SqliteWalCheckpointMaintenance.cs"
               Link="Storage\SqliteWalCheckpointMaintenance.cs" />
     <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderErrorDiagnosticExtractor.cs"

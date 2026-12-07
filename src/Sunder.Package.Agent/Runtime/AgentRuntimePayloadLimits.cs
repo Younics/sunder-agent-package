@@ -219,7 +219,7 @@ internal static class AgentRuntimePayloadLimits
         detail = detail with
         {
             SourcesJson = null,
-            StructuredPayloadJson = null,
+            StructuredPayloadJson = GetRecordedChildLinksPayload(detail),
             WasTransportTruncated = true,
         };
         if (GetSerializedByteCount(new AgentTranscriptToolDetailResult(Found: true, detail)) <= maximumBytes.Value)
@@ -254,6 +254,26 @@ internal static class AgentRuntimePayloadLimits
         }
 
         throw new InvalidOperationException("Tool detail metadata exceeds the Runtime response limit.");
+    }
+
+    private static string? GetRecordedChildLinksPayload(AgentTranscriptToolDetailRecord detail)
+    {
+        if (detail is not { ToolOwnerPackageId: AgentDelegationProtocol.SubagentsPackage,
+                            ToolId: "task" or "delegate_tasks", StructuredPayloadJson: { } json })
+            return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("recordedChildRuns", out var links)
+                && links.ValueKind == JsonValueKind.Array && links.GetArrayLength() <= AgentDelegationProtocol.MaxBatchSize)
+                return JsonSerializer.Serialize(new { recordedChildRuns = links });
+        }
+        catch (JsonException)
+        {
+            // Old tool output need not have a structured payload.
+        }
+        return null;
     }
 
     internal static bool FitsStreamEvent(AgentRuntimeChange change, int maximumBytes)

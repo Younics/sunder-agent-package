@@ -234,6 +234,7 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
         }
 
         NotifyRunAdmissionChanged(result);
+        NotifyEndedChildren(result.EndedChildren);
         foreach (var deletedSessionId in result.Rollback?.DeletedSessionIds ?? [])
         {
             NotifySessionChanged(deletedSessionId);
@@ -356,7 +357,14 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
                     transition.Transition.ToolResultTurns));
         }
         DrainLeaseNotifications(lease);
+        NotifyEndedChildren(transition.Transition.EndedChildren);
         return transition.Transition;
+    }
+
+    private void NotifyEndedChildren(IReadOnlyList<AgentRunTransitionResult> children)
+    {
+        foreach (var child in children)
+            NotifyCompletedStreamingTurnsAndSessionChanged(child.Run.Key.SessionId, child.CompletedStreamingTurns, child.ToolResultTurns);
     }
 
     internal AgentRunSuspensionResult? SuspendRun(

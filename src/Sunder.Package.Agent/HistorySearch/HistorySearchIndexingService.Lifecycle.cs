@@ -37,14 +37,14 @@ internal sealed partial class HistorySearchIndexingService
             _started = true;
             var signal = _signal;
             var lifetime = _lifetime;
-            var preparation = Services.AgentServiceOwnedTask.Run(async () =>
+            var preparation = Shared.Execution.AgentServiceOwnedTask.Run(async () =>
             {
                 lifetime.Token.ThrowIfCancellationRequested();
                 if (runtimeEpoch is { } epoch) BindRuntimeGeneration(epoch);
                 await PrepareStartupAsync().ConfigureAwait(false);
             });
             Volatile.Write(ref _preparation, preparation);
-            _worker = Services.AgentServiceOwnedTask.Run(async () =>
+            _worker = Shared.Execution.AgentServiceOwnedTask.Run(async () =>
             {
                 try
                 {

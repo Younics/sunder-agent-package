@@ -186,8 +186,10 @@ public sealed class AgentRunSuspensionStoreTests
         Assert.Equal(AgentDurableRunStatus.Running, restarted.GetRun(run.Key.RunId)?.Status);
     }
 
-    [Fact]
-    public void ParentContinuationRecovery_TerminalizesOnlyAfterExecutionStart()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParentContinuationRecovery_AfterExecutionStartPreservesConfirmedOutcome(bool committedResponse)
     {
         using var scope = RegressionTestPackageScope.Create();
         var (store, run, userTurnId) = CreateRunningRun(scope, "ambiguous after execution start");
@@ -205,13 +207,21 @@ public sealed class AgentRunSuspensionStoreTests
                 waitingRun.Epoch,
                 suspended.ContinuationToken));
         Assert.True(store.MarkParentContinuationExecutionStarted(dispatch.Work.WorkId));
+        if (committedResponse)
+            Assert.NotNull(store.TryTransitionRun(run.Key, dispatch.Run.Epoch, AgentRunStatus.Completed, "Response saved."));
 
         var restarted = new AgentLocalStore(scope.Context);
         restarted.RecoverRuntimeState();
 
         Assert.Empty(restarted.ListDispatchableParentContinuationWork());
-        Assert.Equal(AgentDurableRunStatus.Failed, restarted.GetRun(run.Key.RunId)?.Status);
-        Assert.Equal(AgentRunStatus.Failed, restarted.GetLatestCheckpoint(run.Key.SessionId)?.Status);
+        Assert.Equal(committedResponse ? AgentRunStatus.Completed : AgentRunStatus.Failed,
+            restarted.GetLatestCheckpoint(run.Key.SessionId)?.Status);
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={store.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Status FROM AgentParentContinuationWork WHERE WorkId = $workId";
+        command.Parameters.AddWithValue("$workId", dispatch.Work.WorkId);
+        Assert.Equal(committedResponse ? "Completed" : "Failed", command.ExecuteScalar());
     }
 
     private static (AgentLocalStore Store, AgentDurableRunRecord Run, Guid UserTurnId) CreateRunningRun(

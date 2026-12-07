@@ -1240,6 +1240,7 @@ public sealed partial class AgentRunCoordinatorTests
                 behaviorLoopHostFactory,
                 behaviorLoopResolver,
                 childRunSessionService,
+                runEventLogger,
                 backgroundWork: backgroundWork
             );
             var permissionResumeCoordinator = new AgentPermissionResumeCoordinator(
@@ -1264,7 +1265,7 @@ public sealed partial class AgentRunCoordinatorTests
                 runPreparationService,
                 runStartService,
                 runExecutionService,
-                activeRunRegistry);
+                activeRunRegistry, parentContinuations: parentRunContinuationService);
             var userMessageRunCoordinator = new AgentUserMessageRunCoordinator(
                 sessionService,
                 runPreparationService,

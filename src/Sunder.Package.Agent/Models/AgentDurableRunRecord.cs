@@ -30,6 +30,15 @@ internal sealed record AgentDurableRunRecord(
 {
     public AgentRunBudgetState BudgetState
         => new(ProviderCycleCount, ToolCallCount, SubmittedContextTokenCount);
+
+    public AgentRunStatus PublicStatus => ToPublicStatus(Status);
+
+    internal static AgentRunStatus ToPublicStatus(AgentDurableRunStatus status) => status switch
+    {
+        AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline or AgentDurableRunStatus.AwaitingParent => AgentRunStatus.Idle,
+        AgentDurableRunStatus.WaitingForChildren => AgentRunStatus.Running,
+        _ => Enum.Parse<AgentRunStatus>(status.ToString()),
+    };
 }
 
 internal sealed class AgentDurableRunLease(AgentDurableRunRecord run)
@@ -61,6 +70,7 @@ internal sealed record AgentRunTransitionResult(
     AgentDurableRunRecord Run,
     AgentRunCheckpointRecord Checkpoint)
 {
+    public IReadOnlyList<AgentRunTransitionResult> EndedChildren { get; init; } = [];
     public IReadOnlyList<AgentCompletedStreamingTurn> CompletedStreamingTurns { get; init; } = [];
 
     public IReadOnlyList<AgentTurnRecord> ToolResultTurns { get; init; } = [];
@@ -102,7 +112,10 @@ internal sealed record AgentUserTurnAdmissionRequest(
     AgentRunAdmissionKind AdmissionKind,
     Guid? RollbackAnchorTurnId,
     string RequestFingerprint,
-    IReadOnlyList<AgentStoredAttachment> Attachments);
+    IReadOnlyList<AgentStoredAttachment> Attachments)
+{
+    internal bool IsCallerOwned { get; init; }
+}
 
 internal sealed record AgentUserTurnAdmissionResult(
     AgentDurableRunRecord Run,
@@ -111,6 +124,7 @@ internal sealed record AgentUserTurnAdmissionResult(
     AgentTranscriptRollbackResult? Rollback,
     bool IsExisting)
 {
+    public IReadOnlyList<AgentRunTransitionResult> EndedChildren { get; init; } = [];
     public IReadOnlyList<AgentCompletedStreamingTurn> CompletedStreamingTurns { get; init; } = [];
 
     public IReadOnlyList<AgentTurnRecord> ToolResultTurns { get; init; } = [];
@@ -133,4 +147,7 @@ internal enum AgentDurableRunStatus
     Completed = 5,
     Failed = 6,
     WaitingForApproval = 7,
+    AwaitingParent = 8,
+    WaitingForChildren = 9,
+    PreparingInline = 10,
 }

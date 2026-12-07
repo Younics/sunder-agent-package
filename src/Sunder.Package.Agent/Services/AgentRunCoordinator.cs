@@ -24,7 +24,7 @@ public sealed partial class AgentRunCoordinator(
     public ValueTask<AgentChildRunResult> RunChildAsync(
         AgentChildRunRequest request,
         CancellationToken cancellationToken = default)
-        => _childRunExecutor.RunChildAsync(request, cancellationToken);
+        => _childRunExecutor.RunInlineAsync(request, cancellationToken);
 
     public Task<AgentRunCheckpointRecord> QueueUserMessageAsync(Guid sessionId, string profileId, string userMessage, string workspaceId)
         => QueueUserMessageAsync(sessionId, profileId, userMessage, workspaceId, []);

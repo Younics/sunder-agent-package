@@ -13,7 +13,7 @@ public sealed partial class OrchestratedAgentBehaviorLoop : IBehaviorLoopService
         DisplayName = "Orchestrated",
         Description = "Enables task delegation to profile-selected subagents while preserving the base agent loop.",
         SourceId = SubagentConstants.PackageId,
-        FeatureKinds = [SubagentConstants.FeatureKind],
+        FeatureKinds = [SubagentConstants.FeatureKind, Sunder.Package.Agent.Contracts.Models.AgentDelegationProtocol.OwnerDefaultLoop],
         SettingsSchemaJson = null,
     };
 

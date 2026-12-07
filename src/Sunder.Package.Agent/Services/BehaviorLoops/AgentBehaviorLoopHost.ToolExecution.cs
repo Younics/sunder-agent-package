@@ -201,7 +201,7 @@ internal sealed partial class AgentBehaviorLoopHost
             return new AgentToolCallOutcome(AgentToolCallOutcomeKind.WaitingForApproval, suspended.Checkpoint, result);
         }
 
-        if (string.Equals(result.ErrorCode, AgentToolResultErrorCodes.ChildWaitingForApproval, StringComparison.OrdinalIgnoreCase))
+        if (AgentToolSuspensionCompatibility.IsChildWait(result.ErrorCode))
         {
             CompleteToolExecution(
                 call,
@@ -263,7 +263,7 @@ internal sealed partial class AgentBehaviorLoopHost
     }
 
     internal static bool RequiresTerminalRecordingLast(ExecutedToolResult executed)
-        => string.Equals(executed.Result.ErrorCode, AgentToolResultErrorCodes.ChildWaitingForApproval, StringComparison.OrdinalIgnoreCase);
+        => AgentToolSuspensionCompatibility.IsChildWait(executed.Result.ErrorCode);
 
     internal static IReadOnlyList<IReadOnlyList<AgentToolCallRequest>> BuildToolExecutionBatches(
         IReadOnlyList<AgentToolCallRequest> calls,
@@ -345,7 +345,7 @@ internal sealed partial class AgentBehaviorLoopHost
         }
 
         var executed = await ExecuteToolAsync(call, availableToolsById[call.ToolId], cancellationToken);
-        if (!executed.IsError && !executed.RequiresPromptContextRefresh)
+        if (!executed.IsError && !executed.RequiresPromptContextRefresh && !AgentToolSuspensionCompatibility.IsChildWait(executed.ErrorCode))
         {
             lock (_readOnlyToolResultCacheSync)
             {

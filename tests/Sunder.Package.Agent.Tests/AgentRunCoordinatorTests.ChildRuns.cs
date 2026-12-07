@@ -66,6 +66,71 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 
 public sealed partial class AgentRunCoordinatorTests
 {
+    [Theory]
+    [InlineData("task", 1, true)]
+    [InlineData("task", 0, false)]
+    [InlineData("delegate_tasks", 1, false)]
+    public async Task ChildRun_LostDelegationReply_RequiresAllReceiptsBeforeDispatch(string toolId, int receiptCount, bool canResume)
+    {
+        var arguments = toolId == "task" ? "{}" : """{"tasks":[{},{}]}""";
+        var provider = new ScriptedProvider((_, index) => index switch
+        {
+            1 => ToolRequest("delegation", toolId, arguments),
+            2 => Complete("Child finished the recorded work."),
+            3 => Complete("Director finished."),
+            _ => throw new InvalidOperationException("A completed task was replayed."),
+        });
+        using var runtime = AgentTestRuntime.Create(provider);
+        var tool = new TestTool(toolId, isReadOnly: false, execute: context =>
+        {
+            var childProfile = runtime.CurrentProfile with
+            {
+                ProfileId = "qa",
+                ModelBindings = null,
+                SelectableCapabilityAssignments = [],
+            };
+            for (var slot = 0; slot < receiptCount; slot++)
+            {
+                runtime.Store.StageChildAdmission(new(context.SessionId!.Value, context.RunId!.Value,
+                    context.RunRevision!.Value, context.ToolCallId!, runtime.CurrentWorkspaceId, null,
+                    childProfile, "Inspect the saved work.", "QA"), slot);
+            }
+            throw new SunderRpcException(new(SunderRpcErrorKind.DeadlineExceeded, "rpc.provider.deadline-exceeded",
+                "The delegation reply was lost.", SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
+        });
+        runtime.ExtensionCatalog.AddTool(tool, "younics.ai.agent.subagents");
+        var parentId = await runtime.CreateSessionAsync(toolId);
+        runtime.PermissionService.SetSessionUnrestrictedMode(parentId, true);
+        var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(parentId, runtime.CurrentProfileId,
+            "Ask QA to inspect the existing work.", runtime.CurrentWorkspaceId);
+        var delegation = Assert.Single(runtime.Store.ListToolExecutions(parentId));
+        Assert.Equal(receiptCount, runtime.Store.ListRecordedChildRuns(delegation.ExecutionId).Count);
+        Assert.Equal(1, tool.ExecutionCount);
+        Assert.Single(provider.Requests);
+        if (!canResume)
+        {
+            Assert.Equal(AgentRunStatus.Interrupted, checkpoint.Status);
+            Assert.Contains("Delegation timed out", checkpoint.Summary);
+            Assert.Equal(AgentToolExecutionStatus.Ambiguous, delegation.Status);
+            Assert.Empty(runtime.Store.ListPreparingAdmissions(64));
+            Assert.All(runtime.Store.ListRecordedChildRuns(delegation.ExecutionId),
+                child => Assert.Equal(AgentRunStatus.Interrupted, child.Status));
+        }
+        else
+        {
+            Assert.Equal(AgentDurableRunStatus.WaitingForChildren, runtime.Store.GetLatestRun(parentId)!.Status);
+            Assert.Null(runtime.ActiveRunRegistry.GetCurrent(parentId, delegation.RunId, delegation.RunRevision));
+            Assert.Single(runtime.Store.ListPreparingAdmissions(64));
+            await runtime.Dispatcher.StartAsync();
+            await WaitUntilAsync(() => runtime.Store.GetLatestRun(parentId)?.Status == AgentDurableRunStatus.Completed);
+            Assert.Equal(1, tool.ExecutionCount);
+            Assert.Equal(3, provider.Requests.Count);
+            var result = Assert.Single(provider.Requests[2].Turns.SelectMany(turn => turn.Items),
+                item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == delegation.CallId);
+            Assert.Contains("Child finished the recorded work.", result.TextContent);
+            Assert.Single(runtime.Store.ListToolExecutions(parentId));
+        }
+    }
 
     [Fact]
     public async Task ParentRunContinuation_UsesCoreSessionProjection_WhenChildCompletes()
@@ -261,7 +326,7 @@ public sealed partial class AgentRunCoordinatorTests
                 CancellationToken.None));
 
         Assert.Empty(provider.Requests);
-        runtime.ActiveRunRegistry.CleanupCurrent(
+        runtime.ActiveRunRegistry.Complete(
             parentSessionId,
             run.Key.RunId,
             run.Key.RunRevision);

@@ -18,12 +18,15 @@ public sealed class AgentRunEventLogger(IPackageContext packageContext)
         AgentBehaviorLoopResult loopResult,
         long elapsedMilliseconds)
     {
+        var waitingForChildren = loopResult.Checkpoint.Status == AgentRunStatus.Running
+            && loopResult.CompletionKind == AgentBehaviorLoopCompletionKind.WaitingForApproval;
         var eventName = loopResult.Checkpoint.Status switch
         {
             AgentRunStatus.Failed => "run.failed",
             AgentRunStatus.Interrupted => "run.interrupted",
             AgentRunStatus.Stopped => "run.stopped",
             AgentRunStatus.WaitingForApproval => "run.waiting_for_approval",
+            AgentRunStatus.Running when waitingForChildren => "run.waiting_for_children",
             _ => "run.completed",
         };
         var level = loopResult.Checkpoint.Status == AgentRunStatus.Failed
@@ -35,12 +38,12 @@ public sealed class AgentRunEventLogger(IPackageContext packageContext)
             runId,
             runRevision,
             eventName,
-            loopResult.CompletionKind.ToString(),
+            waitingForChildren ? "Waiting for delegated children." : loopResult.CompletionKind.ToString(),
             elapsedMilliseconds,
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["run.status"] = loopResult.Checkpoint.Status,
-                ["run.completion_kind"] = loopResult.CompletionKind,
+                ["run.completion_kind"] = waitingForChildren ? "WaitingForChildren" : loopResult.CompletionKind.ToString(),
             });
     }
 

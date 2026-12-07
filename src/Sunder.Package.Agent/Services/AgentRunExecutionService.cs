@@ -103,13 +103,6 @@ internal sealed class AgentRunExecutionService(
         {
             return await HandleFailureAsync(started, ex).ConfigureAwait(false);
         }
-        finally
-        {
-            _activeRunRegistry.CleanupCurrent(
-                plan.RunKey.SessionId,
-                plan.RunKey.RunId,
-                plan.RunKey.RunRevision);
-        }
     }
 
     private static AgentBehaviorLoopContext BuildContext(
@@ -149,7 +142,11 @@ internal sealed class AgentRunExecutionService(
         }
 
         AgentTurnRecord assistantTurn;
-        var presentation = AgentFailurePresentationPolicy.Create(exception);
+        var delegating = AgentFailurePresentationPolicy.IsDeadline(exception)
+            && _sessionService.Store.ListToolExecutions(plan.RunKey.SessionId).Any(tool =>
+                tool.RunId == plan.RunKey.RunId && tool.Status == AgentToolExecutionStatus.Started
+                && tool.OwnerPackageId == AgentDelegationProtocol.SubagentsPackage && tool.ToolId is "task" or "delegate_tasks");
+        var presentation = AgentFailurePresentationPolicy.Create(exception, delegating);
         try
         {
             var openAssistantTurn = _sessionService.ListTurns(plan.RunKey.SessionId)

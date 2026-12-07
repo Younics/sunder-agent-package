@@ -45,7 +45,11 @@ public sealed class AgentBehaviorLoopResolver(
                 var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
                 if (string.Equals(descriptor.LoopId, requestedLoopId, StringComparison.OrdinalIgnoreCase)
                     && (requestedSourceId is null || string.Equals(descriptor.SourceId, requestedSourceId, StringComparison.OrdinalIgnoreCase)))
-                    return new(descriptor, provider, runControls, activeRuns);
+                    return new(descriptor, provider, runControls, activeRuns,
+                        provider.PackageId == AgentDelegationProtocol.SubagentsPackage
+                        && provider.ProviderId == "subagents.behavior.loop"
+                        && descriptor.FeatureKinds?.Contains(AgentDelegationProtocol.OwnerDefaultLoop) == true
+                            ? defaultBehaviorLoop : null);
             }
             catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
                 && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
@@ -74,13 +78,14 @@ public sealed class AgentBehaviorLoopSelection
     internal AgentBehaviorLoopSelection(AgentBehaviorLoopDescriptor descriptor,
         ServiceProvider<AgentServices.IBehaviorLoopService> provider,
         IServiceProviders<AgentServices.IRunControlService> runControls,
-        AgentActiveRunRegistry activeRuns)
+        AgentActiveRunRegistry activeRuns, DefaultAgentBehaviorLoop? ownerDefault = null)
     {
         Descriptor = descriptor;
         OwnerPackageId = provider.PackageId;
         _provider = provider;
         _runControls = runControls;
         _activeRuns = activeRuns;
+        _local = ownerDefault;
     }
 
     public AgentBehaviorLoopDescriptor Descriptor { get; }
@@ -89,8 +94,14 @@ public sealed class AgentBehaviorLoopSelection
     internal async ValueTask<AgentBehaviorLoopResult> RunAsync(AgentBehaviorLoopContext context,
         IAgentBehaviorLoopRuntime runtime, CancellationToken cancellationToken)
     {
+        if (_provider is null)
+            return await _local!.RunAsync(context, runtime, cancellationToken).ConfigureAwait(false);
         if (_local is not null)
-            return await _local.RunAsync(context, runtime, cancellationToken).ConfigureAwait(false);
+        {
+            using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _provider.RetirementToken);
+            await _provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
+            return await _local.RunAsync(context, runtime, invocation.Token).ConfigureAwait(false);
+        }
 
         var control = (await _runControls!.ListAsync(cancellationToken).ConfigureAwait(false)).Providers
             .SingleOrDefault(provider => provider.State == ServiceProviderState.Active

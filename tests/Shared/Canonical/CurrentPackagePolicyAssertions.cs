@@ -123,7 +123,7 @@ internal static class CurrentPackagePolicyAssertions
             Assert.Equal(System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, Text(target, "rid"));
             Assert.Equal(Text(target, "role") == "app" ? "avalonia" : "worker", Text(target, "kind"));
         });
-        if (package.PackageId == "younics.ai.agent")
+        if (package.PackageId is "younics.ai.agent" or "younics.ai.agent.subagents")
         {
             var runtime = Assert.Single(targets, target => Text(target, "role") == "runtime");
             Assert.Contains("rpc.call-ownership.v1", runtime.GetProperty("requiredHostCapabilities").EnumerateArray().Select(value => value.GetString()));
