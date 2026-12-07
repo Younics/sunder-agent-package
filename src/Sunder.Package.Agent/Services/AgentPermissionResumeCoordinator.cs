@@ -111,6 +111,13 @@ public sealed partial class AgentPermissionResumeCoordinator(
             // The claim and session-approval intent are durable. Acknowledge
             // admission before running the independently owned continuation.
             admitted?.Invoke();
+            // The permission row can become visible before the segment that
+            // created it releases this same run handle. Leave the suspension
+            // intact and the transition gate free for stop or supersession.
+            if (_activeRunRegistry.GetCurrent(sessionId, pending.RunId, pending.RunRevision) is { } previous)
+            {
+                await previous.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
             return await ApproveClaimedAsync(
                 pending,
                 cancellationToken).ConfigureAwait(false);

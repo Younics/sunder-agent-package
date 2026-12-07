@@ -179,6 +179,40 @@ public sealed class AgentPermissionHardeningTests
         Assert.Empty(runtime.PermissionService.ListPendingRequests(runtime.Session.SessionId));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApprovalWhileSuspendingRunUnwinds_RespectsStopAndExecutesAtMostOnce(bool stop)
+    {
+        var source = new PermissionAwareMutationToolSource("mutate");
+        await using var runtime = await PermissionHardeningRuntime.CreateAsync(source);
+        var pending = await runtime.CreatePendingRequestAsync();
+        var run = Assert.IsType<AgentDurableRunRecord>(runtime.Store.GetRun(pending.RunId));
+        using var lifetime = new CancellationTokenSource();
+        var previous = new AgentActiveRunHandle(pending.RunId, pending.RunRevision, run.StartedAtUtc,
+            run.ProfileId, run.UserMessage, lifetime);
+        Assert.True(runtime.ActiveRunRegistry.Activate(pending.SessionId, previous).IsAccepted);
+
+        var approval = runtime.ResumeCoordinator.ApproveAsync(pending.SessionId, pending.RequestId);
+        try
+        {
+            Assert.Equal(AgentPendingPermissionStatus.Claimed,
+                runtime.Store.GetPermissionRequest(pending.SessionId, pending.RequestId)?.Status);
+            Assert.Equal(AgentDurableRunStatus.WaitingForApproval, runtime.Store.GetRun(pending.RunId)?.Status);
+            Assert.Equal(0, source.ExecutionCount);
+            if (stop)
+                await runtime.StopCoordinator.StopAsync(pending.SessionId).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            runtime.ActiveRunRegistry.Complete(pending.SessionId, pending.RunId, pending.RunRevision);
+        }
+
+        var checkpoint = await approval.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(stop ? AgentRunStatus.Stopped : AgentRunStatus.Completed, checkpoint?.Status);
+        Assert.Equal(stop ? 0 : 1, source.ExecutionCount);
+    }
+
     [Fact]
     public async Task PermissionRevalidationException_FinalizesClaimAndRun()
     {
