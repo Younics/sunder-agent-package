@@ -130,6 +130,7 @@ public sealed partial class AgentSessionTitleService(
                                 MaxOutputTokens = 32,
                                 ModelId = modelId,
                                 ToolMode = ChatToolMode.None,
+                                AdditionalProperties = new() { ["utility.task"] = "session-title" },
                             },
                             cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();

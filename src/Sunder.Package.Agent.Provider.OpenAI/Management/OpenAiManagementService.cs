@@ -16,6 +16,16 @@ internal sealed partial class OpenAiManagementService(OpenAiAuthOperationHandler
     public async ValueTask<OpenAiAuthOperationResult> GetAuthStatusAsync(CancellationToken token = default)
         => Bound(await auth.GetStatusAsync(token).ConfigureAwait(false));
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["openai.management.failed"])]
+    public async ValueTask<OpenAiAuthOperationResult> GetSavedAuthStatusAsync(CancellationToken token = default)
+        => Bound(await auth.GetStatusAsync(token, refresh: false).ConfigureAwait(false));
+    [SunderMethod(Errors = ["openai.management.failed"])]
+    public async ValueTask<OpenAiAuthOperationResult> SelectAccountAsync(string clientId, CancellationToken token = default)
+        => Bound(await auth.SelectAccountAsync(clientId, token).ConfigureAwait(false));
+    [SunderMethod(Errors = ["openai.management.failed"])]
+    public async ValueTask<OpenAiAuthOperationResult> RenameAccountAsync(string clientId,
+        [SunderValueConstraints(MaxLength = 64)] string nickname, CancellationToken token = default)
+        => Bound(await auth.RenameAccountAsync(clientId, nickname, token).ConfigureAwait(false));
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["openai.management.failed"])]
     public async ValueTask<OpenAiAuthOperationResult> DisconnectAuthAsync(string? clientId, CancellationToken token = default)
         => Bound(await auth.DisconnectAsync(clientId, token).ConfigureAwait(false));
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["openai.management.failed"])]
@@ -36,6 +46,9 @@ internal sealed partial class OpenAiManagementService(OpenAiAuthOperationHandler
         await credentials.DeleteCredentialAsync(token).ConfigureAwait(false);
         return false;
     }
+
+    internal static SunderRpcException AccountError(string message)
+        => new(new(SunderRpcErrorKind.Domain, "openai.management.failed", message));
 
     private static OpenAiAuthOperationResult Bound(OpenAiAuthOperationResult value)
         => value with

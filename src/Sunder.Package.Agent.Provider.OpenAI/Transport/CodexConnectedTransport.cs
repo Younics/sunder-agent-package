@@ -46,13 +46,18 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var toolAware = options?.ToolMode != AIChatToolMode.None && options?.Tools is { Count: > 0 };
-        var continuation = new CodexContinuationManager(continuationStore, options?.ConversationId);
         var attemptPolicy = new CodexAttemptPolicy(session);
         var modelId = options?.ModelId ?? context.ModelId;
         var usesResponsesLite = OpenAiModelCatalog.GetCapabilities(modelId).UseResponsesLite;
-        var providerConversationId = usesResponsesLite
-            ? GetResponsesLiteSessionId(continuationStore, options?.ConversationId)
-            : options?.ConversationId;
+        var isLiteTitle = usesResponsesLite
+            && options?.AdditionalProperties?.TryGetValue("utility.task", out var task) == true && task is "session-title";
+        // One-shot titles neither consume nor replace the chat's continuation.
+        var conversationId = isLiteTitle ? null : options?.ConversationId;
+        var continuation = new CodexContinuationManager(continuationStore, conversationId);
+        var providerConversationId = conversationId;
+        if (usesResponsesLite)
+            providerConversationId = isLiteTitle ? Guid.CreateVersion7().ToString("D")
+                : GetResponsesLiteSessionId(continuationStore, conversationId);
 
         while (true)
         {

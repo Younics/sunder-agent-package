@@ -131,6 +131,41 @@ public sealed partial class OpenAiAgentProviderTests
     }
 
     [Theory]
+    [InlineData(null, "gpt-5.6-luna")]
+    [InlineData("openai/gpt-6-luna", "gpt-6-luna")]
+    public async Task SubscriptionTitleUsesTheConfiguredUtilityModelAndThePayingAccount(string? configured, string expected)
+    {
+        var context = new ProviderTestPackageContext("younics.ai.agent.provider.openai");
+        var account = PlanAccount("work");
+        await new ChatGptRegistrationStore(context).SaveAsync(new("test-host", "work", 1, [account]), default);
+        if (configured is not null) await context.Settings.SetValueAsync(OpenAiProviderConfiguration.UtilityModelKey, configured);
+        using var handler = new CapturingHttpMessageHandler(request => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(request.Method == HttpMethod.Get
+                ? """{"models":[{"slug":"gpt-5.6-luna","display_name":"GPT-5.6 Luna","visibility":"list"},{"slug":"gpt-6-luna","display_name":"GPT-6 Luna","visibility":"list"}]}"""
+                : """
+                  data: {"type":"response.output_text.delta","delta":"Orchid Care"}
+                  data: {"type":"response.completed","response":{"id":"title","status":"completed"}}
+                  """),
+        });
+        using var legacy = new CodexConnectedAuthStrategy(context);
+        using var http = new HttpClient(handler, false);
+        var provider = new OpenAiAgentProvider(new(context), legacy, new(legacy, http), new(), context,
+            new(context), new(() => new HttpClient(handler, false)));
+        var model = await provider.ResolveUtilityModelAsync();
+        Assert.Equal("openai/" + expected, model);
+        using var client = await provider.CreateChatClientAsync(new("openai", model!));
+        var result = await client.GetResponseAsync([new(ChatRole.User, "First user message:\nCare for orchids")],
+            new() { ModelId = model, ToolMode = ChatToolMode.None, AdditionalProperties = new() { ["utility.task"] = "session-title" } });
+        Assert.Equal("Orchid Care", result.Text);
+        var sent = handler.Requests[^1];
+        using var body = JsonDocument.Parse(sent.Body);
+        Assert.Equal(expected, body.RootElement.GetProperty("model").GetString());
+        Assert.Equal("Bearer access-work", sent.Headers["Authorization"]);
+        Assert.Equal(configured, await context.Settings.GetStoredValueAsync(OpenAiProviderConfiguration.UtilityModelKey));
+    }
+
+    [Theory]
     [InlineData(429, """{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}""", "subscription_sharing_usage_limit_exceeded", "chatgpt.com/settings/usage", AgentChatProviderFailureKind.QuotaExceeded)]
     [InlineData(400, """{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools[0]"}}""", "subscription_sharing_unsupported_capability", "tools[0]", AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData(503, """{"detail":"private upstream diagnostic"}""", "openai-plan-error", "detail", AgentChatProviderFailureKind.Overloaded)]

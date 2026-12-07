@@ -107,10 +107,24 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("artifact-api-key", await context.Secrets.GetSecretAsync("auth.apiKey"));
             Assert.Equal("openai.management.failed", (await Assert.ThrowsAsync<SunderRpcException>(() => Manage("SetCredentialAsync", [" ", CancellationToken.None]))).Error.Code);
             foreach (var kind in new[] { "chat", "embedding" }) Assert.Equal("ready", (await Rpc(kind, "get-readiness", new { })).GetProperty("status").GetString());
-            Assert.Equal("openai/gpt-5.4-mini", (await Rpc("chat", "resolve-utility-model", new { })).GetString());
+            var defaultUtility = (await Rpc("chat", "resolve-utility-model", new { })).GetString();
+            Assert.Equal("openai/gpt-5.6-luna", defaultUtility);
+            await context.Settings.SetValueAsync("utility.modelId", "openai/gpt-6-luna");
+            var savedUtility = (await Rpc("chat", "resolve-utility-model", new { })).GetString();
+            Assert.Equal("openai/gpt-6-luna", savedUtility);
             Assert.True((await Rpc("chat", "get-capabilities", "openai/gpt-5.4")).GetProperty("supportsPdfInput").GetBoolean());
             Assert.Equal("https://api.openai.com/v1", (await Rpc("embedding", "space-identity", "openai/text-embedding-3-small")).GetString());
             Assert.Empty(backend.Requests);
+            foreach (var (modelId, wireId) in new[] { (defaultUtility, "gpt-5.6-luna"), (savedUtility, "gpt-6-luna") })
+            {
+                await Read([new(ChatRole.User, "First user message:\nCare for orchids")], new()
+                {
+                    ModelId = modelId, ToolMode = ChatToolMode.None, AdditionalProperties = new() { ["utility.task"] = "session-title" },
+                });
+                var title = backend.Requests.Last().Body;
+                Assert.Equal(wireId, title.GetProperty("model").GetString());
+                Assert.False(title.TryGetProperty("utility.task", out _));
+            }
             var batch = await Rpc("embedding", "generate-batch", new { modelId = "openai/text-embedding-3-small", texts = new[] { "first", " ", "second" } });
             Assert.Equal(3, batch.GetArrayLength()); Assert.Equal(JsonValueKind.Null, batch[1].ValueKind);
             Assert.Equal(0.25, batch[0].GetProperty("values")[0].GetDouble()); Assert.Equal(1.25, batch[2].GetProperty("values")[0].GetDouble());
@@ -154,6 +168,16 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var viewModel = appServices.GetRequiredService(presentation.GetType("Sunder.Package.Agent.Provider.OpenAI.OpenAiSettingsViewModel", true)!);
             await ((Task)viewModel.GetType().GetMethod("InitializeAsync")!.Invoke(viewModel, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
             await VerifyOpenAiConnected(runtime, agentOwner, options, context, backend, Rpc, Manage, Read);
+            var redirect = new Uri("http://127.0.0.1:51432/auth/callback");
+            var missingParameters = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                options.AuthHandler.StartAuthorizationAsync(new("legacy-dispatch", redirect)));
+            Assert.Contains("Update Sunder Runtime Host", missingParameters.Message);
+            var callbacks = Assert.IsAssignableFrom<IPackageCallbackHandler>(options.AuthHandler);
+            var named = await callbacks.StartCallbackAsync(new("named", redirect, parameters: new Dictionary<string, string>
+                { ["sunder.callbackHost"] = "127.0.0.1", ["agentName"] = "My workstation" }));
+            Assert.NotNull(named);
+            Assert.Equal("My workstation", System.Web.HttpUtility.ParseQueryString(new Uri(named.LaunchUrl).Query)["agent_name_hint"]);
+            await callbacks.CancelCallbackAsync(new("named", PackageCallbackCancellationReason.CallerRequested));
             var registration = registrations["openai.management"];
             var old = Assert.Single((await rpc.DiscoverAsync(descriptor.ContractId)).Providers).Endpoint;
             await state.RetireAsync(registration.Handler).WaitAsync(TimeSpan.FromSeconds(5));
@@ -206,7 +230,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     private static async Task VerifyOpenAiAppCallbackLifetime(Assembly app, TestPackageContext context, ISunderRpcClient rpc)
     {
         var callbacks = new AppCallbackProbe(context.PackageId, PackageCallbackHandlerIds.Authentication,
-            new Dictionary<string, string> { ["sunder.callbackHost"] = "127.0.0.1", ["agentName"] = "Sunder Agent" });
+            new Dictionary<string, string> { ["sunder.callbackHost"] = "127.0.0.1", ["agentName"] = "My workstation" });
         await context.Settings.SetValueAsync("auth.mode", "api-key");
         var appContext = new TestPackageContext(context.PackageId, version: context.Version, storage: context.Storage,
             settings: context.Settings, secrets: context.Secrets, callbacks: callbacks);
@@ -214,9 +238,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var type = app.GetType("Sunder.Package.Agent.Provider.OpenAI.OpenAiSettingsViewModel", true)!;
         var model = services.GetRequiredService(type);
         await ((Task)type.GetMethod("InitializeAsync")!.Invoke(model, [CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(10));
-        var modes = (IEnumerable<object>)type.GetProperty("AuthModes")!.GetValue(model)!;
-        type.GetProperty("SelectedAuthMode")!.SetValue(model,
-            modes.Single(mode => (string?)mode.GetType().GetProperty("ModeId")!.GetValue(mode) == "codex-connected"));
+        await Assert.IsAssignableFrom<IAsyncRelayCommand>(type.GetProperty("ChooseBillingCommand")!.GetValue(model))
+            .ExecuteAsync("codex-connected");
+        type.GetProperty("AppName")!.SetValue(model, "My workstation");
         var flow = type.GetField("_callbackFlow", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
         Assert.Same(callbacks, flow.GetType().GetField("_callbacks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(flow));
         var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(type.GetProperty("AuthorizeCommand")!.GetValue(model));

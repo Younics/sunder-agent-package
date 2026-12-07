@@ -10,550 +10,480 @@ using Sunder.Sdk.Notifications;
 
 namespace Sunder.Package.Agent.Provider.OpenAI;
 
-public sealed partial class OpenAiSettingsViewModel : ObservableObject,
-    IPackageViewNavigationPreparationTarget,
-    IDisposable
+public sealed partial class OpenAiSettingsViewModel : ObservableObject, IPackageViewNavigationPreparationTarget, IDisposable
 {
-    private readonly IPackageContext _packageContext;
-    private readonly IManagementService _management;
-    private readonly PackageCallbackFlowRunner _callbackFlow;
-    private readonly CancellationTokenSource _lifetimeCancellation = new();
-    private readonly PresentationOperationObserver _operations;
-    private readonly IPresentationDispatcher _uiDispatcher;
-    private readonly object _initializationSyncRoot = new();
-    private Task? _initialization;
-    private int _authorizationActive;
-    private bool _disposed;
-    private long _statusGeneration;
-    private long _authModeIntentRevision;
-    private string _activeMode = OpenAiAuthMode.CodexConnected;
-    private bool _hasLegacySession;
-
-    private static readonly PresentationOperation SaveSettingsOperation = new(
-        "openai.save-settings",
-        "OpenAI settings could not be saved. Current authentication state was refreshed.");
-    private static readonly PresentationOperation SaveAuthModeOperation = new(
-        "openai.save-auth-mode",
-        "The OpenAI authentication mode could not be saved. Authentication state was refreshed.");
-    private static readonly PresentationOperation AuthorizeOperation = new(
-        "openai.authorize",
-        "OpenAI authorization could not be completed. Authentication state was refreshed.");
-    private static readonly PresentationOperation DisconnectOperation = new(
-        "openai.disconnect",
-        "The OpenAI account could not be disconnected. Authentication state was refreshed.");
-    private static readonly PresentationOperation RefreshAuthOperation = new(
-        "openai.refresh-auth",
-        "OpenAI authentication state could not be refreshed.");
-
     internal static IReadOnlyCollection<string> OwnedConfigurationKeys { get; } =
         [OpenAiAuthMode.ConfigurationKey, OpenAiProviderConfiguration.ApiKeySecretKey, OpenAiProviderConfiguration.UtilityModelKey];
 
-    internal OpenAiSettingsViewModel(
-        IPackageContext packageContext,
-        IManagementService management)
-        : this(
-            packageContext,
-            management,
-            new PackageCallbackFlowRunner(packageContext.Callbacks),
-            PresentationOperationObserver.CreateUnreported("OpenAI settings"))
-    {
-    }
+    private static readonly PresentationOperation RefreshOperation = new("openai.refresh-auth", "Could not check the saved OpenAI connection.");
+    private static readonly PresentationOperation AccountOperation = new("openai.account", "The OpenAI account change could not be completed.");
+    private static readonly PresentationOperation ModelOperation = new("openai.utility-model", "The utility model could not be saved.");
+    private readonly IPackageContext _context;
+    private readonly IManagementService _management;
+    private readonly PackageCallbackFlowRunner _callbackFlow;
+    private readonly PresentationOperationObserver _operations;
+    private readonly IPresentationDispatcher _dispatcher;
+    private readonly SemaphoreSlim _cacheWrites = new(1);
+    private readonly SemaphoreSlim _modelWrites = new(1);
+    private Task? _initialization;
+    private OpenAiSettingsDisplay _display = OpenAiSettingsDisplay.Empty;
+    private string _billing = OpenAiAuthMode.CodexConnected;
+    private string _modelId = OpenAiProviderConfiguration.DefaultUtilityModelId;
+    private long _statusRevision;
+    private long _modelRevision;
+    private bool _applying;
+    private bool _disposed;
+
+    internal OpenAiSettingsViewModel(IPackageContext context, IManagementService management)
+        : this(context, management, new PackageCallbackFlowRunner(context.Callbacks),
+            PresentationOperationObserver.CreateUnreported("OpenAI settings")) { }
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     internal OpenAiSettingsViewModel(IPackageContext context, IManagementService management, IPackageNotificationService notifications)
         : this(context, management, new PackageCallbackFlowRunner(context.Callbacks),
             new PresentationOperationObserver(context, notifications, "OpenAI settings")) { }
 
-    internal OpenAiSettingsViewModel(
-        IPackageContext packageContext,
-        IManagementService management,
-        PackageCallbackFlowRunner callbackFlow,
-        PresentationOperationObserver operationObserver,
-        IPresentationDispatcher? uiDispatcher = null)
+    internal OpenAiSettingsViewModel(IPackageContext context, IManagementService management, PackageCallbackFlowRunner callbackFlow,
+        PresentationOperationObserver operationObserver, IPresentationDispatcher? uiDispatcher = null)
     {
-        _packageContext = packageContext;
+        _context = context;
         _management = management;
         _callbackFlow = callbackFlow;
         _operations = operationObserver;
-        _uiDispatcher = uiDispatcher ?? PresentationDispatcher.Capture();
-        _selectedAuthMode = ResolveAuthModeOption(OpenAiAuthMode.CodexConnected);
-        ApiKeySettings = new ApiKeySettingsState(
-            management.GetCredentialStatusAsync,
-            management.SetCredentialAsync,
-            management.ClearCredentialAsync,
-            "A stored API key enables embeddings and is used for API-key chat. Blank input retains the current key.",
-            "sk-...",
-            ResolveApiKeyStatus);
-        UtilityModelSettings = new UtilityModelSettingsState(
-            packageContext,
-            OpenAiProviderConfiguration.UtilityModelSelection.ConfigurationKey,
-            OpenAiProviderConfiguration.UtilityModelSelection.DefaultModelId,
-            OpenAiProviderConfiguration.UtilityModelSelection.Options.Select(option => (option.Value, option.Label)),
-            OpenAiProviderConfiguration.UtilityModelSelection.Normalize);
+        _dispatcher = uiDispatcher ?? PresentationDispatcher.Capture();
+        ApiKeySettings = new(management.GetCredentialStatusAsync, SaveKeyAsync, ClearKeyAsync,
+            "Used for API-key chat and embeddings. Leave blank to keep your saved key.", "sk-…",
+            hasKey => new(_display.HasKey is null ? "Not checked" : hasKey ? "Saved" : "Not configured", string.Empty));
+        UpdateModels();
     }
 
+    internal ApiKeySettingsState ApiKeySettings { get; }
+    public bool IsSubscription => !IsApiKey;
+    public string? BillingHint => IsApiKey && _billing != OpenAiAuthMode.ApiKey
+        ? "Save an API key to switch billing. Chat still uses your subscription."
+        : IsSubscription && _billing == OpenAiAuthMode.ApiKey
+            ? "Chat still uses your API key until you select a connected account." : null;
+    [ObservableProperty] private bool _isApiKey;
+    [ObservableProperty] private bool _isBusy;
+    [ObservableProperty] private bool _isAdding;
+    [ObservableProperty] private bool _isAuthorizing;
+    [ObservableProperty] private string _appName = "Sunder";
+    [ObservableProperty] private string? _billingMessage;
+    [ObservableProperty] private string? _modelWarning;
+    [ObservableProperty] private OpenAiChatGptAccountOption? _removal;
+    [ObservableProperty] private OpenAiChatGptAccountOption? _renaming;
+    [ObservableProperty] private string _nickname = string.Empty;
+    public ObservableCollection<OpenAiSettingsAccount> Accounts { get; } = [];
+    [ObservableProperty] private IReadOnlyList<OpenAiChatGptAccountOption> _eligibleAccounts = [];
+    [ObservableProperty] private OpenAiChatGptAccountOption? _selectedAccount;
+    public bool HasSavedAccounts => Accounts.Count != 0;
+    public bool HasEligibleAccounts => EligibleAccounts.Count != 0;
+    public bool CanAuthorize => !_disposed && !IsBusy && IsSubscription && _callbackFlow.IsAvailable;
+    public bool CanConnectNew => CanAuthorize && !string.IsNullOrWhiteSpace(AppName);
+    public string AuthorizationButtonLabel => IsAuthorizing ? "Waiting for ChatGPT…" : "Continue to ChatGPT";
+
+    internal IReadOnlyList<OpenAiPlanModelOption> UtilityModels { get; private set; } = [];
+    private OpenAiPlanModelOption? _selectedUtilityModel;
+    internal OpenAiPlanModelOption? SelectedUtilityModel
+    {
+        get => _selectedUtilityModel;
+        set
+        {
+            if (!SetProperty(ref _selectedUtilityModel, value) || value is null || _applying || _disposed) return;
+            _modelId = value.ModelId;
+            var revision = ++_modelRevision;
+            _operations.Submit(ModelOperation, token => SaveModelAsync(value.ModelId, revision, token));
+        }
+    }
+
+    partial void OnIsApiKeyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsSubscription));
+        OnPropertyChanged(nameof(BillingHint));
+        NotifyAuthorization();
+    }
+    partial void OnIsBusyChanged(bool value) => NotifyAuthorization();
+    partial void OnAppNameChanged(string value) => OnPropertyChanged(nameof(CanConnectNew));
+    partial void OnIsAuthorizingChanged(bool value) => OnPropertyChanged(nameof(AuthorizationButtonLabel));
+    private void NotifyAuthorization()
+    {
+        OnPropertyChanged(nameof(CanAuthorize));
+        OnPropertyChanged(nameof(CanConnectNew));
+        AuthorizeCommand.NotifyCanExecuteChanged();
+    }
+
+    // Navigation only reads local display data. In particular, a cold Worker or an
+    // expired credential cannot delay presentation. Older installs hydrate after first paint.
     public Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        Task initialization;
-        lock (_initializationSyncRoot)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            initialization = _initialization ??= InitializeCoreAsync(_lifetimeCancellation.Token);
-        }
-
-        return cancellationToken.CanBeCanceled
-            ? initialization.WaitAsync(cancellationToken)
-            : initialization;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_initialization is null || _initialization.IsFaulted || _initialization.IsCanceled)
+            _initialization = LoadDisplayAsync(_operations.CancellationToken);
+        return _initialization.WaitAsync(cancellationToken);
     }
 
-    public async ValueTask<bool> PrepareNavigationAsync(
-        PackageViewNavigationContext context,
-        CancellationToken cancellationToken = default)
+    public async ValueTask<bool> PrepareNavigationAsync(PackageViewNavigationContext context, CancellationToken cancellationToken = default)
     {
         await InitializeAsync(cancellationToken);
         return true;
     }
 
-    public ValueTask OnNavigationPresentedAsync(
-        PackageViewNavigationContext context,
-        CancellationToken cancellationToken = default)
+    public ValueTask OnNavigationPresentedAsync(PackageViewNavigationContext context, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        StartRefresh();
         return ValueTask.CompletedTask;
     }
 
-    private async Task InitializeCoreAsync(CancellationToken cancellationToken)
+    private async Task LoadDisplayAsync(CancellationToken token)
     {
-        var configuredMode = await _packageContext.Settings.GetValueAsync(OpenAiAuthMode.ConfigurationKey, cancellationToken);
-        SelectedAuthMode = ResolveAuthModeOption(configuredMode);
-        await RefreshStatusCoreAsync(cancellationToken);
-    }
-
-    public ObservableCollection<OpenAiAuthModeOption> AuthModes { get; } =
-    [
-        new(OpenAiAuthMode.CodexConnected, "ChatGPT plan"),
-        new(OpenAiAuthMode.ApiKey, "OpenAI API key"),
-    ];
-
-    internal ApiKeySettingsState ApiKeySettings { get; }
-
-    internal UtilityModelSettingsState UtilityModelSettings { get; }
-
-    public bool CanSaveAuthMode => !IsBusy;
-
-    public bool CanAuthorize => !_disposed
-        && !IsBusy
-        && _callbackFlow.IsAvailable
-        && SelectedAuthMode?.ModeId == OpenAiAuthMode.CodexConnected;
-
-    public bool CanDisconnectAction => CanDisconnect && !IsBusy;
-
-    public string AuthorizationButtonLabel => IsAuthorizing ? "Waiting for ChatGPT…" : "Continue with ChatGPT";
-
-    public ObservableCollection<OpenAiChatGptAccountOption> ChatGptAccounts { get; } = [];
-    [ObservableProperty] private OpenAiChatGptAccountOption? _selectedAccount;
-    [ObservableProperty] private string _agentName = "Sunder Agent";
-    public bool IsNewRegistration => string.IsNullOrEmpty(SelectedAccount?.ClientId);
-    public bool SelectedAccountNeedsConsent => SelectedAccount is { HasSession: true, CanUsePlan: false };
-    public bool HasSavedAccounts => ChatGptAccounts.Count > 1;
-    public string ActiveBillingLabel => _activeMode == OpenAiAuthMode.ApiKey ? "Active billing: OpenAI API key"
-        : IsCodexConnected ? "Active billing: ChatGPT plan" : "ChatGPT plan · authorization required";
-    [ObservableProperty] private string? _billingMessage;
-
-    partial void OnSelectedAccountChanged(OpenAiChatGptAccountOption? value)
-    {
-        OnPropertyChanged(nameof(IsNewRegistration));
-        OnPropertyChanged(nameof(SelectedAccountNeedsConsent));
-        CanDisconnect = value?.HasSession == true || (_hasLegacySession && IsNewRegistration);
-    }
-
-    public bool IsCodexStatusWarning => !IsCodexConnected && !IsCodexStatusError;
-
-    [ObservableProperty]
-    private OpenAiAuthModeOption? _selectedAuthMode;
-
-    [ObservableProperty]
-    private bool _isBusy;
-
-    [ObservableProperty]
-    private bool _isAuthorizing;
-
-    [ObservableProperty]
-    private bool _canDisconnect;
-
-    [ObservableProperty]
-    private string _codexStatusLabel = string.Empty;
-
-    [ObservableProperty]
-    private string _codexStatusDetail = string.Empty;
-
-    [ObservableProperty]
-    private bool _isCodexConnected;
-
-    [ObservableProperty]
-    private bool _isCodexStatusError;
-
-    partial void OnIsBusyChanged(bool value)
-    {
-        OnPropertyChanged(nameof(CanSaveAuthMode));
-        OnPropertyChanged(nameof(CanAuthorize));
-        OnPropertyChanged(nameof(CanDisconnectAction));
-        AuthorizeCommand.NotifyCanExecuteChanged();
-    }
-
-    partial void OnIsAuthorizingChanged(bool value) => OnPropertyChanged(nameof(AuthorizationButtonLabel));
-
-    partial void OnCanDisconnectChanged(bool value) => OnPropertyChanged(nameof(CanDisconnectAction));
-
-    partial void OnIsCodexConnectedChanged(bool value)
-    {
-        OnPropertyChanged(nameof(IsCodexStatusWarning));
-        OnPropertyChanged(nameof(AuthorizationButtonLabel));
-        OnPropertyChanged(nameof(ActiveBillingLabel));
-    }
-
-    partial void OnIsCodexStatusErrorChanged(bool value) => OnPropertyChanged(nameof(IsCodexStatusWarning));
-
-    partial void OnSelectedAuthModeChanged(OpenAiAuthModeOption? value)
-    {
-        BillingMessage = null;
-        Interlocked.Increment(ref _authModeIntentRevision);
-        OnPropertyChanged(nameof(CanAuthorize));
-        AuthorizeCommand.NotifyCanExecuteChanged();
-    }
-
-    [RelayCommand]
-    private Task SaveAsync()
-        => _operations.RunAsync(
-            SaveSettingsOperation,
-            SaveCoreAsync,
-            ReconcileAuthStatusAsync);
-
-    private async Task SaveCoreAsync(CancellationToken cancellationToken)
-    {
-        await ApiKeySettings.SaveCredentialAsync();
-        await SaveAuthModeValueAsync(SelectedAuthMode?.ModeId ?? OpenAiAuthMode.CodexConnected, cancellationToken);
-        await UtilityModelSettings.SaveUtilityModelAsync();
-        await RefreshStatusCoreAsync(cancellationToken);
-    }
-
-    [RelayCommand]
-    private Task SaveAuthModeAsync()
-        => _operations.RunAsync(
-            SaveAuthModeOperation,
-            SaveAuthModeCoreAsync,
-            ReconcileAuthStatusAsync);
-
-    private async Task SaveAuthModeCoreAsync(CancellationToken cancellationToken)
-    {
-        if (IsBusy)
+        var billing = OpenAiAuthMode.GetSelectedAsync(_context.Settings, token);
+        var model = _context.Settings.GetStoredValueAsync(OpenAiProviderConfiguration.UtilityModelKey, token);
+        var cache = OpenAiSettingsDisplay.ReadAsync(_context, token);
+        await Task.WhenAll(billing, model, cache);
+        var savedBilling = await billing;
+        var savedModel = await model;
+        var display = await cache;
+        await _dispatcher.InvokeAsync(() =>
         {
-            return;
-        }
+            _display = display;
+            _billing = savedBilling;
+            IsApiKey = _billing == OpenAiAuthMode.ApiKey;
+            if (!string.IsNullOrWhiteSpace(savedModel)) _modelId = savedModel.Trim();
+            ApplyDisplay();
+        }, token);
+    }
 
-        var mode = SelectedAuthMode?.ModeId ?? OpenAiAuthMode.CodexConnected;
-        var intentRevision = Volatile.Read(ref _authModeIntentRevision);
-        IsBusy = true;
+    private void StartRefresh() => _operations.Submit(RefreshOperation, RefreshAsync);
+
+    [RelayCommand]
+    private Task RefreshStatusAsync() => _operations.RunAsync(RefreshOperation, RefreshAsync);
+
+    private async Task RefreshAsync(CancellationToken token)
+    {
+        if (IsBusy || _disposed) return;
+        var revision = ++_statusRevision;
+        await Task.Yield();
         try
         {
-            var changed = await SaveAuthModeValueAsync(mode, cancellationToken);
-            if (changed && intentRevision == Volatile.Read(ref _authModeIntentRevision))
+            var credential = _management.GetCredentialStatusAsync(token).AsTask();
+            var saved = _management.GetSavedAuthStatusAsync(token).AsTask();
+            await Task.WhenAll(credential, saved);
+            var hasKey = await credential;
+            var status = await saved;
+            await _dispatcher.InvokeAsync(() =>
             {
-                await RefreshStatusCoreAsync(cancellationToken);
-            }
+                if (!IsCurrent(revision)) return;
+                _display = _display with { HasKey = hasKey };
+                ApplyStatus(status);
+            }, token);
+            if (!IsCurrent(revision)) return;
+            await CacheDisplayAsync(token);
+            if (!IsCurrent(revision) || IsApiKey || (_display.ActiveClientId is null && !_display.Accounts.Any(a => a.NeedsCheck))) return;
+            var checkedStatus = await _management.GetAuthStatusAsync(token);
+            await _dispatcher.InvokeAsync(() =>
+            {
+                if (IsCurrent(revision)) ApplyStatus(checkedStatus);
+            }, token);
+            if (!IsCurrent(revision)) return;
+            await CacheDisplayAsync(token);
         }
-        finally
+        catch (Exception ex) when (!token.IsCancellationRequested && PresentationExceptionPolicy.IsExpectedOperationFailure(ex))
         {
-            IsBusy = false;
+            await _dispatcher.InvokeAsync(() =>
+            {
+                if (!IsCurrent(revision)) return;
+                _display = _display with { CheckUnavailable = true };
+                ApplyDisplay();
+            }, token);
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanAuthorize), AllowConcurrentExecutions = false)]
-    private Task AuthorizeAsync(CancellationToken cancellationToken)
-        => _operations.RunAsync(
-            AuthorizeOperation,
-            AuthorizeCoreAsync,
-            ReconcileAuthorizationAsync,
-            cancellationToken);
+    private bool IsCurrent(long revision) => !_disposed && revision == _statusRevision;
 
-    private async Task AuthorizeCoreAsync(CancellationToken cancellationToken)
+    private void ApplyStatus(OpenAiAuthOperationResult status)
     {
-        if (!CanAuthorize || Interlocked.CompareExchange(ref _authorizationActive, 1, 0) != 0)
-        {
-            return;
-        }
+        var models = status.PlanModels ?? (status.ActiveClientId == _display.ActiveClientId ? _display.PlanModels : null);
+        _display = new(status.Accounts?.ToArray() ?? [], status.ActiveClientId, _display.HasKey, models?.ToArray(),
+            status.ErrorMessage is not null);
+        ApplyDisplay();
+    }
 
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _lifetimeCancellation.Token);
-        Interlocked.Increment(ref _statusGeneration);
-        IsBusy = true;
-        IsAuthorizing = true;
-        IsCodexStatusError = false;
-        CodexStatusLabel = "Waiting for authorization";
-        CodexStatusDetail = "Complete ChatGPT sign-in in the browser window. Sunder will detect the callback automatically.";
+    private void ApplyDisplay()
+    {
+        // Keep each rendered row (and its focused control) through status checks.
+        var ids = _display.Accounts.Select(a => a.ClientId).ToHashSet(StringComparer.Ordinal);
+        for (var i = Accounts.Count - 1; i >= 0; i--)
+            if (!ids.Contains(Accounts[i].Account.ClientId)) Accounts.RemoveAt(i);
+        for (var i = 0; i < _display.Accounts.Length; i++)
+        {
+            var account = _display.Accounts[i];
+            var row = Accounts.FirstOrDefault(r => r.Account.ClientId == account.ClientId);
+            if (row is null) Accounts.Insert(i, row = new(account));
+            else if (row != Accounts[i]) Accounts.Move(Accounts.IndexOf(row), i);
+            row.Update(account, account.CheckUnavailable || (_display.CheckUnavailable && account.ClientId == _display.ActiveClientId));
+        }
+        var eligible = _display.Accounts.Where(a => a.CanUsePlan).ToArray();
+        _applying = true;
         try
         {
-            var parameters = new Dictionary<string, string> { ["sunder.callbackHost"] = "127.0.0.1" };
-            if (SelectedAccount?.ClientId is { Length: > 0 } id) parameters["clientId"] = id;
-            else parameters["agentName"] = AgentName.Trim();
-            try
-            {
-                await _callbackFlow.RunAsync(
-                    PackageCallbackHandlerIds.Authentication,
-                    parameters,
-                    "OpenAI ChatGPT authorization",
-                    lifetime.Token);
-            }
-            catch (InvalidOperationException exception) when (!PresentationExceptionPolicy.IsFatal(exception))
-            {
-                throw new PresentationOperationException(
-                    "OpenAI authorization did not complete.",
-                    exception);
-            }
-            // Only the Worker's Connected result completes the Host callback. The
-            // status of another saved account cannot authorize this billing switch.
-            await _packageContext.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, OpenAiAuthMode.CodexConnected, lifetime.Token);
-            SelectedAccount = null;
-            await RefreshStatusCoreAsync(lifetime.Token);
+            if (!EligibleAccounts.Select(a => (a.ClientId, a.Label)).SequenceEqual(eligible.Select(a => (a.ClientId, a.Label))))
+                EligibleAccounts = eligible;
+            SelectedAccount = _billing == OpenAiAuthMode.CodexConnected
+                ? EligibleAccounts.FirstOrDefault(a => a.ClientId == _display.ActiveClientId) : null;
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-        {
-            if (!_disposed)
-            {
-                Interlocked.Increment(ref _statusGeneration);
-                IsCodexStatusError = true;
-                CodexStatusLabel = "Authorization canceled";
-                CodexStatusDetail = "Authorization was canceled. Choose Continue with ChatGPT to try again.";
-            }
-        }
-        finally
-        {
-            Interlocked.Exchange(ref _authorizationActive, 0);
-            if (!_disposed)
-            {
-                IsAuthorizing = false;
-                IsBusy = false;
-            }
-        }
-    }
-
-    [RelayCommand]
-    private Task DisconnectAsync()
-        => _operations.RunAsync(
-            DisconnectOperation,
-            DisconnectCoreAsync,
-            ReconcileAuthStatusAsync);
-
-    private async Task DisconnectCoreAsync(CancellationToken cancellationToken)
-    {
-        if (!CanDisconnectAction) return;
-        var selectedClient = IsNewRegistration ? null : SelectedAccount!.ClientId;
-        IsBusy = true;
-        try
-        {
-            var result = await _management.DisconnectAuthAsync(selectedClient, cancellationToken);
-            await RefreshStatusCoreAsync(cancellationToken);
-            if (result.ErrorMessage is { } warning)
-            {
-                IsCodexStatusError = true;
-                CodexStatusDetail = warning;
-            }
-        }
-        finally
-        {
-            IsBusy = false;
-        }
-    }
-
-    [RelayCommand]
-    private Task RefreshStatusAsync(CancellationToken cancellationToken = default)
-        => _operations.RunAsync(
-            RefreshAuthOperation,
-            RefreshStatusCoreAsync,
-            ReconcileAuthStatusAsync,
-            cancellationToken);
-
-    private async Task RefreshStatusCoreAsync(CancellationToken cancellationToken = default)
-    {
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _lifetimeCancellation.Token);
-        cancellationToken = lifetime.Token;
-        var statusGeneration = Interlocked.Increment(ref _statusGeneration);
-        var authMode = await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken);
-        var status = await _management.GetAuthStatusAsync(cancellationToken);
-        var utilityModel = await _packageContext.Settings.GetValueAsync(OpenAiProviderConfiguration.UtilityModelKey, cancellationToken);
-        var hasCredential = await _management.GetCredentialStatusAsync(cancellationToken);
-
-        if (statusGeneration != Volatile.Read(ref _statusGeneration))
-        {
-            return;
-        }
-
-        _activeMode = authMode;
-        OnPropertyChanged(nameof(ActiveBillingLabel));
-        var selectedClient = SelectedAccount?.ClientId ?? status.ActiveClientId ?? status.Accounts?.FirstOrDefault()?.ClientId;
-        _hasLegacySession = status.ActiveClientId is null && status.HasCachedSession;
-        ChatGptAccounts.Clear();
-        foreach (var account in status.Accounts ?? []) ChatGptAccounts.Add(account);
-        var newAccount = new OpenAiChatGptAccountOption(string.Empty, "Add a ChatGPT account or workspace");
-        ChatGptAccounts.Add(newAccount);
-        SelectedAccount = ChatGptAccounts.FirstOrDefault(a => a.ClientId == selectedClient) ?? newAccount;
+        finally { _applying = false; }
         OnPropertyChanged(nameof(HasSavedAccounts));
-        CanDisconnect = SelectedAccount.HasSession || (_hasLegacySession && IsNewRegistration);
-        IsCodexConnected = status.IsConnected;
-        IsCodexStatusError = status.ErrorMessage is not null || (status.HasCachedSession && !status.IsConnected);
-        if (status.IsConnected && authMode == OpenAiAuthMode.CodexConnected)
+        OnPropertyChanged(nameof(HasEligibleAccounts));
+        ApiKeySettings.ApplyCredentialStatus(_display.HasKey == true);
+        UpdateModels();
+    }
+
+    private void UpdateModels()
+    {
+        var verified = _billing == OpenAiAuthMode.ApiKey || (_display.PlanModels is not null && !_display.CheckUnavailable
+            && _display.Accounts.Any(a => a.ClientId == _display.ActiveClientId && a.CanUsePlan && !a.NeedsCheck));
+        var models = _billing == OpenAiAuthMode.CodexConnected && _display.PlanModels is { } plan
+            ? plan.ToList() : OpenAiProviderConfiguration.UtilityModelOptions.Select(m => new OpenAiPlanModelOption(m.Value, m.Label)).ToList();
+        var defaultIndex = models.FindIndex(m => m.ModelId == OpenAiProviderConfiguration.DefaultUtilityModelId);
+        if (defaultIndex >= 0)
+            models[defaultIndex] = models[defaultIndex] with { Label = models[defaultIndex].Label + " — default" };
+        var selected = models.FirstOrDefault(m => string.Equals(m.ModelId, _modelId, StringComparison.OrdinalIgnoreCase));
+        ModelWarning = selected is null && verified ? "This connection does not offer the saved utility model. Choose another to resume session naming." : null;
+        if (selected is null)
         {
-            CodexStatusLabel = "Connected, active";
-            var label = status.Accounts?.FirstOrDefault(a => a.ClientId == status.ActiveClientId)?.Label ?? "Existing Codex connection";
-            CodexStatusDetail = $"{label}. Authorized until {status.ExpiresAtUtc:g}.";
+            var label = OpenAiModelCatalog.Find(_modelId)?.DisplayName ?? _modelId;
+            selected = new(_modelId, label);
+            models.Insert(0, selected);
         }
-        else if (status.IsConnected)
+        _applying = true;
+        try
         {
-            CodexStatusLabel = "Connected";
-            CodexStatusDetail = $"Authorized until {status.ExpiresAtUtc:O}. Inactive for chat while API-key mode is selected.";
+            if (!UtilityModels.SequenceEqual(models))
+            {
+                UtilityModels = models;
+                OnPropertyChanged(nameof(UtilityModels));
+            }
+            SelectedUtilityModel = UtilityModels.First(m => m == selected);
         }
-        else if (status.HasCachedSession && status.ActiveClientId is not null)
+        finally { _applying = false; }
+    }
+
+    private async Task SaveModelAsync(string modelId, long revision, CancellationToken token)
+    {
+        await _modelWrites.WaitAsync(token);
+        try
         {
-            CodexStatusLabel = "Plan usage disabled";
-            CodexStatusDetail = "Choose Continue with ChatGPT to enable plan usage, or use API-key billing.";
+            if (revision != _modelRevision) return;
+            await _context.Settings.SetValueAsync(OpenAiProviderConfiguration.UtilityModelKey, modelId, token);
+            if (!_disposed && revision == _modelRevision) UpdateModels();
         }
-        else if (status.HasCachedSession)
+        catch when (!token.IsCancellationRequested)
         {
-            CodexStatusLabel = "Session expired";
-            CodexStatusDetail = status.ErrorMessage is null
-                ? "The cached ChatGPT session is expired or near expiry and could not be refreshed. Authorize again to reconnect."
-                : $"The cached ChatGPT session could not be refreshed: {status.ErrorMessage}";
+            var stored = await _context.Settings.GetStoredValueAsync(OpenAiProviderConfiguration.UtilityModelKey, token);
+            if (!_disposed && revision == _modelRevision)
+            {
+                _modelId = stored ?? OpenAiProviderConfiguration.DefaultUtilityModelId;
+                UpdateModels();
+            }
+            throw;
+        }
+        finally { _modelWrites.Release(); }
+    }
+
+    [RelayCommand]
+    private Task ChooseBillingAsync(string mode) => RunPresentationOperationAsync(async token =>
+    {
+        CloseEditors();
+        IsApiKey = mode == OpenAiAuthMode.ApiKey;
+        if (IsApiKey)
+        {
+            var hasKey = await _management.GetCredentialStatusAsync(token);
+            _display = _display with { HasKey = hasKey };
+            if (hasKey) await SetBillingAsync(OpenAiAuthMode.ApiKey, token);
         }
         else
         {
-            CodexStatusLabel = "Not connected";
-            CodexStatusDetail = _callbackFlow.IsAvailable
-                ? "Choose Continue with ChatGPT. Your active billing stays in place until authorization succeeds."
-                : "Open these settings in the Sunder App to connect ChatGPT.";
+            var saved = await _management.GetSavedAuthStatusAsync(token);
+            if (saved.IsConnected) await SetBillingAsync(OpenAiAuthMode.CodexConnected, token);
+            ApplyStatus(saved);
         }
-        if (status.ErrorMessage is { } error) CodexStatusDetail = error;
-        IEnumerable<(string, string)> choices = authMode == OpenAiAuthMode.ApiKey
-            ? OpenAiProviderConfiguration.UtilityModelOptions.Select(m => (m.Value, m.Label))
-            : status.PlanModels is { } plan ? plan.Select(m => (m.ModelId, m.Label))
-            : status.IsConnected ? OpenAiModelCatalog.CodexModels.Select(m => (m.ModelId, m.DisplayName)) : [];
-        UtilityModelSettings.ShowConnectionModels(choices, utilityModel);
-        ApiKeySettings.ApplyCredentialStatus(hasCredential);
-    }
+        ApplyDisplay();
+    });
 
-    private Task ReconcileAuthStatusAsync(CancellationToken cancellationToken)
-        => InvokeOnUiThreadAsync(() => ReconcileAuthStatusCoreAsync(cancellationToken));
-
-    private async Task ReconcileAuthStatusCoreAsync(CancellationToken cancellationToken)
+    partial void OnSelectedAccountChanged(OpenAiChatGptAccountOption? value)
     {
-        if (!_disposed)
+        if (_applying || IsBusy || _disposed || value is null || !IsSubscription) return;
+        _operations.Submit(AccountOperation, token => ChangeCoreAsync(async ct =>
         {
-            Interlocked.Increment(ref _statusGeneration);
-            IsCodexConnected = false;
-            IsCodexStatusError = true;
-            CodexStatusLabel = "Authentication unavailable";
-            CodexStatusDetail = "OpenAI authentication state could not be confirmed. Try again.";
-        }
-
-        await RefreshStatusCoreAsync(cancellationToken);
+            var saved = await _management.SelectAccountAsync(value.ClientId, ct);
+            if (saved.ActiveClientId != value.ClientId || !saved.IsConnected)
+                throw new PresentationOperationException("The selected account is no longer available.");
+            await SetBillingAsync(OpenAiAuthMode.CodexConnected, ct);
+            ApplyStatus(saved);
+        }, token));
     }
 
-    private Task ReconcileAuthorizationAsync(
-        Exception exception,
-        CancellationToken cancellationToken)
-        => InvokeOnUiThreadAsync(() => ReconcileAuthorizationCoreAsync(exception, cancellationToken));
-
-    private async Task ReconcileAuthorizationCoreAsync(
-        Exception exception,
-        CancellationToken cancellationToken)
+    private async Task SetBillingAsync(string mode, CancellationToken token)
     {
-        var failure = exception.InnerException ?? exception;
+        await _context.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, mode, token);
+        _billing = mode;
+        OnPropertyChanged(nameof(BillingHint));
+        BillingMessage = null;
+    }
+
+    private ValueTask<bool> SaveKeyAsync(string credential, CancellationToken token)
+        => ChangeKeyAsync(ct => _management.SetCredentialAsync(credential, ct), token);
+
+    private ValueTask<bool> ClearKeyAsync(CancellationToken token) => ChangeKeyAsync(_management.ClearCredentialAsync, token);
+
+    private async ValueTask<bool> ChangeKeyAsync(Func<CancellationToken, ValueTask<bool>> change, CancellationToken token)
+    {
+        if (IsBusy || _disposed) throw new PresentationOperationException("An account change is already in progress.");
+        await ChangeCoreAsync(async ct =>
+        {
+            var hasKey = await change(ct);
+            _display = _display with { HasKey = hasKey };
+            if (hasKey && IsApiKey) await SetBillingAsync(OpenAiAuthMode.ApiKey, ct);
+            UpdateModels();
+        }, token);
+        return _display.HasKey == true;
+    }
+
+    [RelayCommand]
+    private void AddAccount()
+    {
+        if (IsAdding) return;
+        CloseEditors();
+        AppName = "Sunder";
+        IsAdding = true;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanAuthorize), IncludeCancelCommand = true)]
+    private Task AuthorizeAsync(OpenAiChatGptAccountOption? account, CancellationToken cancellationToken)
+        => !CanAuthorize ? Task.CompletedTask : _operations.RunAsync(AccountOperation, token => ChangeCoreAsync(async ct =>
+        {
+            if (account is null && string.IsNullOrWhiteSpace(AppName)) return;
+            var parameters = new Dictionary<string, string> { ["sunder.callbackHost"] = "127.0.0.1" };
+            if (account is null) parameters["agentName"] = AppName.Trim();
+            else parameters["clientId"] = account.ClientId;
+            IsAuthorizing = true;
+            try
+            {
+                await _callbackFlow.RunAsync(PackageCallbackHandlerIds.Authentication, parameters, "ChatGPT sign-in", ct);
+                IsAdding = false;
+                ApplyStatus(await _management.GetSavedAuthStatusAsync(ct));
+            }
+            catch (InvalidOperationException error) when (!ct.IsCancellationRequested && !PresentationExceptionPolicy.IsFatal(error))
+            {
+                throw new PresentationOperationException(error.Message, error);
+            }
+            finally { if (!_disposed) IsAuthorizing = false; }
+        }, token), cancellationToken: cancellationToken);
+
+    [RelayCommand]
+    private void RequestRemoval(OpenAiChatGptAccountOption account)
+    {
+        CloseEditors();
+        Removal = account;
+    }
+
+    [RelayCommand]
+    private Task DisconnectAsync() => RunPresentationOperationAsync(async token =>
+    {
+        if (Removal is not { } account) return;
+        var result = await _management.DisconnectAuthAsync(account.ClientId, token);
+        Removal = null;
+        ApplyStatus(await _management.GetSavedAuthStatusAsync(token));
+        BillingMessage = result.ErrorMessage;
+    });
+
+    [RelayCommand]
+    private void EditNickname(OpenAiChatGptAccountOption account)
+    {
+        CloseEditors();
+        Renaming = account;
+        Nickname = account.Nickname ?? string.Empty;
+    }
+
+    [RelayCommand]
+    private Task SaveNicknameAsync() => RunPresentationOperationAsync(async token =>
+    {
+        if (Renaming is not { } account) return;
+        ApplyStatus(await _management.RenameAccountAsync(account.ClientId, Nickname.Trim(), token));
+        Renaming = null;
+    });
+
+    [RelayCommand]
+    private void CloseEditors()
+    {
+        Removal = null;
+        Renaming = null;
+        IsAdding = false;
+        BillingMessage = null;
+    }
+
+    private Task RunPresentationOperationAsync(Func<CancellationToken, Task> change)
+        => _operations.RunAsync(AccountOperation, token => ChangeCoreAsync(change, token));
+
+    private async Task ChangeCoreAsync(Func<CancellationToken, Task> change, CancellationToken token)
+    {
+        if (IsBusy || _disposed) return;
+        ++_statusRevision;
+        IsBusy = true;
+        BillingMessage = null;
         try
         {
-            await RefreshStatusCoreAsync(cancellationToken);
+            await change(token);
+            await CacheDisplayAsync(token);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && PresentationExceptionPolicy.IsExpectedOperationFailure(ex))
+        {
+            if (!_disposed) BillingMessage = ex.Message;
+            throw;
         }
         finally
         {
             if (!_disposed)
             {
-                Interlocked.Increment(ref _statusGeneration);
-                IsCodexStatusError = true;
-                CodexStatusLabel = "Authorization failed";
-                CodexStatusDetail = failure.Message;
+                IsBusy = false;
+                StartRefresh();
             }
         }
     }
 
-    private async Task InvokeOnUiThreadAsync(Func<Task> action)
+    private async Task CacheDisplayAsync(CancellationToken token)
     {
-        Task operation = Task.CompletedTask;
-        await _uiDispatcher.InvokeAsync(() => operation = action()).ConfigureAwait(false);
-        await operation.ConfigureAwait(false);
+        await _cacheWrites.WaitAsync(token);
+        try { await _display.SaveAsync(_context, token); }
+        finally { _cacheWrites.Release(); }
     }
 
     public void Dispose()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
+        if (_disposed) return;
         _disposed = true;
-        Interlocked.Increment(ref _statusGeneration);
+        ++_statusRevision;
         _operations.Dispose();
-        _lifetimeCancellation.Cancel();
-        _lifetimeCancellation.Dispose();
         ApiKeySettings.Dispose();
-        UtilityModelSettings.Dispose();
     }
-
-    private async Task<bool> SaveAuthModeValueAsync(
-        string mode,
-        CancellationToken cancellationToken = default)
-    {
-        BillingMessage = null;
-        if (mode == await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken)) return false;
-        if (mode == OpenAiAuthMode.ApiKey && !await _management.GetCredentialStatusAsync(cancellationToken))
-        {
-            BillingMessage = "Store an OpenAI API key before selecting API-key billing.";
-            return false;
-        }
-        if (mode == OpenAiAuthMode.CodexConnected && !(await _management.GetAuthStatusAsync(cancellationToken)).IsConnected)
-        {
-            BillingMessage = "Choose Continue with ChatGPT before selecting plan billing.";
-            return false;
-        }
-        await _packageContext.Settings.SetValueAsync(OpenAiAuthMode.ConfigurationKey, mode, cancellationToken);
-        _activeMode = mode;
-        OnPropertyChanged(nameof(ActiveBillingLabel));
-        return true;
-    }
-
-    private ApiKeyStatus ResolveApiKeyStatus(bool hasCredential)
-    {
-        var authMode = _activeMode;
-        if (hasCredential && authMode == OpenAiAuthMode.ApiKey)
-        {
-            return new ApiKeyStatus("Stored, active", "API-key chat mode and embeddings are ready.");
-        }
-
-        if (hasCredential)
-        {
-            return new ApiKeyStatus("Stored", "Available for embeddings and for chat when API-key mode is selected.");
-        }
-
-        return authMode == OpenAiAuthMode.ApiKey
-            ? new ApiKeyStatus("Missing", "API-key chat mode and embeddings are unavailable until you add one.", IsWarning: true)
-            : new ApiKeyStatus("Not stored", "Add an API key to enable embeddings or API-key chat mode.", IsWarning: true);
-    }
-
-    private OpenAiAuthModeOption ResolveAuthModeOption(string? modeId)
-        => AuthModes.First(mode => mode.ModeId == (string.Equals(modeId, OpenAiAuthMode.ApiKey, StringComparison.OrdinalIgnoreCase)
-            ? OpenAiAuthMode.ApiKey
-            : OpenAiAuthMode.CodexConnected));
-
 }
 
-public sealed record OpenAiAuthModeOption(string ModeId, string DisplayName);
+public sealed class OpenAiSettingsAccount(OpenAiChatGptAccountOption account) : ObservableObject
+{
+    public OpenAiChatGptAccountOption Account { get; private set; } = account;
+    private bool _checkUnavailable;
+    public string Label => Account.Label;
+    public string Status => _checkUnavailable ? "Check unavailable" : Account.NeedsCheck ? "Not checked" : "Connected";
+    public bool NeedsSignIn => !Account.CanUsePlan;
+    public bool CanRename => Account.ClientId != OpenAiChatGptAccountOption.LegacyId;
+    public string RemoveLabel => $"Disconnect {Label}";
+
+    internal void Update(OpenAiChatGptAccountOption updated, bool unavailable)
+    {
+        if (Account == updated && _checkUnavailable == unavailable) return;
+        Account = updated;
+        _checkUnavailable = unavailable;
+        OnPropertyChanged(string.Empty);
+    }
+}

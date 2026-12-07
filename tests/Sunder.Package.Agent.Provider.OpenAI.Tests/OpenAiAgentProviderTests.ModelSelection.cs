@@ -20,6 +20,7 @@ public sealed partial class OpenAiAgentProviderTests
     [InlineData("gpt-6.2-astra", "max")]
     [InlineData("gpt-6.2-sol", "xhigh")]
     [InlineData("gpt-6.1-terra", "none")]
+    [InlineData("gpt-5.6-luna", "low")]
     public async Task ApiAdapter_SendsExactEffortAndReportsOnlyTheReturnedProcessingTier(string model, string effort)
     {
         var handler = new CapturingHttpMessageHandler(_ => new(System.Net.HttpStatusCode.OK)
@@ -39,6 +40,7 @@ public sealed partial class OpenAiAgentProviderTests
             new("openai", $"openai/{model}", logger));
         var result = await client.GetResponseAsync([new(ChatRole.User, "Hello")], new()
         {
+            ModelId = $"openai/{model}",
             AdditionalProperties = new()
             {
                 [AgentChatModelOptionKeys.ReasoningVariantId] = effort,

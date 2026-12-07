@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Sunder.Sdk.Abstractions;
 
@@ -23,9 +25,14 @@ internal sealed class ChatGptRegistrationStore(IPackageContext context)
 
     // Overlapping worker generations must not exchange the same rotating refresh
     // token. Only the lock lives in the role workspace; it contains no credentials.
-    public async Task<FileStream> LockAsync(CancellationToken token)
+    public Task<FileStream> LockAsync(CancellationToken token) => OpenLockAsync("chatgpt-registration.lock", token);
+
+    public Task<FileStream> LockTokensAsync(string clientId, CancellationToken token)
+        => OpenLockAsync($"chatgpt-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(clientId)))}.lock", token);
+
+    private async Task<FileStream> OpenLockAsync(string name, CancellationToken token)
     {
-        var path = context.Storage.RoleLocalWorkspace.GetLocalPath("chatgpt-registration.lock");
+        var path = context.Storage.RoleLocalWorkspace.GetLocalPath(name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var started = Stopwatch.StartNew();
         while (true)
@@ -44,8 +51,10 @@ internal sealed class ChatGptRegistrationStore(IPackageContext context)
 }
 
 internal sealed record ChatGptRegistrations(
-    string HostId, string? ActiveClientId, long AuthorizationRevision, ChatGptRegistration[] Accounts)
+    string HostId, string? ActiveClientId, long AuthorizationRevision, ChatGptRegistration[] Accounts,
+    bool NoLegacyFallback = false)
 {
+    internal bool UsesLegacy => ActiveClientId is null && !NoLegacyFallback;
     internal ChatGptRegistration? Find(string? clientId)
         => Accounts.SingleOrDefault(account => account.ClientId == clientId);
 
@@ -56,7 +65,8 @@ internal sealed record ChatGptRegistrations(
     public override string ToString() => "Protected ChatGPT registrations";
 }
 
-internal sealed record ChatGptRegistration(string ClientId, string Subject, string? Email, ChatGptTokenSet? Tokens)
+internal sealed record ChatGptRegistration(string ClientId, string Subject, string? Email, ChatGptTokenSet? Tokens,
+    string? Nickname = null)
 {
     public override string ToString() => "Protected ChatGPT registration";
 }

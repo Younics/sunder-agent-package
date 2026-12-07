@@ -218,6 +218,13 @@ internal sealed class OpenAiModelOptionsChatClient(IChatClient inner, AgentChatC
         var speedOptionId = AgentChatModelOptions.SpeedId(options);
         var modeOptionId = AgentChatModelOptions.ModeId(options);
         var reasoningId = AgentChatModelOptions.ReasoningId(options);
+        // The Agent selects a provider-qualified ID. An explicit ChatOptions.ModelId
+        // overrides the SDK client's default, so normalize that override as well.
+        if (options?.ModelId is { } selected && OpenAiModelIds.Normalize(selected) != selected)
+        {
+            options = options.Clone();
+            options.ModelId = OpenAiModelIds.Normalize(selected);
+        }
         if (!string.Equals(speedOptionId, "fast", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(speedOptionId, "normal", StringComparison.OrdinalIgnoreCase)
             && reasoningId is null

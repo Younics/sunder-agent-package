@@ -73,7 +73,8 @@ internal sealed class ChatGptOAuthClient(Func<HttpClient> createClient, TimeProv
             else if (instant.ValueKind == JsonValueKind.String && instant.TryGetDateTimeOffset(out var date))
                 earliest = date;
         }
-        return new(clientId, subject, email, new(idToken, access, refresh, scopes, clock.GetUtcNow().AddSeconds(seconds), earliest));
+        return new(clientId, subject, email, new(idToken, access, refresh, scopes, clock.GetUtcNow().AddSeconds(seconds), earliest),
+            previous?.Nickname);
     }
 
     private static async Task<(string Subject, string? Email)> ValidateIdentityAsync(HttpClient client, string idToken,

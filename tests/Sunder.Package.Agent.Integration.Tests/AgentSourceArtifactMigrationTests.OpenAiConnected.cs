@@ -57,8 +57,35 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal(7, Guid.Parse(liteSession).Version);
         await read(first, lite, default); Assert.Equal(liteSession, backend.Requests.Last().Headers["session-id"]);
         await rpc("session-cleaner", "delete-session", session, default);
-        await read(first, lite, default); Assert.NotEqual(liteSession, backend.Requests.Last().Headers["session-id"]);
+        await read(first, lite, default);
+        var currentChatSession = backend.Requests.Last().Headers["session-id"];
+        Assert.NotEqual(liteSession, currentChatSession);
         Assert.False(backend.Requests.Last().Body.TryGetProperty("previous_response_id", out _));
+
+        var withoutConversation = new ChatOptions { ModelId = "openai/gpt-5.6-luna" };
+        Assert.Equal("openai-responses-lite-session-required",
+            (await AssertRoleChatFailure(agentOwner, () => read(first, withoutConversation, default))).ErrorCode);
+        var title = new ChatOptions { ModelId = withoutConversation.ModelId, ToolMode = ChatToolMode.None,
+            AdditionalProperties = new() { ["utility.task"] = "session-title" } };
+        await read([new(ChatRole.User, "First user message:\nCare for orchids")], title, default);
+        var titleRequest = backend.Requests.Last();
+        Assert.Equal("gpt-5.6-luna", titleRequest.Body.GetProperty("model").GetString());
+        Assert.Equal(7, Guid.Parse(titleRequest.Headers["session-id"]).Version);
+        Assert.NotEqual(currentChatSession, titleRequest.Headers["session-id"]);
+        Assert.False(titleRequest.Body.TryGetProperty("previous_response_id", out _));
+        title.ConversationId = conversation;
+        await read(first, title, default);
+        var secondTitle = backend.Requests.Last();
+        Assert.Equal(7, Guid.Parse(secondTitle.Headers["session-id"]).Version);
+        Assert.NotEqual(titleRequest.Headers["session-id"], secondTitle.Headers["session-id"]);
+        Assert.NotEqual(currentChatSession, secondTitle.Headers["session-id"]);
+        Assert.False(secondTitle.Body.TryGetProperty("previous_response_id", out _));
+        await read(first, lite, default);
+        Assert.Equal(currentChatSession, backend.Requests.Last().Headers["session-id"]);
+        title.ConversationId = null;
+        title.ModelId = (await rpc("chat", "resolve-utility-model", new { }, default)).GetString();
+        await read(first, title, default);
+        Assert.Equal("gpt-6-luna", backend.Requests.Last().Body.GetProperty("model").GetString());
 
         var tool = AIFunctionFactory.CreateDeclaration("read_file", "Read", JsonSerializer.SerializeToElement(new
         { type = "object", properties = new { path = new { type = "string" } }, required = new[] { "path" }, additionalProperties = false }));

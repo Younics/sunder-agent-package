@@ -285,6 +285,14 @@ public sealed class PackageLocalRpcDescriptorProfileTests
         string schemaPath,
         JsonElement maximumLength)
     {
+        if (contractId == "younics.ai.agent.provider.openai.management"
+            && schemaPath == "#/$defs/ManagementRenameAccountRequest/properties/nickname")
+        {
+            // An empty nickname restores the account's default label.
+            Assert.False(value.TryGetProperty("minLength", out _));
+            Assert.Equal(64, maximumLength.GetInt32());
+            return;
+        }
         var expected = (Minimum: 64, Maximum: 64);
         if (contractId == "younics.ai.agent.execution.docker.presentation"
             && schemaPath == "#/$defs/DockerImageDefinition/properties/imageReference")

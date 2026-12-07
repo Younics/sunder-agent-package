@@ -67,8 +67,10 @@ public sealed partial class OpenAiAgentProvider(
         cancellationToken.ThrowIfCancellationRequested();
         var authMode = await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken);
         if (authMode == OpenAiAuthMode.ApiKey) return OpenAiModelCatalog.Models;
-        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } account)
+        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
+        if (registrations?.Find(registrations.ActiveClientId) is { } account)
             return account.Tokens?.CanUsePlan == true ? await _planTransport.ListModelsAsync(account, cancellationToken) : [];
+        if (registrations?.UsesLegacy == false) return [];
         return await codexConnectedAuthStrategy.GetCachedSessionAsync(cancellationToken) is null ? [] : OpenAiModelCatalog.CodexModels;
     }
 
@@ -103,21 +105,23 @@ public sealed partial class OpenAiAgentProvider(
             };
         }
 
-        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } active)
+        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
+        if (registrations?.Find(registrations.ActiveClientId) is { } active)
         {
             var ready = active.Tokens?.CanUsePlan == true;
             return new() { ProviderId = Descriptor.ProviderId,
                 Status = ready ? AgentProviderReadinessStatus.Ready : AgentProviderReadinessStatus.NeedsConfiguration,
-                Message = ready ? "ChatGPT plan billing is active." : "Continue with ChatGPT in OpenAI settings and enable plan usage." };
+                Message = ready ? "ChatGPT plan billing is active." : "Sign in to the selected account in OpenAI settings and enable plan usage." };
         }
-        var session = await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
+        var session = registrations?.UsesLegacy == false ? null
+            : await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
         return new()
         {
             ProviderId = Descriptor.ProviderId,
             Status = session is not null ? AgentProviderReadinessStatus.Ready : AgentProviderReadinessStatus.NeedsConfiguration,
             Message = session is not null
                 ? $"Codex-connected mode is active and authenticated until {session.ExpiresAtUtc:O}."
-                : "Open OpenAI provider settings and choose Continue with ChatGPT, or configure API-key billing.",
+                : "Open OpenAI settings and select a connected account for chat, or configure API-key billing.",
         };
     }
 
@@ -180,7 +184,8 @@ public sealed partial class OpenAiAgentProvider(
             return new OpenAiModelOptionsChatClient(_clientFactory(apiKey).GetResponsesClient().AsIChatClient(model), context);
         }
 
-        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } account)
+        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
+        if (registrations?.Find(registrations.ActiveClientId) is { } account)
         {
             await context.LogProviderEventAsync(PackageLogLevel.Information, "openai.transport.selected",
                 "ChatGPT plan billing uses the public Responses API.",
@@ -188,12 +193,13 @@ public sealed partial class OpenAiAgentProvider(
                 cancellationToken: cancellationToken);
             return new ChatGptPlanChatClient(context, account.ClientId, _chatGpt, _planTransport);
         }
-        var session = await codexConnectedAuthStrategy.GetChatSessionAsync(null, cancellationToken);
+        var session = registrations?.UsesLegacy == false ? null
+            : await codexConnectedAuthStrategy.GetChatSessionAsync(null, cancellationToken);
         if (session is null)
         {
             throw new AgentChatProviderException(
                 "openai-codex-auth-required",
-                 "### ChatGPT authorization required\n\nOpen **OpenAI provider settings** and choose **Continue with ChatGPT**, or configure API-key billing.",
+                "### ChatGPT authorization required\n\nChoose a connected **Account for chat** in OpenAI settings, or configure API-key billing.",
                 "openai-codex-auth-required");
         }
 
