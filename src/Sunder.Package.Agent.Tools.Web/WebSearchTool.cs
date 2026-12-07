@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Shared.Presentation;
+using Sunder.Package.Agent.Tools.Web.Backends;
 using Sunder.Package.Agent.Tools.Web.Services;
 
 namespace Sunder.Package.Agent.Tools.Web;
@@ -55,8 +57,9 @@ public sealed class WebSearchTool(WebSearchService webSearchService, WebToolsSet
             DetailMarkdown = !parsed
                 ? AgentToolPresentationMarkdown.BuildRawRequestMarkdown(request.ArgumentsJson, error)
                 : AgentToolPresentationMarkdown.BuildRequestMarkdown(
-                    ("Query", args.Query),
-                    ("Max results", args.MaxResults?.ToString())),
+                     ("Query", args.Query),
+                     ("Max results", args.MaxResults?.ToString()),
+                     ("Provider routing", ReadRoutingDetail(request.StructuredPayloadJson))),
             OutputText = request.TextContent,
         };
     }
@@ -82,12 +85,6 @@ public sealed class WebSearchTool(WebSearchService webSearchService, WebToolsSet
             return Failure("The query parameter is required.", "The `query` parameter is required.", "web-search-query-required");
         }
 
-        var readiness = await _webSearchService.GetReadinessAsync(cancellationToken);
-        if (readiness.Status != AgentToolReadinessStatus.Ready)
-        {
-            return Failure(readiness.Message, readiness.Message, "web-search-not-ready", "Web search not ready");
-        }
-
         try
         {
             var result = await _webSearchService.SearchAsync(
@@ -103,13 +100,18 @@ public sealed class WebSearchTool(WebSearchService webSearchService, WebToolsSet
                 PresentationPayloadJson = null, RequiresPromptContextRefresh = false,
             };
         }
-        catch (Backends.WebSearchRateLimitException ex)
+        catch (WebSearchException ex)
         {
-            return Failure("Web search rate limited", ex.Message, "web-search-rate-limited");
+            var failure = ex.Failure;
+            var summary = failure.Message + (failure.RetryAt is { } retry ? $" Try again at {retry:u}." : "");
+            var routing = ex.Providers.Count > 0 ? ex.Providers : [failure];
+            var payload = JsonSerializer.Serialize(new { failure, routing }, JsonSerializerOptions.Web);
+            return Failure(summary, $"{summary}\n\n{string.Join("\n", routing.Select(FormatDiagnostic))}", failure.Code,
+                backend: failure.BackendId, payload: payload);
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Failure(ex.Message, $"The web search timed out or was canceled before the backend could respond.\n\n{ex.Message}", "web-search-http");
+            return Failure("Web search timed out.", "The search deadline expired.", "web-search-timeout");
         }
         catch (OperationCanceledException)
         {
@@ -117,14 +119,34 @@ public sealed class WebSearchTool(WebSearchService webSearchService, WebToolsSet
         }
         catch (Exception ex) when (!IsFatal(ex))
         {
-            return Failure(ex.Message, ex.Message, "web-search-http");
+            return Failure("Web search could not complete the request.", "Web Tools encountered an unexpected local error.", "web-search-http");
         }
     }
 
-    private AgentToolResult Failure(string summary, string detail, string code, string heading = "Web search failed") => new()
+    private static string FormatDiagnostic(WebSearchFailure failure)
+        => $"{WebSearchFailure.Name(failure.BackendId)} · {failure.Stage}: {failure.Message}"
+            + (failure.HttpStatus is { } http ? $" HTTP {http}." : "")
+            + (failure.RpcCode is { } rpc ? $" JSON-RPC {rpc}." : "")
+            + (failure.RetryAt is { } at ? $" Next attempt: {at:u}." : "");
+
+    private static string? ReadRoutingDetail(string? json)
     {
-        ToolId = Descriptor.ToolId, Summary = summary, Content = AgentToolPresentationMarkdown.BuildFailureMarkdown(heading, detail),
-        StructuredPayloadJson = null, Sources = null, WasTruncated = false, IsError = true, ErrorCode = code, BackendId = null,
+        if (string.IsNullOrEmpty(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (StructuredWebSearchResults.Property(doc.RootElement, "routing") is not { ValueKind: JsonValueKind.Array } rows
+                || rows.GetArrayLength() is 0 or > 5) return null;
+            var failures = rows.Deserialize<WebSearchFailure[]>(JsonSerializerOptions.Web);
+            return failures is null ? null : string.Join(" ", failures.OfType<WebSearchFailure>().Select(FormatDiagnostic));
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private AgentToolResult Failure(string summary, string detail, string code, string? backend = null, string? payload = null) => new()
+    {
+        ToolId = Descriptor.ToolId, Summary = summary, Content = AgentToolPresentationMarkdown.BuildFailureMarkdown("Web search failed", detail),
+        StructuredPayloadJson = payload, Sources = null, WasTruncated = false, IsError = true, ErrorCode = code, BackendId = backend,
         PresentationPayloadJson = null, RequiresPromptContextRefresh = false,
     };
 

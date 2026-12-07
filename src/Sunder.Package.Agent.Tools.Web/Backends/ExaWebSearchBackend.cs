@@ -6,7 +6,7 @@ using Sunder.Package.Agent.Tools.Web.Services;
 
 namespace Sunder.Package.Agent.Tools.Web.Backends;
 
-public sealed class ExaWebSearchBackend : IDisposable
+public sealed class ExaWebSearchBackend : IWebSearchBackend, IDisposable
 {
     internal const int MaximumResultCount = 10;
     internal const int MaximumRawResponseBytes = 2 * 1024 * 1024;
@@ -25,10 +25,12 @@ public sealed class ExaWebSearchBackend : IDisposable
     private readonly HttpClient _httpClient;
     private readonly TimeSpan _timeout;
     private readonly bool _disposeHttpClient;
+    private readonly WebSearchMcpSessions _sessions = new();
+    internal HttpClient HttpClient => _httpClient;
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public ExaWebSearchBackend(WebToolsSettingsService settingsService)
-        : this(settingsService, CreateHttpClient(), DefaultTimeout, disposeHttpClient: true)
+        : this(settingsService, WebSearchHttpClient.CreateClient(), DefaultTimeout, disposeHttpClient: true)
     {
     }
 
@@ -82,13 +84,14 @@ public sealed class ExaWebSearchBackend : IDisposable
         string query,
         int maxResults,
         CancellationToken cancellationToken = default)
-        => await SearchAsync(query, maxResults,
+        => await SearchAsync(query, maxResults, null,
             await _settingsService.GetExaApiKeyAsync(cancellationToken).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false);
 
-    internal async Task<WebSearchBackendResult> SearchAsync(
+    public async Task<WebSearchBackendResult> SearchAsync(
         string query,
         int maxResults,
+        Guid? sessionId,
         string? apiKey,
         CancellationToken cancellationToken)
     {
@@ -99,7 +102,8 @@ public sealed class ExaWebSearchBackend : IDisposable
         {
             var endpoint = BuildEndpointUri(apiKey);
             var response = await new WebSearchMcpClient(
-                _httpClient, endpoint, MaximumRawResponseBytes, BackendId, "web_search_exa")
+                _httpClient, endpoint, MaximumRawResponseBytes, BackendId, "web_search_exa",
+                session: _sessions.For(sessionId, apiKey))
                 .CallAsync(new
                 {
                     query,
@@ -221,12 +225,6 @@ public sealed class ExaWebSearchBackend : IDisposable
         wasTruncated = value?.Length > maximumChars;
         return wasTruncated ? value![..maximumChars] : value;
     }
-
-    private static HttpClient CreateHttpClient()
-        => new(new SocketsHttpHandler { AllowAutoRedirect = false })
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
 
     private sealed record ParsedSearchContent(string? Content, bool WasTruncated);
 }

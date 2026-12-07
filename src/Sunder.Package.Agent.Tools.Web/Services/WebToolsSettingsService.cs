@@ -23,9 +23,12 @@ public sealed class WebToolsSettingsService(IPackageContext packageContext) : IS
     public Task<string?> GetParallelApiKeyAsync(CancellationToken cancellationToken = default)
         => _packageContext.Secrets.GetSecretAsync("search.parallel.apiKey", cancellationToken);
 
+    internal Task<string?> GetApiKeyAsync(string providerId, CancellationToken cancellationToken)
+        => _packageContext.Secrets.GetSecretAsync($"search.{providerId}.apiKey", cancellationToken);
+
     public async Task<string> GetSearchProviderAsync(CancellationToken cancellationToken = default)
     {
         var value = (await _packageContext.Settings.GetValueAsync("search.provider", cancellationToken))?.Trim().ToLowerInvariant();
-        return value is "exa" or "parallel" ? value : "auto";
+        return value is "exa" or "parallel" or "tavily" or "firecrawl" or "tinyfish" ? value : "auto";
     }
 }

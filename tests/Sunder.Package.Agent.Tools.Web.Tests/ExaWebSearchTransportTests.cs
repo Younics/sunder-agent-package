@@ -76,7 +76,9 @@ public sealed class ExaWebSearchTransportTests
             httpClient,
             TimeSpan.FromSeconds(1));
 
-        await Assert.ThrowsAsync<InvalidDataException>(() => backend.SearchAsync("oversized", 5));
+        var failure = await Assert.ThrowsAsync<WebSearchException>(() => backend.SearchAsync("oversized", 5));
+        Assert.Equal("tools/call", failure.Failure.Stage);
+        Assert.Contains("byte limit", failure.Message);
 
         Assert.True(stream.WasDisposed);
         Assert.InRange(stream.FinalPosition, 1, ExaWebSearchBackend.MaximumRawResponseBytes + 1L);
@@ -102,7 +104,9 @@ public sealed class ExaWebSearchTransportTests
             httpClient,
             TimeSpan.FromSeconds(1));
 
-        await Assert.ThrowsAnyAsync<JsonException>(() => backend.SearchAsync("malformed", 5));
+        var failure = await Assert.ThrowsAsync<WebSearchException>(() => backend.SearchAsync("malformed", 5));
+        Assert.Equal("tools/call", failure.Failure.Stage);
+        Assert.Contains("malformed JSON", failure.Message);
     }
 
     [Fact]
@@ -150,9 +154,10 @@ public sealed class ExaWebSearchTransportTests
             failingClient,
             TimeSpan.FromSeconds(1));
 
-        var failure = await Assert.ThrowsAsync<HttpRequestException>(() =>
+        var failure = await Assert.ThrowsAsync<WebSearchException>(() =>
             failingBackend.SearchAsync("failure", 5));
 
+        Assert.Equal(500, failure.Failure.HttpStatus);
         Assert.Contains(credential, requestedUri!.Query, StringComparison.Ordinal);
         Assert.DoesNotContain(credential, failure.ToString(), StringComparison.Ordinal);
 
@@ -268,7 +273,7 @@ public sealed class ExaWebSearchTransportTests
             httpClient,
             TimeSpan.FromSeconds(1));
 
-        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+        var exception = await Assert.ThrowsAsync<WebSearchException>(() =>
             backend.SearchAsync("bounded pages", 5));
 
         Assert.Contains("page limit", exception.Message, StringComparison.OrdinalIgnoreCase);
@@ -295,10 +300,13 @@ public sealed class ExaWebSearchTransportTests
             httpClient,
             TimeSpan.FromSeconds(1));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<WebSearchException>(() =>
             backend.SearchAsync("must fail", 5));
 
-        Assert.Contains(protocolError ? "JSON-RPC error" : "tool error", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("web-search-provider-error", exception.Failure.Code);
+        Assert.Equal("tools/call", exception.Failure.Stage);
+        Assert.Equal(protocolError ? -32602 : (int?)null, exception.Failure.RpcCode);
+        Assert.DoesNotContain("sensitive server detail", exception.Message);
     }
 
     [Fact]

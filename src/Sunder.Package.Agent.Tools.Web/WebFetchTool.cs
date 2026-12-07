@@ -125,16 +125,21 @@ public sealed class WebFetchTool(WebFetchService fetchService)
         {
             throw;
         }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return Failure("Page not found (HTTP 404).", "The origin returned HTTP 404. Check the URL or search for the current page.",
+                "web-fetch-not-found", "http");
+        }
         catch (Exception ex)
         {
             return Failure(ex.Message, ex.Message, "web-fetch-http");
         }
     }
 
-    private AgentToolResult Failure(string summary, string detail, string code) => new()
+    private AgentToolResult Failure(string summary, string detail, string code, string? backend = null) => new()
     {
         ToolId = Descriptor.ToolId, Summary = summary, Content = AgentToolPresentationMarkdown.BuildFailureMarkdown("Web fetch failed", detail),
-        StructuredPayloadJson = null, Sources = null, WasTruncated = false, IsError = true, ErrorCode = code, BackendId = null,
+        StructuredPayloadJson = null, Sources = null, WasTruncated = false, IsError = true, ErrorCode = code, BackendId = backend,
         PresentationPayloadJson = null, RequiresPromptContextRefresh = false,
     };
 

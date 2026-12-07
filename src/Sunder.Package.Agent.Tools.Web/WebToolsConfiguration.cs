@@ -16,13 +16,16 @@ public static class WebToolsConfiguration
                         "search.provider",
                         "Search provider",
                         PackageSettingsFieldKind.Select,
-                        description: "Auto prefers Exa when an Exa key is configured; otherwise it uses free Parallel search. Auto tries the other provider when rate limited. Free search is subject to provider quotas.",
+                        description: "Auto can send a query to Parallel, Exa, Tavily, Firecrawl or TinyFish. It keeps a working provider for this chat and switches on a confirmed limit. Choose one provider to keep every search with it.",
                         defaultValue: "auto",
                         options:
                         [
                             new PackageSettingsOption("auto", "Auto"),
                             new PackageSettingsOption("exa", "Exa"),
                             new PackageSettingsOption("parallel", "Parallel"),
+                            new PackageSettingsOption("tavily", "Tavily"),
+                            new PackageSettingsOption("firecrawl", "Firecrawl"),
+                            new PackageSettingsOption("tinyfish", "TinyFish"),
                         ]),
                     new PackageSettingsField(
                         "search.maxResults.default",
@@ -37,7 +40,7 @@ public static class WebToolsConfiguration
             new PackageSettingsSection(
                 "secrets",
                 "Secrets",
-                "Optional credentials for higher search limits. Both providers support limited free search without a key.",
+                "Optional credentials for higher search limits. Each service also offers limited search without a key.",
                 [
                     new PackageSettingsField(
                         "search.exa.apiKey",
@@ -50,7 +53,13 @@ public static class WebToolsConfiguration
                         "search.parallel.apiKey",
                         "Optional Parallel API key",
                         PackageSettingsFieldKind.Secret,
-                        description: "Optional. Uses your Parallel account for Parallel searches; otherwise searches use Parallel's free MCP allowance.")
+                        description: "Optional. Uses your Parallel account for Parallel searches; otherwise searches use Parallel's free MCP allowance."),
+                    new PackageSettingsField("search.tavily.apiKey", "Optional Tavily API key", PackageSettingsFieldKind.Secret,
+                        description: "Uses your Tavily account for Tavily searches."),
+                    new PackageSettingsField("search.firecrawl.apiKey", "Optional Firecrawl API key", PackageSettingsFieldKind.Secret,
+                        description: "Uses your Firecrawl account for Firecrawl searches."),
+                    new PackageSettingsField("search.tinyfish.apiKey", "Optional TinyFish API key", PackageSettingsFieldKind.Secret,
+                        description: "Uses your TinyFish account for TinyFish searches.")
                 ]
             )
         ]

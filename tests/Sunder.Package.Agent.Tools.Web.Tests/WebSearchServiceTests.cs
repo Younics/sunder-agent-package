@@ -16,11 +16,14 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed class WebSearchServiceTests
 {
+    // These distinct chats start on Parallel in the five-provider pool.
+    private static Guid ParallelChat(int number) => new(number * 20, 0, 0, new byte[8]);
+
     [Fact]
     public async Task AnonymousParallelSearchUsesStableSessionAndNormalizedBoundedResults()
     {
         using var fixture = new Fixture();
-        var session = Guid.NewGuid();
+        var session = ParallelChat(1);
         fixture.Reply = (request, body) => Rpc(body, new
         {
             content = new[] { new { type = "text", text = "provider text is not the structured result" } },
@@ -49,6 +52,7 @@ public sealed class WebSearchServiceTests
             Assert.Empty(request.Query);
         });
         Assert.Equal(2, fixture.Calls.Count);
+        Assert.Equal(5, fixture.Requests.Count); // one handshake, discovery, two tools/call requests
         Assert.All(fixture.Calls, call => Assert.Equal(session.ToString("N"), call.Body.GetProperty("params").GetProperty("arguments").GetProperty("session_id").GetString()));
         var args = fixture.Calls[0].Body.GetProperty("params").GetProperty("arguments");
         Assert.Equal("current information", args.GetProperty("objective").GetString());
@@ -88,12 +92,13 @@ public sealed class WebSearchServiceTests
                 "invalid" => "not-a-period",
                 _ => null,
             }) : Success(request, body);
-        Assert.Equal("exa", (await fixture.Service.SearchAsync("first", 5, Guid.NewGuid())).BackendId);
-        Assert.Equal("exa", (await fixture.Service.SearchAsync("second", 5, Guid.NewGuid())).BackendId);
+        Assert.Equal("exa", (await fixture.Service.SearchAsync("first", 5, ParallelChat(1))).BackendId);
+        Assert.Equal("exa", (await fixture.Service.SearchAsync("second", 5, ParallelChat(2))).BackendId);
         Assert.Equal(["parallel", "exa", "exa"], fixture.Calls.Select(call => call.Provider));
 
         fixture.Time.Advance(TimeSpan.FromSeconds(header is "seconds" or "date" ? 120 : 60));
         fixture.Reply = Success;
+        Assert.Equal("exa", (await fixture.Service.SearchAsync("same chat after recovery", 5, ParallelChat(1))).BackendId);
         Assert.Equal("parallel", (await fixture.Service.SearchAsync("recovered", 5, null)).BackendId);
     }
 
@@ -116,7 +121,7 @@ public sealed class WebSearchServiceTests
             return Rpc(body, result);
         };
 
-        var result = await fixture.Tool.ExecuteAsync(Context(Guid.NewGuid()), Request());
+        var result = await fixture.Tool.ExecuteAsync(Context(ParallelChat(1)), Request());
 
         Assert.False(result.IsError);
         Assert.Equal("parallel", result.BackendId);
@@ -139,13 +144,13 @@ public sealed class WebSearchServiceTests
             await releaseFirst.Task.WaitAsync(cancellationToken);
             return RateLimited("30");
         };
-        var first = fixture.Service.SearchAsync("first session", 5, Guid.NewGuid());
+        var first = fixture.Service.SearchAsync("first session", 5, ParallelChat(1));
         await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("exa", (await fixture.Service.SearchAsync("second session", 5, Guid.NewGuid())).BackendId);
+        Assert.Equal("exa", (await fixture.Service.SearchAsync("second session", 5, ParallelChat(2))).BackendId);
         releaseFirst.TrySetResult();
         Assert.Equal("exa", (await first).BackendId);
         fixture.Time.Advance(TimeSpan.FromSeconds(45));
-        Assert.Equal("exa", (await fixture.Service.SearchAsync("third session", 5, Guid.NewGuid())).BackendId);
+        Assert.Equal("exa", (await fixture.Service.SearchAsync("third session", 5, ParallelChat(3))).BackendId);
         Assert.Equal(2, attempts);
     }
 
@@ -153,16 +158,21 @@ public sealed class WebSearchServiceTests
     public async Task ExhaustedProvidersFailClearlyAndDoNotRepeatRequestsDuringCooldown()
     {
         using var fixture = new Fixture();
-        fixture.Reply = (_, _) => RateLimited(null);
+        fixture.Reply = (request, _) => RateLimited(request.RequestUri!.Host == "mcp.firecrawl.dev" ? "25" : "180");
         var first = await fixture.Tool.ExecuteAsync(Context(), Request());
+        var requestCount = fixture.Requests.Count;
         var second = await fixture.Tool.ExecuteAsync(Context(), Request());
 
         Assert.True(first.IsError);
         Assert.True(second.IsError);
         Assert.Equal("web-search-rate-limited", first.ErrorCode);
-        Assert.Contains("Both web search providers", first.Content);
+        Assert.Contains("All available web search providers", first.Content);
+        Assert.Contains("00:00:25", first.Summary);
+        Assert.Equal(first.Summary, second.Summary);
+        Assert.Equal(requestCount, fixture.Requests.Count);
         Assert.Null(first.Sources);
-        Assert.Equal(2, fixture.Calls.Count);
+        Assert.Equal(5, fixture.Calls.Count);
+        Assert.Equal(5, fixture.Calls.Select(call => call.Provider).Distinct().Count());
     }
 
     [Fact]
@@ -202,7 +212,8 @@ public sealed class WebSearchServiceTests
         var result = await fixture.Tool.ExecuteAsync(Context(), Request());
 
         Assert.True(result.IsError);
-        Assert.Equal("web-search-http", result.ErrorCode);
+        Assert.Equal(status == 401 ? "web-search-auth" : "web-search-http", result.ErrorCode);
+        Assert.Equal("parallel", result.BackendId);
         Assert.Equal("parallel", Assert.Single(fixture.Calls).Provider);
     }
 
@@ -242,6 +253,270 @@ public sealed class WebSearchServiceTests
         Assert.Equal("parallel", Assert.Single(fixture.Calls).Provider);
     }
 
+    [Theory]
+    [InlineData("initialize", false)]
+    [InlineData("initialize", true)]
+    [InlineData("tools/list", false)]
+    [InlineData("tools/list", true)]
+    [InlineData("tools/call", false)]
+    [InlineData("tools/call", true)]
+    public async Task ParallelQuotaInSuccessEnvelopeReachesToolAndPresentation(string stage, bool sse)
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.Values["search.provider"] = "parallel";
+        fixture.Intercept = (_, body) => body.GetProperty("method").GetString() == stage
+            ? QuotaResponse(body, sse) : null;
+
+        var result = await fixture.Tool.ExecuteAsync(Context(ParallelChat(1)), Request());
+        Assert.True(result.IsError);
+        Assert.Equal(("parallel", "web-search-rate-limited"), (result.BackendId, result.ErrorCode));
+        Assert.Contains("Parallel free-tier search limit reached", result.Summary);
+        Assert.Contains("00:01:13", result.Summary);
+        Assert.Contains(stage, result.Content);
+        Assert.DoesNotContain("-32000", result.Summary);
+        Assert.DoesNotContain("secret-canary", JsonSerializer.Serialize(result));
+        using var payload = JsonDocument.Parse(result.StructuredPayloadJson!);
+        var failure = payload.RootElement.GetProperty("failure");
+        Assert.Equal((stage, 200, -32000), (failure.GetProperty("stage").GetString(),
+            failure.GetProperty("httpStatus").GetInt32(), failure.GetProperty("rpcCode").GetInt32()));
+        Assert.Equal(fixture.Time.GetUtcNow().AddSeconds(73), failure.GetProperty("retryAt").GetDateTimeOffset());
+        var presentation = fixture.Tool.ResolveToolPresentation(new WebWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentToolPresentationRequest
+        {
+            ToolId = "web_search", ArgumentsJson = Request().ArgumentsJson, ResultSummary = result.Summary,
+            TextContent = result.Content, StructuredPayloadJson = result.StructuredPayloadJson, BackendId = result.BackendId,
+            IsError = true, ErrorCode = result.ErrorCode,
+        });
+        Assert.Equal(result.Summary, presentation!.HeaderText);
+        Assert.Contains(stage, presentation.DetailMarkdown);
+        var calls = fixture.Requests.Count;
+        Assert.Equal(result.Summary, (await fixture.Tool.ExecuteAsync(Context(), Request())).Summary);
+        Assert.Equal(calls, fixture.Requests.Count);
+    }
+
+    private static HttpResponseMessage QuotaResponse(JsonElement body, bool sse)
+    {
+        var response = Json(new { jsonrpc = "2.0", id = body.GetProperty("id").GetInt32(),
+            error = new { code = -32000, message = "You've hit the free-tier rate limit for Parallel MCP. Connect using secret-canary." } }, sse);
+        response.Headers.Add("Retry-After", "73");
+        return response;
+    }
+
+    [Fact]
+    public async Task AutoReachesTavilyInOneToolResultAndKeepsItForTheChat()
+    {
+        using var fixture = new Fixture();
+        var chat = ParallelChat(1);
+        fixture.Intercept = (request, body) => request.RequestUri!.Host switch
+        {
+            "search.parallel.ai" => QuotaResponse(body, false),
+            "mcp.exa.ai" => RateLimited("120"),
+            _ => null,
+        };
+        var result = await fixture.Tool.ExecuteAsync(Context(chat), Request());
+        Assert.False(result.IsError, result.Content);
+        Assert.Equal("tavily", result.BackendId);
+        Assert.Equal("Search completed with Tavily.", result.Summary);
+        Assert.Equal("Tavily excerpt", Assert.Single(result.Sources!).Snippet);
+        using var payload = JsonDocument.Parse(result.StructuredPayloadJson!);
+        Assert.Equal(["parallel", "exa"], payload.RootElement.GetProperty("routing").EnumerateArray()
+            .Select(row => row.GetProperty("backendId").GetString()));
+        fixture.Time.Advance(TimeSpan.FromMinutes(3));
+        Assert.Equal("tavily", (await fixture.Tool.ExecuteAsync(Context(chat), Request())).BackendId);
+        Assert.Equal(["search.parallel.ai", "mcp.exa.ai", "api.tavily.com", "api.tavily.com"],
+            fixture.Requests.Select(r => r.Host));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OtherRpcAndToolErrorsDoNotRotateOrEchoUpstreamText(bool toolError)
+    {
+        using var fixture = new Fixture();
+        fixture.Reply = (_, body) => toolError
+            ? Rpc(body, new { isError = true, content = new[] { new { type = "text", text = "secret-canary" } } })
+            : Json(new { jsonrpc = "2.0", id = body.GetProperty("id").GetInt32(), error = new { code = -32000, message = "secret-canary" } });
+        var result = await fixture.Tool.ExecuteAsync(Context(), Request());
+        Assert.Equal(("parallel", "web-search-provider-error"), (result.BackendId, result.ErrorCode));
+        Assert.Contains("Parallel couldn’t complete the search", result.Summary);
+        Assert.DoesNotContain("secret-canary", JsonSerializer.Serialize(result));
+        Assert.DoesNotContain("limit", result.Summary);
+        Assert.Single(fixture.Calls);
+    }
+
+    [Theory]
+    [InlineData("tavily", false)]
+    [InlineData("tavily", true)]
+    [InlineData("firecrawl", false)]
+    [InlineData("firecrawl", true)]
+    [InlineData("tinyfish", false)]
+    [InlineData("tinyfish", true)]
+    public async Task AdditionalProvidersUseOnlyTheirOwnAuthAndReturnSources(string provider, bool keyed)
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.Values["search.provider"] = provider;
+        if (keyed) await fixture.Scope.Context.Secrets.SetSecretAsync($"search.{provider}.apiKey", "secret-canary");
+        var result = await fixture.Tool.ExecuteAsync(Context(ParallelChat(1)), Request());
+        Assert.False(result.IsError, result.Content);
+        Assert.Equal(provider, result.BackendId);
+        var source = Assert.Single(result.Sources!);
+        Assert.Equal(WebSearchFailure.Name(provider) + " excerpt", source.Snippet);
+        Assert.Equal("https://example.test/source", source.Url);
+        Assert.DoesNotContain("secret-canary", JsonSerializer.Serialize(result));
+        Assert.All(fixture.Requests, request =>
+        {
+            Assert.Equal(keyed && provider != "tinyfish" ? "Bearer secret-canary" : null, request.Authorization);
+            Assert.Equal(keyed && provider == "tinyfish" ? "secret-canary" : null, request.ApiKey);
+            Assert.Equal(!keyed && provider != "firecrawl" ? "keyless" : null, request.AccessMode);
+            Assert.Empty(request.Query);
+        });
+        Assert.Equal(provider == "tavily" ? ["search"] : new[] { "initialize", "notifications/initialized", "tools/list", "tools/call" },
+            fixture.Requests.Select(r => r.Method));
+    }
+
+    [Fact]
+    public async Task ExpiredMcpSessionReinitializesOnceAndNewKeyDoesNotReuseSession()
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.Values["search.provider"] = "parallel";
+        var chat = ParallelChat(1);
+        await fixture.Service.SearchAsync("first", 5, chat);
+        var expired = false;
+        fixture.Intercept = (_, body) =>
+        {
+            if (expired || body.GetProperty("method").GetString() != "tools/call") return null;
+            expired = true;
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+        await fixture.Service.SearchAsync("expired", 5, chat);
+        await fixture.Scope.Context.Secrets.SetSecretAsync("search.parallel.apiKey", "new-key");
+        await fixture.Service.SearchAsync("rekeyed", 5, chat);
+        Assert.Equal(3, fixture.Requests.Count(r => r.Method == "initialize"));
+        Assert.Equal("initialize", fixture.Requests.First(r => r.Authorization is not null).Method);
+        fixture.Intercept = (_, body) => body.GetProperty("method").GetString() == "tools/call"
+            ? new HttpResponseMessage(HttpStatusCode.NotFound) : null;
+        Assert.Equal("web-search-http", (await fixture.Tool.ExecuteAsync(Context(chat), Request())).ErrorCode);
+        Assert.Equal(4, fixture.Requests.Count(r => r.Method == "initialize"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewChatsDistributeAcrossEquallyPreferredProviders(bool keyed)
+    {
+        using var fixture = new Fixture();
+        string[] expected = keyed ? ["parallel", "firecrawl"] : ["parallel", "exa", "tavily", "firecrawl", "tinyfish"];
+        if (keyed)
+            foreach (var id in expected) await fixture.Scope.Context.Secrets.SetSecretAsync($"search.{id}.apiKey", "key");
+        var firstChoices = new List<string>();
+        for (var index = 0; index < expected.Length; index++)
+        {
+            var chat = new Guid(index, 0, 0, new byte[8]);
+            var first = await fixture.Service.SearchAsync("first", 1, chat);
+            firstChoices.Add(first.BackendId);
+            Assert.Equal(first.BackendId, (await fixture.Service.SearchAsync("next", 1, chat)).BackendId);
+        }
+        Assert.Equal(expected, firstChoices);
+    }
+
+    [Theory]
+    [InlineData("tavily", 432)]
+    [InlineData("tavily", 433)]
+    [InlineData("firecrawl", 402)]
+    public async Task PinnedPlanLimitsHonorProviderReset(string provider, int status)
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.Values["search.provider"] = provider;
+        var reset = fixture.Time.GetUtcNow().AddHours(1);
+        fixture.Intercept = (_, _) =>
+        {
+            var response = new HttpResponseMessage((HttpStatusCode)status);
+            response.Headers.Add("X-RateLimit-Reset", reset.ToUnixTimeSeconds().ToString());
+            response.Headers.Add("Retry-After", "15");
+            return response;
+        };
+        var result = await fixture.Tool.ExecuteAsync(Context(), Request());
+        Assert.Equal("web-search-quota-exceeded", result.ErrorCode);
+        Assert.Contains("01:00:00", result.Summary);
+        Assert.Contains($"HTTP {status}", result.Content);
+        fixture.Time.Advance(TimeSpan.FromMinutes(16));
+        Assert.Equal(result.Summary, (await fixture.Tool.ExecuteAsync(Context(), Request())).Summary);
+        Assert.Single(fixture.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FirecrawlReportsConfirmedLimitInRpcOrToolError(bool rpc)
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.Values["search.provider"] = "firecrawl";
+        var reset = fixture.Time.GetUtcNow().AddMinutes(5);
+        fixture.Reply = (_, body) => rpc
+            ? Json(new { jsonrpc = "2.0", id = body.GetProperty("id").GetInt32(),
+                error = new { code = -32000, message = "upstream-canary", data = new { statusCode = 429, resetsAt = reset } } })
+            : Rpc(body, new { isError = true, content = new[] { new { type = "text", text = "Error: Rate limit exceeded" } } });
+        var result = await fixture.Tool.ExecuteAsync(Context(), Request());
+        Assert.Equal("web-search-rate-limited", result.ErrorCode);
+        Assert.Contains(rpc ? "00:05:00" : "00:01:00", result.Summary);
+        Assert.DoesNotContain("upstream-canary", JsonSerializer.Serialize(result));
+    }
+
+    [Fact]
+    public async Task FallbackUsesTheRemainingDeadlineAndStopsBeforeAnotherProvider()
+    {
+        using var fixture = new Fixture();
+        fixture.ReplyAsync = (request, _, token) =>
+        {
+            if (request.RequestUri!.Host == "search.parallel.ai") return Task.FromResult(RateLimited("60"));
+            fixture.Time.ExpireDeadline!();
+            token.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("The backend didn't receive the shared deadline.");
+        };
+        var result = await fixture.Tool.ExecuteAsync(Context(), Request());
+        Assert.Equal(("exa", "web-search-timeout"), (result.BackendId, result.ErrorCode));
+        Assert.Contains("tools/call", result.Content);
+        Assert.Equal(1, fixture.Time.Deadlines);
+        Assert.Equal(["parallel", "exa"], fixture.Calls.Select(c => c.Provider));
+    }
+
+    [Fact]
+    public async Task AuthenticatedTinyFishRequiresANegotiatedSession()
+    {
+        using var fixture = new Fixture { Stateless = true };
+        fixture.Settings.Values["search.provider"] = "tinyfish";
+        await fixture.Scope.Context.Secrets.SetSecretAsync("search.tinyfish.apiKey", "tinyfish-canary");
+        var result = await fixture.Tool.ExecuteAsync(Context(), Request());
+        Assert.True(result.IsError);
+        Assert.Equal("tinyfish", result.BackendId);
+        Assert.Contains("initialize", result.Content);
+        Assert.DoesNotContain("tinyfish-canary", JsonSerializer.Serialize(result));
+        Assert.Equal("initialize", Assert.Single(fixture.Requests).Method);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StatelessMcpRefreshesOnlyDiscoveryIfToolsCanChange(bool listCanChange)
+    {
+        using var fixture = new Fixture { Stateless = true, ListCanChange = listCanChange };
+        fixture.Settings.Values["search.provider"] = "firecrawl";
+        var chat = ParallelChat(1);
+        await fixture.Service.SearchAsync("first", 3, chat);
+        await fixture.Service.SearchAsync("follow-up", 3, chat);
+        Assert.Equal(listCanChange ? ["tools/list", "tools/call"] : new[] { "tools/call" },
+            fixture.Requests.Skip(4).Select(r => r.Method));
+        if (listCanChange)
+        {
+            fixture.Intercept = (_, body) => body.GetProperty("method").GetString() == "tools/list"
+                ? Rpc(body, new { tools = Array.Empty<object>() }) : null;
+            var before = fixture.Requests.Count;
+            var removed = await fixture.Tool.ExecuteAsync(Context(chat), Request());
+            Assert.True(removed.IsError);
+            Assert.Contains("does not advertise firecrawl_search", removed.Content);
+            Assert.Equal("tools/list", Assert.Single(fixture.Requests.Skip(before)).Method);
+        }
+    }
+
     private static WebRequest Request() => new() { ToolId = "web_search", ArgumentsJson = "{\"query\":\"query\"}" };
 
     private static WebContext Context(Guid? sessionId = null) => new()
@@ -258,9 +533,18 @@ public sealed class WebSearchServiceTests
     }
 
     private static HttpResponseMessage Success(HttpRequestMessage request, JsonElement body)
-        => request.RequestUri!.Host == "mcp.exa.ai"
-            ? Rpc(body, new { content = new[] { new { type = "text", text = "Result https://example.test/exa" } } })
-            : Rpc(body, new { content = Array.Empty<object>(), structuredContent = new { results = new[] { new { url = "https://example.test/parallel", title = "Parallel result", excerpts = new[] { "current information" } } } } });
+    {
+        var rows = new[] { new { url = "https://example.test/source", title = "Source", content = "Tavily excerpt",
+            description = "Firecrawl excerpt", snippet = "TinyFish excerpt" } };
+        return request.RequestUri!.Host switch
+        {
+            "api.tavily.com" => Json(new { results = rows }),
+            "mcp.firecrawl.dev" => Rpc(body, new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(new { success = true, data = new { web = rows } }) } } }),
+            "agent.tinyfish.ai" => Rpc(body, new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(new { results = rows }) } } }),
+            "mcp.exa.ai" => Rpc(body, new { content = new[] { new { type = "text", text = "Result https://example.test/exa" } } }),
+            _ => Rpc(body, new { content = Array.Empty<object>(), structuredContent = new { results = new[] { new { url = "https://example.test/parallel", title = "Parallel result", excerpts = new[] { "current information" } } } } }),
+        };
+    }
 
     private static HttpResponseMessage Rpc(JsonElement body, object result, bool sse = false)
         => Json(new { jsonrpc = "2.0", id = body.GetProperty("id").GetInt32(), result }, sse);
@@ -283,6 +567,9 @@ public sealed class WebSearchServiceTests
         public List<RequestSnapshot> Requests { get; } = [];
         public List<(string Provider, JsonElement Body)> Calls { get; } = [];
         public Func<HttpRequestMessage, JsonElement, HttpResponseMessage> Reply { get; set; } = Success;
+        public Func<HttpRequestMessage, JsonElement, HttpResponseMessage?>? Intercept { get; set; }
+        public bool Stateless { get; init; }
+        public bool ListCanChange { get; init; }
         public Func<HttpRequestMessage, JsonElement, CancellationToken, Task<HttpResponseMessage>>? ReplyAsync { get; set; }
         public TaskCompletionSource? WaitForCancellation { get; set; }
         public WebSearchService Service { get; }
@@ -297,14 +584,15 @@ public sealed class WebSearchServiceTests
             _http = new HttpClient(new Handler(this)) { Timeout = Timeout.InfiniteTimeSpan };
             _exa = new ExaWebSearchBackend(settings, _http);
             _parallel = new ParallelWebSearchBackend(settings, _http);
-            Service = new WebSearchService(_exa, _parallel, settings, Time);
+            Service = new WebSearchService(_exa, _parallel, settings, Time, _http);
             Tool = new WebSearchTool(Service, settings);
         }
 
         public void Dispose() { _exa.Dispose(); _parallel.Dispose(); _http.Dispose(); Scope.Dispose(); }
     }
 
-    private sealed record RequestSnapshot(string Host, string Query, string? Authorization, string UserAgent);
+    private sealed record RequestSnapshot(string Host, string Query, string? Authorization, string UserAgent, string Method,
+        string? ApiKey, string? AccessMode);
 
     private sealed class Handler(Fixture fixture) : HttpMessageHandler
     {
@@ -312,28 +600,45 @@ public sealed class WebSearchServiceTests
         {
             using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             var body = document.RootElement;
-            var method = body.GetProperty("method").GetString();
+            var method = body.TryGetProperty("method", out var name) ? name.GetString()! : "search";
             fixture.Requests.Add(new(request.RequestUri!.Host, request.RequestUri.Query,
-                request.Headers.Authorization?.ToString(), request.Headers.UserAgent.ToString()));
+                request.Headers.Authorization?.ToString(), request.Headers.UserAgent.ToString(), method, Header("X-API-Key"),
+                Header("X-Tavily-Access-Mode") ?? Header("X-TinyFish-Access-Mode")));
+            string? Header(string header) => request.Headers.TryGetValues(header, out var values) ? Assert.Single(values) : null;
             Assert.Contains("application/json", request.Headers.Accept.ToString());
+            if (fixture.Intercept?.Invoke(request, body) is { } injected) return injected;
+            if (request.RequestUri.Host == "api.tavily.com")
+            {
+                fixture.Calls.Add(("tavily", body.Clone()));
+                return fixture.Reply(request, body);
+            }
             Assert.Equal(method, Assert.Single(request.Headers.GetValues("Mcp-Method")));
+            var negotiatedVersion = request.RequestUri.Host == "agent.tinyfish.ai" ? "2025-11-25" : "2025-06-18";
             if (method != "initialize")
             {
-                Assert.Equal(WebSearchMcpClient.RequestedProtocolVersion, Assert.Single(request.Headers.GetValues("MCP-Protocol-Version")));
-                Assert.Equal("test-session", Assert.Single(request.Headers.GetValues("MCP-Session-Id")));
+                Assert.Equal(negotiatedVersion, Assert.Single(request.Headers.GetValues("MCP-Protocol-Version")));
+                Assert.Equal(fixture.Stateless ? null : "test-session", Header("MCP-Session-Id"));
             }
             switch (method)
             {
                 case "initialize":
-                    var response = Rpc(body, new { protocolVersion = WebSearchMcpClient.RequestedProtocolVersion, capabilities = new { tools = new { } } });
-                    response.Headers.Add("MCP-Session-Id", "test-session");
+                    var response = Rpc(body, new { protocolVersion = negotiatedVersion, capabilities = new { tools = new { listChanged = fixture.ListCanChange } } });
+                    if (!fixture.Stateless) response.Headers.Add("MCP-Session-Id", "test-session");
                     return response;
                 case "notifications/initialized":
                     return new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new ByteArrayContent([]) };
                 case "tools/list":
-                    return Rpc(body, new { tools = new[] { new { name = request.RequestUri.Host == "mcp.exa.ai" ? "web_search_exa" : "web_search" } } });
+                    return Rpc(body, new { tools = new[] { new { name = request.RequestUri.Host switch
+                    {
+                        "mcp.exa.ai" => "web_search_exa", "mcp.firecrawl.dev" => "firecrawl_search",
+                        "agent.tinyfish.ai" => "search", _ => "web_search",
+                    } } } });
                 case "tools/call":
-                    fixture.Calls.Add((request.RequestUri.Host == "mcp.exa.ai" ? "exa" : "parallel", body.Clone()));
+                    fixture.Calls.Add((request.RequestUri.Host switch
+                    {
+                        "mcp.exa.ai" => "exa", "mcp.firecrawl.dev" => "firecrawl",
+                        "agent.tinyfish.ai" => "tinyfish", _ => "parallel",
+                    }, body.Clone()));
                     if (fixture.WaitForCancellation is { } started)
                     {
                         started.TrySetResult();
@@ -351,6 +656,15 @@ public sealed class WebSearchServiceTests
         private DateTimeOffset _now = new(2026, 10, 12, 0, 0, 0, TimeSpan.Zero);
         public override DateTimeOffset GetUtcNow() => _now;
         public void Advance(TimeSpan duration) => _now += duration;
+        public Action? ExpireDeadline { get; private set; }
+        public int Deadlines { get; private set; }
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.Equal(TimeSpan.FromSeconds(30), dueTime);
+            Deadlines++;
+            ExpireDeadline = () => callback(state);
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
     }
 
     private sealed class MemorySettings : IPackageSettings

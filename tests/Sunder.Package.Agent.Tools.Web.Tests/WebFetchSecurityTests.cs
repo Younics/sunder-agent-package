@@ -1,6 +1,7 @@
 extern alias WebWorker;
 
 using System.Net;
+using WebWorker::Sunder.Package.Agent.Tools.Web;
 using WebWorker::Sunder.Package.Agent.Tools.Web.Services;
 using Xunit;
 
@@ -105,6 +106,23 @@ public sealed class WebFetchSecurityTests
         Assert.Equal(2, clientFactory.RequestCount);
         Assert.All(clientFactory.Destinations, destination =>
             Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(destination.Addresses)));
+    }
+
+    [Fact]
+    public async Task MissingPageReturnsAnOrigin404WithoutAnotherFetch()
+    {
+        var factory = new FakeWebFetchHttpClientFactory(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        var tool = new WebFetchTool(CreateService(PublicResolver(), factory));
+        var result = await tool.ExecuteAsync(new()
+        {
+            AllowOutsideConfiguredScope = false, ApprovedResourceCapabilities = [], ApprovedResourceClaims = [],
+            ApprovedResourceReferences = [], TranscriptEpoch = 0,
+        }, new() { ToolId = "web_fetch", ArgumentsJson = """{"url":"https://public.example/missing"}""" });
+        Assert.True(result.IsError);
+        Assert.Equal("web-fetch-not-found", result.ErrorCode);
+        Assert.Equal("http", result.BackendId);
+        Assert.Equal("Page not found (HTTP 404).", result.Summary);
+        Assert.Equal(1, factory.RequestCount);
     }
 
     [Fact]
