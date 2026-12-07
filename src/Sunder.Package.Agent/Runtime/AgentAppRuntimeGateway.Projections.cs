@@ -31,25 +31,21 @@ internal sealed partial class AgentAppRuntimeGateway
         try
         {
             var dashboard = await load.WaitAsync(cancellationToken).ConfigureAwait(false);
-            var acceptedLoad = false;
             lock (_cacheLock)
             {
                 if (ReferenceEquals(_dashboardLoad, load))
                 {
+                    // A dashboard doesn't include catalog or permission changes.
+                    // Leave the stream cursor at the last event actually applied.
                     _dashboard = dashboard;
                     _dashboardLoad = null;
                     _abandonedDashboardLoad = null;
-                    acceptedLoad = true;
+                    return dashboard;
                 }
-                else if (_dashboard is not null)
+                if (_dashboard is not null)
                 {
                     return _dashboard;
                 }
-            }
-            if (acceptedLoad)
-            {
-                AdvanceRevisionForDashboardWithoutActiveChat(dashboard.Revision);
-                return dashboard;
             }
             cancellationToken.ThrowIfCancellationRequested();
             return await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
@@ -107,17 +103,6 @@ internal sealed partial class AgentAppRuntimeGateway
                 new AgentDashboardRequest(),
                 _lifetime.Token)
             .ConfigureAwait(false);
-
-    private void AdvanceRevisionForDashboardWithoutActiveChat(long revision)
-    {
-        lock (_observationLock)
-        {
-            if (_activeChatSnapshotRequest is null && !_chatSnapshotLoadPending)
-            {
-                _revision = Math.Max(_revision, revision);
-            }
-        }
-    }
 
     public Task<AgentCatalogProjection> LoadCatalogAsync(
         AgentCatalogRequest request,

@@ -88,7 +88,6 @@ internal sealed partial class AgentAppRuntimeGateway :
     private AgentChatSnapshotRequest? _pendingChatSnapshotRequest;
     private AgentChatSnapshotProjection? _pendingChatSnapshot;
     private AgentChatSnapshotRequest? _activeChatSnapshotRequest;
-    private bool _chatSnapshotLoadPending;
     private long _revision;
     private volatile AgentRuntimeConnectionState _connectionState;
     private CancellationTokenSource? _observationCancellation;

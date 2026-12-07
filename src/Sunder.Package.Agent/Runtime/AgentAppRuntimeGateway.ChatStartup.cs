@@ -16,7 +16,6 @@ internal sealed partial class AgentAppRuntimeGateway
             generation = ++_chatSnapshotLoadGeneration;
             _pendingChatSnapshotRequest = null;
             _pendingChatSnapshot = null;
-            _chatSnapshotLoadPending = true;
         }
         PauseObservingChanges();
 
@@ -45,7 +44,6 @@ internal sealed partial class AgentAppRuntimeGateway
                 {
                     _pendingChatSnapshotRequest = null;
                     _pendingChatSnapshot = null;
-                    _chatSnapshotLoadPending = false;
                     shouldResume = true;
                 }
             }
@@ -87,7 +85,6 @@ internal sealed partial class AgentAppRuntimeGateway
             }
             _pendingChatSnapshotRequest = null;
             _pendingChatSnapshot = null;
-            _chatSnapshotLoadPending = false;
             shouldResume = true;
         }
 
