@@ -40,6 +40,8 @@ public sealed class ChatGptAuthorizationTests
             new Dictionary<string, string?> { ["state"] = "mismatched" }, default));
         Assert.Equal(0, issuer.Exchanges);
         var firstAccount = await issuer.Complete(auth, first, "issued_first", "subject-one", usePlan: true);
+        Assert.Null(await auth.GetActiveAsync(default));
+        await auth.SelectAccountAsync(firstAccount.ClientId, default);
         Assert.Equal(firstAccount.ClientId, (await auth.GetActiveAsync(default))?.ClientId);
 
         var reopened = issuer.CreateAuthorization(context);
@@ -76,6 +78,11 @@ public sealed class ChatGptAuthorizationTests
         IPackageCallbackHandler callback = new OpenAiPackageAuthHandler(context, legacy, auth);
         var first = await issuer.Complete(auth, await auth.StartAsync("one", Redirect, null, null, default),
             "issued_one", "subject", usePlan: true);
+        await auth.SelectAccountAsync(first.ClientId, default);
+        var originalHost = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ((OpenAiPackageAuthHandler)callback).StartAuthorizationAsync(new("lost-parameters", Redirect)));
+        Assert.Contains("Update Sunder Runtime Host", originalHost.Message);
+        Assert.False(auth.IsPending("lost-parameters"));
         var started = await callback.StartCallbackAsync(new("two", Redirect, parameters: new Dictionary<string, string>
         {
             ["sunder.callbackHost"] = "127.0.0.1", ["agentName"] = "My workstation",
@@ -112,17 +119,28 @@ public sealed class ChatGptAuthorizationTests
         Assert.Equal(second.ClientId, HttpUtility.ParseQueryString(new Uri(switching.LaunchUrl).Query)["client_id"]);
         var completed = await callback.CompleteCallbackAsync(issuer.Callback(switching.LaunchUrl, second.ClientId, second.Subject, usePlan: true));
         Assert.Equal(PackageCallbackCompletionState.Completed, completed.State);
+        Assert.Equal(first.ClientId, (await auth.GetActiveAsync(default))?.ClientId);
+        var exchanges = issuer.Exchanges;
+        var operations = new OpenAiAuthOperationHandler(legacy, auth, new(() => throw new InvalidOperationException("Unexpected model request")));
+        var choices = await operations.GetStatusAsync(refresh: false);
+        Assert.Equal(2, choices.Accounts!.Select(a => a.Label).Distinct().Count());
+        Assert.All(choices.Accounts!, a => Assert.DoesNotContain("registration", a.Label));
+        await operations.RenameAccountAsync(second.ClientId, "Work", default);
+        var selected = await operations.SelectAccountAsync(second.ClientId, default);
+        Assert.Equal("Work · shared@example.test", selected.Accounts!.Single(a => a.ClientId == second.ClientId).Label);
+        Assert.Equal(exchanges, issuer.Exchanges);
         var success = await auth.GetActiveAsync(default);
         Assert.NotNull(success);
         Assert.Equal(second.ClientId, success.ClientId);
         Assert.True(await auth.DisconnectAsync(first.ClientId, default));
         Assert.Equal((first.ClientId, first.Tokens!.RefreshToken), issuer.Revocation);
         var saved = (await auth.ReadAsync(default))!;
-        Assert.Null(saved.Find(first.ClientId)?.Tokens);
+        Assert.Null(saved.Find(first.ClientId));
         Assert.Equal(success.Tokens!.AccessToken, saved.Find(success.ClientId)?.Tokens?.AccessToken);
-        var signInAgain = HttpUtility.ParseQueryString(new Uri(await auth.StartAsync("again", Redirect, first.ClientId, null, default)).Query);
-        Assert.Null(signInAgain["id_token_hint"]);
-        Assert.Equal(first.ClientId, signInAgain["client_id"]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => auth.StartAsync("again", Redirect, first.ClientId, null, default));
+        await auth.DisconnectAsync(second.ClientId, default);
+        Assert.Empty((await auth.ReadAsync(default))!.Accounts);
+        Assert.False((await auth.ReadAsync(default))!.UsesLegacy);
         Assert.Equal(OpenAiAuthMode.ApiKey, await context.Settings.GetStoredValueAsync(OpenAiAuthMode.ConfigurationKey));
         Assert.Equal("embeddings-key", await context.Secrets.GetSecretAsync(OpenAiProviderConfiguration.ApiKeySecretKey));
     }
@@ -137,12 +155,64 @@ public sealed class ChatGptAuthorizationTests
         var auth = issuer.CreateAuthorization(new ProviderTestPackageContext(ProviderId));
         var existing = await issuer.Complete(auth, await auth.StartAsync("active", Redirect, null, null, default),
             "issued_active", "verified", usePlan: true);
+        await auth.SelectAccountAsync(existing.ClientId, default);
         var attempt = await auth.StartAsync("new", Redirect, null, null, default);
         await Assert.ThrowsAsync<InvalidDataException>(() => issuer.Complete(auth, attempt, "issued_new", "new-subject",
             usePlan: true, invalidClaim: invalidClaim));
         var saved = (await auth.ReadAsync(default))!;
         Assert.Equal(existing.ClientId, Assert.Single(saved.Accounts).ClientId);
         Assert.Equal(existing.Tokens!.AccessToken, saved.Find(saved.ActiveClientId)?.Tokens?.AccessToken);
+    }
+
+    [Fact]
+    public async Task RemovingThePayerDoesNotSubstituteAnotherRegistrationOrAnOlderCodexConnection()
+    {
+        var context = new ProviderTestPackageContext(ProviderId);
+        await new CodexSessionStore(context.Secrets).SaveAsync(new("legacy-token", "legacy-refresh", DateTimeOffset.UtcNow.AddHours(1), "legacy-account"));
+        using var issuer = new TestIssuer();
+        using var legacy = new CodexConnectedAuthStrategy(context);
+        var auth = issuer.CreateAuthorization(context);
+        var operations = new OpenAiAuthOperationHandler(legacy, auth, new(() => throw new InvalidOperationException("Unexpected discovery")));
+        var first = await issuer.Complete(auth, await auth.StartAsync("one", Redirect, null, "Laptop", default), "first", "one", true);
+        var second = await issuer.Complete(auth, await auth.StartAsync("two", Redirect, null, "Office", default), "second", "two", true);
+        Assert.Equal(OpenAiChatGptAccountOption.LegacyId, (await operations.GetStatusAsync(refresh: false)).ActiveClientId);
+        await operations.SelectAccountAsync(first.ClientId, default);
+        await operations.DisconnectAsync(first.ClientId);
+        var saved = await operations.GetStatusAsync(refresh: false);
+        Assert.Null(saved.ActiveClientId);
+        Assert.False(saved.IsConnected);
+        Assert.Equal([second.ClientId, OpenAiChatGptAccountOption.LegacyId], saved.Accounts!.Select(a => a.ClientId));
+        using var http = new HttpClient(issuer, false);
+        var provider = new OpenAiAgentProvider(new(context), legacy, new(legacy, http), new(), context);
+        Assert.Empty(await provider.ListModelsAsync());
+        Assert.Equal("openai-codex-auth-required", (await Assert.ThrowsAsync<Contracts.Models.AgentChatProviderException>(
+            () => provider.CreateChatClientAsync(new("openai", "openai/gpt-5.6-luna")).AsTask())).ErrorCode);
+        Assert.True((await operations.SelectAccountAsync(OpenAiChatGptAccountOption.LegacyId, default)).IsConnected);
+    }
+
+    [Fact]
+    public async Task SwitchingPayerCompletesWhileAnotherWorkerRotatesThePreviousPayer()
+    {
+        var context = new ProviderTestPackageContext(ProviderId);
+        using var issuer = new TestIssuer();
+        var auth = issuer.CreateAuthorization(context);
+        var second = await issuer.Complete(auth, await auth.StartAsync("two", Redirect, null, "Office", default), "second", "two", true);
+        issuer.Now -= TimeSpan.FromHours(1);
+        var first = await issuer.Complete(auth, await auth.StartAsync("one", Redirect, null, "Laptop", default), "first", "one", true);
+        await auth.SelectAccountAsync(first.ClientId, default);
+        issuer.Now += TimeSpan.FromHours(1);
+        var rotation = auth.RefreshActiveAsync(default);
+        await issuer.ReceivedRefresh.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var settings = issuer.CreateAuthorization(context);
+            await settings.SelectAccountAsync(second.ClientId, default).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally { issuer.ReleaseRefresh.TrySetResult(); }
+        await rotation;
+        var saved = await auth.ReadAsync(default);
+        Assert.Equal(second.ClientId, saved!.ActiveClientId);
+        Assert.Equal("rotated-access", saved.Find(first.ClientId)?.Tokens?.AccessToken);
     }
 
     [Fact]
@@ -153,11 +223,13 @@ public sealed class ChatGptAuthorizationTests
         var auth = issuer.CreateAuthorization(context);
         var original = await issuer.Complete(auth, await auth.StartAsync("rotate", Redirect, null, null, default),
             "issued_rotate", "subject", usePlan: true);
+        await auth.SelectAccountAsync(original.ClientId, default);
         issuer.Now += TimeSpan.FromHours(1);
         using var cancelled = new CancellationTokenSource();
         var rotation = auth.GetActiveAsync(cancelled.Token);
         await issuer.ReceivedRefresh.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var secondWorker = issuer.CreateAuthorization(context);
+        await secondWorker.RenameAccountAsync(original.ClientId, "Office", default).WaitAsync(TimeSpan.FromSeconds(2));
         var reader = secondWorker.GetActiveAsync(default);
         await cancelled.CancelAsync();
         issuer.ReleaseRefresh.SetResult();
@@ -167,6 +239,7 @@ public sealed class ChatGptAuthorizationTests
         Assert.Equal(original.ClientId, updated?.ClientId);
         Assert.Equal(original.Tokens!.IdToken, updated!.Tokens!.IdToken);
         Assert.Equal("rotated-refresh", updated.Tokens.RefreshToken);
+        Assert.Equal("Office", updated.Nickname);
         Assert.Equal("rotated-access", (await auth.GetActiveAsync(default))?.Tokens?.AccessToken);
     }
 

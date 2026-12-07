@@ -8,6 +8,7 @@ namespace Sunder.Package.Agent.Provider.OpenAI.Auth;
 internal sealed class ChatGptAuthorization
 {
     private readonly ChatGptRegistrationStore _store;
+    private readonly CodexSessionStore _legacySessions;
     private readonly ChatGptOAuthClient _oauth;
     private readonly TimeProvider _clock;
     private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
@@ -19,6 +20,7 @@ internal sealed class ChatGptAuthorization
     internal ChatGptAuthorization(IPackageContext context, Func<HttpClient> createClient, TimeProvider clock)
     {
         _store = new(context);
+        _legacySessions = new(context.Secrets);
         _oauth = new(createClient, clock);
         _clock = clock;
     }
@@ -40,7 +42,8 @@ internal sealed class ChatGptAuthorization
         var registrations = await _store.ReadAsync(token);
         if (registrations is null)
         {
-            registrations = new($"urn:uuid:{Guid.NewGuid():D}", null, 0, []);
+            registrations = new($"urn:uuid:{Guid.NewGuid():D}", null, 0, [],
+                NoLegacyFallback: await _legacySessions.GetAsync(token) is null);
             await _store.SaveAsync(registrations, token);
         }
         var account = registrations.Find(selectedClient);
@@ -94,7 +97,7 @@ internal sealed class ChatGptAuthorization
             || (pending.ClientId is not null && client != pending.ClientId))
             throw new InvalidOperationException("ChatGPT did not return the expected registration. Start sign-in again.");
 
-        await using var fileLock = await _store.LockAsync(token);
+        await using var tokenLock = await _store.LockTokensAsync(client, token);
         var registrations = await _store.ReadAsync(token);
         if (registrations is null || registrations.AuthorizationRevision != pending.Revision)
             throw new InvalidOperationException("Your ChatGPT selection changed. Start sign-in again.");
@@ -102,12 +105,17 @@ internal sealed class ChatGptAuthorization
         if (old is not null && pending.ClientId is null)
             throw new InvalidOperationException("Choose the existing ChatGPT registration and sign in again.");
         var account = await _oauth.ExchangeAsync(client, code, pending.Verifier, pending.Redirect, pending.Nonce, old, token);
+        // The account lock fences replacement/removal. Merge with the latest
+        // document so edits to billing, nicknames or other accounts survive.
+        await using var fileLock = await _store.LockAsync(CancellationToken.None);
+        registrations = await _store.ReadAsync(CancellationToken.None)
+            ?? throw new InvalidDataException("The saved ChatGPT registrations could not be read.");
+        account = account with { Nickname = registrations.Find(client)?.Nickname };
         var updated = registrations.WithAccount(account) with
         {
             AuthorizationRevision = registrations.AuthorizationRevision + 1,
-            ActiveClientId = account.Tokens!.CanUsePlan ? client : registrations.ActiveClientId,
         };
-        await _store.SaveAsync(updated, token);
+        await _store.SaveAsync(updated, CancellationToken.None);
         return account;
     }
 
@@ -120,14 +128,20 @@ internal sealed class ChatGptAuthorization
     internal async Task<ChatGptRegistrations?> RefreshActiveAsync(CancellationToken token)
     {
         var registrations = await _store.ReadAsync(token);
-        var account = registrations?.Find(registrations.ActiveClientId);
+        while (registrations?.Find(registrations.ActiveClientId) is { Tokens: { } tokens } account && RequiresRefresh(tokens))
+        {
+            registrations = await RefreshAccountAsync(account.ClientId, token);
+            if (registrations?.ActiveClientId == account.ClientId) break;
+        }
+        return registrations;
+    }
+
+    internal async Task<ChatGptRegistrations?> RefreshAccountAsync(string clientId, CancellationToken token)
+    {
+        await using var rotation = await _store.LockTokensAsync(clientId, token);
+        var registrations = await _store.ReadAsync(token);
+        var account = registrations?.Find(clientId);
         if (account?.Tokens is null || !RequiresRefresh(account.Tokens)) return registrations;
-        await using var fileLock = await _store.LockAsync(token);
-        registrations = await _store.ReadAsync(token);
-        if (registrations?.ActiveClientId != account.ClientId)
-            return registrations;
-        account = registrations.Find(account.ClientId)!;
-        if (account.Tokens is null || !RequiresRefresh(account.Tokens)) return registrations;
         ChatGptRegistration refreshed;
         try
         {
@@ -143,7 +157,12 @@ internal sealed class ChatGptAuthorization
             refreshed = account with { Tokens = null };
         }
         // Rotation has already occurred. Caller cancellation must not discard the replacement.
-        registrations = registrations.WithAccount(refreshed);
+        // Only token operations on this account wait for the exchange. A payer
+        // switch or local rename made while it was in flight must survive.
+        await using var fileLock = await _store.LockAsync(CancellationToken.None);
+        registrations = await _store.ReadAsync(CancellationToken.None);
+        if (registrations?.Find(account.ClientId) is not { } latest) return registrations;
+        registrations = registrations.WithAccount(refreshed with { Nickname = latest.Nickname });
         await _store.SaveAsync(registrations, CancellationToken.None);
         token.ThrowIfCancellationRequested();
         return registrations;
@@ -151,21 +170,57 @@ internal sealed class ChatGptAuthorization
 
     internal async Task<bool> DisconnectAsync(string expectedClientId, CancellationToken token)
     {
-        await using var fileLock = await _store.LockAsync(token);
-        var registrations = await _store.ReadAsync(token);
-        if (registrations?.Find(expectedClientId) is not { } account)
-            throw new InvalidOperationException("The selected ChatGPT registration no longer exists.");
-        if (account.Tokens is null) return true;
-        token.ThrowIfCancellationRequested();
-        var confirmed = await _oauth.RevokeAsync(account, CancellationToken.None);
-        await _store.SaveAsync(registrations.WithAccount(account with { Tokens = null }) with
+        await using var rotation = await _store.LockTokensAsync(expectedClientId, token);
+        ChatGptRegistration account;
+        await using (await _store.LockAsync(token))
         {
-            AuthorizationRevision = registrations.AuthorizationRevision + 1,
-        }, CancellationToken.None);
-        return confirmed;
+            var registrations = await _store.ReadAsync(token);
+            if (registrations?.Find(expectedClientId) is not { } saved) return true;
+            account = saved;
+            var removingPayer = registrations.ActiveClientId == expectedClientId;
+            await _store.SaveAsync(registrations with
+            {
+                Accounts = registrations.Accounts.Where(a => a.ClientId != expectedClientId).ToArray(),
+                ActiveClientId = removingPayer ? null : registrations.ActiveClientId,
+                NoLegacyFallback = removingPayer || registrations.NoLegacyFallback,
+                AuthorizationRevision = registrations.AuthorizationRevision + 1,
+            }, token);
+        }
+        return await _oauth.RevokeAsync(account, CancellationToken.None);
     }
 
-    private bool RequiresRefresh(ChatGptTokenSet tokens)
+    internal async Task SelectAccountAsync(string clientId, CancellationToken token)
+    {
+        await using var fileLock = await _store.LockAsync(token);
+        var registrations = await _store.ReadAsync(token);
+        var legacy = clientId == OpenAiChatGptAccountOption.LegacyId;
+        if (!legacy && registrations?.Find(clientId)?.Tokens?.CanUsePlan != true)
+            throw OpenAiManagementService.AccountError("This account needs to sign in before it can pay for chat.");
+        if (registrations is null || (legacy ? registrations.UsesLegacy : registrations.ActiveClientId == clientId)) return;
+        await _store.SaveAsync(registrations with
+        {
+            ActiveClientId = legacy ? null : clientId,
+            NoLegacyFallback = !legacy,
+        }, token);
+    }
+
+    internal async Task RenameAccountAsync(string clientId, string nickname, CancellationToken token)
+    {
+        nickname = nickname.Trim();
+        if (nickname.Length > 64 || nickname.Any(char.IsControl))
+            throw OpenAiManagementService.AccountError("Use a nickname of up to 64 characters without control characters.");
+        await using var fileLock = await _store.LockAsync(token);
+        var registrations = await _store.ReadAsync(token);
+        if (registrations?.Find(clientId) is not { } account)
+            throw OpenAiManagementService.AccountError("The account is no longer saved.");
+        if (nickname.Length > 0 && registrations.Accounts.Any(a => a.ClientId != clientId
+                && string.Equals(a.Email, account.Email, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.Nickname, nickname, StringComparison.OrdinalIgnoreCase)))
+            throw OpenAiManagementService.AccountError("Use a different nickname for this email.");
+        await _store.SaveAsync(registrations.WithAccount(account with { Nickname = nickname.Length == 0 ? null : nickname }), token);
+    }
+
+    internal bool RequiresRefresh(ChatGptTokenSet tokens)
     {
         var now = _clock.GetUtcNow();
         return tokens.ExpiresAtUtc <= now || (tokens.RefreshToken is not null

@@ -114,6 +114,13 @@ refresh and identity tokens stay in Worker-owned secrets. The OpenAI Worker uses
 lock. Both services retain their existing methods, audiences and grants. The
 other eleven private and all eighteen public descriptor records are unchanged.
 
+OpenAI Settings adds three owner-only management operations: `get-saved-auth-status`
+reads registrations without refreshing tokens or discovering models; `select-account`
+selects a saved payer; `rename-account` updates its local nickname. Account rows
+also carry the nickname and the `needsCheck` and `checkUnavailable` flags. The App
+caches only display data. The existing consent, credential storage and provider
+audiences are unchanged.
+
 Builder's App role also requires `app-state-updates.v1` for accepted bookmark
 settlement. This is a host-owned App service, supplied by composition fixtures as
 well as the production shell; it must never be required by a Worker role.

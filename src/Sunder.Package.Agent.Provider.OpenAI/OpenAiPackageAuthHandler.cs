@@ -31,14 +31,16 @@ public sealed class OpenAiPackageAuthHandler(
                 CanDisconnect: false);
         }
 
-        if (await _chatGpt.GetActiveAsync(cancellationToken) is { } active)
+        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
+        if (registrations?.Find(registrations.ActiveClientId) is { } active)
             return ChatGptStatus(active);
-        var session = await _codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
+        var session = registrations?.UsesLegacy == false ? null
+            : await _codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
         return session is null
             ? new PackageAuthStatus(
                 "younics.ai.agent.provider.openai",
                 PackageAuthStatusKind.NotConnected,
-                "Open OpenAI provider settings and choose Continue with ChatGPT.",
+                "Open OpenAI settings to connect and select an account for chat.",
                 CanAuthorize: true,
                 CanDisconnect: false)
             : new PackageAuthStatus(
@@ -55,11 +57,9 @@ public sealed class OpenAiPackageAuthHandler(
 
         if (context.CallbackUri.Host == "127.0.0.1")
         {
-            var registrations = await _chatGpt.ReadAsync(cancellationToken);
-            var launch = await _chatGpt.StartAsync(context.AuthSessionId, context.CallbackUri,
-                registrations?.ActiveClientId, null, cancellationToken);
-            return new(_packageContext.PackageId, context.AuthSessionId, PackageAuthFlowKind.Browser,
-                launch, "Complete ChatGPT authorization in your browser.");
+            // Older process Hosts discard callback parameters on this path. Never guess
+            // whether the user meant to add a new account or reauthorize an existing one.
+            throw new InvalidOperationException("Update Sunder Runtime Host to use named ChatGPT account connections.");
         }
         var mode = await _packageContext.Settings.GetValueAsync("auth.mode", cancellationToken) ?? "codex-connected";
         if (!string.Equals(mode, _codexConnectedAuthStrategy.ModeId, StringComparison.OrdinalIgnoreCase))
@@ -82,7 +82,8 @@ public sealed class OpenAiPackageAuthHandler(
         if (context.Parameters.GetValueOrDefault("sunder.callbackHost") == "127.0.0.1")
         {
             var url = await _chatGpt.StartAsync(context.CallbackSessionId, context.CallbackUri,
-                context.Parameters.GetValueOrDefault("clientId"), context.Parameters.GetValueOrDefault("agentName"), cancellationToken);
+                context.Parameters.GetValueOrDefault("clientId"), context.Parameters.GetValueOrDefault("agentName"),
+                cancellationToken);
             return new(_packageContext.PackageId, context.CallbackSessionId, PackageCallbackFlowKind.Browser, url,
                 "Complete ChatGPT authorization in your browser.");
         }

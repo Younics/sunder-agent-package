@@ -1,9 +1,11 @@
 using System.IO.Compression;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Sunder.Sdk.Rpc;
 using Xunit;
 using Xunit.Abstractions;
+using Xunit.Sdk;
 
 namespace Sunder.Package.Agent.Tests;
 
@@ -14,14 +16,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
     public AgentSourceArtifactMigrationTests(ITestOutputHelper output) => _output = output;
 
     [AgentPublicSourceMigrationFact]
-    public async Task CompleteOwnerArtifact_DerivesConsumerAndProviderLocksFromFreshSourcePayload()
+    public Task CompleteOwnerArtifact_DerivesConsumerAndProviderLocksFromFreshSourcePayload()
     {
         var repository = BuilderSourceMigrationTests.FindRepository();
         var core = repository; // Fixture root, not a dependency checkout.
         var driver = BuilderSourceMigrationTests.BuildTaskAssembly;
-        var root = Directory.CreateTempSubdirectory("sunder-agent-source-artifact-").FullName;
-        var completed = false;
-        try
+        return VerifyInArtifactDirectory(async root =>
         {
             var cache = Path.Combine(root, "fixture-cache");
             var canonical = await PrepareOwnerArtifact(root, cache);
@@ -44,13 +44,40 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(owned, File.ReadAllBytes(Path.Combine(worker, "sunder-contracts.owned.json")));
             Assert.True(Directory.Exists(Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration, "net10.0/sunder-dev")));
             RetainArtifactEvidence(root);
-            completed = true;
-        }
-        finally
+        }, RetainArtifactAttempt);
+    }
+
+    [Fact]
+    public async Task ArtifactDirectory_PreservesVerificationAndRetentionErrorsWhenCleanupFails()
+    {
+        var verification = new InvalidOperationException("Probe failed.");
+        var retention = new IOException("Could not retain evidence.");
+        var error = await Assert.ThrowsAsync<AggregateException>(() => VerifyInArtifactDirectory(
+            _ => Task.FromException(verification),
+            (root, completed) =>
+            {
+                Assert.False(completed);
+                Directory.Delete(root); // Make the subsequent cleanup fail on every platform.
+                throw retention;
+            }));
+        Assert.Collection(error.InnerExceptions,
+            first => Assert.Same(verification, first),
+            second => Assert.Same(retention, second),
+            third => Assert.IsType<DirectoryNotFoundException>(third));
+    }
+
+    private static async Task VerifyInArtifactDirectory(Func<string, Task> verify, Action<string, bool>? retainAttempt = null)
+    {
+        var root = Directory.CreateTempSubdirectory("sunder-agent-source-artifact-").FullName;
+        var errors = new ExceptionAggregator();
+        await errors.RunAsync(() => verify(root));
+        if (retainAttempt is not null)
         {
-            try { RetainArtifactAttempt(root, completed); }
-            finally { Directory.Delete(root, recursive: true); }
+            var completed = !errors.HasExceptions;
+            errors.Run(() => retainAttempt(root, completed));
         }
+        errors.Run(() => Directory.Delete(root, recursive: true));
+        if (errors.ToException() is { } failure) ExceptionDispatchInfo.Throw(failure);
     }
 
     private async Task<CanonicalFamilyBuild> PrepareOwnerArtifact(string root, string cache)

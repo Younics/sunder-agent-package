@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-              xmlns:vm="using:Sunder.Package.Agent.Provider.OpenAI"
-              xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
+             xmlns:vm="using:Sunder.Package.Agent.Provider.OpenAI"
+             xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
              xmlns:shared="using:Sunder.Package.Agent.Shared.PackageViews"
              x:Class="Sunder.Package.Agent.Provider.OpenAI.OpenAiSettingsView"
              x:DataType="vm:OpenAiSettingsViewModel" Classes="agent-page">
@@ -9,81 +9,109 @@
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
     <StyleInclude Source="/Provider.Shared/ProviderSettingsStyles.axaml" />
   </UserControl.Styles>
-
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="{DynamicResource Sunder.Padding.Panel}"
-                Spacing="{DynamicResource Sunder.Spacing.Large}" HorizontalAlignment="Stretch">
+    <StackPanel Margin="{DynamicResource Sunder.Padding.Panel}" Spacing="{DynamicResource Sunder.Spacing.Large}">
       <Border Classes="card-surface">
         <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
-          <p:SectionHeader Title="Chat billing" HelpText="Choose what pays for OpenAI chat. The chat model itself is selected on each agent." />
-          <TextBlock Text="{Binding ActiveBillingLabel}" TextWrapping="Wrap" />
-          <shared:SunderComboBox ItemsSource="{Binding AuthModes}"
-                                 SelectedItem="{Binding SelectedAuthMode, Mode=TwoWay}"
-                                 HorizontalAlignment="Left" IsEnabled="{Binding !IsBusy}">
-            <shared:SunderComboBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:OpenAiAuthModeOption">
-                <TextBlock Text="{Binding DisplayName}" />
-              </DataTemplate>
-            </shared:SunderComboBox.ItemTemplate>
-          </shared:SunderComboBox>
-          <Button Classes="primary-action"
-                  Content="Use selected billing"
-                  HorizontalAlignment="Left"
-                  Command="{Binding SaveAuthModeCommand}"
-                   IsEnabled="{Binding CanSaveAuthMode}" />
-          <TextBlock Classes="muted" Text="{Binding BillingMessage}" IsVisible="{Binding BillingMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
-
-      <Border Classes="card-surface">
-        <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
-          <p:ResponsiveGrid ColumnDefinitions="*,Auto"
-                ColumnSpacing="{DynamicResource Sunder.Spacing.Medium}" RowSpacing="{DynamicResource Sunder.Spacing.Small}">
-            <p:SectionHeader Title="ChatGPT connection" HelpText="Authorize your ChatGPT plan in your browser. An existing connection stays active until the new authorization succeeds." />
-            <Border Grid.Column="1"
-                    Classes="settings-status-pill"
-                    Classes.success="{Binding IsCodexConnected}"
-                    Classes.warning="{Binding IsCodexStatusWarning}"
-                    Classes.danger="{Binding IsCodexStatusError}">
-              <TextBlock Classes="settings-status-label"
-                         Text="{Binding CodexStatusLabel}" />
-            </Border>
-          </p:ResponsiveGrid>
-            <StackPanel Spacing="6">
-              <shared:SunderComboBox ItemsSource="{Binding ChatGptAccounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
-                                     IsVisible="{Binding HasSavedAccounts}" IsEnabled="{Binding !IsBusy}">
+          <p:SectionHeader Title="Chat billing" HelpText="Choose what pays for OpenAI chat." />
+          <WrapPanel ItemSpacing="{DynamicResource Sunder.Spacing.Large}" IsEnabled="{Binding !IsBusy}">
+            <RadioButton Content="Subscription" GroupName="Billing" IsChecked="{Binding IsSubscription, Mode=OneWay}"
+                         Command="{Binding ChooseBillingCommand}" CommandParameter="codex-connected" />
+            <RadioButton Content="API key" GroupName="Billing" IsChecked="{Binding IsApiKey, Mode=OneWay}"
+                         Command="{Binding ChooseBillingCommand}" CommandParameter="api-key" />
+          </WrapPanel>
+          <StackPanel IsVisible="{Binding IsSubscription}" Spacing="{DynamicResource Sunder.Spacing.Small}">
+            <WrapPanel ItemSpacing="{DynamicResource Sunder.Spacing.Medium}">
+              <TextBlock Text="Saved accounts" VerticalAlignment="Center" IsVisible="{Binding HasSavedAccounts}" />
+              <Button Classes="secondary-action" Content="Add new Account" Command="{Binding AddAccountCommand}"
+                      IsEnabled="{Binding !IsBusy}" />
+            </WrapPanel>
+            <ItemsControl ItemsSource="{Binding Accounts}" IsVisible="{Binding HasSavedAccounts}" IsEnabled="{Binding !IsBusy}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:OpenAiSettingsAccount">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,3">
+                    <p:ResponsiveGrid ColumnDefinitions="*,Auto" ColumnSpacing="8" RowSpacing="2">
+                      <Panel>
+                        <Button IsVisible="{Binding CanRename}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                ToolTip.Tip="Edit local nickname"
+                                Command="{Binding $parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).EditNicknameCommand}"
+                                CommandParameter="{Binding Account}">
+                          <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                        </Button>
+                        <TextBlock Text="{Binding Label}" IsVisible="{Binding !CanRename}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                      </Panel>
+                      <Panel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <TextBlock Classes="muted" Text="{Binding Status}" VerticalAlignment="Center" IsVisible="{Binding !NeedsSignIn}" />
+                        <Button Content="Sign-in required" IsVisible="{Binding NeedsSignIn}"
+                                Command="{Binding $parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).AuthorizeCommand}"
+                                CommandParameter="{Binding Account}" />
+                      </Panel>
+                    </p:ResponsiveGrid>
+                    <Button Grid.Column="1" Content="×" VerticalAlignment="Center" AutomationProperties.Name="{Binding RemoveLabel}" ToolTip.Tip="{Binding RemoveLabel}"
+                            Command="{Binding $parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).RequestRemovalCommand}"
+                            CommandParameter="{Binding Account}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <StackPanel IsVisible="{Binding Removal, Converter={x:Static ObjectConverters.IsNotNull}}" Spacing="6">
+              <TextBlock Text="{Binding Removal.Label, StringFormat='Disconnect {0}?'}" TextWrapping="Wrap" />
+              <WrapPanel ItemSpacing="6" IsEnabled="{Binding !IsBusy}">
+                <Button Classes="danger-action" Content="Disconnect" Command="{Binding DisconnectCommand}" />
+                <Button Content="Cancel" Command="{Binding CloseEditorsCommand}" />
+              </WrapPanel>
+            </StackPanel>
+            <StackPanel IsVisible="{Binding Renaming, Converter={x:Static ObjectConverters.IsNotNull}}" Spacing="6" IsEnabled="{Binding !IsBusy}">
+              <TextBlock Text="Local nickname" />
+              <TextBox Text="{Binding Nickname, Mode=TwoWay}" MaxLength="64" />
+              <WrapPanel ItemSpacing="6">
+                <Button Content="Save nickname" Command="{Binding SaveNicknameCommand}" />
+                <Button Content="Cancel" Command="{Binding CloseEditorsCommand}" />
+              </WrapPanel>
+            </StackPanel>
+            <StackPanel IsVisible="{Binding IsAdding}" Spacing="6">
+              <TextBlock Text="App Name" />
+              <TextBox x:Name="AppNameField" AutomationProperties.Name="App Name" Text="{Binding AppName, Mode=TwoWay}" MaxLength="64" IsEnabled="{Binding !IsAuthorizing}" />
+              <TextBlock Classes="muted" Text="The name sent to ChatGPT when you authorize this connection." TextWrapping="Wrap" />
+              <WrapPanel ItemSpacing="6">
+                <Button x:Name="AuthorizeButton" Classes="primary-action" Content="{Binding AuthorizationButtonLabel}"
+                        Command="{Binding AuthorizeCommand}" IsEnabled="{Binding CanConnectNew}" />
+                <Button Content="Cancel" Command="{Binding CloseEditorsCommand}" IsVisible="{Binding !IsAuthorizing}" />
+              </WrapPanel>
+            </StackPanel>
+            <Button Content="Cancel sign-in" HorizontalAlignment="Left" Command="{Binding AuthorizeCancelCommand}" IsVisible="{Binding IsAuthorizing}" />
+            <StackPanel IsVisible="{Binding HasEligibleAccounts}" Spacing="4">
+              <TextBlock Text="Account for chat" />
+              <shared:SunderComboBox AutomationProperties.Name="Account for chat" PlaceholderText="Choose an account…"
+                                     ItemsSource="{Binding EligibleAccounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                                     IsEnabled="{Binding !IsBusy}" HorizontalAlignment="Stretch">
                 <shared:SunderComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:OpenAiChatGptAccountOption"><TextBlock Text="{Binding Label}" /></DataTemplate>
+                  <DataTemplate x:DataType="vm:OpenAiChatGptAccountOption"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" /></DataTemplate>
                 </shared:SunderComboBox.ItemTemplate>
               </shared:SunderComboBox>
-              <TextBlock Classes="muted" TextWrapping="Wrap" IsVisible="{Binding SelectedAccountNeedsConsent}"
-                         Text="This account is signed in without plan usage. Choose Continue with ChatGPT to enable it, or use API-key billing." />
-              <TextBlock Text="Agent name shown to ChatGPT" IsVisible="{Binding IsNewRegistration}" />
-              <TextBox Text="{Binding AgentName, Mode=TwoWay}" IsVisible="{Binding IsNewRegistration}"
-                       MaxLength="64" PlaceholderText="Sunder Agent" IsEnabled="{Binding !IsBusy}" />
-              <TextBlock Classes="muted"
-                         Text="{Binding CodexStatusDetail}"
-                         TextWrapping="Wrap" />
             </StackPanel>
-          <WrapPanel ItemSpacing="{DynamicResource Sunder.Spacing.Small}" LineSpacing="{DynamicResource Sunder.Spacing.Small}">
-            <Button x:Name="AuthorizeButton"
-                    Classes="primary-action"
-                    Content="{Binding AuthorizationButtonLabel}"
-                    Command="{Binding AuthorizeCommand}"
-                    IsEnabled="{Binding CanAuthorize}" />
-            <Button Classes="secondary-action"
-                    Content="Disconnect"
-                    Command="{Binding DisconnectCommand}"
-                    IsEnabled="{Binding CanDisconnectAction}" />
-          </WrapPanel>
-          <HyperlinkButton Content="ChatGPT Settings → Usage" NavigateUri="https://chatgpt.com/settings/usage" />
+          </StackPanel>
+          <TextBlock Classes="muted" Text="{Binding BillingHint}" TextWrapping="Wrap"
+                     IsVisible="{Binding BillingHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock Classes="muted" Text="{Binding BillingMessage}" TextWrapping="Wrap"
+                     IsVisible="{Binding BillingMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         </StackPanel>
       </Border>
-
-      <ContentControl Content="{Binding UtilityModelSettings}"
-                      ContentTemplate="{StaticResource ProviderUtilityModelSettingsTemplate}" />
-      <ContentControl Content="{Binding ApiKeySettings}"
+      <ContentControl Content="{Binding ApiKeySettings}" IsVisible="{Binding IsApiKey}" IsEnabled="{Binding !IsBusy}"
                       ContentTemplate="{StaticResource ProviderApiKeySettingsTemplate}" />
+      <Border Classes="card-surface">
+        <StackPanel Spacing="{DynamicResource Sunder.Spacing.Small}">
+          <p:SectionHeader Title="Utility model" HelpText="Names sessions from your first message. Chat replies use the model set on the agent." />
+          <shared:SunderComboBox AutomationProperties.Name="Utility model" ItemsSource="{Binding UtilityModels}"
+                                 SelectedItem="{Binding SelectedUtilityModel, Mode=TwoWay}" HorizontalAlignment="Stretch">
+            <shared:SunderComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:OpenAiPlanModelOption"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" /></DataTemplate>
+            </shared:SunderComboBox.ItemTemplate>
+          </shared:SunderComboBox>
+          <TextBlock Classes="muted" Text="{Binding ModelWarning}" TextWrapping="Wrap"
+                     IsVisible="{Binding ModelWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        </StackPanel>
+      </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

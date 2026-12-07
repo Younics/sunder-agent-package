@@ -38,7 +38,10 @@ public sealed partial class OpenAiManagementSourceTests
     {
         var context = new ProviderTestPackageContext("younics.ai.agent.provider.openai");
         using var auth = new CodexConnectedAuthStrategy(context);
-        var runtime = new OpenAiManagementService(new OpenAiAuthOperationHandler(auth), new ProviderCredentialAccessor(context.Secrets, "auth.apiKey"));
+        var registrations = new ChatGptAuthorization(context);
+        var runtime = new OpenAiManagementService(new OpenAiAuthOperationHandler(auth, registrations,
+            new(() => throw new InvalidOperationException("Saved status must not request a model catalog."))),
+            new ProviderCredentialAccessor(context.Secrets, "auth.apiKey"));
         var registration = runtime.CreateSunderRpcProviderRegistration();
         Assert.Equal(descriptor.ContractId, registration.ContractId);
         Assert.Equal(descriptor.Version, registration.ContractVersion);
@@ -70,6 +73,20 @@ public sealed partial class OpenAiManagementSourceTests
         }
         Assert.False((await client.DisconnectAuthAsync(null)).IsConnected);
         Assert.Null(await new CodexSessionStore(context.Secrets).GetAsync());
+        var tokens = new ChatGptTokenSet("private-id", "private-access", "private-refresh",
+            ["chatgpt.tokens.use.direct", "resource.invoke"], DateTimeOffset.UtcNow.AddHours(1), null);
+        await new ChatGptRegistrationStore(context).SaveAsync(new("host", null, 1,
+            [new("work", "subject", "work@example.test", tokens)], NoLegacyFallback: true), default);
+        var saved = await client.GetSavedAuthStatusAsync();
+        Assert.Null(saved.ActiveClientId);
+        Assert.Equal("work", Assert.Single(saved.Accounts!).ClientId);
+        var renamed = await client.RenameAccountAsync("work", "Office");
+        Assert.Null(renamed.ActiveClientId);
+        Assert.Equal("Office · work@example.test", Assert.Single(renamed.Accounts!).Label);
+        var payer = await client.SelectAccountAsync("work");
+        Assert.True(payer.IsConnected);
+        Assert.Equal("work", payer.ActiveClientId);
+        Assert.DoesNotContain("private-", rpc.LastResponse.GetRawText(), StringComparison.Ordinal);
         Assert.False(await client.ClearCredentialAsync());
         Assert.False(await client.ClearCredentialAsync());
         Assert.Equal(rpc.ScopesCreated, rpc.ScopesDisposed);

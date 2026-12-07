@@ -42,6 +42,8 @@ public sealed partial class ProviderSettingsRenderedTests
         using var lifetime = Assert.IsAssignableFrom<IDisposable>(view);
         var preparation = Assert.IsAssignableFrom<IPackageViewNavigationPreparationTarget>(view.DataContext);
         Assert.True(await preparation.PrepareNavigationAsync(new("settings:test", new Dictionary<string, string?>())));
+        if (view.DataContext is OpenAi.OpenAiSettingsViewModel openAi)
+            await openAi.ChooseBillingCommand.ExecuteAsync("api-key");
         await using var hosted = new HostedSettingsWindow(view, scope.RootPath);
         await hosted.ShowAsync();
         var window = hosted.Window;

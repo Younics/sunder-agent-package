@@ -63,6 +63,10 @@ public sealed partial class BuilderSourceMigrationTests
         }
         if (arguments[0] != "exec")
         {
+            // A compiler server or detached Avalonia collector can keep the
+            // temporary project's working directory open on Windows after exit.
+            start.ArgumentList.Add("--disable-build-servers");
+            start.Environment["AVALONIA_TELEMETRY_OPTOUT"] = "1";
             start.ArgumentList.Add("-p:Configuration=" + FixtureConfiguration);
             start.ArgumentList.Add("-v:minimal");
         }
@@ -82,7 +86,8 @@ public sealed partial class BuilderSourceMigrationTests
         }
         catch { if (!process.HasExited) process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); throw; }
         var diagnostics = await output + Environment.NewLine + await error;
-        Assert.True(process.ExitCode == 0, diagnostics);
+        Assert.True(process.ExitCode == 0,
+            $"dotnet {string.Join(' ', start.ArgumentList)} exited {process.ExitCode} in '{directory}'.{Environment.NewLine}{diagnostics}");
         return diagnostics;
     }
 

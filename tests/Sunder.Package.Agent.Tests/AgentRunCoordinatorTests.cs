@@ -3263,6 +3263,9 @@ public sealed partial class AgentRunCoordinatorTests
         );
 
         Assert.Contains(provider.Requests, request => request.ModelId == "utility-model");
+        var titleOptions = Assert.Single(provider.RequestOptions, options => options.ModelId == "utility-model");
+        Assert.Equal("session-title", titleOptions.AdditionalProperties?["utility.task"]);
+        Assert.Null(titleOptions.ConversationId);
     }
 
     [Fact]

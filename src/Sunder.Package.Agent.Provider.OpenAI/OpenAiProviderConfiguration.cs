@@ -7,7 +7,7 @@ public static class OpenAiProviderConfiguration
 {
     public const string ApiKeySecretKey = "auth.apiKey";
     public const string UtilityModelKey = "utility.modelId";
-    public const string DefaultUtilityModelId = "openai/gpt-5.4-mini";
+    public const string DefaultUtilityModelId = "openai/gpt-5.6-luna";
 
     public static IReadOnlyList<PackageSettingsOption> UtilityModelOptions => OpenAiModelCatalog.UtilityModelOptions;
 
@@ -26,15 +26,15 @@ public static class OpenAiProviderConfiguration
                 [
                     new PackageSettingsField(
                         OpenAiAuthMode.ConfigurationKey,
-                        "Auth mode",
+                        "Chat billing",
                         PackageSettingsFieldKind.Select,
                         description: "Use your ChatGPT plan or bill the stored API key.",
                         isRequired: true,
                         defaultValue: OpenAiAuthMode.CodexConnected,
                         options:
                         [
+                            new PackageSettingsOption(OpenAiAuthMode.CodexConnected, "Subscription"),
                             new PackageSettingsOption(OpenAiAuthMode.ApiKey, "API key"),
-                            new PackageSettingsOption(OpenAiAuthMode.CodexConnected, "ChatGPT plan"),
                         ]
                     ),
                     new PackageSettingsField(
@@ -49,7 +49,7 @@ public static class OpenAiProviderConfiguration
             new PackageSettingsSection(
                 "utility",
                 "Utility model",
-                "Choose the cheap model used for background utility work such as session title generation.",
+                "Choose the model used to name sessions from the first message.",
                 [
                     new PackageSettingsField(
                         UtilityModelSelection.ConfigurationKey,
