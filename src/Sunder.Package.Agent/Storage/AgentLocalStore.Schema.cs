@@ -657,29 +657,39 @@ public sealed partial class AgentLocalStore
         {
             InitializeEmptyDatabase(connection);
         }
-        if (!ValidateCurrentLedger(connection))
+        if (ValidateCurrentLedger(connection) < SubmissionVersion)
         {
             using var transaction = connection.BeginTransaction(deferred: false);
-            if (!ValidateCurrentLedger(connection, transaction))
+            var version = ValidateCurrentLedger(connection, transaction);
+            if (version < InboxVersion)
             {
-                using var command = connection.CreateCommand();
-                command.Transaction = transaction;
-                command.CommandText = InboxSql + """
-
-                    INSERT INTO SchemaMigrations (Version, Name, Checksum, AppliedAtUtc)
-                    VALUES ($version, $name, $checksum, $now);
-                    """;
-                command.Parameters.AddWithValue("$version", InboxVersion);
-                command.Parameters.AddWithValue("$name", InboxName);
-                command.Parameters.AddWithValue("$checksum", InboxChecksum);
-                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-                command.ExecuteNonQuery();
+                ApplyMigration(connection, transaction, InboxVersion, InboxName, InboxChecksum, InboxSql);
+            }
+            if (version < SubmissionVersion)
+            {
+                ApplyMigration(connection, transaction, SubmissionVersion, SubmissionName, SubmissionChecksum, SubmissionSql);
             }
             transaction.Commit();
         }
 
         EnableWriteAheadLogging(connection);
         EnableSecureDelete(connection);
+    }
+
+    private static void ApplyMigration(SqliteConnection connection, SqliteTransaction transaction, int version,
+        string name, string checksum, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql + """
+
+            INSERT INTO SchemaMigrations (Version, Name, Checksum, AppliedAtUtc) VALUES ($version, $name, $checksum, $now);
+            """;
+        command.Parameters.AddWithValue("$version", version);
+        command.Parameters.AddWithValue("$name", name);
+        command.Parameters.AddWithValue("$checksum", checksum);
+        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
     }
 
     private static void InitializeEmptyDatabase(SqliteConnection connection)
@@ -728,7 +738,7 @@ public sealed partial class AgentLocalStore
         return command.ExecuteScalar() is null;
     }
 
-    private static bool ValidateCurrentLedger(
+    private static int ValidateCurrentLedger(
         SqliteConnection connection,
         SqliteTransaction? transaction = null)
     {
@@ -759,11 +769,15 @@ public sealed partial class AgentLocalStore
             {
                 throw InvalidLedger("the baseline identity or checksum does not match this build");
             }
-            if (!reader.Read()) return false;
+            if (!reader.Read()) return BaselineVersion;
             if (reader.GetInt32(0) != InboxVersion || reader.GetString(1) != InboxName ||
-                !string.Equals(reader.GetString(2), InboxChecksum, StringComparison.OrdinalIgnoreCase) || reader.Read())
+                !string.Equals(reader.GetString(2), InboxChecksum, StringComparison.OrdinalIgnoreCase))
                 throw InvalidLedger("unexpected migration after the transcript baseline");
-            return true;
+            if (!reader.Read()) return InboxVersion;
+            if (reader.GetInt32(0) != SubmissionVersion || reader.GetString(1) != SubmissionName ||
+                !string.Equals(reader.GetString(2), SubmissionChecksum, StringComparison.OrdinalIgnoreCase) || reader.Read())
+                throw InvalidLedger("unexpected migration after the session inbox");
+            return SubmissionVersion;
         }
         catch (InvalidOperationException exception) when (!exception.Message.StartsWith(
                    "Agent schema migration ledger validation failed:",

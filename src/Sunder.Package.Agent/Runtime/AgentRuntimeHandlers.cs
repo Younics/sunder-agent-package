@@ -583,6 +583,34 @@ internal sealed class AgentSessionCommandHandler(
     AgentSessionDeletionFence deletionFence,
     AgentRuntimeChangeHub changes)
 {
+    public ValueTask<AgentPackageAccessSnapshot> HandleAsync(AgentPackageAccessRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var session = sessions.GetSession(request.SessionId);
+        if (session is null || session.ParentSessionId is not null || deletionFence.IsFenced(session)
+            || session.WorkspaceId != request.WorkspaceId || session.ProfileId != request.ProfileId)
+            throw new AgentOwnerOperationException("This session's workspace or profile changed. Reopen package access.");
+        if (request.Access != AgentPackageAccess.Read)
+        {
+            bool? allowSteer = request.Access switch
+            {
+                AgentPackageAccess.Queue => false,
+                AgentPackageAccess.QueueAndSteer => true,
+                AgentPackageAccess.Revoke => null,
+                _ => throw new AgentOwnerOperationException("Unknown package access level."),
+            };
+            try
+            {
+                sessions.Store.SetSubmissionGrant(request.SessionId, request.WorkspaceId, request.ProfileId,
+                    request.PackageId ?? "", allowSteer);
+            }
+            catch (AgentUserTurnAdmissionException exception) { throw new AgentOwnerOperationException(exception.Message, exception); }
+            sessions.PublishCommittedSessionChanged(request.SessionId);
+        }
+        return ValueTask.FromResult(new AgentPackageAccessSnapshot(request.SessionId, request.WorkspaceId,
+            request.ProfileId, sessions.Store.GetSubmissionGrants(request.SessionId)));
+    }
+
     public async ValueTask<AgentSessionCommandResult> HandleAsync(
         AgentSessionCommand request, CancellationToken cancellationToken = default)
     {

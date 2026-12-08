@@ -382,6 +382,95 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task PublicSubmissionCancellationDuringProviderDispatchIsBoundToTheRpcCaller()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var provider = new ScriptedProvider((_, _) => Complete("second caller's response"), beforeExecutionHandler: async token =>
+        {
+            if (Interlocked.Increment(ref calls) != 1) return;
+            entered.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            finally { exited.TrySetResult(); }
+        });
+        using var runtime = AgentTestRuntime.Create(provider);
+        var sessionId = await runtime.CreateSessionAsync("noop");
+        var session = runtime.SessionService.GetSession(sessionId)!;
+        var stop = new AgentRunStopCoordinator(runtime.SessionService, runtime.PermissionService,
+            runtime.MemoryCoordinator, runtime.ActiveRunRegistry, runtime.ProfileService);
+        var service = new AgentSessionSubmissionService(runtime.SessionService, runtime.RunCoordinator, stop,
+            AgentSessionTransitionGate.Shared, AgentSessionDeletionFence.Shared);
+        var registration = service.CreateSunderRpcProviderRegistration();
+        using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
+        using var providers = new RegressionTestSourceProviders();
+        var endpoint = state.AddGenerated("younics.ai.agent", service, registration, providers, registration.ProviderId).Endpoint;
+        const string first = "example.automation";
+        const string second = "example.other";
+        var requestId = Guid.NewGuid();
+        var key = JsonSerializer.SerializeToElement(requestId);
+        JsonElement Request(string message) => JsonSerializer.SerializeToElement(new
+        {
+            requestId, sessionId, workspaceId = runtime.CurrentWorkspaceId, profileId = runtime.CurrentProfileId, message,
+        });
+        Task<JsonElement> Invoke(string caller, string method, JsonElement request) =>
+            new RegressionTestRpcClient(state, caller).InvokeAsync(endpoint, "session-submissions", method, request).AsTask();
+        var steerId = Guid.NewGuid();
+        JsonElement Steer(long? revision)
+        {
+            var request = new Dictionary<string, object>
+            {
+                ["requestId"] = steerId, ["sessionId"] = sessionId, ["workspaceId"] = runtime.CurrentWorkspaceId,
+                ["profileId"] = runtime.CurrentProfileId, ["message"] = "Please include a summary.", ["mode"] = "steer",
+            };
+            if (revision is not null) request["expectedRunRevision"] = revision.Value;
+            return JsonSerializer.SerializeToElement(request);
+        }
+        var denied = await Assert.ThrowsAsync<SunderRpcException>(() => Invoke(first, "submit", Request("ungranted")));
+        Assert.Equal("agent.submissions.access-denied", denied.Error.Code);
+        foreach (var caller in new[] { first, second })
+            runtime.Store.SetSubmissionGrant(sessionId, session.WorkspaceId!, session.ProfileId!, caller, false);
+        var pending = await Invoke(first, "submit", Request("first"));
+        Assert.Equal("pending", pending.GetProperty("state").GetString());
+        Assert.Equal("queue", pending.GetProperty("mode").GetString());
+        Assert.Equal(JsonValueKind.Null, (await Invoke(second, "get-status", key)).ValueKind);
+        Assert.Equal(JsonValueKind.Null, (await Invoke(second, "cancel", key)).ValueKind);
+        Assert.Equal("agent.submissions.request-conflict",
+            (await Assert.ThrowsAsync<SunderRpcException>(() => Invoke(first, "submit", Request("changed")))).Error.Code);
+        await Invoke(second, "submit", Request("second"));
+        await runtime.Dispatcher.StartAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var running = await Invoke(first, "get-status", key);
+            Assert.Equal("running", running.GetProperty("state").GetString());
+            Assert.Equal("pending", (await Invoke(second, "get-status", key)).GetProperty("state").GetString());
+            var revision = running.GetProperty("runRevision").GetInt64();
+            Assert.Equal("agent.submissions.invalid-input",
+                (await Assert.ThrowsAsync<SunderRpcException>(() => Invoke(second, "submit", Steer(null)))).Error.Code);
+            Assert.Equal("agent.submissions.access-denied",
+                (await Assert.ThrowsAsync<SunderRpcException>(() => Invoke(second, "submit", Steer(revision)))).Error.Code);
+            runtime.Store.SetSubmissionGrant(sessionId, session.WorkspaceId!, session.ProfileId!, second, true);
+            Assert.Equal("agent.submissions.invalid-input",
+                (await Assert.ThrowsAsync<SunderRpcException>(() => Invoke(second, "submit", Steer(revision + 1)))).Error.Code);
+            var steering = await Invoke(second, "submit", Steer(revision));
+            Assert.Equal("steer", steering.GetProperty("mode").GetString());
+            var cancelled = await Invoke(first, "cancel", key);
+            Assert.Equal("cancelled", cancelled.GetProperty("state").GetString());
+            Assert.Equal(running.GetProperty("runId").GetGuid(), cancelled.GetProperty("runId").GetGuid());
+            var staleSteer = await Invoke(second, "get-status", JsonSerializer.SerializeToElement(steerId));
+            Assert.Equal("cancelled", staleSteer.GetProperty("state").GetString());
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitUntilAsync(() => runtime.Store.GetPackageSubmissionStatus(second, requestId)?.State == AgentSubmissionState.Completed);
+            var completed = await Invoke(second, "cancel", key);
+            Assert.Equal("second caller's response", completed.GetProperty("responsePreview").GetString());
+            Assert.NotEqual(running.GetProperty("runId").GetGuid(), completed.GetProperty("runId").GetGuid());
+            Assert.Equal(JsonValueKind.Null, (await Invoke(first, "submit", Request("first"))).GetProperty("responsePreview").ValueKind);
+        }
+        finally { await runtime.Dispatcher.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task StopBetweenTurnsCancelsTheQueueWithoutChangingTheFinishedRun()
     {
         var provider = new ScriptedProvider((_, _) => Complete("done"));
