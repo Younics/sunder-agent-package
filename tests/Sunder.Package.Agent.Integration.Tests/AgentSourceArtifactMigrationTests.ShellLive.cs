@@ -27,9 +27,23 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var token = deadline.Token;
         var attempts = Path.Combine(root, "live-launches");
         var release = Path.Combine(root, "live-release");
-        var command = OperatingSystem.IsWindows()
-            ? "echo launch>>live-launches & echo pre-exit & powershell.exe -NoProfile -NonInteractive -Command \"while (-not (Test-Path -LiteralPath 'live-release')) { Start-Sleep -Milliseconds 100 }\" & echo finished & exit 23"
-            : "echo launch >> live-launches; echo pre-exit; while [ ! -f live-release ]; do sleep 0.1; done; echo finished; exit 23";
+        var command = "echo launch >> live-launches; echo pre-exit; while [ ! -f live-release ]; do sleep 0.1; done; echo finished; exit 23";
+        if (OperatingSystem.IsWindows())
+        {
+            const string script = "live-command.cmd";
+            // Check the same release file as the test, without a second shell or its working directory.
+            await File.WriteAllLinesAsync(Path.Combine(root, script),
+                [
+                    "@echo off",
+                    "echo launch>>\"%~dp0live-launches\"",
+                    "echo pre-exit",
+                    ":wait_for_release",
+                    """if not exist "%~dp0live-release" goto wait_for_release""",
+                    "echo finished",
+                    "exit /b 23",
+                ], token);
+            command = @"call .\" + script;
+        }
         var context = ShellRunContext(execution, "live-shell-call", shell.PackageId);
         var args = new { command, foregroundWaitSeconds = 0, timeoutSeconds = 30 };
         var gate = target.BlockCommandStart = new FilesCallGate();
@@ -53,7 +67,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.False(result.IsError, result.Content);
             using var receipt = JsonDocument.Parse(result.StructuredPayloadJson!);
             Assert.Equal(id, receipt.RootElement.GetProperty("commandId").GetGuid());
-            var detail = await ReadUntil(owner, id, item => item.GetProperty("output").GetString()!.Contains("pre-exit", StringComparison.Ordinal));
+            var detail = await ReadUntil(owner, id, "output before exit",
+                item => item.GetProperty("output").GetString()!.Contains("pre-exit", StringComparison.Ordinal));
             Assert.Equal("running", detail.GetProperty("item").GetProperty("state").GetString());
             Assert.DoesNotContain("finished", detail.GetProperty("output").GetString()!);
             // A new panel client and a retried tool call must join the original job.
@@ -82,7 +97,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var mutation = await writer.WaitAsync(token);
             Assert.False(mutation.IsError, mutation.Summary);
             Assert.Equal("written after exit", await File.ReadAllTextAsync(writtenPath, token));
-            var final = await ReadUntil(reattached, id, item => item.GetProperty("item").GetProperty("state").GetString() == "completed");
+            var final = await ReadUntil(reattached, id, "completion after release",
+                item => item.GetProperty("item").GetProperty("state").GetString() == "completed");
             Assert.Equal(23, final.GetProperty("item").GetProperty("exitCode").GetInt32());
             Assert.Contains("finished", final.GetProperty("output").GetString());
             Assert.Equal("launch", Assert.Single(await File.ReadAllLinesAsync(attempts, token)).Trim());
@@ -98,7 +114,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.False(retry.IsError, retry.Content);
             var lostId = (await Query(owner, "list", new { })).EnumerateArray().Single(item => item.GetProperty("commandId").GetGuid() != id)
                 .GetProperty("commandId").GetGuid();
-            await ReadUntil(owner, lostId, item => item.GetProperty("item").GetProperty("exitCode").ValueKind == JsonValueKind.Number);
+            var recovered = await ReadUntil(owner, lostId, "completion after reconnecting",
+                item => item.GetProperty("item").GetProperty("state").GetString() == "completed");
+            Assert.Equal(0, recovered.GetProperty("item").GetProperty("exitCode").GetInt32());
             Assert.Equal("once", Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "lost-launch"), token)).Trim());
             Assert.Equal(2, target.Calls.Count(item => item.Method == "start-command"));
         }
@@ -114,13 +132,24 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Task<JsonElement> Query(RegressionTestRpcClient caller, string method, object data)
             => caller.InvokeAsync(endpoint, "commands", method, JsonSerializer.SerializeToElement(data), cancellationToken: token).AsTask();
 
-        async Task<JsonElement> ReadUntil(RegressionTestRpcClient caller, Guid id, Func<JsonElement, bool> ready)
+        async Task<JsonElement> ReadUntil(RegressionTestRpcClient caller, Guid id, string expected, Func<JsonElement, bool> ready)
         {
-            while (true)
+            JsonElement last = default;
+            try
             {
-                var detail = await Query(caller, "detail", id);
-                if (ready(detail)) return detail;
-                await Task.Delay(50, token);
+                while (true)
+                {
+                    last = await Query(caller, "detail", id);
+                    if (ready(last)) return last;
+                    var state = last.GetProperty("item").GetProperty("state").GetString();
+                    if (state is "completed" or "failed" or "canceled" or "timed-out")
+                        Assert.Fail($"Command reached {state} while waiting for {expected}: {last}");
+                    await Task.Delay(50, token);
+                }
+            }
+            catch (OperationCanceledException error) when (token.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Timed out waiting for {expected}. Last command detail: {last}", error);
             }
         }
     }
