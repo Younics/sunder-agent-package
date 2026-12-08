@@ -11,6 +11,7 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia;
+using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
@@ -114,18 +115,23 @@ public sealed class AgentChatLayoutTests
                 Assert.False(button.IsEffectivelyEnabled);
                 model.DraftMessage = $"Draft for {kind}";
                 Assert.True(button.IsEffectivelyEnabled);
-                button.Command!.Execute(button.CommandParameter);
+                var submission = Assert.IsAssignableFrom<IAsyncRelayCommand>(button.Command)
+                    .ExecuteAsync(button.CommandParameter);
                 if (kind == AgentRunCommandKind.Replace)
                 {
                     await WaitUntilAsync(() => gateway.Commands.Count == 3);
                     model.DraftMessage = "Keep typing while the reply is in flight";
                     gateway.ConfirmReplace.TrySetResult();
+                    await submission.WaitAsync(TimeSpan.FromSeconds(10));
                     await WaitUntilAsync(() => button.IsEffectivelyEnabled);
                     Assert.Equal("Keep typing while the reply is in flight", model.DraftMessage);
                 }
                 else
                 {
-                    await WaitUntilAsync(() => model.DraftMessage.Length == 0);
+                    // Clearing the accepted draft precedes releasing this session's
+                    // submission slot. The next action must observe both changes.
+                    await submission.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Empty(model.DraftMessage);
                 }
                 var request = gateway.Commands[^1];
                 Assert.Equal(kind, request.Kind);
