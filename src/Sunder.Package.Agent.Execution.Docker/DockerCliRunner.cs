@@ -100,7 +100,7 @@ public class DockerCliRunner(IPackageContext packageContext)
         IProgress<string>? progress = null)
         => RunProcessAsync(args, timeoutSeconds, cancellationToken, standardInput, progress, liveOutput: null);
 
-    private async Task<DockerCliRunResult> RunProcessAsync(
+    internal virtual async Task<DockerCliRunResult> RunProcessAsync(
         IReadOnlyList<string> args,
         int timeoutSeconds,
         CancellationToken cancellationToken,
