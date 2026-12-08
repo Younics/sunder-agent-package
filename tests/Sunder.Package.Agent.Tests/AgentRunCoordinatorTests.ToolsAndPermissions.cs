@@ -71,16 +71,17 @@ public sealed partial class AgentRunCoordinatorTests
     {
         const string answer = "Use the blue version";
         const string arguments = """{"question":"Which version?","options":["Blue","Green"]}""";
+        var inspect = new TestTool("inspect", concurrencyMode: AgentToolConcurrencyMode.ParallelSafe);
         var provider = new ScriptedProvider((request, _) =>
         {
             var items = request.Turns.SelectMany(turn => turn.Items);
             return items.Any(item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "choice")
                 ? Complete("Used the answer.")
-                : ToolRequests(new("choice", "question", arguments), new("second-choice", "question", arguments));
+                : ToolRequests(new("choice", "question", arguments), new("inspect-version", "inspect", "{}"));
         }, supportsMultipleToolCalls: true);
-        using var runtime = AgentTestRuntime.Create(provider);
+        using var runtime = AgentTestRuntime.Create(provider, inspect);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, new AgentQuestionToolSource(), AgentQuestionToolSource.Owner);
-        var first = await runtime.CreateSessionAsync("question");
+        var first = await runtime.CreateSessionAsync("question", "inspect");
         using var changes = new AgentRuntimeChangeHub(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService);
         using var transfers = new AgentAttachmentTransferService(new TestPackageContext(runtime.RootPath));
         var handler = new AgentRunCommandHandler(runtime.RunCoordinator, runtime.SessionService, transfers, changes);
@@ -113,8 +114,9 @@ public sealed partial class AgentRunCoordinatorTests
         var result = Assert.Single(provider.Requests[^1].Turns.SelectMany(turn => turn.Items),
             item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "choice");
         Assert.Contains(answer, result.TextContent);
-        var sibling = Assert.Single(runtime.Store.ListToolExecutions(chosen.SessionId), execution => execution.CallId == "second-choice");
+        var sibling = Assert.Single(runtime.Store.ListToolExecutions(chosen.SessionId), execution => execution.CallId == "inspect-version");
         Assert.Null(sibling.StartedAtUtc);
+        Assert.Equal(0, inspect.ExecutionCount);
         Assert.Equal("tool-batch-canceled", runtime.Store.GetToolExecutionResult(sibling.ExecutionId)?.ErrorCode);
         Assert.Single(runtime.SessionService.ListTurns(chosen.SessionId), turn => turn.Role == AgentMessageRole.User);
         Assert.Empty(runtime.Store.ListSessionPermissionApprovals(chosen.SessionId));
