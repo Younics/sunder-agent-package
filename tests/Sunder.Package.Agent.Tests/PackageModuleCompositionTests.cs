@@ -65,6 +65,10 @@ public sealed class PackageModuleCompositionTests
                 PackageView("younics.ai.agent.subagents.sessions", "Sunder.Package.Agent.Subagents.PackageViews.SubsessionsView"),
                 PackageView("younics.ai.agent.subagents", "Sunder.Package.Agent.Subagents.PackageViews.SubagentsView"),
             ],
+            ["Sunder.Package.Agent.Tools.Shell"] =
+            [
+                PackageView("younics.ai.agent.tools.shell.commands", "Sunder.Package.Agent.Tools.Shell.CommandsView"),
+            ],
         };
 
     public static IEnumerable<object[]> AppPackageNames

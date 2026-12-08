@@ -138,7 +138,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(AgentPermissionBoundaryIds.SelectedExecutionTarget, permission.BoundaryId); Assert.True(permission.IsMutation);
             Assert.Equal(echo, permission.Command); Assert.Empty(permission.ResourceCapabilities);
             Assert.Null(await toolSource.PreflightAsync(execution, new("shell", JsonSerializer.Serialize(new { command = echo }))));
-            if (commandTarget is not null) await VerifyLiveShellCommand(workspaceRoot, execution, context, state, commandTarget, target, Execute);
+            if (commandTarget is not null)
+            {
+                await VerifyLiveShellCommand(workspaceRoot, execution, context, state, commandTarget, target, Execute);
+                await VerifyRunOwnedShell(workspaceRoot, workspace, binding, state, commandTarget);
+            }
             else
             {
                 var unary = ShellRunContext(execution, "unary-call", context.PackageId);

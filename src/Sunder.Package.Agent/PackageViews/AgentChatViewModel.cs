@@ -557,15 +557,17 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private Task StopRunAsync()
-        => RunOperationAsync(
-            StopRunOperation,
-            StopRunCoreAsync,
-            cancellationToken => ReconcileChatSnapshotAsync(cancellationToken));
-
-    private async Task StopRunCoreAsync(CancellationToken cancellationToken)
+    private Task StopRunAsync(AgentSessionListItemViewModel? session)
     {
-        var selectedSession = SelectedSession;
+        var target = session ?? SelectedSession;
+        return RunOperationAsync(
+            StopRunOperation,
+            cancellationToken => StopRunCoreAsync(target, cancellationToken),
+            cancellationToken => ReconcileChatSnapshotAsync(cancellationToken));
+    }
+
+    private async Task StopRunCoreAsync(AgentSessionListItemViewModel? selectedSession, CancellationToken cancellationToken)
+    {
         if (selectedSession is null)
         {
             return;

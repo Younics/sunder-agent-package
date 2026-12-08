@@ -1,6 +1,8 @@
 #if SUNDER_AGENT_LIVE_COMMANDS
 using System.Diagnostics;
+using System.Text.Json;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 using IExecutionCommandsService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService;
@@ -47,6 +49,23 @@ internal sealed partial class ShellCommandRuns
         {
             await issuer.Service.CancelCommandAsync(ticket, token).ConfigureAwait(false);
             return Receipt(toolId, descriptor, await RefreshAsync(row, token).ConfigureAwait(false));
+        }
+
+        if (context.ResourceOperation!.ActionId == AgentShellCommandReservation.ReserveAction)
+        {
+            // Only the successful insert returns the capability to the run owner.
+            // A repeated call may inspect this command, but never instruct a new Start.
+            var reservation = new AgentShellCommandReservation(row.Item.CommandId, ticket.TicketId, ticket.SessionId,
+                ticket.WorkspaceId, ticket.BindingId, row.RunId, row.Revision, context.ToolCallId!,
+                issuer.PackageId, issuer.PackageVersion, issuer.ProviderId, issuer.ActivationId,
+                issuer.ActivationEpoch, issuer.SessionGeneration, foregroundSeconds);
+            return new()
+            {
+                ToolId = toolId, Summary = "Shell command reserved", Content = null, StructuredPayloadJson = null,
+                Sources = null, WasTruncated = false, IsError = false, ErrorCode = AgentShellCommandReservation.Reserved,
+                BackendId = $"{descriptor.TargetKind}:{descriptor.TargetId}",
+                PresentationPayloadJson = JsonSerializer.Serialize(reservation), RequiresPromptContextRefresh = false,
+            };
         }
 
         try

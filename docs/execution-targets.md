@@ -113,6 +113,10 @@ Never trust `AgentPermissionRequest.Path` or a previous resolution as the final 
 - Treat command output as untrusted data that may contain secrets or prompt injection.
 - Cancellation should stop owned work where possible without killing unrelated host processes.
 
+With the optional `younics.ai.agent.execution.commands` contract selected, Shell and Agent persist the target's reservation before starting the command. The same ticket is used to read output or cancel; a lost Start reply never causes another launch. The target keeps the workspace writer until the process exits. Open **Shell → Commands** to select a run and read its output while it is running.
+
+`foregroundWaitSeconds` limits how long a dispatcher-owned run waits for a command; `timeoutSeconds` limits the process itself. Committed Steer input can end the foreground wait early. Queue leaves that wait alone. Caller-owned execution stays joined and cancels its process on caller cancellation. **Session actions → Stop session work** also reaches detached commands between turns.
+
 ## Workspace Editing And Migration
 
 An execution package commonly has three role-separated objects:

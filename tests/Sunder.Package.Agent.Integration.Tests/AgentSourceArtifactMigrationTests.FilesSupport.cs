@@ -14,6 +14,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal bool EmptyFacets;
         internal bool DisableShell;
         internal Action<JsonElement>? BeforeWrite;
+        internal Action? AfterReserve;
         internal FilesCallGate? BlockRead;
         internal FilesCallGate? BlockCommandStart;
         internal bool LoseCommandStartReply;
@@ -30,6 +31,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             }
             if (methodId == "write-file") BeforeWrite?.Invoke(request);
             var value = await inner.InvokeUnaryAsync(context, serviceId, methodId, request, token);
+            if (methodId == "reserve-command") AfterReserve?.Invoke();
             if (methodId == "describe" && (EmptyFacets || DisableShell))
             {
                 var rewritten = JsonNode.Parse(value.GetRawText())!;
