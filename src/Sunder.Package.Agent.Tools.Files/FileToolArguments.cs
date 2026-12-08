@@ -13,6 +13,7 @@ internal static class FileToolArguments
             || !values!.TryReadRequiredString("path", out var path, out error)
             || !values.TryReadOptionalInt32("offset", out var offset, out error)
             || !values.TryReadOptionalInt32("limit", out var limit, out error)
+            || !values.TryReadOptionalString("nearText", out var nearText, out error)
             || !ValidatePath(path, out error)
             || !ValidateRange(offset, limit, out error))
         {
@@ -20,7 +21,12 @@ internal static class FileToolArguments
             return false;
         }
 
-        args = new FileReadArgs(path!, offset, limit);
+        if (nearText is not null && (string.IsNullOrWhiteSpace(nearText) || nearText.Length > 160 || nearText.Contains('\n') || nearText.Contains('\r')))
+        {
+            error = Prefix("read", "`nearText` must be a single nonblank line of at most 160 characters.");
+            return false;
+        }
+        args = new FileReadArgs(path!, offset, limit, nearText?.Trim());
         return true;
     }
 
@@ -192,7 +198,7 @@ internal static class FileToolArguments
     }
 }
 
-internal sealed record FileReadArgs(string Path, int? Offset = null, int? Limit = null)
+internal sealed record FileReadArgs(string Path, int? Offset = null, int? Limit = null, string? NearText = null)
 {
     public int EffectiveOffset => Offset ?? 1;
 
