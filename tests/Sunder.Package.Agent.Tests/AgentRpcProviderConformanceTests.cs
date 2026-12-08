@@ -39,7 +39,9 @@ public sealed class AgentRpcProviderConformanceTests
         var registrations = generated.Options.Providers;
         var manifestProviders = ReadManifestProviders("Sunder.Package.Agent");
 
-        Assert.Equal(12, registrations.Count);
+        Assert.Equal(13, registrations.Count);
+        Assert.Contains(registrations, registration => registration.ProviderId == "agent.questions"
+            && registration.ContractId == "younics.ai.agent.tool.source");
         Assert.Empty(Directory.EnumerateFiles(scope.RootPath, "*", SearchOption.AllDirectories));
         Assert.Equal(
             manifestProviders.Keys.Order(StringComparer.Ordinal),
