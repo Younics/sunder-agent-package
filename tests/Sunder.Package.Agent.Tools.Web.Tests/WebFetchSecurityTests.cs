@@ -167,6 +167,22 @@ public sealed class WebFetchSecurityTests
     }
 
     [Fact]
+    public async Task UndeclaredContentAcceptsUtf8TextAndRejectsBinary()
+    {
+        const string text = "Field notes:\n\tcafé 🌱";
+        static WebFetchService WithoutContentType(byte[] bytes) => CreateService(PublicResolver(),
+            new FakeWebFetchHttpClientFactory(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }));
+
+        var result = await WithoutContentType(System.Text.Encoding.UTF8.GetBytes(text))
+            .FetchAsync("https://public.example/notes", "text", null, CancellationToken.None);
+        Assert.Equal(text, result.Content);
+        Assert.Equal("text/plain", result.ContentType);
+        foreach (byte[] body in new byte[][] { [0x61, 0xff], [0x61, 0x01], [0xf0, 0x9f] })
+            await Assert.ThrowsAsync<UnsupportedWebContentException>(() => WithoutContentType(body)
+                .FetchAsync("https://public.example/binary", "text", null, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task FetchAsync_BlocksRedirectWhenHostRebindsToPrivateAddress()
     {
         var resolution = 0;

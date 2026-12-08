@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -65,9 +66,9 @@ public sealed class WebFetchService
 
             response.EnsureSuccessStatusCode();
 
-            var contentType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "application/octet-stream";
-            if (!IsTextual(contentType))
-                throw new UnsupportedWebContentException(contentType);
+            var declaredType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
+            if (declaredType is not null && !IsTextual(declaredType))
+                throw new UnsupportedWebContentException(declaredType);
 
             await using var stream = await response.Content.ReadAsStreamAsync(requestCancellationToken).ConfigureAwait(false);
             using var memoryStream = new MemoryStream();
@@ -94,8 +95,9 @@ public sealed class WebFetchService
             var bytes = memoryStream.GetBuffer().AsSpan(0, (int)memoryStream.Length);
             if (bytes.Contains((byte)0) || bytes.StartsWith("%PDF-"u8) || bytes.StartsWith("GIF89a"u8)
                 || bytes.StartsWith("GIF87a"u8) || bytes is [0xff, 0xd8, 0xff, ..])
-                throw new UnsupportedWebContentException($"{contentType} (binary body)");
-            var rawContent = Encoding.UTF8.GetString(bytes);
+                throw new UnsupportedWebContentException($"{declaredType ?? "unspecified"} (binary body)");
+            var rawContent = declaredType is null ? ReadUndeclaredText(bytes, wasTruncated) : Encoding.UTF8.GetString(bytes);
+            var contentType = declaredType ?? "text/plain";
             string? title = null;
             var renderedContent = rawContent;
             if (contentType is "text/html" or "application/xhtml+xml")
@@ -154,7 +156,21 @@ public sealed class WebFetchService
            || type is "application/json" or "application/xml" or "application/javascript"
                or "application/yaml" or "application/x-yaml" or "application/x-www-form-urlencoded"
            || type.StartsWith("application/", StringComparison.Ordinal)
-               && (type.EndsWith("+json", StringComparison.Ordinal) || type.EndsWith("+xml", StringComparison.Ordinal));
+                && (type.EndsWith("+json", StringComparison.Ordinal) || type.EndsWith("+xml", StringComparison.Ordinal));
+
+    private static string ReadUndeclaredText(ReadOnlySpan<byte> bytes, bool truncated)
+    {
+        var offset = 0;
+        while (offset < bytes.Length)
+        {
+            var status = Rune.DecodeFromUtf8(bytes[offset..], out var rune, out var length);
+            if (truncated && status == OperationStatus.NeedMoreData) break;
+            if (status != OperationStatus.Done || (Rune.IsControl(rune) && rune.Value is not ('\t' or '\r' or '\n' or '\f')))
+                throw new UnsupportedWebContentException("unspecified (binary body)");
+            offset += length;
+        }
+        return Encoding.UTF8.GetString(bytes[..offset]);
+    }
 }
 
 internal sealed class UnsupportedWebContentException(string mediaType)
