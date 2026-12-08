@@ -38,7 +38,7 @@ internal sealed record BrowserCommand(string Action, Guid? TabId = null, string?
         return command;
     }
 
-    private void Validate()
+    internal void Validate()
     {
         if (Action is not ("tabs" or "open" or "preview" or "show" or "navigate" or "back" or "forward"
             or "reload" or "read" or "click" or "fill" or "viewport" or "screenshot" or "logs" or "close"))

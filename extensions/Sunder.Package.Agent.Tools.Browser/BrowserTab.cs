@@ -14,6 +14,9 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     internal IBrowserContext Context { get; } = context;
     internal IPage Page { get; } = page;
     internal SemaphoreSlim Actions { get; } = new(1);
+    private volatile bool _retired;
+    internal bool IsRetired => _retired;
+    internal void Retire() => _retired = true;
     private long _document;
     internal string DocumentReference => $"browser:{Id:D}:{Interlocked.Read(ref _document)}";
 
@@ -34,9 +37,19 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
 
     internal object Describe() => new { tabId = Id, url = SafeUrl(Page.Url), preview = preview is not null };
 
+    internal BrowserViewTab ViewTab() => new(ViewTarget(), SafeUrl(Page.Url), preview is not null);
+
+    internal BrowserViewTarget ViewTarget() => new(SessionId, Id, DocumentReference, Page.Viewport.Width, Page.Viewport.Height);
+
+    internal void RequireViewTarget(BrowserViewTarget target)
+    {
+        RequireSameDocument(target.Document);
+        if (target != ViewTarget()) throw new InvalidOperationException("The browser viewport changed. Wait for the current frame.");
+    }
+
     private void RequireWebDocument()
     {
-        if (!Uri.TryCreate(Page.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+        if (IsRetired || Page.IsClosed || !Uri.TryCreate(Page.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
             || uri.UserInfo.Length != 0 || preview is not null && !preview.ContainsDocument(uri))
             throw new InvalidOperationException("This tab no longer displays an authorized web document.");
     }

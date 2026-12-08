@@ -1,0 +1,25 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Sunder.Package.Agent.Tools.Browser.BrowserView">
+  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6" Margin="8">
+    <ComboBox x:Name="TabPicker" HorizontalAlignment="Stretch" PlaceholderText="Session tabs"
+              AutomationProperties.Name="Browser tabs" SelectionChanged="OnTabChanged" />
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
+      <Button Content="←" AutomationProperties.Name="Back" Click="OnBack" />
+      <Button Grid.Column="1" Content="→" AutomationProperties.Name="Forward" Click="OnForward" />
+      <Button Grid.Column="2" Content="↻" AutomationProperties.Name="Reload" Click="OnReload" />
+      <TextBox Grid.Column="3" x:Name="Address" PlaceholderText="Address" AutomationProperties.Name="Address"
+               KeyDown="OnAddressKey" />
+      <Button Grid.Column="4" x:Name="GoButton" Content="Go" Click="OnGo" />
+      <Button Grid.Column="5" Content="Close" AutomationProperties.Name="Close tab" Click="OnClose" />
+    </Grid>
+    <Grid Grid.Row="2" x:Name="ViewportHost" Background="Transparent" Focusable="True" ClipToBounds="True"
+          AutomationProperties.Name="Live browser viewport"
+          PointerPressed="OnPagePressed" PointerWheelChanged="OnPageWheel" KeyDown="OnPageKey" TextInput="OnPageText">
+      <Image x:Name="ViewportImage" Stretch="Uniform" IsHitTestVisible="False" />
+      <TextBlock x:Name="EmptyMessage" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
+                 Text="Open a page or preview from an Agent session to see its tab here." />
+    </Grid>
+    <TextBlock Grid.Row="3" x:Name="Status" TextWrapping="Wrap" />
+  </Grid>
+</UserControl>

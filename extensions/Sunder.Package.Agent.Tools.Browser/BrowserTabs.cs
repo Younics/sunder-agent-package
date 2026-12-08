@@ -3,7 +3,7 @@ using PuppeteerSharp;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-public sealed class BrowserTabs : IAsyncDisposable
+public sealed partial class BrowserTabs : IAsyncDisposable
 {
     private readonly SemaphoreSlim _registry = new(1);
     private readonly Dictionary<Guid, BrowserTab> _tabs = [];
@@ -86,8 +86,9 @@ public sealed class BrowserTabs : IAsyncDisposable
 
         async Task<BrowserOutput> VisitAsync(string document)
         {
-            if (creating) await tab.Page.BringToFrontAsync();
-            return await tab.ApplyAsync(command, document, token);
+            var result = await tab.ApplyAsync(command, document, token);
+            if (creating || command.Action == "show") RequestPanel(tab);
+            return result;
         }
     }
 
@@ -101,7 +102,7 @@ public sealed class BrowserTabs : IAsyncDisposable
             _browser = await Puppeteer.LaunchAsync(new LaunchOptions
             {
                 ExecutablePath = InstalledBrowser() ?? throw new InvalidOperationException("Desktop Chrome or Chromium was not found."),
-                Headless = false, Pipe = true, Timeout = 20_000, ProtocolTimeout = 20_000,
+                Headless = true, Pipe = true, Timeout = 20_000, ProtocolTimeout = 20_000,
                 IgnoredDefaultArgs = ["--disable-popup-blocking", "--no-sandbox"],
                 DefaultViewport = new() { Width = 1000, Height = 740 },
                 DownloadBehavior = new() { Policy = DownloadPolicy.Deny },
@@ -149,7 +150,11 @@ public sealed class BrowserTabs : IAsyncDisposable
     private async Task CloseTabAsync(BrowserTab tab)
     {
         await _registry.WaitAsync();
-        try { if (!_tabs.Remove(tab.Id)) return; }
+        try
+        {
+            if (!_tabs.Remove(tab.Id)) return;
+            ForgetPanel(tab);
+        }
         finally { _registry.Release(); }
         await CloseContextAsync(tab);
     }
@@ -165,7 +170,11 @@ public sealed class BrowserTabs : IAsyncDisposable
         try
         {
             var owned = _tabs.Values.Where(tab => tab.SessionId == session).ToArray();
-            foreach (var tab in owned) _tabs.Remove(tab.Id);
+            foreach (var tab in owned)
+            {
+                _tabs.Remove(tab.Id);
+                ForgetPanel(tab);
+            }
             await Task.WhenAll(owned.Select(CloseContextAsync));
         }
         finally { _registry.Release(); }
@@ -178,7 +187,9 @@ public sealed class BrowserTabs : IAsyncDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            foreach (var tab in _tabs.Values) ForgetPanel(tab);
             _tabs.Clear();
+            lock (_panelGate) _panelRequested.TrySetCanceled();
             if (_browser is not null) await _browser.DisposeAsync();
         }
         finally { _registry.Release(); }

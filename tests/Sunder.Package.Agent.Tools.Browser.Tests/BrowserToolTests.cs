@@ -7,6 +7,7 @@ using System.Text.Json;
 using BrowserWorker::Sunder.Package.Agent.Tools.Browser;
 using LocalWorker::Sunder.Package.Agent.Execution.Local;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Sdk.Rpc;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 using Xunit;
 
@@ -123,7 +124,7 @@ internal sealed class DesktopBrowserFactAttribute : FactAttribute
     public DesktopBrowserFactAttribute()
     {
         if (Environment.GetEnvironmentVariable("SUNDER_BROWSER_DESKTOP_TESTS") != "1")
-            Skip = "Requires a visible desktop with Chrome or Chromium. Set SUNDER_BROWSER_DESKTOP_TESTS=1 to run.";
+            Skip = "Requires installed Chrome or Chromium. Set SUNDER_BROWSER_DESKTOP_TESTS=1 to run.";
     }
 }
 
@@ -140,6 +141,8 @@ internal sealed class BrowserFixture : IAsyncDisposable
     internal AgentServices.IToolSourceService Source { get; private set; } = null!;
     internal AgentServices.ISessionCleanerService Cleaner { get; private set; } = null!;
     internal string Root => _temp.Path;
+    internal ISunderRpcClient ViewRpc => _catalog.RpcForCaller(BrowserPackage);
+    internal Guid SessionId => _session;
 
     private BrowserFixture()
     {
@@ -150,7 +153,12 @@ internal sealed class BrowserFixture : IAsyncDisposable
             new TestPackageContext(BrowserPackage, Root, version: "0.1.0"), _catalog.RpcForCaller(BrowserPackage));
         _worker = graph.Lifetime;
         foreach (var registration in graph.Options.Providers)
-            _catalog.AddGeneratedProvider(BrowserPackage, registration.Handler, registration);
+        {
+            if (registration.ProviderId == "browser.surface")
+                _catalog.AddPackagedProvider(BrowserPackage, "0.1.0", SunderRpcContractDescriptor.Parse(
+                    File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "browser-surface.rpc.json"))), registration);
+            else _catalog.AddGeneratedProvider(BrowserPackage, registration.Handler, registration);
+        }
     }
 
     internal static async Task<BrowserFixture> CreateAsync()
