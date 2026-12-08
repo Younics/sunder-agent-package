@@ -1,6 +1,7 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using AngleSharp.Html.Parser;
 
 namespace Sunder.Package.Agent.Tools.Web.Services;
 
@@ -64,9 +65,14 @@ public sealed class WebFetchService
 
             response.EnsureSuccessStatusCode();
 
+            var contentType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "application/octet-stream";
+            if (!IsTextual(contentType))
+                throw new UnsupportedWebContentException(contentType);
+
             await using var stream = await response.Content.ReadAsStreamAsync(requestCancellationToken).ConfigureAwait(false);
             using var memoryStream = new MemoryStream();
             var buffer = new byte[8192];
+            var wasTruncated = false;
             while (true)
             {
                 var read = await stream.ReadAsync(buffer, requestCancellationToken).ConfigureAwait(false);
@@ -78,28 +84,38 @@ public sealed class WebFetchService
                 if (memoryStream.Length + read > MaxResponseBytes)
                 {
                     memoryStream.Write(buffer, 0, MaxResponseBytes - (int)memoryStream.Length);
+                    wasTruncated = true;
                     break;
                 }
 
                 memoryStream.Write(buffer, 0, read);
             }
 
-            var contentType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
-            var rawContent = System.Text.Encoding.UTF8.GetString(memoryStream.ToArray());
-            var title = ExtractTitle(rawContent);
-            var renderedContent = format.ToLowerInvariant() switch
+            var bytes = memoryStream.GetBuffer().AsSpan(0, (int)memoryStream.Length);
+            if (bytes.Contains((byte)0) || bytes.StartsWith("%PDF-"u8) || bytes.StartsWith("GIF89a"u8)
+                || bytes.StartsWith("GIF87a"u8) || bytes is [0xff, 0xd8, 0xff, ..])
+                throw new UnsupportedWebContentException($"{contentType} (binary body)");
+            var rawContent = Encoding.UTF8.GetString(bytes);
+            string? title = null;
+            var renderedContent = rawContent;
+            if (contentType is "text/html" or "application/xhtml+xml")
             {
-                "html" => rawContent,
-                "markdown" when contentType.Contains("html", StringComparison.OrdinalIgnoreCase) => ToMarkdown(rawContent),
-                "markdown" => $"```text\n{rawContent}\n```",
-                _ when contentType.Contains("html", StringComparison.OrdinalIgnoreCase) => ExtractPlainText(rawContent),
-                _ => rawContent,
-            };
+                // Parse only the received bytes; subresources and scripts must never make another request.
+                using var document = await new HtmlParser().ParseDocumentAsync(rawContent, requestCancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(document.Title))
+                    title = document.Title.Length <= 256 ? document.Title : document.Title[..256];
+                if (!format.Equals("html", StringComparison.OrdinalIgnoreCase))
+                    renderedContent = WebPageText.Render(document.Body, currentUri, title,
+                        format.Equals("markdown", StringComparison.OrdinalIgnoreCase), MaxContentLength + 1, requestCancellationToken);
+            }
+            else if (format.Equals("markdown", StringComparison.OrdinalIgnoreCase))
+                renderedContent = WebPageText.CodeBlock(rawContent, "text");
 
-            var wasTruncated = renderedContent.Length > MaxContentLength || memoryStream.Length >= MaxResponseBytes;
             if (renderedContent.Length > MaxContentLength)
             {
+                wasTruncated = true;
                 renderedContent = renderedContent[..MaxContentLength];
+                if (char.IsHighSurrogate(renderedContent[^1])) renderedContent = renderedContent[..^1];
             }
 
             var finalUrl = currentUri.ToString();
@@ -133,37 +149,16 @@ public sealed class WebFetchService
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
 
-    private static string? ExtractTitle(string html)
-    {
-        var match = Regex.Match(html, "<title>(.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        return match.Success ? WebUtility.HtmlDecode(match.Groups[1].Value.Trim()) : null;
-    }
-
-    private static string ExtractPlainText(string html)
-    {
-        var withoutScripts = Regex.Replace(html, "<(script|style)[^>]*?>.*?</\\1>", string.Empty, RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        var withBreaks = Regex.Replace(withoutScripts, "<(br|/p|/div|/li|/h1|/h2|/h3|/h4|/h5|/h6)>", "\n", RegexOptions.IgnoreCase);
-        var withoutTags = Regex.Replace(withBreaks, "<[^>]+>", " ");
-        var decoded = WebUtility.HtmlDecode(withoutTags);
-        var normalizedLines = decoded
-            .Split('\n')
-            .Select(line => Regex.Replace(line, "\\s+", " ").Trim())
-            .Where(line => !string.IsNullOrWhiteSpace(line));
-        return string.Join("\n\n", normalizedLines);
-    }
-
-    private static string ToMarkdown(string html)
-    {
-        var title = ExtractTitle(html);
-        var body = ExtractPlainText(html);
-        if (string.IsNullOrWhiteSpace(title))
-        {
-            return body;
-        }
-
-        return $"# {title}\n\n{body}";
-    }
+    private static bool IsTextual(string type)
+        => type.StartsWith("text/", StringComparison.Ordinal)
+           || type is "application/json" or "application/xml" or "application/javascript"
+               or "application/yaml" or "application/x-yaml" or "application/x-www-form-urlencoded"
+           || type.StartsWith("application/", StringComparison.Ordinal)
+               && (type.EndsWith("+json", StringComparison.Ordinal) || type.EndsWith("+xml", StringComparison.Ordinal));
 }
+
+internal sealed class UnsupportedWebContentException(string mediaType)
+    : Exception($"Web fetch does not support content type {mediaType}.");
 
 public sealed record WebFetchResult(
     string Summary,

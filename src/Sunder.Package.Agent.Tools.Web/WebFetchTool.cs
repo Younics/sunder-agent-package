@@ -130,6 +130,10 @@ public sealed class WebFetchTool(WebFetchService fetchService)
             return Failure("Page not found (HTTP 404).", "The origin returned HTTP 404. Check the URL or search for the current page.",
                 "web-fetch-not-found", "http");
         }
+        catch (UnsupportedWebContentException ex)
+        {
+            return Failure(ex.Message, ex.Message, "web-fetch-content-type", "http");
+        }
         catch (Exception ex)
         {
             return Failure(ex.Message, ex.Message, "web-fetch-http");
