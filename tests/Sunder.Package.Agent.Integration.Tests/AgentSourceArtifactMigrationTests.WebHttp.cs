@@ -57,10 +57,29 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal async Task<HttpResponseMessage> Search(HttpRequestMessage request, CancellationToken token)
         {
             using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-            var value = document.RootElement; var method = value.GetProperty("method").GetString()!;
-            Assert.Equal("https", request.RequestUri!.Scheme); Assert.Equal("mcp.exa.ai", request.RequestUri.Host);
+            var value = document.RootElement;
+            Assert.Equal("https", request.RequestUri!.Scheme);
+            if (request.RequestUri.Host == "api.tavily.com")
+            {
+                Assert.Equal("Bearer tavily-canary", request.Headers.Authorization?.ToString());
+                Assert.Equal("/search", request.RequestUri.AbsolutePath);
+                Searches.Enqueue((request.RequestUri, "search", value.Clone()));
+                return new(HttpStatusCode.OK) { Content = new StringContent("""
+                    {"results":[{"url":"https://example.test/tavily","title":"Documentation","content":"Search result."}]}
+                    """, Encoding.UTF8, "application/json") };
+            }
+            var method = value.GetProperty("method").GetString()!;
             Assert.Equal(method, Assert.Single(request.Headers.GetValues("Mcp-Method")));
             Searches.Enqueue((request.RequestUri, method, value.Clone()));
+            if (request.RequestUri.Host == "search.parallel.ai")
+            {
+                Assert.Equal("initialize", method);
+                Assert.Equal("Bearer parallel-canary", request.Headers.Authorization?.ToString());
+                var envelope = new { jsonrpc = "2.0", id = value.GetProperty("id").GetInt32(),
+                    error = new { code = -32000, message = "You've hit the free-tier rate limit for Parallel MCP." } };
+                return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(envelope), Encoding.UTF8, "application/json") };
+            }
+            Assert.Equal("mcp.exa.ai", request.RequestUri.Host);
             if (method != "initialize")
             {
                 Assert.Equal("2025-06-18", Assert.Single(request.Headers.GetValues("MCP-Protocol-Version")));

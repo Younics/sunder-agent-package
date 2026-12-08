@@ -3,6 +3,7 @@ extern alias AgentCore;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using AgentCore::Sunder.Package.Agent.Contracts.Models;
 using AgentCore::Sunder.Package.Agent.PackageViews;
 using AgentCore::Sunder.Package.Agent.Runtime;
@@ -74,6 +75,30 @@ public sealed class ProfileDashboardAuthorityTests
         Assert.Equal(fixture.Profile.Instructions, profileAfterChat.Instructions);
         Assert.Equal(fixture.Assignment, Assert.Single(profileAfterChat.SelectableCapabilityAssignments ?? []));
         Assert.Equal(2, client.DashboardInvocationCount);
+    }
+
+    [Fact]
+    public async Task Gateway_WorkspaceDashboardRefreshPreservesQueuedExecutionTargetChange()
+    {
+        var fixture = CreateProfileDashboardFixture(revision: 0);
+        var client = new ProfileDashboardRuntimeClient(fixture.Snapshot, fixture.Dashboard, fixture.Catalog);
+        await using var gateway = new AgentAppRuntimeGateway(client);
+        var catalogChanges = 0;
+        gateway.SelectableCapabilitiesChanged += () => Interlocked.Increment(ref catalogChanges);
+        await gateway.InitializeAsync();
+        Assert.Empty(await gateway.ListTargetsAsync());
+
+        var target = new AgentExecutionTargetDescriptor("docker", "docker", "Docker", null, true, true);
+        client.SetState(fixture.Snapshot, fixture.Dashboard with { Revision = 2 },
+            fixture.Catalog with { Revision = 2, ExecutionTargets = [target] });
+        await client.DeliverChangeAsync(new(1, AgentRuntimeChangeKind.Workspace));
+        // The workspace refresh can finish at revision 2 before the stream
+        // delivers its catalog event. The dashboard contains no execution targets.
+        Assert.Equal(2, (await gateway.LoadDashboardAsync()).Revision);
+        await client.DeliverChangeAsync(new(2, AgentRuntimeChangeKind.Catalog));
+
+        Assert.Equal(1, Volatile.Read(ref catalogChanges));
+        Assert.Equal(target.TargetId, Assert.Single(await gateway.ListTargetsAsync()).TargetId);
     }
 
     [Fact]
@@ -261,7 +286,9 @@ public sealed class ProfileDashboardAuthorityTests
     {
         var fixture = CreateProfileDashboardFixture(revision: 31);
         var client = new ProfileDashboardRuntimeClient(fixture.Snapshot, fixture.Dashboard, fixture.Catalog);
-        using var gateway = new AgentAppRuntimeGateway(client);
+        await using var gateway = new AgentAppRuntimeGateway(client);
+        await gateway.InitializeAsync();
+        await client.DeliverChangeAsync(new(fixture.Dashboard.Revision, AgentRuntimeChangeKind.Connected));
         using var model = new AgentProfilesViewModel(client, gateway, null, new InlineProfileDispatcher());
         await model.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(5));
         await model.CurrentCapabilityRefresh.WaitAsync(TimeSpan.FromSeconds(5));
@@ -274,17 +301,16 @@ public sealed class ProfileDashboardAuthorityTests
             await release.Task.WaitAsync(token);
         };
         var before = client.CatalogRequests.Count;
-        var applyChange = typeof(AgentAppRuntimeGateway).GetMethod("ApplyCurrentChange", BindingFlags.Instance | BindingFlags.NonPublic)!;
         try
         {
-            _ = applyChange.Invoke(gateway, [new AgentRuntimeChange(32, AgentRuntimeChangeKind.Catalog)]);
+            await client.DeliverChangeAsync(new(32, AgentRuntimeChangeKind.Catalog));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(model.IsBusy);
             Assert.True(model.IsEditorEnabled);
             var option = Assert.Single(model.PackageCapabilities);
             option.IsEnabled = false;
             for (var revision = 33; revision <= 42; revision++)
-                _ = applyChange.Invoke(gateway, [new AgentRuntimeChange(revision, AgentRuntimeChangeKind.Catalog)]);
+                await client.DeliverChangeAsync(new(revision, AgentRuntimeChangeKind.Catalog));
             release.TrySetResult();
             await model.CurrentCapabilityRefresh.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -443,6 +469,8 @@ public sealed class ProfileDashboardAuthorityTests
         private AgentChatSnapshotProjection _snapshot = snapshot;
         private AgentDashboardProjection _dashboard = dashboard;
         private AgentCatalogProjection _catalog = catalog;
+        private readonly Channel<(AgentRuntimeChange Change, TaskCompletionSource Delivered)> _changes =
+            Channel.CreateUnbounded<(AgentRuntimeChange, TaskCompletionSource)>();
         private int _dashboardInvocationCount;
         private int _profileQueryCount;
 
@@ -545,14 +573,25 @@ public sealed class ProfileDashboardAuthorityTests
             }
         }
 
+        public async Task DeliverChangeAsync(AgentRuntimeChange change)
+        {
+            var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await _changes.Writer.WriteAsync((change, delivered));
+            await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
         public override async IAsyncEnumerable<TEvent> ObserveAsync<TRequest, TEvent>(
             TRequest request,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
             where TRequest : class
             where TEvent : class
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            yield break;
+            await foreach (var (change, delivered) in _changes.Reader.ReadAllAsync(cancellationToken))
+            {
+                yield return (TEvent)(object)change;
+                // The gateway has handled this change when it asks for the next one.
+                delivered.TrySetResult();
+            }
         }
     }
 

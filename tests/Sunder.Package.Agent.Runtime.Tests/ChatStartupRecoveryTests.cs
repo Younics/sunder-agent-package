@@ -165,6 +165,7 @@ public sealed class ChatStartupRecoveryTests
         viewModel.ReportStartupFailure(failure);
         Assert.False(viewModel.IsInitialized);
 
+        await client.FirstUnavailableWatch.Task.WaitAsync(TimeSpan.FromSeconds(10));
         client.MakeReady();
         await WaitUntilAsync(() => viewModel.IsInitialized);
 
@@ -482,6 +483,7 @@ public sealed class ChatStartupRecoveryTests
     {
         private int _isAvailable;
         private int _successfulSnapshotInvocationCount;
+        public TaskCompletionSource FirstUnavailableWatch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool IsAvailable => Volatile.Read(ref _isAvailable) != 0;
 
@@ -501,6 +503,13 @@ public sealed class ChatStartupRecoveryTests
             {
                 throw RuntimeUnavailable();
             }
+            // When the first watch failed before reporting a runtime identity,
+            // the gateway resnapshots the dashboard before reporting Connected.
+            if (request is AgentDashboardRequest)
+            {
+                return ValueTask.FromResult((TResponse)(object)new AgentDashboardProjection(
+                    snapshot.Revision, snapshot.Profiles, snapshot.Workspaces, snapshot.WorkspaceBindings));
+            }
             if (request is not AgentChatSnapshotRequest)
             {
                 throw new NotSupportedException(typeof(TRequest).Name);
@@ -518,6 +527,7 @@ public sealed class ChatStartupRecoveryTests
         {
             if (!IsAvailable)
             {
+                FirstUnavailableWatch.TrySetResult();
                 throw RuntimeUnavailable();
             }
 

@@ -87,6 +87,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Contains("<script>", html.Content!, StringComparison.Ordinal);
             var fetchPresentation = await source.PresentationAsync(new AgentToolPresentationRequest("web_fetch", "{\"url\":\"https://public.example/final\"}", fetched.Summary, fetched.Content, fetched.StructuredPayloadJson, null, false, null, fetched.BackendId));
             Assert.Contains("public.example", fetchPresentation!.DetailMarkdown!, StringComparison.Ordinal);
+            var missing = await Execute("web_fetch", new { url = "https://public.example/missing" });
+            Assert.Equal(("http", "web-fetch-not-found", "Page not found (HTTP 404)."), (missing.BackendId, missing.ErrorCode, missing.Summary));
             foreach (var url in new[] { "https://public.example/private", "https://public.example/scheme", "https://rebind.example/start" })
             {
                 var before = peer.Fetches.Count;
@@ -121,12 +123,33 @@ public sealed partial class AgentSourceArtifactMigrationTests
             {
                 peer.SearchMode = mode;
                 var failure = await Execute("web_search", new { query = "controlled failure" });
-                Assert.True(failure.IsError); Assert.Equal("web-search-http", failure.ErrorCode);
+                Assert.True(failure.IsError);
+                Assert.Equal(mode == "tool-error" ? "web-search-provider-error" : "web-search-http", failure.ErrorCode);
+                Assert.Equal("exa", failure.BackendId);
                 Assert.DoesNotContain("exa-secret-canary", JsonSerializer.Serialize(failure, MemoryProviderJson), StringComparison.Ordinal);
                 Assert.DoesNotContain("do-not-echo", failure.Content ?? "", StringComparison.Ordinal);
             }
             Assert.True(peer.LastLargeStream!.WasDisposed); Assert.InRange(peer.LastLargeStream.FinalPosition, 1, 2 * 1024 * 1024 + 1);
             peer.SearchMode = "normal";
+            await context.Settings.SetValueAsync("search.provider", "auto");
+            await context.Secrets.DeleteSecretAsync("search.exa.apiKey");
+            await context.Secrets.SetSecretAsync("search.parallel.apiKey", "parallel-canary");
+            await context.Secrets.SetSecretAsync("search.tavily.apiKey", "tavily-canary");
+            var beforeFallback = peer.Searches.Count;
+            var chat = new Guid(2, 0, 0, new byte[8]);
+            var recovered = await Execute("web_search", new { query = "find documentation" }, session: chat);
+            Assert.False(recovered.IsError, recovered.Content);
+            Assert.Equal("tavily", recovered.BackendId);
+            Assert.Equal("https://example.test/tavily", Assert.Single(recovered.Sources!).Url);
+            var card = await source.PresentationAsync(new("web_search", """{"query":"find documentation"}""",
+                recovered.Summary, recovered.Content, recovered.StructuredPayloadJson, null, false, null, recovered.BackendId));
+            Assert.Equal("Search completed with Tavily.", card!.HeaderText);
+            Assert.Contains("Parallel free-tier search limit reached", card.DetailMarkdown);
+            Assert.DoesNotContain("canary", JsonSerializer.Serialize(recovered, MemoryProviderJson));
+            Assert.Equal("tavily", (await Execute("web_search", new { query = "next" }, session: chat)).BackendId);
+            Assert.Equal(new[] { "initialize", "search", "search" }, peer.Searches.Skip(beforeFallback).Select(s => s.Method));
+            await context.Settings.SetValueAsync("search.provider", "exa");
+            await context.Secrets.SetSecretAsync("search.exa.apiKey", "exa-secret-canary");
             foreach (var stage in new[] { "dns", "fetch", "search" })
             {
                 var gate = peer.BlockNext(stage);
@@ -160,8 +183,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await shutdown.WaitAsync(TimeSpan.FromSeconds(5)); await backend.DisposeAsync();
             Assert.Equal(backend.FetchClients, backend.DisposedFetchClients); Assert.Equal(1, backend.DisposedSearchClients);
 
-            async Task<AgentToolResult> Execute(string tool, object args, CancellationToken token = default)
-                => await source.ExecuteAsync(new(null), new(tool, JsonSerializer.Serialize(args)), token);
+            async Task<AgentToolResult> Execute(string tool, object args, CancellationToken token = default, Guid? session = null)
+                => await source.ExecuteAsync(new(session), new(tool, JsonSerializer.Serialize(args)), token);
         }
         finally { load.Unload(); }
     }

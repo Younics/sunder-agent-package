@@ -347,6 +347,73 @@ public sealed class ToolTranscriptPresentationTests
         Assert.DoesNotContain("Arguments", fetch.DetailMarkdown, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("initialize", false)]
+    [InlineData("tools/list", false)]
+    [InlineData("tools/call", false)]
+    [InlineData("tools/list", true)]
+    public async Task ParallelLimitReachesTheAgentAndTranscriptCard(string stage, bool auto)
+    {
+        using var scope = TestScope.Create();
+        using var catalog = new TestExtensionCatalog();
+        await scope.Context.Settings.SetValueAsync("search.provider", auto ? "auto" : "parallel");
+        var settings = new WebToolsSettingsService(scope.Context);
+        using var http = new HttpClient(new ParallelQuotaHandler(stage));
+        using var exa = new ExaWebSearchBackend(settings, http);
+        using var parallel = new ParallelWebSearchBackend(settings, http);
+        var search = new WebSearchService(exa, parallel, settings);
+        await using var source = new WebToolSource(new WebFetchTool(new WebFetchService()), new WebSearchTool(search, settings));
+        catalog.AddProvider(RegressionTestBindings.ToolSources, source, "younics.ai.agent.tools.web");
+        var provider = await catalog.GetRequiredProviderAsync(catalog.ToolSources);
+        const string args = """{"query":"documentation"}""";
+        var result = await provider.Service.ExecuteAsync(new AgentToolExecutionContext(null), new AgentToolRequest("web_search", args));
+        if (auto)
+        {
+            Assert.False(result.IsError, result.Content);
+            Assert.Equal("exa", result.BackendId);
+            Assert.Equal("https://example.test/documentation", Assert.Single(result.Sources!).Url);
+            Assert.Contains("documentation", result.Content);
+        }
+        else
+        {
+            Assert.True(result.IsError);
+            Assert.Equal(("parallel", "web-search-rate-limited"), (result.BackendId, result.ErrorCode));
+            Assert.Contains("Parallel free-tier search limit reached", result.Content);
+            Assert.Contains(stage, result.Content);
+        }
+        var item = CreateToolItem("web_search", args, result.Content, result.Summary, isError: result.IsError,
+            errorCode: result.ErrorCode, backendId: result.BackendId) with { StructuredPayloadJson = result.StructuredPayloadJson };
+        using var row = TranscriptToolTestHarness.CreateAgentRow(CreateToolTurn(), item, catalog.CreateToolPresentationService(scope.Context));
+        var details = await TranscriptToolTestHarness.ExpandAsync(row);
+        Assert.Contains(auto ? "Search completed with Exa" : "Parallel free-tier search limit reached", row.HeaderDetailText);
+        Assert.DoesNotContain("-32000", row.HeaderDetailText);
+        Assert.Contains(stage, details.DetailMarkdownBuilder.ToString());
+    }
+
+    private sealed class ParallelQuotaHandler(string failedStage) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var exa = request.RequestUri!.Host == "mcp.exa.ai";
+            if (!exa) Assert.Equal("search.parallel.ai", request.RequestUri.Host);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var method = body.RootElement.GetProperty("method").GetString();
+            if (method == "notifications/initialized")
+                return new(System.Net.HttpStatusCode.Accepted) { Content = new ByteArrayContent([]) };
+            var id = body.RootElement.GetProperty("id").GetInt32();
+            object response = !exa && method == failedStage
+                ? new { jsonrpc = "2.0", id, error = new { code = -32000, message = "You've hit the free-tier rate limit for Parallel MCP." } }
+                : method switch
+                {
+                    "initialize" => new { jsonrpc = "2.0", id, result = new { protocolVersion = "2025-06-18", capabilities = new { tools = new { } } } },
+                    "tools/list" => new { jsonrpc = "2.0", id, result = new { tools = new[] { new { name = exa ? "web_search_exa" : "web_search" } } } },
+                    "tools/call" when exa => new { jsonrpc = "2.0", id, result = new { content = new[] { new { type = "text", text = "See https://example.test/documentation" } } } },
+                    _ => throw new InvalidOperationException(method),
+                };
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(response), System.Text.Encoding.UTF8, "application/json") };
+        }
+    }
+
     [Fact]
     public async Task ShellToolSource_Presentation_CompactsLongCommandAndKeepsCommandInDetails()
     {

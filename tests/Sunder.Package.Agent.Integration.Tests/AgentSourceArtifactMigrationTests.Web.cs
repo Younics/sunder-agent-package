@@ -32,7 +32,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.Single(services, service => service.GetProperty("type").GetString() == prefix + name);
             var search = Assert.Single(services, service => service.GetProperty("type").GetString() == prefix + "Backends.ExaWebSearchBackend");
             Assert.Equal(prefix + "Services.WebToolsSettingsService", Assert.Single(search.GetProperty("arguments").EnumerateArray()).GetProperty("serviceType").GetString());
-            Assert.Single(services, service => service.GetProperty("type").GetString() == prefix + "Backends.ParallelWebSearchBackend");
+            foreach (var backend in new[] { "Parallel", "Tavily", "Firecrawl", "TinyFish" })
+                Assert.Single(services, service => service.GetProperty("type").GetString() == prefix + "Backends." + backend + "WebSearchBackend");
             Assert.Single(services, service => service.GetProperty("type").GetString() == prefix + "Services.WebSearchService");
             var fetch = Assert.Single(services, service => service.GetProperty("type").GetString() == prefix + "Services.WebFetchService");
             Assert.Equal(new[] { prefix + "Services.WebUrlNetworkPolicy", prefix + "Services.PinnedWebFetchHttpClientFactory" },
