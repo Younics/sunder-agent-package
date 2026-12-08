@@ -123,6 +123,28 @@ public sealed partial class LocalFileRangeReadTests : IDisposable
     }
 
     [Fact]
+    public async Task GrepKeepsTheMatchWhenALineExceedsTheEntireOutputBudget()
+    {
+        Directory.CreateDirectory(_root);
+        var line = new string('x', 75_000) + " found-42 " + new string('y', 500);
+        await File.WriteAllLinesAsync(Path.Combine(_root, "long.txt"), [line, "found-9"]);
+        var search = await LocalSecureFileSearch.ExecuteAsync(
+            new LocalExecutionRuntimeConfig([_root], _root),
+            new AgentFileSearchRequest { Path = "long.txt", Kind = AgentFileSearchKind.Grep, Pattern = @"found-\d+", Literal = false, Hidden = false },
+            false, approvedResourceReferences: null, CancellationToken.None);
+
+        Assert.False(search.WasTruncated);
+        Assert.Collection(search.Matches, first =>
+        {
+            Assert.Equal(1, first.LineNumber);
+            Assert.InRange(first.Text!.Length, 1, 240);
+            Assert.StartsWith("…", first.Text);
+            Assert.Contains("x found-42 y", first.Text);
+            Assert.EndsWith("…", first.Text);
+        }, second => Assert.Equal("found-9", second.Text));
+    }
+
+    [Fact]
     public void TraversalBudget_EnforcesDepthEntryNameAndCancellationBounds()
     {
         Assert.Throws<LocalSecurePathException>(() =>

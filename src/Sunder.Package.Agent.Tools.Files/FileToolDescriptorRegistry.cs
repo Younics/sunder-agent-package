@@ -41,6 +41,7 @@ internal static class FileToolDescriptorRegistry
         - Use grep to find specific content in large files or files with long lines.
         - If you are unsure of the correct path, use glob to look up filenames by glob pattern.
         - File contents are returned with each line prefixed by its line number.
+        - After an exact edit misses, pass a short fragment of oldString as nearText to see up to five candidate lines from this read page. Use offset and limit to inspect their context before editing.
         - Directory entries are returned one per line, with a trailing slash for subdirectories.
         - Avoid tiny repeated slices. If you need more context, read a larger window.
         - Pages are bounded to about 50 KiB and individual long lines are shortened explicitly. Use grep for omitted long-line content.
@@ -127,7 +128,7 @@ internal static class FileToolDescriptorRegistry
         """;
 
     private const string ReadSchema = """
-        {"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1,"maximum":2000}},"required":["path"],"additionalProperties":false}
+        {"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1,"maximum":2000},"nearText":{"type":"string","minLength":1,"maxLength":160,"description":"Rank candidate lines in this read page against a single short text fragment."}},"required":["path"],"additionalProperties":false}
         """;
 
     private const string WriteSchema = """
