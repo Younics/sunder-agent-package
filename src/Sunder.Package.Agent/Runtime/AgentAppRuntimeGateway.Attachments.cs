@@ -55,6 +55,8 @@ internal sealed partial class AgentAppRuntimeGateway
                 _owner.ExecuteRunCommandAsync,
                 request,
                 cancellationToken).ConfigureAwait(false);
+            if (command.Kind is AgentRunCommandKind.Queue or AgentRunCommandKind.Steer or AgentRunCommandKind.Replace)
+                ValidateBusyInputReceipt(command, result);
             if (result.UserTurn is { } receipt && (receipt.SessionId != command.SessionId
                 || receipt.TurnId != command.UserTurnId || receipt.Role != AgentMessageRole.User || receipt.Kind != AgentTurnKind.Message))
                 throw new InvalidDataException("Runtime returned a different admitted user turn.");

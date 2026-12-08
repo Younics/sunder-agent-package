@@ -53,6 +53,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     IAgentChatPermissionCommandGateway,
     IAgentChatRunGateway,
     IAgentCorrelatedRunGateway,
+    IAgentBusyInputGateway,
     IAgentRunCommandStatusGateway,
     IAgentPresentationInitialization,
     IAgentDashboardLoader,
@@ -451,6 +452,39 @@ internal sealed partial class AgentAppRuntimeGateway :
             _owner.GetRunStatusAsync,
             new AgentRunCommandStatusRequest(sessionId, userTurnId),
             cancellationToken).ConfigureAwait(false)).Status;
+
+    public async Task SubmitBusyInputAsync(AgentRunCommand command, CancellationToken token)
+    {
+        if (command.Kind is not (AgentRunCommandKind.Queue or AgentRunCommandKind.Steer or AgentRunCommandKind.Replace)
+            || command.ExpectedRunRevision is null || command.UserTurnId is null)
+            throw new ArgumentException("Busy input needs an action, a request ID, and the displayed run revision.", nameof(command));
+        await InvokeRunWithAttachmentsAsync(command, [], token).ConfigureAwait(false);
+    }
+
+    private static void ValidateBusyInputReceipt(AgentRunCommand command, AgentRunCommandResult result)
+    {
+        if (result.UserTurnId != command.UserTurnId)
+            throw new InvalidDataException("Runtime did not confirm this session input.");
+        if (command.Kind == AgentRunCommandKind.Replace)
+        {
+            if (result.RunId is null || result.Input is not null || result.Checkpoint is not { } checkpoint
+                || checkpoint.SessionId != command.SessionId || checkpoint.RunRevision - 1 != command.ExpectedRunRevision
+                || result.UserTurn is { } turn && (turn.RunId != result.RunId || turn.RunRevision != checkpoint.RunRevision))
+                throw new InvalidDataException("Runtime did not confirm the replacement run.");
+            return;
+        }
+        var expectedMode = command.Kind == AgentRunCommandKind.Steer ? AgentInputMode.Steer : AgentInputMode.Queue;
+        if (result.UserTurn is not null || result.Checkpoint is not null || result.Input is not { } input
+            || input.SessionId != command.SessionId || input.Mode != expectedMode || !Enum.IsDefined(input.State)
+            || input.RequestId != command.UserTurnId || input.RunId != result.RunId
+            || (input.State == AgentInputState.Delivered) != input.RunId.HasValue)
+            throw new InvalidDataException("Runtime did not confirm the submitted message.");
+    }
+
+    public AgentSessionInputStatus? GetInputStatus(Guid sessionId)
+    {
+        lock (_cacheLock) return _knownSessions.GetValueOrDefault(sessionId)?.InputStatus;
+    }
     public async Task<AgentRunCheckpointRecord?> StopAsync(Guid sessionId, CancellationToken cancellationToken = default)
         => (await InvokeAsync(_owner.ExecuteRunCommandAsync,
             new AgentRunCommand(AgentRunCommandKind.Stop, sessionId), cancellationToken).ConfigureAwait(false)).Checkpoint;

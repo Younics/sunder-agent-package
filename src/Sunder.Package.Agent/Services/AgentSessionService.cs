@@ -247,6 +247,24 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
             ? DispatchPendingSessionCleanupAsync()
             : Task.CompletedTask;
 
+    internal void AdmitNextQueuedInput()
+    {
+        if (_store.AdmitNextQueuedInput() is { } admission) NotifyRunAdmissionChanged(admission);
+    }
+
+    internal bool DeliverSteers(AgentDurableRunLease lease, bool completing)
+    {
+        IReadOnlyList<AgentTurnRecord> turns;
+        lock (lease.SyncRoot)
+        {
+            turns = _store.DeliverSteers(lease.Key, lease.Epoch, completing);
+            foreach (var turn in turns)
+                EnqueueLeaseNotification(lease, () => NotifyTurnAndSessionChanged(lease.Key.SessionId, turn));
+        }
+        if (turns.Count != 0) DrainLeaseNotifications(lease);
+        return turns.Count != 0;
+    }
+
     internal AgentRunTransitionResult? TryBeginAdmittedRunExecution(
         AgentDurableRunLease lease,
         string summary)

@@ -34,6 +34,9 @@ public sealed class AgentRunStopCoordinator(
             AgentRunCheckpointRecord? checkpoint;
             using (await _transitionGate.EnterAsync(session.SessionId).ConfigureAwait(false))
             {
+                // Stop also applies between two runs. A dispatcher that promoted
+                // before this write is visible to the subsequent run lookup.
+                var cancelledInputs = _sessionService.Store.CancelPendingInputs(session.SessionId);
                 activeRun = _activeRunRegistry.Remove(session.SessionId);
                 latest = _sessionService.GetLatestCheckpoint(session.SessionId);
                 checkpoint = TrySaveStoppedCheckpoint(
@@ -42,6 +45,10 @@ public sealed class AgentRunStopCoordinator(
                     activeRun,
                     session.SessionId == sessionId);
                 activeRun?.RequestCancellation();
+                if (cancelledInputs && checkpoint is null)
+                {
+                    _sessionService.PublishCommittedSessionChanged(session.SessionId);
+                }
             }
 
             if (checkpoint is not null)

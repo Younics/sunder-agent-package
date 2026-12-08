@@ -85,7 +85,8 @@ internal sealed class AgentUserTurnAdmissionService(
         AgentAttachmentTransferService transferService,
         Guid userTurnId,
         Guid? rollbackAnchorTurnId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? replacingRevision = null)
     {
         ValidateSessionBeforeAdoption(sessionId);
         var adoption = transferService.BeginAdoption(handles);
@@ -114,7 +115,9 @@ internal sealed class AgentUserTurnAdmissionService(
                 descriptors,
                 userTurnId,
                 rollbackAnchorTurnId,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                replacingRevision: replacingRevision,
+                requireIdleSession: rollbackAnchorTurnId is null && replacingRevision is null).ConfigureAwait(false);
             transferService.CompleteAdoption(adoption);
             if (result.IsExisting)
             {
@@ -150,11 +153,22 @@ internal sealed class AgentUserTurnAdmissionService(
     }
 
     internal AgentRunCommandStatus GetCommandStatus(Guid sessionId, Guid userTurnId)
+        => _sessionService.Store.GetHumanCommandStatus(sessionId, userTurnId);
+
+    internal async Task<AgentInputReceipt> SubmitInputAsync(AgentRunCommand request, CancellationToken token)
     {
-        var run = _sessionService.Store.GetRunByUserTurnId(userTurnId);
-        return run?.Key.SessionId == sessionId
-            ? AgentRunCommandStatus.Committed
-            : AgentRunCommandStatus.Absent;
+        using var gate = await _transitionGate.EnterAsync(request.SessionId, token).ConfigureAwait(false);
+        ValidateSessionBeforeAdoption(request.SessionId);
+        if (request.AttachmentHandles is { Count: > 0 })
+            throw new AgentUserTurnAdmissionException("Busy-session inputs accept text only.");
+        var receipt = _sessionService.Store.SubmitSessionInput(Storage.AgentLocalStore.HumanCaller,
+            request.UserTurnId ?? throw new AgentUserTurnAdmissionException("The input needs a request ID."),
+            request.SessionId, Require(request.ProfileId, "Profile id"), Require(request.WorkspaceId, "Workspace id"),
+            request.Kind == AgentRunCommandKind.Steer ? AgentInputMode.Steer : AgentInputMode.Queue,
+            request.ExpectedRunRevision ?? throw new AgentUserTurnAdmissionException("Select the run before sending."),
+            request.UserMessage ?? "");
+        _sessionService.PublishCommittedSessionChanged(request.SessionId);
+        return receipt;
     }
 
     internal Task<AgentUserTurnAdmissionResult> AdmitInlineChildAsync(Guid sessionId, string profileId,
@@ -172,7 +186,9 @@ internal sealed class AgentUserTurnAdmissionService(
         Guid userTurnId,
         Guid? rollbackAnchorTurnId,
         CancellationToken cancellationToken,
-        bool isCallerOwned = false)
+        bool isCallerOwned = false,
+        long? replacingRevision = null,
+        bool requireIdleSession = false)
     {
         if (userTurnId == Guid.Empty)
         {
@@ -192,7 +208,8 @@ internal sealed class AgentUserTurnAdmissionService(
             userMessage,
             admissionKind,
             rollbackAnchorTurnId,
-            fingerprintAttachments);
+            fingerprintAttachments,
+            replacingRevision);
         var request = new AgentUserTurnAdmissionRequest(
             userTurnId,
             sessionId,
@@ -202,7 +219,12 @@ internal sealed class AgentUserTurnAdmissionService(
             admissionKind,
             rollbackAnchorTurnId,
             fingerprint,
-            storedAttachments) { IsCallerOwned = isCallerOwned };
+            storedAttachments)
+        {
+            IsCallerOwned = isCallerOwned,
+            ReplacingRevision = replacingRevision,
+            RequireIdleSession = requireIdleSession,
+        };
 
         var cleaners = admissionKind == AgentRunAdmissionKind.Rollback
             ? await _sessionService.SnapshotSessionDataCleanersAsync(cancellationToken).ConfigureAwait(false)

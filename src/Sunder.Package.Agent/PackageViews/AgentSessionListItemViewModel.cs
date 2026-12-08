@@ -43,6 +43,7 @@ public sealed partial class AgentSessionListItemViewModel : ObservableObject
     private string _renameTitle = string.Empty;
 
     public Guid SessionId => _session.SessionId;
+    internal long? DisplayedRunRevision { get; private set; }
 
     public AgentSessionRecord Session => _session;
 
@@ -70,6 +71,7 @@ public sealed partial class AgentSessionListItemViewModel : ObservableObject
 
     public void ApplyCheckpoint(AgentRunCheckpointRecord? checkpoint, bool markUnread)
     {
+        DisplayedRunRevision = checkpoint?.RunRevision;
         if (checkpoint is null)
         {
             StatusText = "No run state recorded yet.";
@@ -87,7 +89,7 @@ public sealed partial class AgentSessionListItemViewModel : ObservableObject
                 _ => checkpoint.Status.ToString()
             };
             StatusBrush = ResolveStatusBrush(checkpoint.Status);
-            IsRunActive = checkpoint.Status is AgentRunStatus.Idle or AgentRunStatus.Running;
+            IsRunActive = checkpoint.Status is AgentRunStatus.Idle or AgentRunStatus.Running or AgentRunStatus.WaitingForApproval;
         }
 
         if (markUnread && !IsSelected)

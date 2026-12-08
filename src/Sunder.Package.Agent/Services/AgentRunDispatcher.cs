@@ -224,6 +224,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
 
     private void DispatchAvailable(CancellationToken cancellationToken)
     {
+        _sessionService.AdmitNextQueuedInput();
         var parents = _parentContinuations is null ? [] : _sessionService.Store.ListParentsWithFinishedChildren();
         foreach (var run in parents.Concat(_sessionService.Store.ListPreparingAdmissions(64)))
         {

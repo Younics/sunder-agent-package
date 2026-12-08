@@ -14,7 +14,8 @@ internal static class AgentUserTurnRequestFingerprint
         string userMessage,
         AgentRunAdmissionKind admissionKind,
         Guid? rollbackAnchorTurnId,
-        IReadOnlyList<AgentAdmissionAttachmentDescriptor> attachments)
+        IReadOnlyList<AgentAdmissionAttachmentDescriptor> attachments,
+        long? replacingRevision = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Append(hash, "sunder-agent-user-turn-admission-v1");
@@ -31,6 +32,11 @@ internal static class AgentUserTurnRequestFingerprint
             Append(hash, attachment.MediaType ?? string.Empty);
             Append(hash, attachment.SizeBytes);
             Append(hash, attachment.Sha256.ToLowerInvariant());
+        }
+        if (replacingRevision is { } revision)
+        {
+            Append(hash, "replace");
+            Append(hash, revision);
         }
 
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();

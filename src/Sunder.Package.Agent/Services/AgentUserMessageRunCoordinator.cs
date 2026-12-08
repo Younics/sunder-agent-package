@@ -199,7 +199,7 @@ public sealed class AgentUserMessageRunCoordinator
         AgentAttachmentTransferService transferService,
         Guid userTurnId,
         Guid? rollbackAnchorTurnId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, long? replacingRevision = null)
         => _admissionService.AdmitTransferredAsync(
             sessionId,
             profileId,
@@ -209,7 +209,14 @@ public sealed class AgentUserMessageRunCoordinator
             transferService,
             userTurnId,
             rollbackAnchorTurnId,
-            cancellationToken);
+            cancellationToken, replacingRevision);
+
+    internal async Task<AgentInputReceipt> SubmitInputAsync(AgentRunCommand request, CancellationToken token)
+    {
+        var receipt = await _admissionService.SubmitInputAsync(request, token).ConfigureAwait(false);
+        _dispatcher.Signal();
+        return receipt;
+    }
 
     internal AgentRunCommandStatus GetCommandStatus(Guid sessionId, Guid userTurnId)
         => _admissionService.GetCommandStatus(sessionId, userTurnId);
