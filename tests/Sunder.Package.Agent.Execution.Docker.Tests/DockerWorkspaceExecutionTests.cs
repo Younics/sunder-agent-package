@@ -387,6 +387,66 @@ public sealed class DockerWorkspaceExecutionTests
     [Trait("Category", "System")]
     [Trait("Capability", "Docker")]
     [Trait("Size", "Large")]
+    public async Task DockerCommandKeepsItsContainerLeaseAfterOutputReaderDisconnects()
+    {
+        using var scope = TestScope.Create();
+        await using var lifecycle = new DockerContainerLifecycleService(TimeSpan.FromMilliseconds(100));
+        var runner = new DockerCliRunner(scope.Context);
+        var configs = new DockerExecutionWorkspaceConfigService(scope.Context);
+        await using var target = new DockerExecutionTarget(scope.Context, configs, lifecycle, dockerCliRunner: runner);
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var context = ToDockerExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        var owner = CommandJobScope.From(context);
+        var name = "sunder-command-lease-" + Guid.NewGuid().ToString("N");
+        var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
+        await configs.SaveConfigAsync(binding.BindingId, new(image, name, "/bin/sh"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var ticket = target.ReserveCommand(context, new() { Command =
+            "echo started >> launches; printf ready; while [ ! -e release ]; do sleep 0.05; done; printf done; exit 23",
+            WorkingDirectory = null, TimeoutSeconds = 60 });
+        var work = target.CommandJobs.Start(owner, ticket);
+        try
+        {
+            var page = await target.CommandJobs.ReadAsync(owner, ticket, 0, 32, TimeSpan.FromSeconds(20), deadline.Token);
+            Assert.Equal("ready", page.Text);
+            Assert.False(page.IsComplete);
+            using var reader = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var following = target.CommandJobs.ReadAsync(owner, ticket, page.NextOffset, 32, TimeSpan.FromSeconds(20), reader.Token);
+            await reader.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => following);
+
+            // A different container operation still cannot take the lease, even
+            // after the idle interval has passed with no output reader attached.
+            using var contender = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                using var lease = await lifecycle.AcquireOperationAsync(name, contender.Token);
+            });
+            Assert.Equal("true", (await runner.RunAsync(["inspect", "-f", "{{.State.Running}}", name], 10, deadline.Token)).Output.Trim());
+            Assert.Same(work, target.CommandJobs.Start(owner, ticket));
+            await File.WriteAllTextAsync(Path.Combine(root, "release"), "", deadline.Token);
+            Assert.Equal(23, (await work.WaitAsync(deadline.Token)).ExitCode);
+            var rest = await target.CommandJobs.ReadAsync(owner, ticket, page.NextOffset, 32, TimeSpan.Zero, deadline.Token);
+            Assert.Equal("done", rest.Text);
+            Assert.True(rest.IsComplete);
+            Assert.Equal(["started"], File.ReadAllLines(Path.Combine(root, "launches")));
+            using var released = await lifecycle.AcquireOperationAsync(name, deadline.Token);
+        }
+        finally
+        {
+            await target.CommandJobs.CancelAsync(owner, ticket);
+            await runner.RunAsync(["rm", "-f", name], 30, CancellationToken.None);
+        }
+    }
+
+    [DockerIntegrationFact]
+    [SupportedOSPlatform("windows")]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
+    [Trait("Category", "System")]
+    [Trait("Capability", "Docker")]
+    [Trait("Size", "Large")]
     public async Task RealDaemonStopsOnlyTheAttachedShellGroupOnCancellationAndTimeout()
     {
         using var scope = TestScope.Create();

@@ -25,7 +25,8 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAs
     private readonly DockerContainerLifecycleService _lifecycleService;
     private readonly DockerImageCatalogService _imageCatalogService;
     private readonly DockerCommandRunner _commandRunner;
-    private readonly TargetCommandJobs _commandJobs = new();
+    private readonly HostMutationGate _workspaceWriters = new(StringComparer.OrdinalIgnoreCase);
+    internal TargetCommandJobs CommandJobs { get; } = new();
     private readonly DockerCliRunner _dockerCliRunner;
     private readonly DockerFileSystemExecutor _fileSystemExecutor;
     private readonly IDockerMountIdentityVerifier _mountIdentityVerifier;
@@ -246,27 +247,34 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAs
             "agent.execution.facet-unavailable", "Execution target facet 'resource-resolution' is unavailable.")));
     }
 
-    public async ValueTask<AgentShellCommandResult> ExecuteShellAsync(
+    public ValueTask<AgentShellCommandResult> ExecuteShellAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteShellRequest invocation,
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
-        var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        using var configurationScope = _commandRunner.UseConfiguration(config);
-        using var lease = await AcquireContainerAsync(context, config, cancellationToken);
-        return await _commandJobs.RunForegroundAsync(
-            new(context.SessionId, context.Workspace.WorkspaceId, context.Binding.BindingId),
-            (output, stop) => _commandRunner.ExecuteShellAsync(config, lease.ContainerName, context, request, stop, output),
-            cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return CommandJobs.RunForegroundAsync(CommandJobScope.From(context), ReserveCommand(context, request), cancellationToken);
     }
 
-    public ValueTask DisposeAsync() => _commandJobs.DisposeAsync();
+    internal Guid ReserveCommand(AgentExecutionTargetContext context, AgentShellCommandRequest request)
+        => CommandJobs.Reserve(CommandJobScope.From(context), async (output, stop) =>
+        {
+            using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, stop).ConfigureAwait(false);
+            var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
+            using var configurationScope = _commandRunner.UseConfiguration(config);
+            using var lease = await AcquireContainerAsync(context, config, stop).ConfigureAwait(false);
+            return await _commandRunner.ExecuteShellAsync(config, lease.ContainerName, context, request, stop, output)
+                .ConfigureAwait(false);
+        });
+
+    public ValueTask DisposeAsync() => CommandJobs.DisposeAsync();
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         using var configurationScope = _commandRunner.UseConfiguration(config);
         using var lease = await AcquireContainerAsync(context, config, cancellationToken);
@@ -426,6 +434,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAs
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         using var configurationScope = _commandRunner.UseConfiguration(config);
         try
@@ -477,6 +486,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAs
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         using var configurationScope = _commandRunner.UseConfiguration(config);
         try

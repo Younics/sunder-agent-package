@@ -16,7 +16,8 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     private readonly LocalShellExecutor _shellExecutor;
     private readonly LocalProcessExecutor _processExecutor;
     private readonly LocalResourceReference _resourceReferences;
-    private readonly TargetCommandJobs _commandJobs = new();
+    private readonly HostMutationGate _workspaceWriters = new(StringComparer.OrdinalIgnoreCase);
+    internal TargetCommandJobs CommandJobs { get; } = new();
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public LocalExecutionTarget(IPackageContext packageContext, LocalExecutionWorkspaceConfigService configService, LocalShellCatalogService shellCatalogService)
@@ -154,22 +155,29 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         return ValueTask.CompletedTask;
     }
 
-    public async ValueTask<AgentShellCommandResult> ExecuteShellAsync(
+    public ValueTask<AgentShellCommandResult> ExecuteShellAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteShellRequest invocation,
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
-        var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        return await _commandJobs.RunForegroundAsync(
-            new(context.SessionId, context.Workspace.WorkspaceId, context.Binding.BindingId),
-            (output, stop) => _shellExecutor.ExecuteShellAsync(config, context, request, stop, output), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return CommandJobs.RunForegroundAsync(CommandJobScope.From(context), ReserveCommand(context, request), cancellationToken);
     }
+
+    internal Guid ReserveCommand(AgentExecutionTargetContext context, AgentShellCommandRequest request)
+        => CommandJobs.Reserve(CommandJobScope.From(context), async (output, stop) =>
+        {
+            using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, stop).ConfigureAwait(false);
+            var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
+            return await _shellExecutor.ExecuteShellAsync(config, context, request, stop, output).ConfigureAwait(false);
+        });
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         return await _processExecutor.ExecuteProcessAsync(config, context, request, cancellationToken);
     }
@@ -270,6 +278,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         return await LocalFileSystemExecutor.WriteFileAsync(
             config,
@@ -286,6 +295,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         return await LocalFileSystemExecutor.DeleteFileAsync(
             config,
@@ -317,7 +327,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
 
     public async ValueTask DisposeAsync()
     {
-        try { await _commandJobs.DisposeAsync().ConfigureAwait(false); }
+        try { await CommandJobs.DisposeAsync().ConfigureAwait(false); }
         finally { _resourceReferences.Dispose(); }
     }
 

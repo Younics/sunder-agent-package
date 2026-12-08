@@ -2,7 +2,11 @@ using Sunder.Package.Agent.Contracts.Models;
 
 namespace Sunder.Agent.Execution.Common;
 
-internal sealed record CommandJobScope(Guid? SessionId, string WorkspaceId, string BindingId);
+internal sealed record CommandJobScope(Guid? SessionId, string WorkspaceId, string BindingId)
+{
+    internal static CommandJobScope From(AgentExecutionTargetContext context)
+        => new(context.SessionId, context.Workspace.WorkspaceId, context.Binding.BindingId);
+}
 
 /// <summary>One target activation owns the process, output and cancellation for each ticket it issues.</summary>
 internal sealed class TargetCommandJobs : IAsyncDisposable
@@ -112,14 +116,13 @@ internal sealed class TargetCommandJobs : IAsyncDisposable
         catch (OperationCanceledException) when (job.Stop.IsCancellationRequested) { }
     }
 
-    internal async ValueTask<AgentShellCommandResult> RunForegroundAsync(CommandJobScope scope,
-        Func<CommandOutputWindow, CancellationToken, ValueTask<AgentShellCommandResult>> launch,
-        CancellationToken caller)
+    internal async ValueTask<AgentShellCommandResult> RunForegroundAsync(CommandJobScope scope, Guid ticket, CancellationToken caller)
     {
-        caller.ThrowIfCancellationRequested();
-        var ticket = Reserve(scope, launch);
-        var work = Start(scope, ticket);
-        try { return await work.WaitAsync(caller).ConfigureAwait(false); }
+        try
+        {
+            caller.ThrowIfCancellationRequested();
+            return await Start(scope, ticket).WaitAsync(caller).ConfigureAwait(false);
+        }
         catch (OperationCanceledException) when (caller.IsCancellationRequested)
         {
             await CancelAsync(scope, ticket).ConfigureAwait(false);

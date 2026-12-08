@@ -227,6 +227,70 @@ public sealed class LocalWorkspaceExecutionTests
         Assert.Equal(1, started);
     }
 
+    [PlatformFact(TestPlatform.Unix, "Uses a POSIX command with a file-controlled exit.")]
+    public async Task LocalCommandKeepsWorkspaceWriterAfterReaderDisconnects()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "work")).FullName;
+        var configs = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configs);
+        await configs.SaveConfigAsync(binding.BindingId, new("sh", []));
+        await using var target = new LocalExecutionTarget(scope.Context, configs, new(scope.Context));
+        var context = ToLocalExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        var other = context with { SessionId = Guid.NewGuid() };
+        var owner = CommandJobScope.From(context);
+        var ticket = target.ReserveCommand(context, new() { Command =
+            "echo start >> launches; printf ready; while [ ! -f release ]; do sleep 0.05; done",
+            WorkingDirectory = root, TimeoutSeconds = 20 });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var run = target.CommandJobs.Start(owner, ticket);
+        try
+        {
+            var page = await target.CommandJobs.ReadAsync(owner, ticket, 0, 32, TimeSpan.FromSeconds(10), deadline.Token);
+            Assert.Equal("ready", page.Text);
+            using var reader = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var follow = target.CommandJobs.ReadAsync(owner, ticket, page.NextOffset, 32, TimeSpan.FromSeconds(10), reader.Token);
+            await reader.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => follow);
+
+            var write = target.WriteFileAsync(new() { Context = other,
+                Request = new() { Path = "after.txt", Content = "written", Overwrite = false, ExpectedContentHash = null } }, deadline.Token).AsTask();
+            var reads = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => target.ReadFileAsync(new() { Context = other,
+                Request = new() { Path = "launches", Offset = null, Limit = null } }, deadline.Token).AsTask()));
+            Assert.All(reads, read => Assert.Equal("start", read.Content.TrimEnd()));
+            Assert.False(write.IsCompleted);
+            Assert.False(File.Exists(Path.Combine(root, "after.txt")));
+            Assert.Same(run, target.CommandJobs.Start(owner, ticket));
+
+            await File.WriteAllTextAsync(Path.Combine(root, "release"), "", deadline.Token);
+            Assert.Equal(0, (await run.WaitAsync(deadline.Token)).ExitCode);
+            var result = await write.WaitAsync(deadline.Token);
+            Assert.False(result.IsError, result.Summary);
+            Assert.Equal("written", File.ReadAllText(Path.Combine(root, "after.txt")));
+            Assert.Equal(["start"], File.ReadAllLines(Path.Combine(root, "launches")));
+        }
+        finally { await target.CommandJobs.CancelAsync(owner, ticket); }
+    }
+
+    [Fact]
+    public async Task LocalReservationRevalidatesApprovedConfigurationAtLaunch()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "work")).FullName;
+        var configs = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configs);
+        await using var target = new LocalExecutionTarget(scope.Context, configs, new(scope.Context));
+        var context = ToLocalExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        context = context with { ExpectedConfigurationGeneration = await target.ConfigurationGenerationAsync(context) };
+        var ticket = target.ReserveCommand(context, new() { Command = "echo start > launches", WorkingDirectory = root, TimeoutSeconds = 5 });
+        await configs.SaveConfigAsync(binding.BindingId, new(null, [root]));
+        var work = target.CommandJobs.Start(CommandJobScope.From(context), ticket);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => work);
+        Assert.Contains("reapproval", error.Message);
+        Assert.Same(work, target.CommandJobs.Start(CommandJobScope.From(context), ticket));
+        Assert.False(File.Exists(Path.Combine(root, "launches")));
+    }
+
     [Fact]
     public async Task CancelledOrRetiredReservationCannotLaunch()
     {
