@@ -416,8 +416,10 @@ public sealed class AgentChatPublicationTests
                 "Collecting detached failure output");
             Assert.True(viewModel.RunActivityRow.IsVisible);
 
-            window.MouseMove(new Point(400, 180), RawInputModifiers.None);
-            window.MouseWheel(new Point(400, 180), new Vector(0, 3), RawInputModifiers.None);
+            var pointer = Assert.IsType<Point>(transcript.TranslatePoint(
+                new Point(transcript.Bounds.Width / 2, transcript.Bounds.Height / 2), window));
+            window.MouseMove(pointer, RawInputModifiers.None);
+            window.MouseWheel(pointer, new Vector(0, 3), RawInputModifiers.None);
             await WaitForPendingCoordinatorOperationsAsync(view);
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Loaded);
             var detachedAnchor = Assert.IsAssignableFrom<Control>(transcript.CurrentAnchor);
