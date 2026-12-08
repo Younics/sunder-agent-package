@@ -28,7 +28,7 @@ public sealed class AgentCanonicalSourceMigrationTests
         Assert.True(plan.RootElement.GetProperty("hasApp").GetBoolean());
         Assert.NotEmpty(plan.RootElement.GetProperty("workerCompile").EnumerateArray());
         Assert.NotEmpty(plan.RootElement.GetProperty("appCompile").EnumerateArray());
-        Assert.Equal(21, receipt.RootElement.GetProperty("bundles").GetArrayLength());
+        Assert.Equal(22, receipt.RootElement.GetProperty("bundles").GetArrayLength());
         Assert.Equal(12, receipt.RootElement.GetProperty("providers").GetArrayLength());
         AgentRuntimeUsePolicyAssertions.AssertWorkerReceipt(repository, receipt.RootElement);
         var baselinePath = Path.Combine(CanonicalAgentRoles.SourceRoot, "sunder-contracts.owned.json");

@@ -100,7 +100,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         static object Field(object value, string name) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value)!;
     }
 
-    private static async Task VerifyGeneratedDockerComposition(Assembly worker)
+    private static async Task VerifyGeneratedDockerComposition(Assembly worker, bool liveCommands)
     {
         const string prefix = "Sunder.Package.Agent.Execution.Docker.";
         Assert.Null(worker.GetType(prefix + "DockerWorkerConfiguration"));
@@ -134,7 +134,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var registration = Assert.Single(options.Providers, value => value.ProviderId == "docker.execution.target");
         var description = await registration.Handler.InvokeUnaryAsync(null!, "execution-target", "describe", JsonSerializer.SerializeToElement(new { }));
         Assert.Equal("docker", description.GetProperty("targetId").GetString());
-        Assert.Equal(8, description.GetProperty("facets").GetArrayLength());
+        var facets = description.GetProperty("facets").EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Equal(liveCommands, facets.Contains("live-commands"));
+        Assert.Equal(liveCommands ? 9 : 8, facets.Length);
         await lifetime.DisposeAsync();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => (Task)lifecycle.GetType().GetMethod("AcquireOperationAsync")!
             .Invoke(lifecycle, ["disposed", CancellationToken.None])!);

@@ -28,10 +28,10 @@ class CurrentContractsTests(unittest.TestCase):
                     canonicalDescriptor=raw, descriptorBytes=len(raw.encode()), descriptorSha256=verifier.release.sha(raw.encode()), abiSha256="a" * 64)
 
     def test_complete_source_review_inventory_is_separate_from_observed_records(self):
-        self.assertEqual(64, sum(len(p["providers"]) for p in self.expected["packages"]))
+        self.assertEqual(67, sum(len(p["providers"]) for p in self.expected["packages"]))
         self.assertFalse(any("path.migrator" in c["contractId"] for c in self.expected["contracts"]))
         self.assertFalse(any("descriptorSha256" in c for c in self.expected["contracts"]))
-        self.assertEqual(31, len(self.expected["contracts"]))
+        self.assertEqual(33, len(self.expected["contracts"]))
         load = verifier.release.load
         changed = copy.deepcopy(self.expected)
         changed["contracts"][0]["source"] = "src/Another.Package/Contract.cs"
@@ -53,7 +53,9 @@ class CurrentContractsTests(unittest.TestCase):
         before = copy.deepcopy(reviewed)
         package_id = "younics.ai.agent.provider.openai"
         # Exercise a single independent bump from the reviewed baseline.
-        self.expected["packageVersions"] = {package_id: "2.3.1-rc.2+Build.7"}
+        self.expected["packageVersions"] = {r["packageId"]: json.loads(r["canonicalDescriptor"])["version"]
+                                            for r in reviewed["contracts"] if r["exposure"] == "package"}
+        self.expected["packageVersions"][package_id] = "2.3.1-rc.2+Build.7"
         projected = verifier.project_reviewed_records(reviewed, self.expected)
         self.assertEqual(before, reviewed)
         for old, new in zip(reviewed["contracts"], projected["contracts"]):
@@ -88,7 +90,7 @@ class CurrentContractsTests(unittest.TestCase):
     def test_current_required_and_app_authority_are_explicit(self):
         agent = next(p for p in self.expected["packages"] if p["key"] == "agent")
         policies = verifier.uses(agent, self.expected)
-        self.assertEqual(15, sum(role == "runtime" for role, _ in policies))
+        self.assertEqual(16, sum(role == "runtime" for role, _ in policies))
         self.assertEqual(5, sum(role == "app" for role, _ in policies))
         self.assertEqual({"younics.ai.agent.behavior.loop", "younics.ai.agent.run.control", "younics.ai.agent.runtime.catalog"},
                          {cid for (role, cid), (required, _) in policies.items() if role == "runtime" and required})
@@ -96,7 +98,7 @@ class CurrentContractsTests(unittest.TestCase):
         self.assertEqual({("runtime", "younics.ai.agent.execution.target"): (False, ["discover"])}, verifier.uses(web, self.expected))
         maker = next(p for p in self.expected["packages"] if p["key"] == "agent-builder")
         maker_policies = verifier.uses(maker, self.expected)
-        self.assertEqual(18, sum(role == "runtime" for role, _ in maker_policies))
+        self.assertEqual(19, sum(role == "runtime" for role, _ in maker_policies))
         self.assertFalse(any(required for (role, _), (required, _) in maker_policies.items() if role == "runtime"))
         self.assertEqual({("app", "younics.sunder.package.maker.runtime"): (True, ["discover", "invoke"])},
                          {key: policy for key, policy in maker_policies.items() if key[0] == "app"})
@@ -180,19 +182,32 @@ class CurrentContractsTests(unittest.TestCase):
                 with self.assertRaises(ValueError): verifier.release.source_file(root, name)
 
     def test_qualified_source_selection_uses_pinned_lock_without_changing_reviewed_intent(self):
-        package = next(p for p in self.expected["packages"] if p["key"] == "agent-tools-web")
+        package = next(p for p in self.expected["packages"] if p["key"] == "agent-execution-local")
         reviewed = verifier.release.load(ROOT / Path(package["projectPath"]).parent / "sunder-contracts.lock.json")
         original = reviewed["packageArtifacts"][verifier.AGENT]
-        def projection(version):
-            return json.dumps(dict(packageId=verifier.AGENT, packageVersion=version, contracts=[]), indent=2).encode()
-        old_model = projection(original["selectedPackageVersion"])
+        current = dict(state="release-frozen", exposure="public", contractVersion="1.0.0", descriptorBytes=3000,
+                       descriptorSha256="c" * 64, abiSha256="d" * 64)
+        source_model = dict(models={"AgentCommandTicket": "AgentCommandTicket"}, serviceReferences={})
+        source_projection = json.dumps(dict(modelProjection=source_model))
+        addition = dict(contractId=verifier.COMMANDS, contractVersion="1.0.0",
+                        descriptorSha256=current["descriptorSha256"], abiSha256=current["abiSha256"], modelProjection=source_model)
+        command_contract = dict(contractId=verifier.COMMANDS, current=current, projectionReviews=[dict(
+            contractVersion="1.0.0", descriptorSha256=current["descriptorSha256"], abiSha256=current["abiSha256"],
+            canonicalProjection=source_projection, projectionSha256=verifier.release.sha(source_projection.encode()))])
+        def projection(version, extra):
+            contracts = extra + [dict(contractId="younics.ai.agent.workspace.editor")]
+            return json.dumps(dict(packageId=verifier.AGENT, packageVersion=version, contracts=contracts), indent=2).encode()
+        old_model = projection(original["selectedPackageVersion"], [])
         original.update(modelProjectionBytes=len(old_model), modelProjectionSha256=verifier.release.sha(old_model))
-        owner = dict(selectedPackageVersion="2.1.0", selectedPackageContentIdentity="f" * 64,
-                     publicInventorySha256="e" * 64, publicContractCount=original["publicContractCount"])
-        model = projection(owner["selectedPackageVersion"])
+        owner = dict(selectedPackageVersion="2.1.3", selectedPackageContentIdentity="f" * 64,
+                     publicInventorySha256="e" * 64, publicContractCount=original["publicContractCount"] + 1)
+        model = projection(owner["selectedPackageVersion"], [addition])
         selected = copy.deepcopy(reviewed)
+        selected["providerImports"]["executionCommands"] = dict(packageId=verifier.AGENT, contractId=verifier.COMMANDS)
         artifact = selected["packageArtifacts"][verifier.AGENT]
         artifact.update(owner, modelProjectionBytes=len(model), modelProjectionSha256=verifier.release.sha(model))
+        artifact["contracts"][verifier.COMMANDS] = dict(artifactSource="owned", authorityKind="package", authorityId=verifier.AGENT,
+            resolvedContractVersion="1.0.0", descriptorBytes=3000, descriptorSha256="c"*64, abiSha256="d"*64, etag='"' + "c"*64 + '"')
         for contract in artifact["contracts"].values():
             if contract["authorityKind"] == "package" and contract["authorityId"] == verifier.AGENT:
                 contract["selectedAuthorityRelease"] = owner["selectedPackageVersion"]
@@ -214,20 +229,25 @@ class CurrentContractsTests(unittest.TestCase):
             before = authored.read_bytes()
             for native_path in (PurePosixPath, PureWindowsPath):
                 with self.subTest(native_path=native_path.__name__), patch.object(verifier, "Path", native_path):
-                    self.assertEqual(selected, verifier.qualified_contract_lock(root, evidence, package, owner, model))
+                    self.assertEqual(selected, verifier.qualified_contract_lock(root, evidence, package, owner, model, command_contract))
             with self.assertRaisesRegex(ValueError, "bytes differ"):
-                verifier.qualified_contract_lock(root, dict(evidence, contractLockSha256="0" * 64), package, owner, model)
+                verifier.qualified_contract_lock(root, dict(evidence, contractLockSha256="0" * 64), package, owner, model, command_contract)
             with self.assertRaisesRegex(ValueError, "reviewed body"):
-                verifier.qualified_contract_lock(root, evidence, package, owner, model.replace(b"[]", b"[1]"))
+                verifier.qualified_contract_lock(root, evidence, package, owner, model.replace(b"workspace.editor", b"workspace.other"), command_contract)
+            with self.assertRaisesRegex(ValueError, "reviewed execution commands model"):
+                verifier.qualified_contract_lock(root, evidence, package, owner, model.replace(b"AgentCommandTicket", b"OtherTicket"), command_contract)
             changes = [
                 lambda value: value["packageImports"].update(unreviewed=dict(consumerRoles=["app"])),
                 lambda value: value["providerImports"].clear(),
+                lambda value: value["providerImports"]["executionCommands"].update(contractId="younics.ai.agent.execution.target"),
                 lambda value: value["platformImports"].update(unreviewed={}),
                 lambda value: value["packageArtifacts"][verifier.AGENT].update(selectedPackageVersion="99.0.0"),
                 lambda value: value["packageArtifacts"][verifier.AGENT].update(publicInventorySha256="a" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT].update(selectedPackageContentIdentity="a" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT].update(registryOrigin="https://unreviewed.invalid/"),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"].pop("younics.ai.agent.execution.target"),
+                lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"].pop(verifier.COMMANDS),
+                lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"][verifier.COMMANDS].update(descriptorBytes=4),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["younics.ai.agent.execution.target"].update(abiSha256="0" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["younics.ai.agent.execution.target"].update(selectedAuthorityContentIdentity="0" * 64),
                 lambda value: value["packageArtifacts"][verifier.AGENT]["contracts"]["sunder.stack.contributor"].update(selectedAuthorityContentIdentity="0" * 64),
@@ -237,7 +257,7 @@ class CurrentContractsTests(unittest.TestCase):
                 bad = copy.deepcopy(selected)
                 change(bad)
                 with self.subTest(change=changes.index(change)), self.assertRaises(ValueError):
-                    verifier.qualified_contract_lock(root, frame(bad), package, owner, model)
+                    verifier.qualified_contract_lock(root, frame(bad), package, owner, model, command_contract)
             self.assertEqual(before, authored.read_bytes())
 
     def test_private_baseline_absence_requires_core_marker_and_rejects_reappearance(self):

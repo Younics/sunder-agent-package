@@ -49,16 +49,23 @@ No new invocation authority or permission to replay mutations is introduced.
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 15, including C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
-| Roles | 15 exact-RID framework-dependent Worker V2; 12 App (the three Tools packages have no App) |
-| Public APIs | 18: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; nine at `1.0.0`; four concrete owner services, fourteen declaration-only contracts |
-| Private APIs | 13 at the authored package versions (reviewed at `2.0.0`): Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Skills; Subagents |
-| Providers | 64 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
-| Agent consumer policy | 15 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
+| Roles | 15 exact-RID framework-dependent Worker V2; 13 App (Files and Web have no App) |
+| Public APIs | 19: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; ten at `1.0.0`, including `execution-commands`; four concrete owner services, fifteen declaration-only contracts |
+| Private APIs | 14 at the authored package versions: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Shell Commands; Skills; Subagents |
+| Providers | 67 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
+| Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
 | Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
 | Capabilities | Exact authored sets in `packages.json`, compared to the union of actual target capabilities |
+
+Local and Docker can implement `execution-commands` `1.0.0` alongside
+`execution-target` `2.0.0`. The fixture selects the fresh owner offline, keeping
+every existing contract pin and adding the commands provider import only on those
+two targets. Builds with the checked-in locks still use unary execution. Shell's
+owner-only `shell.commands` provider supplies list and detail reads to the Commands
+view in both builds; live tickets add bounded output reads before process exit.
 
 The initial `agent-current-contracts.json` is now populated from qualified current
 artifacts and separate source/intent review. Only Agent owns a public baseline file;

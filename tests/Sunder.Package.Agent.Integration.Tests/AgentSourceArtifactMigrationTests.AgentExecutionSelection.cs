@@ -21,7 +21,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var service = host.Services.GetRequiredService(owner.GetType("Sunder.Package.Agent.Services.AgentExecutionTargetService", true)!);
         var listed = await AgentRoleBoundary.As<ValueTask<IReadOnlyList<AgentExecutionTargetDescriptor>>>(
             AgentRoleBoundary.Call(service, "ListTargetsAsync", CancellationToken.None)!);
-        Assert.Equal("local", Assert.Single(listed).TargetId); Assert.Equal(9, listed[0].Facets.Count);
+        Assert.Equal("local", Assert.Single(listed).TargetId); Assert.Equal(10, listed[0].Facets.Count);
         Task<object?> Select(AgentWorkspaceBindingRecord? binding, CancellationToken token = default)
             => AgentRoleBoundary.Await(AgentRoleBoundary.Call(service, "ResolveTargetAsync", binding, token)!);
         Assert.Null(await Select(null)); Assert.Null(await Select(host.Binding! with { IsEnabled = false }));

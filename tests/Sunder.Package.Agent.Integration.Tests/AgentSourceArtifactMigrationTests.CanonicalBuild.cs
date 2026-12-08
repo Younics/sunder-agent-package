@@ -113,16 +113,46 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await Run("msbuild", denyNetwork: true, arguments:
                 ["-t:UpdateSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderPackageCandidatePath=" + archive,
                     "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
+            const string commands = "younics.ai.agent.execution.commands";
+            var implementsCommands = Path.GetFileName(source) is "Sunder.Package.Agent.Execution.Local" or "Sunder.Package.Agent.Execution.Docker";
+            if (implementsCommands)
+                await Run("msbuild", denyNetwork: true, arguments:
+                    ["-t:ImplementSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderContractId=" + commands,
+                        "-p:SunderPackageVersionRange=>=2.0.0 <3.0.0", "-p:SunderPackageApiLocalName=executionCommands",
+                        "-p:SunderPackageCandidatePath=" + archive, "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
             _fixtureLock = File.ReadAllBytes(_fixtureLockPath);
             using var before = JsonDocument.Parse(evidence["sunder-contracts.lock.json"]!);
             using var after = JsonDocument.Parse(_fixtureLock);
             AssertLocalSelection(after.RootElement);
-            foreach (var property in new[] { "packageImports", "providerImports", "platformImports" })
+            foreach (var property in new[] { "packageImports", "platformImports" })
                 Assert.True(JsonElement.DeepEquals(before.RootElement.GetProperty(property), after.RootElement.GetProperty(property)), property + " intent changed");
+            var oldProviders = before.RootElement.GetProperty("providerImports");
+            var providers = after.RootElement.GetProperty("providerImports");
+            Assert.Equal(oldProviders.EnumerateObject().Count() + (implementsCommands ? 1 : 0), providers.EnumerateObject().Count());
+            foreach (var entry in oldProviders.EnumerateObject())
+                Assert.True(JsonElement.DeepEquals(entry.Value, providers.GetProperty(entry.Name)), entry.Name + " provider intent changed");
+            if (implementsCommands)
+                Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(new { packageId = "younics.ai.agent", contractId = commands }),
+                    providers.GetProperty("executionCommands")));
             var oldArtifact = before.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
             var newArtifact = after.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
-            foreach (var property in new[] { "requestedVersionRange", "includePrerelease", "publicContractCount" })
+            foreach (var property in new[] { "requestedVersionRange", "includePrerelease" })
                 Assert.True(JsonElement.DeepEquals(oldArtifact.GetProperty(property), newArtifact.GetProperty(property)), property + " changed");
+            var pinned = oldArtifact.GetProperty("contracts");
+            var selected = newArtifact.GetProperty("contracts");
+            Assert.False(pinned.TryGetProperty(commands, out _));
+            Assert.Equal(oldArtifact.GetProperty("publicContractCount").GetInt32() + 1, newArtifact.GetProperty("publicContractCount").GetInt32());
+            Assert.Equal(pinned.EnumerateObject().Select(value => value.Name).Append(commands).Order(StringComparer.Ordinal),
+                selected.EnumerateObject().Select(value => value.Name).Order(StringComparer.Ordinal));
+            foreach (var entry in pinned.EnumerateObject())
+            {
+                var updated = selected.GetProperty(entry.Name);
+                foreach (var field in new[] { "artifactSource", "authorityKind", "authorityId", "resolvedContractVersion", "descriptorBytes", "descriptorSha256", "abiSha256" })
+                    Assert.True(JsonElement.DeepEquals(entry.Value.GetProperty(field), updated.GetProperty(field)), entry.Name + ": " + field);
+            }
+            var reviewed = CurrentPublicRpcDescriptors.Get(commands);
+            Assert.Equal(reviewed.Sha256, selected.GetProperty(commands).GetProperty("descriptorSha256").GetString());
+            Assert.Equal(reviewed.AbiSha256, selected.GetProperty(commands).GetProperty("abiSha256").GetString());
             using var zip = new ZipArchive(candidate, ZipArchiveMode.Read);
             using var manifestStream = zip.GetEntry(SunderPackageFormat.ManifestPath)!.Open();
             using var manifest = JsonDocument.Parse(manifestStream);

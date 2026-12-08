@@ -8,7 +8,13 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Local;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "local.execution.target")]
+#if SUNDER_AGENT_LIVE_COMMANDS
+[SunderServiceProvider(typeof(Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService), ProviderId = "local.execution.target.commands")]
+#endif
 public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDisposable, IAsyncDisposable, Sunder.Sdk.Worker.ISunderWorkerSettingsSchemaProvider
+#if SUNDER_AGENT_LIVE_COMMANDS
+    , Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService
+#endif
 {
     private readonly LocalExecutionWorkspaceConfigService _configService;
     private readonly IPackageContext _packageContext;
@@ -49,6 +55,9 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         Facets =
         [
             AgentExecutionFacetIds.ProcessExecution,
+#if SUNDER_AGENT_LIVE_COMMANDS
+            AgentExecutionFacetIds.LiveCommands,
+#endif
             AgentExecutionFacetIds.ResourceResolution,
             AgentExecutionFacetIds.ResourceAuthority,
             AgentExecutionFacetIds.ExecutionScope,
@@ -171,6 +180,15 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
             var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
             return await _shellExecutor.ExecuteShellAsync(config, context, request, stop, output).ConfigureAwait(false);
         });
+
+#if SUNDER_AGENT_LIVE_COMMANDS
+    public ValueTask<AgentCommandTicket> ReserveCommandAsync(CYounics_Ai_Agent_Execution_Commands_ExecutionCommandsReserveCommandRequest request, CancellationToken token = default)
+        => TargetCommandJobs.ReserveTicket(request, ReserveCommand, token);
+    public ValueTask StartCommandAsync(AgentCommandTicket ticket, CancellationToken token = default) => CommandJobs.StartTicketAsync(ticket, token);
+    public ValueTask<AgentCommandPage> ReadCommandAsync(CYounics_Ai_Agent_Execution_Commands_ExecutionCommandsReadCommandRequest request, CancellationToken token = default)
+        => CommandJobs.ReadTicketAsync(request, token);
+    public ValueTask CancelCommandAsync(AgentCommandTicket ticket, CancellationToken token = default) => CommandJobs.CancelTicketAsync(ticket, token);
+#endif
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,

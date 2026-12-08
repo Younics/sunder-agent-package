@@ -46,7 +46,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
 
     private static void VerifyOwnedContractsTogether(string repository, JsonObject contracts, JsonElement receipt, SunderRpcContractDescriptor owner)
     {
-        Assert.Equal(18, contracts.Count);
+        Assert.Equal(19, contracts.Count);
         foreach (var entry in contracts)
         {
             var current = entry.Value!["current"]!;
@@ -59,7 +59,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             Assert.Equal("release-frozen", current["state"]!.GetValue<string>());
             if (descriptor.ContractId == owner.ContractId) Assert.Equal(owner.GetCanonicalUtf8(), descriptor.GetCanonicalUtf8());
         }
-        Assert.Equal(21, receipt.GetProperty("bundles").GetArrayLength());
+        Assert.Equal(22, receipt.GetProperty("bundles").GetArrayLength());
         var providers = receipt.GetProperty("providers").EnumerateArray().ToArray();
         Assert.Equal(12, providers.Length);
         Assert.Equal(2, providers.Count(provider => provider.GetProperty("audience").GetString() == "owner"));

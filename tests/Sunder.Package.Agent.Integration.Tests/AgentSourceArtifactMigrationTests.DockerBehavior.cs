@@ -51,7 +51,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
         {
             using var workerStream = File.OpenRead(Path.Combine(SingleProjectRoleOutput(worker, "worker"), "Sunder.Package.Agent.Execution.Docker.dll"));
             var runtime = load.LoadFromStream(workerStream);
-            await VerifyGeneratedDockerComposition(runtime);
+            using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration,
+                "net10.0/sunder-dev/manifest/sunder-package.json")));
+            var liveCommands = manifest.RootElement.GetProperty("providerImports").EnumerateArray()
+                .Any(entry => entry.GetProperty("contractId").GetString() == "younics.ai.agent.execution.commands");
+            await VerifyGeneratedDockerComposition(runtime, liveCommands);
             var owner = LoadExecutionOwner(worker, load, ownerRoot);
             using var appStream = File.OpenRead(Path.Combine(SingleProjectRoleOutput(worker, "app"), "Sunder.Package.Agent.Execution.Docker.App.dll"));
             var presentation = load.LoadFromStream(appStream);
@@ -83,7 +87,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await validation.PrepareCandidateAsync(); Assert.Empty(backend.Calls);
             await validation.ActivateAsync(null!);
             var registrations = options.Providers.ToDictionary(value => value.ProviderId);
-            Assert.Equal(new[] { "docker.execution.target", "docker.presentation", "docker.stack", "docker.workspace.editor" }, registrations.Keys.Order(StringComparer.Ordinal));
+            var expectedProviders = new List<string> { "docker.execution.target", "docker.presentation", "docker.stack", "docker.workspace.editor" };
+            if (liveCommands)
+                expectedProviders.Add("docker.execution.target.commands");
+            Assert.Equal(expectedProviders.Order(StringComparer.Ordinal), registrations.Keys.Order(StringComparer.Ordinal));
             foreach (var provider in options.Providers)
             {
                 var descriptor = provider.ProviderId == "docker.presentation" ? CurrentPrivateRpcDescriptors.Get("younics.ai.agent.execution.docker.presentation")
@@ -137,7 +144,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await using var executionScope = new GeneratedServiceTestScope(executionRpc);
             var executionClient = Assert.Single((await executionScope.Providers<AgentServices.IExecutionTargetService>().ListAsync()).Providers,
                 provider => provider.ProviderId == "docker.execution.target").Service;
-            await VerifyDockerExecution(executionContext, workspaceRoot, backend, executionClient);
+            await VerifyDockerExecution(executionContext, workspaceRoot, backend, executionClient, liveCommands);
             executionRpc.AssertScopedOperations(); Assert.All(executionRpc.Scopes, scope => Assert.True(scope.Disposed));
             Assert.Empty((await Present(new { kind = "delete-image", imageReference = image })).GetProperty("images").EnumerateArray());
             await state.RetireAsync(registrations["docker.presentation"].Handler);

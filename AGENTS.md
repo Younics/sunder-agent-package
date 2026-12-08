@@ -14,7 +14,7 @@ This repository contains the public first-party Sunder Agent package family.
 - `src/Sunder.Package.Agent` -- main Agent package.
 - `src/Sunder.Package.Agent.Builder` -- package project creation, prerequisite, build, and publish package.
 - `tests/Sunder.Package.Agent.Tests/Fixtures/PreCanonicalProjects` -- inert protected history for removed projects and wrappers; never compile, reconstruct, or consume it in current tests/build/release. Preserve frozen evidence and genuine domain interfaces byte-for-byte.
-- `compatibility/agent-current-inventory.json` -- independently reviewed current test expectations: 15 package/project pairs, 12 App / 15 Worker roles, 18 public / 13 private contracts. See `docs/current-test-baseline.md` for qualification and byte-record review.
+- `compatibility/agent-current-inventory.json` -- independently reviewed current test expectations: 15 package/project pairs, 13 App / 15 Worker roles, 19 public / 14 private contracts. See `docs/current-test-baseline.md` for qualification and byte-record review.
 - `src/Sunder.Agent.Execution.Common` -- retained execution support boundary; it is not part of the 26-project retirement set.
 - `src/Sunder.Package.Agent.Execution.*` -- execution backends.
 - `src/Sunder.Package.Agent.Provider.*` -- model/provider integrations.

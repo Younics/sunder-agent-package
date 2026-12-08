@@ -1,0 +1,11 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Sunder.Package.Agent.Tools.Shell.CommandsView">
+  <Grid Margin="8" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
+    <TextBlock Text="Commands" FontWeight="SemiBold"/>
+    <ComboBox x:Name="Runs" Grid.Row="1" HorizontalAlignment="Stretch" PlaceholderText="Select a command"
+              SelectionChanged="OnSelected" AutomationProperties.Name="Command runs"/>
+    <TextBlock x:Name="Status" Grid.Row="2" TextWrapping="Wrap" Text="No commands yet."/>
+    <TextBox x:Name="Output" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+             VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Command output"/>
+  </Grid>
+</UserControl>

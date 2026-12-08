@@ -15,11 +15,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal bool DisableShell;
         internal Action<JsonElement>? BeforeWrite;
         internal FilesCallGate? BlockRead;
+        internal FilesCallGate? BlockCommandStart;
+        internal bool LoseCommandStartReply;
         internal ConcurrentQueue<(string Method, JsonElement Request, JsonElement Response)> Calls { get; } = new();
         public IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> DeclaredErrors => ((ISunderRpcDeclaredErrorMetadata)inner).DeclaredErrors;
         public async ValueTask<JsonElement> InvokeUnaryAsync(SunderRpcInvocationContext context, string serviceId, string methodId, JsonElement request, CancellationToken token = default)
         {
-            if (methodId == "read-file" && BlockRead is { } gate)
+            var gate = methodId switch { "read-file" => BlockRead, "start-command" => BlockCommandStart, _ => null };
+            if (gate is not null)
             {
                 gate.Started.TrySetResult();
                 try { await gate.Release.Task.WaitAsync(token); }
@@ -35,6 +38,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 value = JsonSerializer.SerializeToElement(rewritten);
             }
             Calls.Enqueue((methodId, request.Clone(), value.Clone()));
+            if (methodId == "start-command" && LoseCommandStartReply)
+                throw new IOException("The target accepted Start but its reply was lost.");
             return value;
         }
         public IAsyncEnumerable<JsonElement> InvokeServerStreamAsync(SunderRpcInvocationContext context, string serviceId, string methodId, JsonElement request, CancellationToken token = default)

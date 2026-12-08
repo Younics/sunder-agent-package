@@ -23,6 +23,7 @@ INVENTORY = "compatibility/agent-current-inventory.json"
 RECORDS = "compatibility/agent-current-contracts.json"
 AGENT = "younics.ai.agent"
 STACK = "sunder.stack.contributor"
+COMMANDS = "younics.ai.agent.execution.commands"
 require = release.require
 
 
@@ -37,9 +38,9 @@ def expected_inventory(root):
     require(expected["schemaVersion"] == 1, "Unsupported current inventory")
     packages, contracts = index(expected["packages"], "packageId"), index(expected["contracts"], "contractId")
     require(len(packages) == 15 and len({p["projectPath"] for p in packages.values()}) == 15
-            and sum(p["hasApp"] for p in packages.values()) == 12, "Expected 15 project/package pairs and 12 App roles")
-    require(len(contracts) == 31 and sum(c["exposure"] == "public" for c in contracts.values()) == 18
-            and sum(c["exposure"] == "package" for c in contracts.values()) == 13, "Expected 18 public / 13 private contracts")
+            and sum(p["hasApp"] for p in packages.values()) == 13, "Expected 15 project/package pairs and 13 App roles")
+    require(len(contracts) == 33 and sum(c["exposure"] == "public" for c in contracts.values()) == 19
+            and sum(c["exposure"] == "package" for c in contracts.values()) == 14, "Expected 19 public / 14 private contracts")
     release.closed(expected["platform"], "contractId authorityKind authorityId version")
     require({key: expected["platform"][key] for key in ("contractId", "authorityKind", "authorityId")}
             == dict(contractId=STACK, authorityKind="platform", authorityId="sunder.core"), "Platform authority differs")
@@ -81,7 +82,7 @@ def verify_source(root, expected):
         if package:
             providers.setdefault(package["packageId"], []).extend(re.findall(r'\[SunderServiceProvider\([^\]]*ProviderId\s*=\s*"([^"]+)"', text))
     require(sorted(public) == sorted(c["contractId"] for c in expected["contracts"] if c["exposure"] == "public"),
-            "Authored public declarations differ from the approved 18-API inventory")
+            "Authored public declarations differ from the approved 19-API inventory")
     # This private service intentionally uses the ordinary-service default identity.
     profile = release.source_file(root, "src/Sunder.Package.Agent/Services/AgentProfileService.cs").read_text(encoding="utf-8-sig")
     require("[SunderService]" in profile and "class AgentProfileService" in profile, "Default private profile service differs")
@@ -240,21 +241,45 @@ def verify_manifest(manifest, package, expected, inventory):
     require(actual_caps == expected_caps, f"Capability inventory differs ({package['packageId']}): missing={sorted(expected_caps - actual_caps)}, extra={sorted(actual_caps - expected_caps)}")
 
 
-def qualified_contract_lock(root, frame, package, owner, projection):
+def qualified_contract_lock(root, frame, package, owner, projection, command_contract):
     path = release.source_file(root / "src", frame["contractLock"])
     require(release.file_sha(path) == frame["contractLockSha256"], "Qualified contract lock bytes differ")
     selected = release.load(path)
     reviewed = release.load(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
+    if package["packageId"] in ("younics.ai.agent.execution.local", "younics.ai.agent.execution.docker"):
+        reviewed["providerImports"]["executionCommands"] = dict(packageId=AGENT, contractId=COMMANDS)
     for package_id, artifact in reviewed["packageArtifacts"].items():
         version = owner["selectedPackageVersion"]
-        require(package_id == AGENT and artifact["publicContractCount"] == owner["publicContractCount"]
+        require(package_id == AGENT and artifact["publicContractCount"] == len(artifact["contracts"])
                 and release.satisfies(version, artifact["requestedVersionRange"])
                 and (release.version(version)[1] or artifact["includePrerelease"]), "Owner fails reviewed selection policy")
-        # The projection's canonical root includes the package version. Authenticate
-        # every other byte against the original lock before accepting a new release.
+        # Authenticate the old projection bytes and every pre-existing tuple.
+        # The sole additive entry is bound to the separately accepted source review.
+        original = projection
+        if COMMANDS not in artifact["contracts"]:
+            current = command_contract["current"]
+            reviews = index(command_contract["projectionReviews"], "contractVersion")
+            review = reviews[current["contractVersion"]]
+            require(command_contract["contractId"] == COMMANDS and current["state"] == "release-frozen"
+                    and current["exposure"] == "public" and all(review[k] == current[k] for k in ("descriptorSha256", "abiSha256"))
+                    and release.sha(review["canonicalProjection"].encode()) == review["projectionSha256"],
+                    "Missing exact execution commands source review")
+            row = dict(contractId=COMMANDS, contractVersion=current["contractVersion"],
+                       descriptorSha256=current["descriptorSha256"], abiSha256=current["abiSha256"],
+                       modelProjection=release.decode(review["canonicalProjection"].encode())["modelProjection"])
+            # Core's array is sorted by contract ID. Splice only the exact reviewed
+            # entry, leaving all other bytes (including escapes and whitespace) intact.
+            entry = ("    " + json.dumps(row, ensure_ascii=False, indent=2).replace("\n", "\n    ") + ",\n").encode()
+            require(projection.count(entry) == 1, "Fresh owner differs from the reviewed execution commands model projection")
+            original = projection.replace(entry, b"", 1)
+            artifact["contracts"][COMMANDS] = dict(
+                artifactSource="owned", authorityKind="package", authorityId=AGENT,
+                resolvedContractVersion=current["contractVersion"], descriptorBytes=current["descriptorBytes"],
+                descriptorSha256=current["descriptorSha256"], abiSha256=current["abiSha256"], etag='"' + current["descriptorSha256"] + '"')
+        require(len(artifact["contracts"]) == owner["publicContractCount"], "Qualified public inventory count differs")
         field = b'\n  "packageVersion": '
-        original = projection.replace(field + release.encoded(version) + b",",
-                                      field + release.encoded(artifact["selectedPackageVersion"]) + b",", 1)
+        original = original.replace(field + release.encoded(version) + b",",
+                                    field + release.encoded(artifact["selectedPackageVersion"]) + b",", 1)
         require(len(original) == artifact["modelProjectionBytes"] and release.sha(original) == artifact["modelProjectionSha256"],
                 "Owner model projection differs from the reviewed body")
         artifact.update(owner, modelProjectionBytes=len(projection), modelProjectionSha256=release.sha(projection))
@@ -296,6 +321,11 @@ def propose(root, evidence_path, expected, inventory):
         projection = archive.read(entry)
     model = release.decode(projection)
     require(model["packageId"] == AGENT and model["packageVersion"] == owner_version, "Owner model projection identity differs")
+    public_ids = [c["contractId"] for c in public["contracts"]]
+    require([c["contractId"] for c in model["contracts"]] == public_ids == sorted(
+        [c["contractId"] for c in expected["contracts"] if c["exposure"] == "public"] + [STACK]), "Owner public projection inventory differs")
+    owner_baseline = PurePosixPath(packages[AGENT]["projectPath"]).with_name("sunder-contracts.owned.json")
+    command_contract = release.load(pin(release.source_file(root, owner_baseline.as_posix())))["contracts"]["execution-commands"]
     for package_id, package in packages.items():
         row = rows[package_id]
         qualification_path = pin(release.source_file(root, row["qualification"]["path"]), row["qualification"]["sha256"])
@@ -338,7 +368,8 @@ def propose(root, evidence_path, expected, inventory):
             require(bundle["authorityKind"] == "package" and bundle["authorityId"] == package_id, "Receipt authority differs")
             if contract["exposure"] == "public":
                 current = next(c["current"] for c in baseline["contracts"].values() if c["contractId"] == contract["contractId"])
-                require(current["state"] == "release-frozen" and current["packageRelease"] == dict(packageId=package_id, packageVersion=expected["packageVersion"]), "Reviewed public freeze identity differs")
+                frozen_version = contract.get("frozenPackageVersion", expected["packageVersion"])
+                require(current["state"] == "release-frozen" and current["packageRelease"] == dict(packageId=package_id, packageVersion=frozen_version), "Reviewed public freeze identity differs")
                 require(all(current[f] == record[f] for f in ("canonicalDescriptor", "descriptorSha256", "abiSha256")), "Owned/receipt tuple differs")
                 require(release.sha(b"sunder.rpc.abi.v1\0" + current["canonicalAbiProjection"].encode()) == record["abiSha256"], "Owned ABI digest differs")
             records.append(record)
@@ -346,7 +377,7 @@ def propose(root, evidence_path, expected, inventory):
         verify_manifest(manifest, package, expected, inventory)
         require({t["rid"] for t in manifest["targets"]} == {evidence["rid"]}, "Qualified artifact RID differs")
         pin(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
-        locked = qualified_contract_lock(root, frame, package, owner, projection)
+        locked = qualified_contract_lock(root, frame, package, owner, projection, command_contract)
         imports = index(manifest.get("packageArtifactImports", []), "packageId")
         require(imports.keys() == locked["packageArtifacts"].keys()
                 and all(imports[key][field] == value for key in imports for field, value in owner.items()),
@@ -383,7 +414,7 @@ def main():
         expected, inventory = expected_inventory(root)
         verify_source(root, expected)
         if args.source_only:
-            print("Current source inventory: 15 packages, 12 App / 15 Worker, 18 public / 13 private.")
+            print("Current source inventory: 15 packages, 13 App / 15 Worker, 19 public / 14 private.")
             return 0
         proposed = propose(root, args.evidence, expected, inventory)
         if args.propose: print(json.dumps(proposed, ensure_ascii=False, indent=2))

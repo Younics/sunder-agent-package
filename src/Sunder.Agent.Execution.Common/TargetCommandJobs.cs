@@ -9,7 +9,7 @@ internal sealed record CommandJobScope(Guid? SessionId, string WorkspaceId, stri
 }
 
 /// <summary>One target activation owns the process, output and cancellation for each ticket it issues.</summary>
-internal sealed class TargetCommandJobs : IAsyncDisposable
+internal sealed partial class TargetCommandJobs : IAsyncDisposable
 {
     private const int MaxActive = 32;
     private const int MaxFinished = 32;
@@ -46,9 +46,6 @@ internal sealed class TargetCommandJobs : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_stopping, this);
             var job = Find(scope, ticket);
             if (job.Work is not null) return job.Work;
-            if (job.ReservedAt + ReservationLifetime <= DateTimeOffset.UtcNow)
-                throw new InvalidOperationException("The command reservation expired before it started.");
-
             var launch = job.Launch!;
             job.Launch = null;
             job.Work = RunAsync(job, launch);
@@ -132,6 +129,7 @@ internal sealed class TargetCommandJobs : IAsyncDisposable
 
     private Job Find(CommandJobScope scope, Guid ticket)
         => _jobs.TryGetValue(ticket, out var job) && job.Scope == scope
+            && (job.Work is not null || job.ReservedAt + ReservationLifetime > DateTimeOffset.UtcNow)
             ? job : throw new KeyNotFoundException("The command is not available for this workspace and session.");
 
     private void Trim()

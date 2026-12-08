@@ -7,15 +7,30 @@ namespace Sunder.Package.Agent.Tests;
 
 internal static class CurrentPackagePolicyAssertions
 {
-    internal static void AssertManifest(JsonElement manifest, Func<string, byte[]> readDescriptor, JsonElement inventory)
+    internal static void AssertManifest(JsonElement manifest, Func<string, byte[]> readDescriptor, JsonElement inventory,
+        bool useCheckedInSelection = false)
     {
         CurrentContractInventory.AssertPackageInventory(inventory);
         var package = CurrentContractInventory.Owner(Text(manifest, "id"));
         Assert.Equal(CurrentContractInventory.PackageVersionFor(package.PackageId), Text(manifest, "version"));
-        var uses = CurrentContractInventory.Uses(package);
         var publicIds = CurrentPublicRpcDescriptors.ContractIds;
+        IReadOnlyDictionary<string, string> expectedProviders = package.Providers;
+        if (useCheckedInSelection && package.PackageId != CurrentContractInventory.AgentId)
+        {
+            var path = Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.SourceDirectory, "sunder-contracts.lock.json");
+            using var declared = JsonDocument.Parse(File.ReadAllBytes(path));
+            var pinned = declared.RootElement.GetProperty("packageArtifacts").GetProperty(CurrentContractInventory.AgentId);
+            var imported = Assert.Single(manifest.GetProperty("packageArtifactImports").EnumerateArray());
+            foreach (var field in new[] { "packageId", "selectedPackageVersion", "selectedPackageContentIdentity", "publicInventorySha256" })
+                Assert.Equal(field == "packageId" ? CurrentContractInventory.AgentId : Text(pinned, field), Text(imported, field));
+            publicIds = CurrentContractInventory.SelectedPublicContracts(pinned);
+            if (!declared.RootElement.GetProperty("providerImports").TryGetProperty("executionCommands", out _))
+                expectedProviders = package.Providers.Where(entry => entry.Value != "younics.ai.agent.execution.commands")
+                    .ToDictionary(StringComparer.Ordinal);
+        }
+        var uses = CurrentContractInventory.Uses(package, publicIds);
         var owned = CurrentContractInventory.Contracts.Where(value => value.PackageId == package.PackageId).Select(value => value.ContractId);
-        var expectedBundles = owned.Concat(package.Providers.Values).Concat(uses.Select(value => value.ContractId))
+        var expectedBundles = owned.Concat(expectedProviders.Values).Concat(uses.Select(value => value.ContractId))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
         var bundles = manifest.GetProperty("contractBundles").EnumerateArray().ToArray();
         Assert.Equal(expectedBundles, bundles.Select(value => Text(value, "contractId")).Order(StringComparer.Ordinal));
@@ -36,10 +51,10 @@ internal static class CurrentPackagePolicyAssertions
         }
 
         var providers = manifest.GetProperty("provides").EnumerateArray().ToArray();
-        Assert.Equal(package.Providers.Keys.Order(StringComparer.Ordinal), providers.Select(value => Text(value, "providerId")).Order(StringComparer.Ordinal));
+        Assert.Equal(expectedProviders.Keys.Order(StringComparer.Ordinal), providers.Select(value => Text(value, "providerId")).Order(StringComparer.Ordinal));
         foreach (var provider in providers)
         {
-            var id = package.Providers[Text(provider, "providerId")];
+            var id = expectedProviders[Text(provider, "providerId")];
             Assert.Equal(id, Text(provider, "contractId"));
             Assert.Equal("runtime", Text(provider, "role"));
             Assert.Equal(id == "sunder.stack.contributor" || publicIds.Contains(id) ? "public" : "owner", Text(provider, "audience"));
@@ -95,7 +110,7 @@ internal static class CurrentPackagePolicyAssertions
         }
         else Assert.Empty(apiImports);
         var importedProviders = package.PackageId == CurrentContractInventory.AgentId ? []
-            : package.Providers.Values.Where(publicIds.Contains).Distinct(StringComparer.Ordinal).ToArray();
+            : expectedProviders.Values.Where(publicIds.Contains).Distinct(StringComparer.Ordinal).ToArray();
         var providerImports = Items(manifest, "providerImports");
         Assert.Equal(importedProviders.Order(StringComparer.Ordinal), providerImports.Select(value => Text(value, "contractId")).Order(StringComparer.Ordinal));
         Assert.All(providerImports, value =>

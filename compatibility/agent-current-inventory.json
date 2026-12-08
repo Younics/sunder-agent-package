@@ -26,12 +26,14 @@
     } },
     { "key": "agent-execution-docker", "packageId": "younics.ai.agent.execution.docker", "projectPath": "src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
       "docker.execution.target": "younics.ai.agent.execution.target",
+      "docker.execution.target.commands": "younics.ai.agent.execution.commands",
       "docker.presentation": "younics.ai.agent.execution.docker.presentation",
       "docker.stack": "sunder.stack.contributor",
       "docker.workspace.editor": "younics.ai.agent.workspace.editor"
     } },
     { "key": "agent-execution-local", "packageId": "younics.ai.agent.execution.local", "projectPath": "src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
       "local.execution.target": "younics.ai.agent.execution.target",
+      "local.execution.target.commands": "younics.ai.agent.execution.commands",
       "local.presentation": "younics.ai.agent.execution.local.presentation",
       "local.workspace.editor": "younics.ai.agent.workspace.editor"
     } },
@@ -71,8 +73,8 @@
     { "key": "agent-tools-files", "packageId": "younics.ai.agent.tools.files", "projectPath": "src/Sunder.Package.Agent.Tools.Files/Sunder.Package.Agent.Tools.Files.csproj", "hasApp": false, "packageApi": true, "requiredRuntime": [], "providers": {
       "files.permissions": "younics.ai.agent.permission.surface", "files.prompt.context": "younics.ai.agent.prompt.context.contributor", "files.session.cleaner": "younics.ai.agent.session.cleaner", "files.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-tools-shell", "packageId": "younics.ai.agent.tools.shell", "projectPath": "src/Sunder.Package.Agent.Tools.Shell/Sunder.Package.Agent.Tools.Shell.csproj", "hasApp": false, "packageApi": true, "requiredRuntime": [], "providers": {
-      "shell.permissions": "younics.ai.agent.permission.surface", "shell.prompt.context": "younics.ai.agent.prompt.context.contributor", "shell.tools": "younics.ai.agent.tool.source"
+    { "key": "agent-tools-shell", "packageId": "younics.ai.agent.tools.shell", "projectPath": "src/Sunder.Package.Agent.Tools.Shell/Sunder.Package.Agent.Tools.Shell.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": [], "providers": {
+      "shell.commands": "younics.ai.agent.tools.shell.commands", "shell.permissions": "younics.ai.agent.permission.surface", "shell.prompt.context": "younics.ai.agent.prompt.context.contributor", "shell.tools": "younics.ai.agent.tool.source"
     } },
     { "key": "agent-tools-web", "packageId": "younics.ai.agent.tools.web", "projectPath": "src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj", "hasApp": false, "packageApi": false, "requiredRuntime": [], "providers": {
       "web.tools": "younics.ai.agent.tool.source"
@@ -84,6 +86,7 @@
     { "contractId": "younics.ai.agent.child.run.executor", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Services/AgentChildRunExecutor.cs", "service": "child-run-executor", "methods": ["run-child"], "streams": [], "runtime": false, "app": true },
     { "contractId": "younics.ai.agent.durable.lifecycle.observer", "contractVersion": "3.0.0", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Rpc/Public/DurableLifecycleObserver.cs", "service": "durable-lifecycle-observer", "methods": ["describe", "handle"], "streams": [], "runtime": true, "app": false },
     { "contractId": "younics.ai.agent.embedding.provider", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Rpc/Public/EmbeddingProvider.cs", "service": "embedding-provider", "methods": ["describe", "generate", "generate-batch", "get-readiness", "list-models", "space-identity"], "streams": [], "runtime": true, "app": false },
+    { "contractId": "younics.ai.agent.execution.commands", "frozenPackageVersion": "2.1.3", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Rpc/Public/ExecutionCommands.cs", "service": "execution-commands", "methods": ["cancel-command", "read-command", "reserve-command", "start-command"], "streams": [], "runtime": true, "app": false },
     { "contractId": "younics.ai.agent.execution.target", "contractVersion": "2.0.0", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Rpc/Public/ExecutionTarget.cs", "service": "execution-target", "methods": ["add-path", "configuration-generation", "delete-file", "describe", "discover-instructions", "execute-process", "execute-shell", "execution-scope", "list-path", "map-path", "read-file", "readiness", "release-resource-authority", "resolve-file", "resolve-resources", "shell", "structured-file-search", "validate-resource-authority", "write-file"], "streams": [], "runtime": true, "app": false },
     { "contractId": "younics.ai.agent.permission.surface", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Rpc/Public/PermissionSurface.cs", "service": "permission-surface", "methods": ["describe"], "streams": [], "runtime": true, "app": false },
     { "contractId": "younics.ai.agent.profile.capability.consumer", "packageId": "younics.ai.agent", "exposure": "public", "source": "src/Sunder.Package.Agent/Rpc/Public/ProfileCapabilityConsumer.cs", "service": "profile-capability-consumer", "methods": ["describe"], "streams": [], "runtime": true, "app": false },
@@ -109,6 +112,7 @@
     { "contractId": "younics.ai.agent.provider.openai.management", "packageId": "younics.ai.agent.provider.openai", "exposure": "package", "source": "src/Sunder.Package.Agent.Provider.OpenAI/Management/OpenAiManagementService.cs", "service": "management", "methods": ["clear-credential", "disconnect-auth", "get-auth-status", "get-credential-status", "get-saved-auth-status", "rename-account", "select-account", "set-credential"], "streams": [], "runtime": false, "app": true },
     { "contractId": "younics.ai.agent.skills.owner", "packageId": "younics.ai.agent.skills", "exposure": "package", "source": "src/Sunder.Package.Agent.Skills/Runtime/SkillRuntimeGateway.cs", "service": "skills-management", "methods": ["changes", "delete", "import-common", "import-git-hub", "import-transfer", "query"], "streams": ["changes"], "runtime": false, "app": true },
     { "contractId": "younics.ai.agent.subagents.owner", "packageId": "younics.ai.agent.subagents", "exposure": "package", "source": "src/Sunder.Package.Agent.Subagents/Runtime/SubagentManagementService.cs", "service": "subagents-management", "methods": ["activity-members", "around-turn", "changes", "compact-transcript", "create", "delete", "management", "provider-models", "recent-turns", "runtime-catalog", "save", "tool-detail", "turns-after", "turns-before"], "streams": ["changes"], "runtime": false, "app": true },
+    { "contractId": "younics.ai.agent.tools.shell.commands", "contractVersion": "2.1.1", "packageId": "younics.ai.agent.tools.shell", "exposure": "package", "source": "src/Sunder.Package.Agent.Tools.Shell/ShellCommandsService.cs", "service": "commands", "methods": ["detail", "list"], "streams": [], "runtime": false, "app": true },
     { "contractId": "younics.sunder.package.maker.runtime", "packageId": "younics.sunder.package.maker", "exposure": "package", "source": "src/Sunder.Package.Agent.Builder/Runtime/BuilderRuntimeService.cs", "service": "builder-runtime", "methods": ["cancel-job", "complete-development-command", "connect-development-app", "discover", "get-backend-id", "get-job", "get-toolchains", "inspect", "read-development-command", "start-job"], "streams": [], "runtime": false, "app": true }
   ]
 }

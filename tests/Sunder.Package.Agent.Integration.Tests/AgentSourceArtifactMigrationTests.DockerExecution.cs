@@ -10,10 +10,12 @@ using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 public sealed partial class AgentSourceArtifactMigrationTests
 {
     private static async Task VerifyDockerExecution(AgentExecutionTargetContext context, string workspace, DockerArtifactBackend backend,
-        AgentServices.IExecutionTargetService client)
+        AgentServices.IExecutionTargetService client, bool liveCommands)
     {
         var covered = new HashSet<string>(StringComparer.Ordinal);
-        Assert.Equal(8, (await Call("describe", () => client.DescribeAsync())).Facets.Count);
+        var facets = (await Call("describe", () => client.DescribeAsync())).Facets;
+        Assert.Equal(liveCommands, facets.Contains("live-commands"));
+        Assert.Equal(liveCommands ? 9 : 8, facets.Count);
         var unavailable = await Assert.ThrowsAsync<SunderRpcException>(() =>
             Call("resolve-resources", () => client.ResolveResourcesAsync(context, [])));
         Assert.Equal(SunderRpcErrorKind.Domain, unavailable.Error.Kind);

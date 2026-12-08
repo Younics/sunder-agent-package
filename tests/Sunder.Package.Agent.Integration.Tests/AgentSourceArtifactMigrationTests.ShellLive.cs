@@ -1,0 +1,127 @@
+using System.Text.Json;
+using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.TestSupport;
+using Sunder.Sdk.Rpc;
+using Xunit;
+
+namespace Sunder.Package.Agent.Tests;
+
+public sealed partial class AgentSourceArtifactMigrationTests
+{
+    private static AgentToolExecutionContext ShellRunContext(AgentToolExecutionContext execution, string callId, string toolOwner)
+        => execution with
+        {
+            ToolCallId = callId,
+            ResourceOperation = new(execution.RunId!.Value, execution.RunRevision!.Value, callId, "shell.execute", -1,
+                "workspace-generation", "binding-generation", toolOwner, "younics.ai.agent.execution.local", "live-test"),
+        };
+
+    private static async Task VerifyLiveShellCommand(string root, AgentToolExecutionContext execution,
+        TestPackageContext shell, RegressionTestRpcState state, FilesTargetProbe target, FilesTargetProbe files,
+        Func<string, object, AgentToolExecutionContext?, CancellationToken, Task<AgentToolResult>> execute)
+    {
+        const string contract = "younics.ai.agent.tools.shell.commands";
+        var endpoint = Assert.Single(state.Discover(contract).Providers).Endpoint;
+        var owner = new RegressionTestRpcClient(state, shell.PackageId);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = deadline.Token;
+        var attempts = Path.Combine(root, "live-launches");
+        var release = Path.Combine(root, "live-release");
+        var command = OperatingSystem.IsWindows()
+            ? "echo launch>>live-launches & echo pre-exit & powershell.exe -NoProfile -NonInteractive -Command \"while (-not (Test-Path -LiteralPath 'live-release')) { Start-Sleep -Milliseconds 100 }\" & echo finished & exit 23"
+            : "echo launch >> live-launches; echo pre-exit; while [ ! -f live-release ]; do sleep 0.1; done; echo finished; exit 23";
+        var context = ShellRunContext(execution, "live-shell-call", shell.PackageId);
+        var args = new { command, foregroundWaitSeconds = 0, timeoutSeconds = 30 };
+        var gate = target.BlockCommandStart = new FilesCallGate();
+        var dispatch = execute("shell", args, context, token);
+        try
+        {
+            var first = await Task.WhenAny(gate.Started.Task, dispatch).WaitAsync(token);
+            if (first == dispatch) Assert.Fail("The command returned before Start: " + (await dispatch).Content);
+            var pending = Assert.Single((await Query(owner, "list", new { })).EnumerateArray());
+            var id = pending.GetProperty("commandId").GetGuid();
+            Assert.Equal("starting", pending.GetProperty("state").GetString());
+            Assert.Equal(context.SessionId, pending.GetProperty("sessionId").GetGuid());
+            Assert.False(File.Exists(attempts));
+            var reservation = Assert.Single(target.Calls, item => item.Method == "reserve-command").Response;
+            var saved = await shell.Storage.State.GetValueAsync("shell.command.v1." + id.ToString("N"), token);
+            Assert.NotNull(saved);
+            using var row = JsonDocument.Parse(saved);
+            Assert.Equal(reservation.GetProperty("ticketId").GetGuid(), row.RootElement.GetProperty("TicketId").GetGuid());
+            gate.Release.TrySetResult();
+            var result = await dispatch.WaitAsync(token);
+            Assert.False(result.IsError, result.Content);
+            using var receipt = JsonDocument.Parse(result.StructuredPayloadJson!);
+            Assert.Equal(id, receipt.RootElement.GetProperty("commandId").GetGuid());
+            var detail = await ReadUntil(owner, id, item => item.GetProperty("output").GetString()!.Contains("pre-exit", StringComparison.Ordinal));
+            Assert.Equal("running", detail.GetProperty("item").GetProperty("state").GetString());
+            Assert.DoesNotContain("finished", detail.GetProperty("output").GetString()!);
+            // A new panel client and a retried tool call must join the original job.
+            var reattached = new RegressionTestRpcClient(state, shell.PackageId);
+            Assert.Equal(detail.GetProperty("output").GetString(), (await Query(reattached, "detail", id)).GetProperty("output").GetString());
+            Assert.False((await execute("shell", args, context, token)).IsError);
+            Assert.Equal("shell-command-conflict", (await execute("shell", new { command = "exit 0" }, context, token)).ErrorCode);
+            var outsider = new RegressionTestRpcClient(state, "example.unrelated");
+            await Assert.ThrowsAsync<SunderRpcException>(() => Query(outsider, "list", new { }));
+            await Assert.ThrowsAsync<SunderRpcException>(() => Query(outsider, "detail", id));
+            // The tool already returned to Agent. An independent session using
+            // this same workspace must still wait to write, but can read now.
+            var otherSession = new AgentExecutionTargetContext(Guid.NewGuid(), execution.ProfileId, execution.Workspace!, execution.ExecutionBinding!);
+            var client = execution.ExecutionTarget!.Service;
+            var writtenPath = Path.Combine(root, "second-session-write");
+            var writerDispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            files.BeforeWrite = _ => writerDispatched.TrySetResult();
+            var writer = client.WriteFileAsync(otherSession, new(writtenPath, "written after exit"), token).AsTask();
+            await writerDispatched.Task.WaitAsync(token);
+            var reads = await Task.WhenAll(Enumerable.Range(0, 2)
+                .Select(_ => client.ReadFileAsync(otherSession, new(attempts), token).AsTask()));
+            Assert.All(reads, read => { Assert.False(read.IsError, read.Content); Assert.Contains("launch", read.Content); });
+            Assert.False(writer.IsCompleted);
+            Assert.False(File.Exists(writtenPath));
+            await File.WriteAllTextAsync(release, "finish", token);
+            var mutation = await writer.WaitAsync(token);
+            Assert.False(mutation.IsError, mutation.Summary);
+            Assert.Equal("written after exit", await File.ReadAllTextAsync(writtenPath, token));
+            var final = await ReadUntil(reattached, id, item => item.GetProperty("item").GetProperty("state").GetString() == "completed");
+            Assert.Equal(23, final.GetProperty("item").GetProperty("exitCode").GetInt32());
+            Assert.Contains("finished", final.GetProperty("output").GetString());
+            Assert.Equal("launch", Assert.Single(await File.ReadAllLinesAsync(attempts, token)).Trim());
+            Assert.Single(target.Calls, item => item.Method == "start-command");
+
+            var lostContext = ShellRunContext(execution, "lost-command-start-reply", shell.PackageId);
+            var lostArgs = new { command = OperatingSystem.IsWindows() ? "echo once>>lost-launch" : "echo once >> lost-launch", foregroundWaitSeconds = 0 };
+            target.LoseCommandStartReply = true;
+            var uncertain = await Assert.ThrowsAsync<SunderRpcException>(() => execute("shell", lostArgs, lostContext, token));
+            Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(uncertain));
+            target.LoseCommandStartReply = false;
+            var retry = await execute("shell", lostArgs, lostContext, token);
+            Assert.False(retry.IsError, retry.Content);
+            var lostId = (await Query(owner, "list", new { })).EnumerateArray().Single(item => item.GetProperty("commandId").GetGuid() != id)
+                .GetProperty("commandId").GetGuid();
+            await ReadUntil(owner, lostId, item => item.GetProperty("item").GetProperty("exitCode").ValueKind == JsonValueKind.Number);
+            Assert.Equal("once", Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "lost-launch"), token)).Trim());
+            Assert.Equal(2, target.Calls.Count(item => item.Method == "start-command"));
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            target.BlockCommandStart = null;
+            target.LoseCommandStartReply = false;
+            files.BeforeWrite = null;
+            await File.WriteAllTextAsync(release, "finish");
+        }
+
+        Task<JsonElement> Query(RegressionTestRpcClient caller, string method, object data)
+            => caller.InvokeAsync(endpoint, "commands", method, JsonSerializer.SerializeToElement(data), cancellationToken: token).AsTask();
+
+        async Task<JsonElement> ReadUntil(RegressionTestRpcClient caller, Guid id, Func<JsonElement, bool> ready)
+        {
+            while (true)
+            {
+                var detail = await Query(caller, "detail", id);
+                if (ready(detail)) return detail;
+                await Task.Delay(50, token);
+            }
+        }
+    }
+}
