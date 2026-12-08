@@ -111,6 +111,13 @@ public sealed partial class AgentPermissionResumeCoordinator(
             // The claim and session-approval intent are durable. Acknowledge
             // admission before running the independently owned continuation.
             admitted?.Invoke();
+            // The permission row can become visible before the segment that
+            // created it releases this same run handle. Leave the suspension
+            // intact and the transition gate free for stop or supersession.
+            if (_activeRunRegistry.GetCurrent(sessionId, pending.RunId, pending.RunRevision) is { } previous)
+            {
+                await previous.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
             return await ApproveClaimedAsync(
                 pending,
                 cancellationToken).ConfigureAwait(false);
@@ -342,8 +349,13 @@ public sealed partial class AgentPermissionResumeCoordinator(
                     AgentPendingPermissionStatus.Executed,
                     approvedToolOutcome.Result?.Summary
                     ?? "Approved tool execution is waiting for a child run.").ConfigureAwait(false);
-                return approvedToolOutcome.Checkpoint
-                    ?? _sessionService.GetLatestCheckpoint(sessionId);
+                var waiting = approvedToolOutcome.Checkpoint ?? _sessionService.GetLatestCheckpoint(sessionId, pending.RunRevision);
+                if (waiting is not null)
+                {
+                    _runEventLogger.LogRunCompletion(sessionId, pending.RunId, pending.RunRevision,
+                        new(waiting, AgentBehaviorLoopCompletionKind.WaitingForApproval), resumeStopwatch.ElapsedMilliseconds);
+                }
+                return waiting;
             }
 
             if (approvedToolOutcome.Kind != AgentToolCallOutcomeKind.Executed)
@@ -427,7 +439,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                var failedCheckpoint = TransitionOrLatest(AgentRunStatus.Failed, ex.Message);
+                var failedCheckpoint = TransitionOnError(ex);
                 var failedParentCheckpoint = await _parentRunContinuationService
                     .TryResumeAfterChildCompletionAsync(
                         session,
@@ -500,6 +512,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 loopResult.CompletionKind.ToString(),
                 resumeStopwatch.ElapsedMilliseconds
             );
+            _runEventLogger.LogRunCompletion(sessionId, pending.RunId, pending.RunRevision, loopResult, resumeStopwatch.ElapsedMilliseconds);
             var parentCheckpoint = await _parentRunContinuationService
                 .TryResumeAfterChildCompletionAsync(
                     session,
@@ -572,7 +585,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 ex.Message,
                 resumeStopwatch.ElapsedMilliseconds,
                 exception: ex);
-            var failedCheckpoint = TransitionOrLatest(AgentRunStatus.Failed, ex.Message);
+            var failedCheckpoint = TransitionOnError(ex);
             var failedParentCheckpoint = await _parentRunContinuationService
                 .TryResumeAfterChildCompletionAsync(
                     session,
@@ -591,6 +604,10 @@ public sealed partial class AgentPermissionResumeCoordinator(
             }
             runHandle.CancellationTokenSource.Dispose();
         }
+
+        AgentRunCheckpointRecord TransitionOnError(Exception exception) => AgentFailurePresentationPolicy.IsDeadline(exception)
+            ? TransitionOrLatest(AgentRunStatus.Interrupted, AgentFailurePresentationPolicy.Create(exception).CheckpointSummary)
+            : TransitionOrLatest(AgentRunStatus.Failed, exception.Message);
 
         async ValueTask<bool> BeginApprovedExecutionAsync(AgentPermissionRequest? currentPermission, CancellationToken cancellationToken)
         {

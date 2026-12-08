@@ -17,5 +17,5 @@ public static class SubagentConstants
 
     public const string DelegateTasksToolId = "delegate_tasks";
 
-    internal const int MaxBatchDelegationCount = 3;
+    internal const int MaxBatchDelegationCount = Sunder.Package.Agent.Contracts.Models.AgentDelegationProtocol.MaxBatchSize;
 }

@@ -29,7 +29,9 @@ internal sealed record AgentChildJoinRunSuspension(
 internal sealed record AgentChildJoinTask(
     Guid ChildSessionId,
     string ToolCallId,
-    string? Title = null);
+    string? Title = null,
+    int? AdmissionSlot = null,
+    long? ChildRunRevision = null);
 
 internal sealed record AgentChildJoinTaskResult(
     Guid ChildSessionId,
@@ -37,7 +39,9 @@ internal sealed record AgentChildJoinTaskResult(
     AgentRunStatus Status,
     string Summary,
     string? Content,
-    string? Title = null);
+    string? Title = null,
+    int? AdmissionSlot = null,
+    long? ChildRunRevision = null);
 
 internal static class AgentRunSuspensionSerializer
 {

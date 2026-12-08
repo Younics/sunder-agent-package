@@ -258,7 +258,8 @@ public sealed class AgentExtensionInvocationRetirementTests
                 TranscriptEpoch = 1,
             },
             profile,
-            executorReference);
+            executorReference,
+            DurableAdmission: false);
         var subagent = new SubagentRecord(
             "child",
             "Child",

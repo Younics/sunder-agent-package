@@ -1233,12 +1233,20 @@
                     <TextBlock Text="Subagent"
                                Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" />
                     <TextBlock Text="{Binding DisplayText}" />
+                    <TextBlock Text="{Binding StatusText}" ToolTip.Tip="{Binding Progress}" />
                   </StackPanel>
                 </Button>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
 
+          <Button Classes="secondary-action compact-action"
+                  Margin="28,0,0,4" HorizontalAlignment="Left"
+                  Content="Continue from recorded work"
+                  ToolTip.Tip="Add a continuation to the current draft"
+                  IsVisible="{Binding CanContinueFromRecordedWork}"
+                  Command="{Binding $parent[UserControl].((vm:AgentChatViewModel)DataContext).ContinueFromRecordedWorkCommand}"
+                  CommandParameter="{Binding}" />
           <TextBlock Classes="tool-detail-load-error"
                       Text="{Binding DetailLoadFailureText}"
                       IsVisible="{Binding IsDetailLoadFailed}" />

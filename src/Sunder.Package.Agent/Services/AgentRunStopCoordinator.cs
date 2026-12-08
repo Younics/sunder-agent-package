@@ -125,8 +125,10 @@ public sealed class AgentRunStopCoordinator(
                         && activeLease.Key == durableRun.Key
                 ? activeLease
                 : new Sunder.Package.Agent.Models.AgentDurableRunLease(durableRun);
-            return _sessionService.TryStopRun(lease, summary)?.Checkpoint
-                   ?? _sessionService.GetLatestCheckpoint(session.SessionId);
+            var stopped = _sessionService.TryStopRun(lease, summary);
+            if (stopped is not null)
+                _activeRunRegistry.CancelEndedChildren(stopped.EndedChildren);
+            return stopped?.Checkpoint ?? _sessionService.GetLatestCheckpoint(session.SessionId);
         }
 
         var checkpoint = _sessionService.SaveCheckpoint(

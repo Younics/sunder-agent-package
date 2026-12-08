@@ -175,6 +175,7 @@ public sealed partial class AgentLocalStore
         connection.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
+        var stopping = GetRun(connection, transaction, key.RunId);
         var now = DateTimeOffset.UtcNow;
         var completedStreamingTurns = CompleteStreamingTextTurns(
             connection,
@@ -197,7 +198,7 @@ public sealed partial class AgentLocalStore
                   AND SessionId = $sessionId
                   AND RunRevision = $runRevision
                   AND Epoch = $expectedEpoch
-                  AND Status IN ('Preparing', 'Idle', 'Running', 'WaitingForApproval')
+                  AND Status IN ('Preparing', 'PreparingInline', 'Idle', 'Running', 'WaitingForApproval', 'AwaitingParent', 'WaitingForChildren')
                   AND FinishedAtUtc IS NULL
                   AND NOT EXISTS (
                       SELECT 1
@@ -262,6 +263,8 @@ public sealed partial class AgentLocalStore
             command.ExecuteNonQuery();
         }
 
+        var endedChildren = EndJoinedChildren(connection, transaction, stopping, AgentRunStatus.Stopped);
+        TerminalizeParentContinuationWork(connection, transaction, key, summary, now);
         var toolResultTurns = TerminalizeOpenToolExecutions(
             connection,
             transaction,
@@ -291,6 +294,7 @@ public sealed partial class AgentLocalStore
             new AgentRunTransitionResult(run, checkpoint)
             {
                 ToolResultTurns = toolResultTurns,
+                EndedChildren = endedChildren,
             },
             completedStreamingTurns);
     }

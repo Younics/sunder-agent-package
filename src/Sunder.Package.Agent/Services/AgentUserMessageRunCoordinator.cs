@@ -215,4 +215,12 @@ public sealed class AgentUserMessageRunCoordinator
         => _admissionService.GetCommandStatus(sessionId, userTurnId);
 
     internal void SignalDispatcher() => _dispatcher.Signal();
+
+    internal async Task<AgentRunCheckpointRecord> RunInlineChildAsync(AgentSessionRecord session, string profileId,
+        string userMessage, string workspaceId, CancellationToken cancellationToken)
+    {
+        var admission = await _admissionService.AdmitInlineChildAsync(session.SessionId, profileId, userMessage,
+            workspaceId, cancellationToken).ConfigureAwait(false);
+        return await _dispatcher.DispatchInlineChildAsync(admission.Run, cancellationToken).ConfigureAwait(false);
+    }
 }

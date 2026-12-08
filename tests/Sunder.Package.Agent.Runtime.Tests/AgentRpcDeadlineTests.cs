@@ -26,6 +26,17 @@ public sealed class AgentRpcDeadlineTests
     }
 
     [Theory]
+    [InlineData("rpc.call.deadline-exceeded")]
+    [InlineData("rpc.provider.deadline-exceeded")]
+    public void DispatchedDeadlinePreservesWorkWithoutRetry(string code)
+    {
+        var failure = new SunderRpcException(new(SunderRpcErrorKind.DeadlineExceeded, code,
+            "Provider diagnostic", SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
+        Assert.False(AgentProviderResilience.IsTransient(failure));
+        Assert.Equal(AgentRunStatus.Interrupted, AgentFailurePresentationPolicy.Create(new AggregateException(failure)).Status);
+    }
+
+    [Theory]
     [InlineData(SunderRpcErrorKind.PermissionDenied)]
     [InlineData(SunderRpcErrorKind.Protocol)]
     [InlineData(SunderRpcErrorKind.StaleEndpoint)]

@@ -60,13 +60,16 @@ internal sealed partial class SubagentChildRunCoordinator(
             return (null, _permissionStatusAdapter.CreateTaskFailure(resultToolId, "Task tool requires an active workspace.", "task-workspace-unavailable"));
         }
 
-        if (!await _descriptors.SupportsSubagentFeatureAsync(parentProfile, token).ConfigureAwait(false))
+        var support = await _descriptors.GetDelegationSupportAsync(parentProfile, token).ConfigureAwait(false);
+        if (!support.SupportsSubagents)
         {
             return (null, _permissionStatusAdapter.CreateTaskFailure(resultToolId, "The task tool is only available to profiles using a behavior loop with subagent support.", "task-loop-disabled"));
         }
 
         await childRunExecutorReference.EnsureCurrentAsync(token).ConfigureAwait(false);
-        return (new SubagentChildRunEnvironment(context, parentProfile, childRunExecutorReference), null);
+        return (new SubagentChildRunEnvironment(context, parentProfile, childRunExecutorReference,
+            support.DurableAdmission && childRunExecutorReference.PackageId == "younics.ai.agent"
+            && childRunExecutorReference.ProviderId == "agent.child.runs"), null);
     }
 
     public async ValueTask<SubagentTaskResult> RunAsync(
@@ -74,7 +77,7 @@ internal sealed partial class SubagentChildRunCoordinator(
         string resultToolId,
         SubagentTaskRequest request,
         SubagentRecord subagent,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int slot = 0)
     {
         var childProfile = BuildChildProfile(environment.ParentProfile, subagent);
         var childSessionTitle = string.IsNullOrWhiteSpace(request.Description)
@@ -102,7 +105,8 @@ internal sealed partial class SubagentChildRunCoordinator(
                 {
                     ParentSessionId = context.SessionId!.Value, ParentRunId = context.RunId!.Value, ParentRunRevision = context.RunRevision!.Value,
                     ParentToolCallId = context.ToolCallId!, WorkspaceId = context.Workspace!.WorkspaceId, TaskId = request.TaskId,
-                    ChildProfile = childProfile, UserMessage = request.Prompt!, Title = childSessionTitle, AgentKind = "subagent",
+                    ChildProfile = childProfile, UserMessage = request.Prompt!, Title = childSessionTitle,
+                    AgentKind = environment.DurableAdmission ? AgentDelegationProtocol.AdmissionKind(slot) : "subagent",
                 }, invocation.Token);
                 await executor.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
                 if (retirementToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -120,9 +124,10 @@ internal sealed partial class SubagentChildRunCoordinator(
                     $"Child-run executor package '{executor.PackageId}' became unavailable while the task was running.",
                     AgentToolResultErrorCodes.PackageUnavailable);
             }
-        var state = SubagentPermissionStatusAdapter.ToTaskState(result.Status);
-        var payload = _resultRenderer.BuildChildSessionPayload(result, subagent, childSessionTitle, state);
-        return _permissionStatusAdapter.AdaptChildResult(resultToolId, result, subagent, payload);
+        var state = SubagentPermissionStatusAdapter.ToTaskState(result.Status, environment.DurableAdmission);
+        var payload = _resultRenderer.BuildChildSessionPayload(result, subagent, childSessionTitle, state,
+            state == SubagentTaskResultState.Queued && environment.DurableAdmission ? slot : null);
+        return _permissionStatusAdapter.AdaptChildResult(resultToolId, result, subagent, payload, environment.DurableAdmission);
     }
 
     internal static AgentProfileRecord BuildChildProfile(AgentProfileRecord parentProfile, SubagentRecord subagent)
@@ -192,4 +197,5 @@ internal sealed partial class SubagentChildRunCoordinator(
 internal sealed partial record SubagentChildRunEnvironment(
     AgentToolExecutionContext Context,
     AgentProfileRecord ParentProfile,
-    ServiceProvider<IChildRunExecutorService> ChildRunExecutorReference);
+    ServiceProvider<IChildRunExecutorService> ChildRunExecutorReference,
+    bool DurableAdmission);

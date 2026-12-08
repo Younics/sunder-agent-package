@@ -10,6 +10,17 @@ public sealed class AgentChildRunSessionService(
     private readonly AgentSessionService _sessionService = sessionService;
     private readonly AgentProfileService _profileService = profileService;
 
+    internal AgentChildRunResult AdmitChild(AgentChildRunRequest request, int slot)
+    {
+        var (child, admission) = _sessionService.Store.StageChildAdmission(request, slot);
+        if (!admission.IsExisting)
+        {
+            _profileService.NotifyProfileImported(admission.Run.ProfileId);
+            _sessionService.PublishCommittedSessionChanged(child.SessionId);
+        }
+        return new(child.SessionId, AgentRunStatus.Idle, "Child work recorded.", null, child.Title);
+    }
+
     internal AgentChildRunSessionContext PrepareChildSession(AgentChildRunRequest request)
     {
         var parentSession = _sessionService.GetSession(request.ParentSessionId)
@@ -67,13 +78,14 @@ public sealed class AgentChildRunSessionService(
             childSession.SessionId,
             checkpoint.Status,
             checkpoint.Summary ?? checkpoint.Status.ToString(),
-            RenderLastAssistantText(childSession.SessionId),
+            RenderLastAssistantText(childSession.SessionId, checkpoint.RunRevision),
             childSession.Title);
     }
 
-    internal string? RenderLastAssistantText(Guid sessionId)
+    internal string? RenderLastAssistantText(Guid sessionId, long? revision = null)
         => _sessionService.ListTurns(sessionId)
-            .Where(turn => turn.Role == AgentMessageRole.Assistant && turn.Kind == AgentTurnKind.Message)
+            .Where(turn => turn.Role == AgentMessageRole.Assistant && turn.Kind == AgentTurnKind.Message
+                && (revision is null || turn.RunRevision == revision))
             .OrderByDescending(turn => turn.CreatedAtUtc)
             .ThenByDescending(turn => turn.TurnId)
             .Select(turn => string.Join("\n\n", turn.Items

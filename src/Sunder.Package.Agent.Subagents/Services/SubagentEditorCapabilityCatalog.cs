@@ -4,6 +4,7 @@ using ISelectableCapabilityProviderService = Sunder.Generated.Packages.Younics_A
 using IToolSourceService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Tool_Source.IToolSourceService;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
+using Sunder.Package.Agent.Shared.Execution;
 
 namespace Sunder.Package.Agent.Subagents.Services;
 
@@ -30,8 +31,8 @@ internal sealed class SubagentEditorCapabilityCatalog(
             if (!_started)
             {
                 _started = true;
-                _completion = Task.WhenAll(Task.Run(() => WatchMetadataAsync(tools)), Task.Run(() => WatchMetadataAsync(chats)),
-                    Task.Run(() => WatchMetadataAsync(runtimes)), Task.Run(WatchCapabilitiesAsync));
+                _completion = AgentServiceOwnedTask.Run(() => Task.WhenAll(
+                    WatchMetadataAsync(tools), WatchMetadataAsync(chats), WatchMetadataAsync(runtimes), WatchCapabilitiesAsync()));
             }
         }
         return ValueTask.CompletedTask;

@@ -319,6 +319,151 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.Equal(header.ToolDetailRevision, detail.Revision);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChildAdmissions_ActivateOnlyWithExactCommittedJoinAndRecoverWithoutReplay(bool commitJoin)
+    {
+        using var scope = DurableRunTestScope.Create();
+        var store = new AgentLocalStore(scope.Context);
+        var (session, run, running) = CreateRunningRun(store);
+        var prepared = Assert.Single(store.TryPrepareToolExecutions(run.Key, running.Run.Epoch,
+            [Prepare("delegate", "delegate_tasks", """{"tasks":[{},{}]}""", true, "younics.ai.agent.subagents")])!);
+        var execution = prepared.Execution;
+        Assert.NotNull(store.TryStartToolExecution(run.Key, running.Run.Epoch, execution.ExecutionId, execution.InvocationFingerprint));
+        var now = DateTimeOffset.UtcNow;
+        var profile = new AgentProfileRecord("child", "Engineer", null, null, null, null, null, null, now, now);
+        var request = new AgentChildRunRequest(session.SessionId, run.Key.RunId, run.Key.RunRevision, "delegate",
+            session.WorkspaceId!, null, profile, "inspect the existing work", "Engineer");
+        var first = store.StageChildAdmission(request, 0);
+        Assert.Null(store.ReadChildAdmissionReceipts(run.Key, "delegate"));
+        var repeat = store.StageChildAdmission(request, 0);
+        Assert.True(repeat.Admission.IsExisting);
+        Assert.Equal(first.Admission.Run.Key, repeat.Admission.Run.Key);
+        Assert.Throws<AgentUserTurnConflictException>(() => store.StageChildAdmission(request with { UserMessage = "different" }, 0));
+        Assert.Throws<InvalidOperationException>(() => store.StageChildAdmission(request with { ParentRunRevision = 99 }, 0));
+        var second = store.StageChildAdmission(request, 1);
+        var recoveredReceipt = store.ReadChildAdmissionReceipts(run.Key, "delegate");
+        Assert.Equal(AgentToolResultErrorCodes.ChildAdmitted, recoveredReceipt!.ErrorCode);
+        Assert.Contains(second.Session.SessionId.ToString(), recoveredReceipt.StructuredPayloadJson);
+        Assert.NotEqual(first.Session.SessionId, second.Session.SessionId);
+        Assert.Empty(store.ListPreparingAdmissions(64));
+        var join = new AgentChildJoinRunSuspension(Guid.NewGuid(), "delegate_tasks", "{}",
+            [new(first.Session.SessionId, "delegate", "Engineer", 0), new(second.Session.SessionId, "delegate", "Reviewer", 1)], []);
+        var receipt = new AgentToolResult("delegate_tasks", "Waiting for children.", ErrorCode: AgentToolResultErrorCodes.ChildAdmitted);
+        Assert.Throws<InvalidOperationException>(() => store.SuspendRunAndCompleteToolExecution(run.Key, running.Run.Epoch,
+            join with { OutstandingTasks = [join.OutstandingTasks[0], join.OutstandingTasks[1] with { AdmissionSlot = 0 }] },
+            receipt.Summary, execution.ExecutionId, receipt, "child-suspension-durable"));
+        Assert.Empty(store.ListPreparingAdmissions(64));
+        if (commitJoin)
+        {
+            Assert.NotNull(store.SuspendRunAndCompleteToolExecution(run.Key, running.Run.Epoch, join,
+                receipt.Summary, execution.ExecutionId, receipt, "child-suspension-durable"));
+        }
+        var restarted = new AgentLocalStore(scope.Context);
+        restarted.RecoverInterruptedWork();
+        if (!commitJoin)
+        {
+            Assert.Empty(restarted.ListPreparingAdmissions(64));
+            Assert.Equal(AgentDurableRunStatus.Interrupted, restarted.GetRun(first.Admission.Run.Key.RunId)!.Status);
+        }
+        else
+        {
+            VerifyCommittedJoin(restarted, run, first.Admission, second.Admission);
+        }
+    }
+
+    private static void VerifyCommittedJoin(AgentLocalStore restarted, AgentDurableRunRecord run,
+        AgentUserTurnAdmissionResult first, AgentUserTurnAdmissionResult second)
+    {
+        Assert.Equal(2, restarted.ListPreparingAdmissions(64).Count);
+        Assert.Empty(restarted.ListParentsWithFinishedChildren());
+        var waiting = restarted.GetRun(run.Key.RunId)!;
+        Assert.Equal(AgentDurableRunStatus.WaitingForChildren, waiting.Status);
+        Assert.Equal(AgentRunStatus.Running, restarted.GetLatestCheckpoint(run.Key.SessionId)!.Status);
+        foreach (var admitted in new[] { first, second })
+        {
+            var child = restarted.GetRun(admitted.Run.Key.RunId)!;
+            var started = restarted.TryTransitionRun(child.Key, child.Epoch, AgentRunStatus.Running, "Working")!;
+            Assert.NotNull(restarted.TryTransitionRun(child.Key, started.Run.Epoch, AgentRunStatus.Completed, "Done"));
+            Assert.Equal(run.Key, Assert.Single(restarted.ListParentsWithFinishedChildren()).Key);
+            var result = new AgentChildJoinTaskResult(child.Key.SessionId, "delegate", AgentRunStatus.Completed, "Done", "Result",
+                ChildRunRevision: child.Key.RunRevision);
+            Assert.False(restarted.CompleteChildJoinTask(run.Key, waiting.ContinuationToken!,
+                result with { ChildRunRevision = child.Key.RunRevision + 1 }).IsAccepted);
+            var recorded = restarted.CompleteChildJoinTask(run.Key, waiting.ContinuationToken!, result);
+            Assert.True(recorded.IsAccepted);
+            Assert.False(restarted.CompleteChildJoinTask(run.Key, waiting.ContinuationToken!, result).IsAccepted);
+            Assert.Empty(restarted.ListParentsWithFinishedChildren());
+        }
+        restarted.RecoverInterruptedWork();
+        Assert.Single(restarted.ListDispatchableParentContinuationWork());
+        Assert.Empty(restarted.ListPreparingAdmissions(64));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void EndingWaitingParent_FencesChildAndKeepsReceiptAcrossSessionReuse(bool stop, bool startChild)
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var (session, parent, running) = CreateRunningRun(store);
+        var now = DateTimeOffset.UtcNow;
+        var profile = new AgentProfileRecord("engineer", "Engineer", null, null, null, null, null, null, now, now);
+        var request = new AgentChildRunRequest(session.SessionId, parent.Key.RunId, parent.Key.RunRevision, "first",
+            session.WorkspaceId!, "game", profile, "Inspect the game.", "Engineer");
+        AgentToolExecutionRecord StartTask(AgentDurableRunRecord run, string callId)
+        {
+            var execution = Assert.Single(store.TryPrepareToolExecutions(run.Key, run.Epoch,
+                [Prepare(callId, "task", "{}", false, "younics.ai.agent.subagents")])!).Execution;
+            Assert.NotNull(store.TryStartToolExecution(run.Key, run.Epoch, execution.ExecutionId, execution.InvocationFingerprint));
+            return execution;
+        }
+
+        var first = StartTask(running.Run, "first");
+        var child = store.StageChildAdmission(request, 0);
+        var join = new AgentChildJoinRunSuspension(Guid.NewGuid(), "task", "{}",
+            [new(child.Session.SessionId, "first", "Engineer", 0)], []);
+        var receipt = store.ReadChildAdmissionReceipts(parent.Key, "first")!;
+        Assert.NotNull(store.SuspendRunAndCompleteToolExecution(parent.Key, running.Run.Epoch, join, receipt.Summary,
+            first.ExecutionId, receipt, "child-suspension-durable"));
+        var queued = Assert.Single(store.ListPreparingAdmissions(64));
+        if (startChild)
+        {
+            var active = store.TryBeginAdmittedRunExecution(queued.Key, queued.Epoch, "Working.")!.Run;
+            var patch = Assert.Single(store.TryPrepareToolExecutions(active.Key, active.Epoch,
+                [Prepare("patch", "apply_patch", "{}", false, "younics.ai.agent.tools.files")])!).Execution;
+            Assert.NotNull(store.TryStartToolExecution(active.Key, active.Epoch, patch.ExecutionId, patch.InvocationFingerprint));
+        }
+        if (stop)
+            Assert.NotNull(store.TryStopRunAndActivePermissions(parent.Key, store.GetRun(parent.Key.RunId)!.Epoch, "User stopped."));
+        var admission = store.AdmitUserTurn(new(Guid.NewGuid(), session.SessionId, "profile", session.WorkspaceId!,
+            "Continue manually.", AgentRunAdmissionKind.Normal, null, new string('a', 64), []));
+        Assert.Null(store.TryBeginAdmittedRunExecution(queued.Key, queued.Epoch, "Stale dispatch"));
+        Assert.Empty(store.ListDispatchableParentContinuationWork());
+        Assert.Empty(store.ListParentsWithFinishedChildren());
+        var expected = stop ? AgentRunStatus.Stopped : AgentRunStatus.Interrupted;
+        Assert.Equal(expected, store.GetLatestCheckpoint(child.Session.SessionId)!.Status);
+        if (startChild)
+            Assert.Equal(AgentToolExecutionStatus.Ambiguous, Assert.Single(store.ListToolExecutions(child.Session.SessionId)).Status);
+
+        var later = store.TryBeginAdmittedRunExecution(admission.Run.Key, admission.Run.Epoch, "New run.")!.Run;
+        var second = StartTask(later, "second");
+        var reused = store.StageChildAdmission(request with
+        {
+            ParentRunId = later.Key.RunId, ParentRunRevision = later.Key.RunRevision, ParentToolCallId = "second",
+        }, 0);
+        Assert.Equal(child.Session.SessionId, reused.Session.SessionId);
+        Assert.Equal(queued.Key.RunRevision + 1, reused.Admission.Run.Key.RunRevision);
+        var previousLink = Assert.Single(store.ListRecordedChildRuns(first.ExecutionId));
+        Assert.Equal(queued.Key.RunRevision, previousLink.RunRevision);
+        Assert.Equal(expected, previousLink.Status);
+        Assert.Equal(reused.Admission.Run.Key.RunRevision, Assert.Single(store.ListRecordedChildRuns(second.ExecutionId)).RunRevision);
+    }
+
     [Fact]
     public void ReadOnlyCacheHit_CanCompleteFromPreparedButMutationCannot()
     {

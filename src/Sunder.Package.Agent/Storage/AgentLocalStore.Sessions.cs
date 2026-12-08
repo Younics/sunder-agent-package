@@ -79,13 +79,19 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
+        UpdateSession(connection, null, session);
+    }
+
+    private static void UpdateSession(SqliteConnection connection, SqliteTransaction? transaction, AgentSessionRecord session)
+    {
         var workspaceId = RequireSessionWorkspaceIdForWrite(session.WorkspaceId);
         if (string.Equals(workspaceId, UnassignedSessionsWorkspaceId, StringComparison.OrdinalIgnoreCase))
         {
-            EnsureUnassignedSessionsWorkspace(connection);
+            EnsureUnassignedSessionsWorkspace(connection, transaction);
         }
 
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "UPDATE AgentSessions SET Title = $title, State = $state, UpdatedAtUtc = $updated, WorkspaceId = $workspaceId, ParentSessionId = $parentSessionId, RootSessionId = $rootSessionId, ParentRunId = $parentRunId, ParentRunRevision = $parentRunRevision, ParentToolCallId = $parentToolCallId, TaskId = $taskId, ProfileId = $profileId, BehaviorLoopId = $behaviorLoopId, AgentKind = $agentKind WHERE SessionId = $id;";
         command.Parameters.AddWithValue("$title", session.Title);
         command.Parameters.AddWithValue("$state", session.State.ToString());
@@ -200,30 +206,16 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
+        return GetSession(connection, null, sessionId);
+    }
 
+    private static AgentSessionRecord? GetSession(SqliteConnection connection, SqliteTransaction? transaction, Guid sessionId)
+    {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT SessionId, Title, State, CreatedAtUtc, UpdatedAtUtc, ParentSessionId, RootSessionId, ParentRunId, ParentRunRevision, ParentToolCallId, TaskId, ProfileId, BehaviorLoopId, AgentKind, WorkspaceId FROM AgentSessions WHERE SessionId = $id;";
         command.Parameters.AddWithValue("$id", sessionId.ToString());
-        using var reader = command.ExecuteReader();
-
-        return reader.Read()
-            ? new AgentSessionRecord(
-                Guid.Parse(reader.GetString(0)),
-                reader.GetString(1),
-                Enum.Parse<AgentSessionState>(reader.GetString(2), ignoreCase: true),
-                DateTimeOffset.Parse(reader.GetString(3)),
-                DateTimeOffset.Parse(reader.GetString(4)),
-                reader.IsDBNull(5) ? null : Guid.Parse(reader.GetString(5)),
-                reader.IsDBNull(6) ? null : Guid.Parse(reader.GetString(6)),
-                reader.IsDBNull(7) ? null : Guid.Parse(reader.GetString(7)),
-                reader.IsDBNull(8) ? null : reader.GetInt64(8),
-                reader.IsDBNull(9) ? null : reader.GetString(9),
-                reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.IsDBNull(11) ? null : reader.GetString(11),
-                reader.IsDBNull(12) ? null : reader.GetString(12),
-                reader.IsDBNull(13) ? null : reader.GetString(13),
-                reader.IsDBNull(14) ? null : reader.GetString(14))
-             : null;
+        return ReadSessions(command).SingleOrDefault();
     }
 
     public AgentRunCheckpointRecord SaveCheckpoint(Guid sessionId, long runRevision, AgentRunStatus status, string? summary)
@@ -654,7 +646,7 @@ public sealed partial class AgentLocalStore
               AND (
                   (Status IN ('Preparing', 'Idle') AND $status IN ('Running', 'Interrupted', 'Stopped', 'Failed'))
                   OR (Status = 'Running' AND $status IN ('Running', 'Interrupted', 'Stopped', 'Completed', 'Failed'))
-                  OR (Status = 'WaitingForApproval' AND $status IN ('Interrupted', 'Stopped', 'Failed'))
+                  OR (Status IN ('WaitingForApproval', 'WaitingForChildren', 'AwaitingParent') AND $status IN ('Interrupted', 'Stopped', 'Failed'))
               );
             """;
         command.Parameters.AddWithValue("$status", checkpoint.Status.ToString());

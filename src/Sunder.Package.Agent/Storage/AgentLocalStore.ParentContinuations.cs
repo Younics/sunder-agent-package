@@ -52,7 +52,7 @@ public sealed partial class AgentLocalStore
         if (work.Status == AgentParentContinuationWorkStatus.Ready)
         {
             if (run.Epoch != expectedEpoch
-                || run.Status != AgentDurableRunStatus.WaitingForApproval
+                || run.Status is not (AgentDurableRunStatus.WaitingForApproval or AgentDurableRunStatus.WaitingForChildren)
                 || run.Suspension is not AgentChildJoinRunSuspension
                 || !string.Equals(run.ContinuationToken, continuationToken, StringComparison.Ordinal))
             {
@@ -76,7 +76,7 @@ public sealed partial class AgentLocalStore
                       AND SessionId = $sessionId
                       AND RunRevision = $runRevision
                       AND Epoch = $expectedEpoch
-                      AND Status = 'WaitingForApproval'
+                      AND Status IN ('WaitingForApproval', 'WaitingForChildren')
                        AND FinishedAtUtc IS NULL
                        AND SuspensionKind = 'ChildJoin'
                        AND ContinuationToken = $continuationToken
@@ -159,8 +159,14 @@ public sealed partial class AgentLocalStore
             SET ExecutionStartedAtUtc = $startedAtUtc,
                 UpdatedAtUtc = $startedAtUtc
             WHERE WorkId = $workId
-              AND Status = 'Dispatching'
-              AND ExecutionStartedAtUtc IS NULL;
+               AND Status = 'Dispatching'
+               AND ExecutionStartedAtUtc IS NULL
+               AND EXISTS (
+                   SELECT 1 FROM AgentRuns parent
+                   WHERE parent.RunId = AgentParentContinuationWork.ParentRunId
+                     AND parent.Status = 'Running' AND parent.FinishedAtUtc IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM AgentRuns newer
+                         WHERE newer.SessionId = parent.SessionId AND newer.RunRevision > parent.RunRevision));
             """;
         command.Parameters.AddWithValue("$startedAtUtc", DateTimeOffset.UtcNow.ToString("O"));
         command.Parameters.AddWithValue("$workId", workId);
@@ -248,15 +254,21 @@ public sealed partial class AgentLocalStore
             using var transaction = connection.BeginTransaction(deferred: false);
             EnsureRuntimeGenerationCurrent(connection, transaction);
             var now = DateTimeOffset.UtcNow;
+            // A continuation can commit its response (or its next suspension)
+            // immediately before the process exits. That segment has a known outcome.
+            var parent = GetRun(connection, transaction, work.ParentRunKey.RunId);
+            var finishedSegment = parent?.Status is AgentDurableRunStatus.Completed
+                or AgentDurableRunStatus.WaitingForApproval or AgentDurableRunStatus.WaitingForChildren;
             const string summary =
                 "The prior process ended after parent continuation execution started; the provider outcome is ambiguous and the continuation will not be retried.";
             const AgentRunStatus runStatus = AgentRunStatus.Failed;
             using (var command = connection.CreateCommand())
             {
                 command.Transaction = transaction;
-                command.CommandText = "UPDATE AgentParentContinuationWork SET Status = 'Failed', UpdatedAtUtc = $updatedAtUtc, LastError = $summary WHERE WorkId = $workId AND Status = 'Dispatching';";
+                command.CommandText = "UPDATE AgentParentContinuationWork SET Status = $status, UpdatedAtUtc = $updatedAtUtc, LastError = $summary WHERE WorkId = $workId AND Status = 'Dispatching';";
+                command.Parameters.AddWithValue("$status", finishedSegment ? "Completed" : "Failed");
                 command.Parameters.AddWithValue("$updatedAtUtc", now.ToString("O"));
-                command.Parameters.AddWithValue("$summary", summary);
+                command.Parameters.AddWithValue("$summary", finishedSegment ? DBNull.Value : summary);
                 command.Parameters.AddWithValue("$workId", work.WorkId);
                 if (command.ExecuteNonQuery() != 1)
                 {

@@ -466,7 +466,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
                     break;
 
                 case AgentTurnItemKind.ToolResult when !string.IsNullOrWhiteSpace(item.CallId):
-                    var resultText = BuildToolResultContent(item);
+                    var resultText = BuildToolResultContent(item) + _sessionContextProjectionService?.DescribeInterruptedDelegation(item);
                     if (AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is { } image)
                     {
                         DataContent? part = null;

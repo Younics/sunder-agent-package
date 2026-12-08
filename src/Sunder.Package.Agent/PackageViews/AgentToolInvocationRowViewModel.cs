@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.Json;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Sunder.Package.Agent.Contracts.Models;
@@ -19,6 +20,7 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
     private AgentTurnItemRecord _currentItem;
     private TranscriptToolProjection _projection;
     private Guid? _resultTurnId;
+    private IReadOnlyList<AgentChildSessionLinkViewModel>? _recordedChildLinks;
     private bool _disposed;
 
     internal AgentToolInvocationRowViewModel(
@@ -102,6 +104,9 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
     public AgentChildSessionLinkViewModel? ChildSessionLink => ChildSessionLinks.FirstOrDefault();
     public bool HasChildSessionLinks => ChildSessionLinks.Count > 0;
     public bool HasChildSessionLink => HasChildSessionLinks;
+    public bool CanContinueFromRecordedWork => IsExpanded && _recordedChildLinks is { Count: > 0 }
+        && (_currentItem.ToolExecutionStatus is AgentToolExecutionStatus.Ambiguous or AgentToolExecutionStatus.Failed
+            || ChildSessionLinks.Any(child => child.ParentInterrupted));
     public string ChildSessionDisplayText => ChildSessionLink is null
         ? string.Empty
         : string.IsNullOrWhiteSpace(HeaderDetailText)
@@ -122,7 +127,28 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
         TranscriptToolExpansionRequest request,
         TranscriptToolDetailData? detail,
         out TranscriptToolDetailViewModel? details)
-        => _detailState.TryMaterialize(request, detail, out details);
+    {
+        if (!_detailState.TryMaterialize(request, detail, out details)) return false;
+        if (detail?.Detail is { ToolOwnerPackageId: AgentDelegationProtocol.SubagentsPackage,
+                ToolId: "task" or "delegate_tasks", StructuredPayloadJson: { } payload })
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(payload);
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty("recordedChildRuns", out var value)
+                    && value.Deserialize<AgentRecordedChildLink[]>() is { } links)
+                    _recordedChildLinks = links.Select(AgentChildSessionLinkViewModel.FromRecordedRun).ToArray();
+            }
+            catch (JsonException)
+            {
+                // A legacy or transport-truncated payload can still display ordinary tool details.
+                _recordedChildLinks = null;
+            }
+            RefreshChildSessionLinks();
+        }
+        return true;
+    }
 
     internal bool CommitExpansion(TranscriptToolExpansionRequest request)
         => _detailState.CommitExpanded(request);
@@ -172,6 +198,8 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
     private void UpdateProjection(TranscriptToolProjection projection)
     {
         if (projection.SameInvocation(_projection) && projection.DetailRevision < _projection.DetailRevision) return;
+        if (!projection.SameInvocation(_projection) || projection.DetailRevision != _projection.DetailRevision)
+            _recordedChildLinks = null;
         _projection = projection;
         _detailState.UpdateProjection(projection);
         ApplyHeaderProjection();
@@ -200,6 +228,12 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
 
     private void OnDetailStateChanged()
     {
+        if (_detailState.State == TranscriptToolExpansionState.Collapsed && _recordedChildLinks is not null)
+        {
+            _recordedChildLinks = null;
+            RefreshChildSessionLinks();
+        }
+        OnPropertyChanged(nameof(CanContinueFromRecordedWork));
         OnPropertyChanged(nameof(ExpansionState));
         OnPropertyChanged(nameof(IsExpanded));
         OnPropertyChanged(nameof(IsPreparing));
@@ -216,7 +250,7 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
 
     public void RefreshChildSessionLinks()
     {
-        var links = _childSessionLinksResolver?.Invoke(_turn, _currentItem) ?? [];
+        var links = _recordedChildLinks ?? _childSessionLinksResolver?.Invoke(_turn, _currentItem) ?? [];
         var desiredSessionIds = links.Select(link => link.SessionId).ToHashSet();
         for (var index = ChildSessionLinks.Count - 1; index >= 0; index--)
         {
@@ -235,7 +269,10 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
                 continue;
             }
             var existing = ChildSessionLinks[existingIndex];
-            existing.Update(link.Title, link.Subtitle, ParseLinkStatus(link.StatusText));
+            if (existing.RunRevision != link.RunRevision)
+                ChildSessionLinks[existingIndex] = link;
+            else
+                existing.Update(link.Title, link.Subtitle, ParseLinkStatus(link.StatusText), link.Progress, link.ParentInterrupted);
             if (existingIndex != index)
             {
                 ChildSessionLinks.Move(existingIndex, index);
@@ -244,6 +281,7 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
         OnPropertyChanged(nameof(ChildSessionLink));
         OnPropertyChanged(nameof(HasChildSessionLinks));
         OnPropertyChanged(nameof(HasChildSessionLink));
+        OnPropertyChanged(nameof(CanContinueFromRecordedWork));
         OnPropertyChanged(nameof(ChildSessionDisplayText));
     }
 

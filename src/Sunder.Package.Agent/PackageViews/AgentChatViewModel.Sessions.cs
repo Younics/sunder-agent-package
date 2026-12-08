@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
+using Sunder.Package.Agent.Shared.PackageViews;
 
 namespace Sunder.Package.Agent.PackageViews;
 
@@ -115,6 +116,11 @@ public sealed partial class AgentChatViewModel
             SetGlobalStatus("The selected sub-session is no longer available.");
             return;
         }
+        if (childSession.RunRevision.HasValue && childSession.NavigationTarget is null)
+        {
+            SetGlobalStatus("The recorded child turn is no longer available.");
+            return;
+        }
 
         if (_shellViewService is null)
         {
@@ -124,7 +130,7 @@ public sealed partial class AgentChatViewModel
 
         var opened = await _shellViewService.OpenViewPanelAsync(
             SubsessionsViewId,
-            new Dictionary<string, string?>
+            childSession.NavigationTarget is { } target ? TranscriptAnchorNavigation.ToParameters(target) : new Dictionary<string, string?>
             {
                 [SubsessionNavigationSessionIdKey] = childSession.SessionId.ToString("D"),
             },

@@ -1,4 +1,4 @@
-namespace Sunder.Package.Agent.Services;
+namespace Sunder.Package.Agent.Shared.Execution;
 
 /// <summary>Schedules a new service-owned root, never a nested RPC or permission bypass.</summary>
 internal static class AgentServiceOwnedTask

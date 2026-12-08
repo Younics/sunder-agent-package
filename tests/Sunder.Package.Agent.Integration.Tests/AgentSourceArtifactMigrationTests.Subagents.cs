@@ -107,7 +107,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.True(Directory.Exists(Path.Combine(workspace, "subagents")));
             var description = await active.Invoke("subagents.behavior.loop", "behavior-loop", "describe", new { });
             Assert.Equal("orchestrated", description.GetProperty("loopId").GetString());
-            Assert.Equal("subagents", Assert.Single(description.GetProperty("featureKinds").EnumerateArray()).GetString());
+            Assert.Equal(["subagents", "agent-owned-default-loop.v1"],
+                description.GetProperty("featureKinds").EnumerateArray().Select(feature => feature.GetString()));
             var stack = await active.Invoke("subagents.stack", "stack-contributor", "metadata", new { });
             Assert.True(stack.GetProperty("supportsExport").GetBoolean());
             Assert.True(stack.GetProperty("supportsImport").GetBoolean());

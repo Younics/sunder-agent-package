@@ -13,10 +13,7 @@ internal static class AgentToolSuspensionCompatibility
         out AgentChildJoinRunSuspension? suspension)
     {
         suspension = null;
-        if (!string.Equals(
-                toolResult.ErrorCode,
-                AgentToolResultErrorCodes.ChildWaitingForApproval,
-                StringComparison.OrdinalIgnoreCase))
+        if (!IsChildWait(toolResult.ErrorCode))
         {
             return false;
         }
@@ -65,6 +62,10 @@ internal static class AgentToolSuspensionCompatibility
         return true;
     }
 
+    internal static bool IsChildWait(string? code)
+        => string.Equals(code, AgentToolResultErrorCodes.ChildWaitingForApproval, StringComparison.OrdinalIgnoreCase)
+           || code == AgentToolResultErrorCodes.ChildAdmitted;
+
     private static void AddTask(
         JsonElement task,
         string toolCallId,
@@ -82,6 +83,12 @@ internal static class AgentToolSuspensionCompatibility
 
         var state = GetString(task, "state");
         var title = GetString(task, "childSessionTitle");
+        if (state == "queued" && task.TryGetProperty("admissionSlot", out var slot)
+            && slot.ValueKind == JsonValueKind.Number && slot.TryGetInt32(out var index) && index >= 0)
+        {
+            outstanding.Add(new(childSessionId, toolCallId, title, index));
+            return;
+        }
         if (string.Equals(state, "waiting", StringComparison.OrdinalIgnoreCase)
             || string.IsNullOrWhiteSpace(state))
         {

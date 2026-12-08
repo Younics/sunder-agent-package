@@ -283,9 +283,7 @@ public sealed partial class AgentLocalStore
             ReadProfileDisplayName(connection, transaction, profileId),
             session.Title,
             session.State);
-        var status = run.Status == AgentDurableRunStatus.Preparing
-            ? AgentRunStatus.Idle
-            : Enum.Parse<AgentRunStatus>(run.Status.ToString(), ignoreCase: false);
+        var status = run.PublicStatus;
         var runContext = new AgentRunContextRecord(
             run.Key.RunId,
             run.Key.RunRevision,

@@ -71,7 +71,8 @@ public sealed partial class AgentRunCoordinatorTests
         string toolId,
         IReadOnlyList<string>? aliases = null,
         AgentToolConcurrencyMode concurrencyMode = AgentToolConcurrencyMode.Sequential,
-        bool isReadOnly = true) : IAgentTool
+        bool isReadOnly = true,
+        Func<AgentToolExecutionContext, AgentToolResult>? execute = null) : IAgentTool
     {
         private int _executionCount;
 
@@ -109,7 +110,7 @@ public sealed partial class AgentRunCoordinatorTests
             Interlocked.Increment(ref _executionCount);
             LastWorkspaceId = context.Workspace?.WorkspaceId;
             return ValueTask.FromResult(
-                new AgentToolResult(
+                execute?.Invoke(context) ?? new AgentToolResult(
                     request.ToolId,
                     $"Executed {request.ToolId}.",
                     Content: $"Tool output for {request.ArgumentsJson}"

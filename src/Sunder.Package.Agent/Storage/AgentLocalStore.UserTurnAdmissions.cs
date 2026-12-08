@@ -24,7 +24,20 @@ public sealed partial class AgentLocalStore
         }
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
+        var result = AdmitUserTurn(connection, transaction, request, activeCleaners,
+            request.IsCallerOwned ? AgentDurableRunStatus.PreparingInline : AgentDurableRunStatus.Preparing);
+        transaction.Commit();
+        if (result.IsExisting) return result;
+        AfterUserTurnAdmissionCommit?.Invoke();
+        if (result.Rollback?.DeletedTurnIds.Count > 0) ScheduleWriteAheadLogCheckpoint();
+        if (result.Rollback?.DeletedSessionIds.Count > 0) SignalSessionCleanupJobsChanged();
+        return result;
+    }
 
+    private AgentUserTurnAdmissionResult AdmitUserTurn(SqliteConnection connection, SqliteTransaction transaction,
+        AgentUserTurnAdmissionRequest request, IReadOnlyList<AgentSessionDataCleanerIdentity> activeCleaners,
+        AgentDurableRunStatus initialStatus)
+    {
         if (GetRunByUserTurnId(connection, transaction, request.UserTurnId) is { } existing)
         {
             EnsureMatchingAdmission(existing, request);
@@ -35,7 +48,6 @@ public sealed partial class AgentLocalStore
                 existing.Key.SessionId,
                 existing.Key.RunRevision)
                 ?? CreateProjectedCheckpoint(existing);
-            transaction.Commit();
             return new AgentUserTurnAdmissionResult(
                 existing,
                 existingTurn,
@@ -66,7 +78,7 @@ public sealed partial class AgentLocalStore
         var run = new AgentDurableRunRecord(
             new AgentDurableRunKey(Guid.NewGuid(), request.SessionId, runRevision),
             InitialRunEpoch,
-            AgentDurableRunStatus.Preparing,
+            initialStatus,
             request.ProfileId,
             request.UserMessage,
             now,
@@ -103,7 +115,9 @@ public sealed partial class AgentLocalStore
             request.SessionId,
             runRevision,
             AgentRunStatus.Idle,
-            "User message admitted and queued for Runtime dispatch.",
+            initialStatus == AgentDurableRunStatus.AwaitingParent
+                ? "Child admitted. Waiting for the parent to commit the delegation."
+                : "User message admitted and queued for Runtime dispatch.",
             now);
         InsertCheckpoint(connection, transaction, checkpoint);
         TouchSessionForCheckpoint(connection, transaction, checkpoint);
@@ -133,16 +147,6 @@ public sealed partial class AgentLocalStore
             triggerTurn: userTurn,
             checkpoint: checkpoint);
 
-        transaction.Commit();
-        AfterUserTurnAdmissionCommit?.Invoke();
-        if (rollback?.DeletedTurnIds.Count > 0)
-        {
-            ScheduleWriteAheadLogCheckpoint();
-        }
-        if (rollback?.DeletedSessionIds.Count > 0)
-        {
-            SignalSessionCleanupJobsChanged();
-        }
         return new AgentUserTurnAdmissionResult(
             run,
             userTurn,
@@ -152,6 +156,7 @@ public sealed partial class AgentLocalStore
         {
             CompletedStreamingTurns = superseded.CompletedStreamingTurns,
             ToolResultTurns = superseded.ToolResultTurns,
+            EndedChildren = superseded.EndedChildren,
         };
     }
 
@@ -213,7 +218,7 @@ public sealed partial class AgentLocalStore
                   AND SessionId = $sessionId
                   AND RunRevision = $runRevision
                   AND Epoch = $expectedEpoch
-                  AND Status = 'Preparing'
+                  AND Status IN ('Preparing', 'PreparingInline')
                   AND FinishedAtUtc IS NULL
                   AND UserTurnId IS NOT NULL
                   AND ExecutionStartedAtUtc IS NULL
@@ -337,7 +342,7 @@ public sealed partial class AgentLocalStore
                 StartedAtUtc, UpdatedAtUtc, FinishedAtUtc, UserTurnId, WorkspaceId,
                 AdmissionKind, RollbackAnchorTurnId, RequestFingerprint, ExecutionStartedAtUtc)
             VALUES (
-                $runId, $sessionId, $runRevision, $epoch, 'Preparing', $profileId,
+                $runId, $sessionId, $runRevision, $epoch, $status, $profileId,
                 $userMessage, $startedAtUtc, $updatedAtUtc, NULL, $userTurnId,
                 $workspaceId, $admissionKind, $rollbackAnchorTurnId,
                 $requestFingerprint, NULL);
@@ -346,6 +351,7 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$sessionId", run.Key.SessionId.ToString());
         command.Parameters.AddWithValue("$runRevision", run.Key.RunRevision);
         command.Parameters.AddWithValue("$epoch", run.Epoch);
+        command.Parameters.AddWithValue("$status", run.Status.ToString());
         command.Parameters.AddWithValue("$profileId", run.ProfileId);
         command.Parameters.AddWithValue("$userMessage", run.UserMessage);
         command.Parameters.AddWithValue("$startedAtUtc", run.StartedAtUtc.ToString("O"));
@@ -381,6 +387,7 @@ public sealed partial class AgentLocalStore
 
         var completedTurns = new List<AgentCompletedStreamingTurn>();
         var toolResultTurns = new List<AgentTurnRecord>();
+        var endedChildren = new List<AgentRunTransitionResult>();
         foreach (var run in runs)
         {
             var summary = "Superseded by a newer admitted user turn.";
@@ -419,6 +426,7 @@ public sealed partial class AgentLocalStore
                 now));
             TerminalizeAdmissionPermissions(connection, transaction, run.Key, summary, now);
             TerminalizeParentContinuationWork(connection, transaction, run.Key, summary, now);
+            endedChildren.AddRange(EndJoinedChildren(connection, transaction, run, AgentRunStatus.Interrupted));
 
             var checkpoint = new AgentRunCheckpointRecord(
                 Guid.NewGuid(),
@@ -438,7 +446,7 @@ public sealed partial class AgentLocalStore
                 checkpoint: checkpoint);
         }
 
-        return new AgentRunSupersessionResult(completedTurns, toolResultTurns);
+        return new AgentRunSupersessionResult(completedTurns, toolResultTurns, endedChildren);
     }
 
     private static void TerminalizeAdmissionPermissions(
@@ -536,9 +544,7 @@ public sealed partial class AgentLocalStore
 
     private static AgentRunCheckpointRecord CreateProjectedCheckpoint(AgentDurableRunRecord run)
     {
-        var status = run.Status == AgentDurableRunStatus.Preparing
-            ? AgentRunStatus.Idle
-            : Enum.Parse<AgentRunStatus>(run.Status.ToString(), ignoreCase: false);
+        var status = run.PublicStatus;
         return new AgentRunCheckpointRecord(
             Guid.Empty,
             run.Key.SessionId,
@@ -552,5 +558,6 @@ public sealed partial class AgentLocalStore
 
     private sealed record AgentRunSupersessionResult(
         IReadOnlyList<AgentCompletedStreamingTurn> CompletedStreamingTurns,
-        IReadOnlyList<AgentTurnRecord> ToolResultTurns);
+        IReadOnlyList<AgentTurnRecord> ToolResultTurns,
+        IReadOnlyList<AgentRunTransitionResult> EndedChildren);
 }

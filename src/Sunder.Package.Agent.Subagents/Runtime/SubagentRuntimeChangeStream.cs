@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 using Sunder.Package.Agent.Subagents.Services;
+using Sunder.Package.Agent.Shared.Execution;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
@@ -40,7 +41,11 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_started) { _started = true; _watch = Task.Run(WatchRuntimeAsync); }
+            if (!_started)
+            {
+                _started = true;
+                _watch = AgentServiceOwnedTask.Run(WatchRuntimeAsync);
+            }
         }
         return ValueTask.CompletedTask;
     }

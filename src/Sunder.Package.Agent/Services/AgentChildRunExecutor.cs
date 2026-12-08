@@ -1,5 +1,6 @@
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Services;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -8,21 +9,36 @@ namespace Sunder.Package.Agent.Services;
 [SunderAppUse(Actions = ["discover", "invoke"])]
 public sealed partial class AgentChildRunExecutor(
     AgentUserMessageRunCoordinator userMessageRunCoordinator,
-    AgentChildRunSessionService childRunSessionService)
+    AgentChildRunSessionService childRunSessionService,
+    AgentActiveRunRegistry? activeRuns = null)
 {
     [SunderMethod(TimeoutSeconds = 2100)]
-    public async ValueTask<AgentChildRunResult> RunChildAsync(
-        AgentChildRunRequest request,
-        CancellationToken cancellationToken = default)
+    public ValueTask<AgentChildRunResult> RunChildAsync(AgentChildRunRequest request,
+        SunderRpcInvocationContext context, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (context.CallerPackageId == AgentDelegationProtocol.SubagentsPackage
+            && AgentDelegationProtocol.TryReadSlot(request.AgentKind, out var slot))
+        {
+            // A synchronous RPC caller still owns its real deadline and all
+            // nested calls. Only an Agent-owned parent may hand off dispatch.
+            if (activeRuns?.GetCurrent(request.ParentSessionId, request.ParentRunId, request.ParentRunRevision)?.IsCallerOwned == true)
+                return RunInlineAsync(request with { AgentKind = "subagent" }, cancellationToken);
+            return ValueTask.FromResult(childRunSessionService.AdmitChild(request, slot));
+        }
+        return RunInlineAsync(request, cancellationToken);
+    }
+
+    internal async ValueTask<AgentChildRunResult> RunInlineAsync(AgentChildRunRequest request,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var childRunSession = childRunSessionService.PrepareChildSession(request);
-        var checkpoint = await userMessageRunCoordinator.QueueAsync(
-            childRunSession.ChildSession.SessionId,
+        var checkpoint = await userMessageRunCoordinator.RunInlineChildAsync(
+            childRunSession.ChildSession,
             childRunSession.ChildProfile.ProfileId,
             request.UserMessage,
             request.WorkspaceId,
-            [],
             cancellationToken);
         return childRunSessionService.BuildResult(childRunSession.ChildSession, checkpoint);
     }

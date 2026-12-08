@@ -36,7 +36,7 @@ internal sealed class SubagentBatchResultRenderer(
         AgentChildRunResult result,
         SubagentRecord subagent,
         string fallbackTitle,
-        SubagentTaskResultState state)
+        SubagentTaskResultState state, int? admissionSlot = null)
         => JsonSerializer.Serialize(new TaskPayload
         {
             ChildSessionId = result.SessionId,
@@ -45,6 +45,7 @@ internal sealed class SubagentBatchResultRenderer(
             SubagentName = subagent.DisplayName,
             State = state.ToString().ToLowerInvariant(),
             ResultSummary = TruncateStructuredSummary(result.Summary),
+            AdmissionSlot = admissionSlot,
         }, JsonOptions);
 
     public AgentToolPresentation? ResolveToolPresentation(AgentToolPresentationRequest request)
@@ -265,6 +266,9 @@ internal sealed class SubagentBatchResultRenderer(
     private sealed record TaskPayload
     {
         public Guid? ChildSessionId { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? AdmissionSlot { get; init; }
 
         public string? ChildSessionTitle { get; init; }
 

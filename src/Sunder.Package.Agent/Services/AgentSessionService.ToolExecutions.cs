@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 
@@ -13,7 +15,50 @@ public sealed partial class AgentSessionService
 
     internal AgentTranscriptToolDetailRecord? GetTranscriptToolDetail(
         AgentTranscriptToolDetailRequest request)
-        => _store.GetTranscriptToolDetail(request);
+    {
+        var detail = _store.GetTranscriptToolDetail(request);
+        if (detail is not { ToolOwnerPackageId: AgentDelegationProtocol.SubagentsPackage,
+                            ToolId: "task" or "delegate_tasks", ToolExecutionId: { } executionId }) return detail;
+        var children = _store.ListRecordedChildRuns(executionId);
+        if (children.Count == 0) return detail;
+        JsonObject payload;
+        try
+        {
+            payload = detail.StructuredPayloadJson is { } json
+                ? JsonNode.Parse(json) as JsonObject ?? new JsonObject()
+                : new JsonObject();
+        }
+        catch (JsonException)
+        {
+            payload = new JsonObject();
+        }
+        payload["recordedChildRuns"] = JsonSerializer.SerializeToNode(children);
+        var interrupted = children.Any(child => child.ParentInterrupted)
+            || detail.Status is AgentToolExecutionStatus.Ambiguous or AgentToolExecutionStatus.Failed;
+        return detail with
+        {
+            StructuredPayloadJson = payload.ToJsonString(),
+            OutputText = interrupted
+                ? (DescribeInterruptedDelegation(children) + "\n\n" + detail.OutputText).Trim() : detail.OutputText,
+        };
+    }
+
+    internal string DescribeInterruptedDelegation(Guid executionId)
+        => DescribeInterruptedDelegation(_store.ListRecordedChildRuns(executionId, interruptionsOnly: true));
+
+    private string DescribeInterruptedDelegation(IReadOnlyList<AgentRecordedChildLink> children)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var child in children)
+        {
+            text.Append($"\nChild transcript {child.SessionId:D} ({child.Title}), revision {child.RunRevision}: ")
+                .Append(child.Status).Append(". ").Append(child.Summary);
+            text.Append(_store.DescribeRecordedChildWork(child.SessionId, child.RunRevision));
+            if (child.Status == AgentRunStatus.Completed && _store.ReadChildResponse(child.SessionId, child.RunRevision) is { } response)
+                text.Append("\nChild response: ").Append(response);
+        }
+        return text.ToString();
+    }
 
     public Task<AgentTranscriptToolDetailRecord?> LoadToolDetailAsync(
         AgentTranscriptToolDetailRequest request,

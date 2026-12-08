@@ -199,7 +199,7 @@
     ],
     "younics.ai.agent.subagents": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
-      "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1",
+      "packaging.v1", "role-local-workspace.v1", "rpc.call-ownership.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1",
       "settings-navigation.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.files": [

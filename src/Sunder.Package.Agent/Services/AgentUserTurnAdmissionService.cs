@@ -157,6 +157,11 @@ internal sealed class AgentUserTurnAdmissionService(
             : AgentRunCommandStatus.Absent;
     }
 
+    internal Task<AgentUserTurnAdmissionResult> AdmitInlineChildAsync(Guid sessionId, string profileId,
+        string userMessage, string workspaceId, CancellationToken cancellationToken)
+        => AdmitStoredAsync(sessionId, profileId, userMessage, workspaceId, [], [], Guid.NewGuid(),
+            null, cancellationToken, isCallerOwned: true);
+
     private async Task<AgentUserTurnAdmissionResult> AdmitStoredAsync(
         Guid sessionId,
         string profileId,
@@ -166,7 +171,8 @@ internal sealed class AgentUserTurnAdmissionService(
         IReadOnlyList<AgentAdmissionAttachmentDescriptor> fingerprintAttachments,
         Guid userTurnId,
         Guid? rollbackAnchorTurnId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isCallerOwned = false)
     {
         if (userTurnId == Guid.Empty)
         {
@@ -196,7 +202,7 @@ internal sealed class AgentUserTurnAdmissionService(
             admissionKind,
             rollbackAnchorTurnId,
             fingerprint,
-            storedAttachments);
+            storedAttachments) { IsCallerOwned = isCallerOwned };
 
         var cleaners = admissionKind == AgentRunAdmissionKind.Rollback
             ? await _sessionService.SnapshotSessionDataCleanersAsync(cancellationToken).ConfigureAwait(false)
@@ -222,6 +228,7 @@ internal sealed class AgentUserTurnAdmissionService(
             if (!result.IsExisting)
             {
                 CancelSupersededProcessRun(sessionId, result.Run.Key);
+                _activeRunRegistry.CancelEndedChildren(result.EndedChildren);
             }
         }
 

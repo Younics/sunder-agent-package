@@ -197,6 +197,15 @@ public sealed class AgentActiveRunRegistry
         }
     }
 
+    internal void CancelEndedChildren(IReadOnlyList<Models.AgentRunTransitionResult> children)
+    {
+        foreach (var child in children)
+        {
+            var key = child.Run.Key;
+            GetCurrent(key.SessionId, key.RunId, key.RunRevision)?.RequestCancellation();
+        }
+    }
+
     public void CleanupCurrent(Guid sessionId, Guid runId, long runRevision)
         => TryCleanupCurrent(sessionId, runId, runRevision);
 
@@ -271,6 +280,7 @@ public sealed record AgentActiveRunHandle(
         TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal Sunder.Package.Agent.Models.AgentDurableRunLease? DurableLease { get; init; }
+    internal bool IsCallerOwned { get; init; }
 
     internal Task Completion => _completion.Task;
 

@@ -34,9 +34,14 @@ internal sealed partial class SubagentPermissionStatusAdapter(IServiceProviders<
         string resultToolId,
         AgentChildRunResult result,
         SubagentRecord subagent,
-        string payloadJson)
+        string payloadJson, bool durableAdmission = false)
     {
-        var state = ToTaskState(result.Status);
+        var state = ToTaskState(result.Status, durableAdmission);
+        if (state == SubagentTaskResultState.Queued)
+        {
+            return new(state, Result(resultToolId, $"Waiting for {subagent.DisplayName}.", result.Summary,
+                payloadJson, result.SessionId.ToString("N"), errorCode: AgentToolResultErrorCodes.ChildAdmitted));
+        }
         if (state == SubagentTaskResultState.Waiting)
         {
             return new SubagentTaskResult(
@@ -69,6 +74,9 @@ internal sealed partial class SubagentPermissionStatusAdapter(IServiceProviders<
         string content,
         string payloadJson)
     {
+        if (results.Any(result => result.State == SubagentTaskResultState.Queued))
+            return Result(SubagentConstants.DelegateTasksToolId, "Waiting for delegated tasks.", content, payloadJson,
+                null, errorCode: AgentToolResultErrorCodes.ChildAdmitted);
         var waiting = results.FirstOrDefault(result => result.State == SubagentTaskResultState.Waiting);
         if (waiting is not null)
         {
@@ -93,10 +101,11 @@ internal sealed partial class SubagentPermissionStatusAdapter(IServiceProviders<
     public SubagentTaskResult CreateTaskFailure(string toolId, string message, string code)
         => new(SubagentTaskResultState.Failed, CreateError(toolId, message, code));
 
-    public static SubagentTaskResultState ToTaskState(AgentRunStatus status)
+    public static SubagentTaskResultState ToTaskState(AgentRunStatus status, bool durableAdmission = false)
         => status switch
         {
             AgentRunStatus.Completed => SubagentTaskResultState.Completed,
+            AgentRunStatus.Idle when durableAdmission => SubagentTaskResultState.Queued,
             AgentRunStatus.WaitingForApproval => SubagentTaskResultState.Waiting,
             AgentRunStatus.Stopped => SubagentTaskResultState.Stopped,
             AgentRunStatus.Interrupted => SubagentTaskResultState.Interrupted,

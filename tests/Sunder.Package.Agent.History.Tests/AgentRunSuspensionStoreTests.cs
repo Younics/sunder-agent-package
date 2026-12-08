@@ -159,20 +159,7 @@ public sealed class AgentRunSuspensionStoreTests
     public void ParentContinuationRejectedQueue_RemainsDurablyDispatchableAcrossRecovery()
     {
         using var scope = RegressionTestPackageScope.Create();
-        var (store, run, userTurnId) = CreateRunningRun(scope, "retry after queue rejection");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
-        var ready = store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            CompletedChild(childSessionId, AgentRunStatus.Completed));
-        var waitingRun = Assert.IsType<AgentDurableRunRecord>(store.GetRun(run.Key.RunId));
-        var dispatch = Assert.IsType<AgentParentContinuationDispatchResult>(
-            store.TryClaimParentContinuationWork(
-                ready.Work!.WorkId,
-                run.Key,
-                waitingRun.Epoch,
-                suspended.ContinuationToken));
+        var (store, dispatch) = ClaimParentContinuation(scope);
 
         Assert.True(store.RecordParentContinuationRetryPending(
             dispatch.Work.WorkId,
@@ -183,35 +170,93 @@ public sealed class AgentRunSuspensionStoreTests
         var recoveredWork = Assert.Single(restarted.ListDispatchableParentContinuationWork());
         Assert.Equal(AgentParentContinuationWorkStatus.Dispatching, recoveredWork.Status);
         Assert.Null(recoveredWork.ExecutionStartedAtUtc);
-        Assert.Equal(AgentDurableRunStatus.Running, restarted.GetRun(run.Key.RunId)?.Status);
+        Assert.Equal(AgentDurableRunStatus.Running, restarted.GetRun(dispatch.Run.Key.RunId)?.Status);
     }
 
-    [Fact]
-    public void ParentContinuationRecovery_TerminalizesOnlyAfterExecutionStart()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParentContinuationRecovery_AfterExecutionStartPreservesConfirmedOutcome(bool committedResponse)
     {
         using var scope = RegressionTestPackageScope.Create();
-        var (store, run, userTurnId) = CreateRunningRun(scope, "ambiguous after execution start");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
-        var ready = store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            CompletedChild(childSessionId, AgentRunStatus.Completed));
-        var waitingRun = Assert.IsType<AgentDurableRunRecord>(store.GetRun(run.Key.RunId));
-        var dispatch = Assert.IsType<AgentParentContinuationDispatchResult>(
-            store.TryClaimParentContinuationWork(
-                ready.Work!.WorkId,
-                run.Key,
-                waitingRun.Epoch,
-                suspended.ContinuationToken));
+        var (store, dispatch) = ClaimParentContinuation(scope);
+        var run = dispatch.Run;
         Assert.True(store.MarkParentContinuationExecutionStarted(dispatch.Work.WorkId));
+        if (committedResponse)
+            Assert.NotNull(store.TryTransitionRun(run.Key, run.Epoch, AgentRunStatus.Completed, "Response saved."));
 
         var restarted = new AgentLocalStore(scope.Context);
         restarted.RecoverRuntimeState();
 
         Assert.Empty(restarted.ListDispatchableParentContinuationWork());
-        Assert.Equal(AgentDurableRunStatus.Failed, restarted.GetRun(run.Key.RunId)?.Status);
-        Assert.Equal(AgentRunStatus.Failed, restarted.GetLatestCheckpoint(run.Key.SessionId)?.Status);
+        Assert.Equal(committedResponse ? AgentRunStatus.Completed : AgentRunStatus.Failed,
+            restarted.GetLatestCheckpoint(run.Key.SessionId)?.Status);
+        Assert.Equal(committedResponse ? "Completed" : "Failed", ReadWorkStatus(restarted, dispatch.Work.WorkId));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ParentContinuationRecovery_KeepsTheNextSuspension(bool permission)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var (store, dispatch) = ClaimParentContinuation(scope);
+        Assert.True(store.MarkParentContinuationExecutionStarted(dispatch.Work.WorkId));
+        var userTurnId = dispatch.Join.UserTurnId;
+        AgentRunSuspension next = permission
+            ? new AgentPermissionRunSuspension("approval", "next", userTurnId)
+            : new AgentChildJoinRunSuspension(userTurnId, "task", "{}",
+                [new(Guid.NewGuid(), "next", "Scout", AdmissionSlot: 0, ChildRunRevision: 1)], []);
+        var suspended = Assert.IsType<AgentRunSuspensionResult>(
+            store.SuspendRun(dispatch.Run.Key, dispatch.Run.Epoch, next, "Waiting again."));
+
+        using var restarted = new AgentLocalStore(scope.Context);
+        restarted.RecoverRuntimeState();
+        var waiting = Assert.IsType<AgentDurableRunRecord>(restarted.GetRun(dispatch.Run.Key.RunId));
+        Assert.Equal(permission ? AgentDurableRunStatus.WaitingForApproval : AgentDurableRunStatus.WaitingForChildren, waiting.Status);
+        Assert.Equal(suspended.ContinuationToken, waiting.ContinuationToken);
+        Assert.Equal("Completed", ReadWorkStatus(restarted, dispatch.Work.WorkId));
+        Assert.Empty(restarted.ListDispatchableParentContinuationWork());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ParentContinuationExecutionStart_RequiresTheClaimedRunToStillBeCurrent(bool stop)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var (store, dispatch) = ClaimParentContinuation(scope);
+        var run = dispatch.Run;
+        if (stop)
+            Assert.NotNull(store.TryStopRunAndActivePermissions(run.Key, run.Epoch, "User stopped."));
+        else
+            store.ReserveRun(run.Key.SessionId, "profile", "Newer revision");
+
+        Assert.False(store.MarkParentContinuationExecutionStarted(dispatch.Work.WorkId));
+    }
+
+    private static (AgentLocalStore Store, AgentParentContinuationDispatchResult Dispatch) ClaimParentContinuation(
+        RegressionTestPackageScope scope)
+    {
+        var (store, run, userTurnId) = CreateRunningRun(scope, "Continue after the child.");
+        var childSessionId = Guid.NewGuid();
+        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
+        var ready = store.CompleteChildJoinTask(run.Key, suspended.ContinuationToken,
+            CompletedChild(childSessionId, AgentRunStatus.Completed));
+        var waitingRun = Assert.IsType<AgentDurableRunRecord>(store.GetRun(run.Key.RunId));
+        var dispatch = Assert.IsType<AgentParentContinuationDispatchResult>(store.TryClaimParentContinuationWork(
+            ready.Work!.WorkId, run.Key, waitingRun.Epoch, suspended.ContinuationToken));
+        return (store, dispatch);
+    }
+
+    private static string ReadWorkStatus(AgentLocalStore store, string workId)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={store.DatabasePath};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Status FROM AgentParentContinuationWork WHERE WorkId = $workId";
+        command.Parameters.AddWithValue("$workId", workId);
+        return Assert.IsType<string>(command.ExecuteScalar());
     }
 
     private static (AgentLocalStore Store, AgentDurableRunRecord Run, Guid UserTurnId) CreateRunningRun(

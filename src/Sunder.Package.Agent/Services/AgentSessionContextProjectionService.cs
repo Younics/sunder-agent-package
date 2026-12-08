@@ -60,6 +60,16 @@ public sealed class AgentSessionContextProjectionService
             summaryUpdated: false);
     }
 
+    internal string DescribeInterruptedDelegation(AgentTurnItemRecord item)
+    {
+        if (item.ToolExecutionId is not { } executionId
+            || item.ToolOwnerPackageId != AgentDelegationProtocol.SubagentsPackage
+            || item.ToolId is not ("task" or "delegate_tasks")
+            || item.ToolExecutionStatus is not (AgentToolExecutionStatus.Ambiguous or AgentToolExecutionStatus.Failed or AgentToolExecutionStatus.Completed))
+            return string.Empty;
+        return _sessionService.DescribeInterruptedDelegation(executionId);
+    }
+
     internal async Task<AgentSessionPromptProjection> BuildProjectionAsync(
         Guid sessionId,
         Guid activeUserTurnId,
@@ -452,10 +462,7 @@ public sealed class AgentSessionContextProjectionService
         {
             var turn = turns[index];
             if (turn.IsStreaming
-                || turn.Items.Any(item => string.Equals(
-                    item.ErrorCode,
-                    AgentToolResultErrorCodes.ChildWaitingForApproval,
-                    StringComparison.Ordinal)))
+                || turn.Items.Any(item => AgentToolSuspensionCompatibility.IsChildWait(item.ErrorCode)))
             {
                 return hasCompletedActiveExchange ? latestCompletedExchangeStart : activeUserTurnIndex;
             }

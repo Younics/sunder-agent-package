@@ -54,7 +54,7 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
         LoopId,
         "Default",
         "Framework-backed provider/tool loop used by the base Agent runtime.",
-        SourceId: BuiltInSourceId);
+        SourceId: BuiltInSourceId, FeatureKinds: [AgentDelegationProtocol.DurableAdmission]);
 
     public ValueTask<AgentBehaviorLoopDescriptor> DescribeAsync(CancellationToken cancellationToken = default)
     {
@@ -339,7 +339,7 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
         }
         catch (AgentChatProviderException ex)
         {
-            if (AgentFailurePresentationPolicy.IsStreamQueueLimit(ex))
+            if (AgentFailurePresentationPolicy.IsStreamQueueLimit(ex) || AgentFailurePresentationPolicy.IsDeadline(ex))
             {
                 return await _terminalHandler.HandleFailureAsync(
                     host,
@@ -370,7 +370,7 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
         }
         catch (Exception ex)
         {
-            if (_providerCycleRunner.IsTransientFailure(ex, cancellationToken))
+            if (!AgentFailurePresentationPolicy.IsDeadline(ex) && _providerCycleRunner.IsTransientFailure(ex, cancellationToken))
             {
                 return await _terminalHandler.HandleProviderInterruptedAsync(
                     host,
