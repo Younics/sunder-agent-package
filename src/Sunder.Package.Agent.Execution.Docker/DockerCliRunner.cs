@@ -84,12 +84,29 @@ public class DockerCliRunner(IPackageContext packageContext)
         return DockerLocalEndpointPolicy.NormalizeEndpointReportedByDocker(context.Output);
     }
 
-    protected virtual async Task<DockerCliRunResult> RunCoreAsync(
+    internal async Task<DockerCliRunResult> RunWithOutputAsync(
+        IReadOnlyList<string> args, int timeoutSeconds, CommandOutputWindow output, CancellationToken cancellationToken)
+    {
+        var endpoint = await GetPinnedEndpointAsync(cancellationToken).ConfigureAwait(false);
+        return await RunProcessAsync(["--host", endpoint, .. args], timeoutSeconds, cancellationToken,
+            standardInput: null, progress: null, output).ConfigureAwait(false);
+    }
+
+    protected virtual Task<DockerCliRunResult> RunCoreAsync(
         IReadOnlyList<string> args,
         int timeoutSeconds,
         CancellationToken cancellationToken,
         string? standardInput = null,
         IProgress<string>? progress = null)
+        => RunProcessAsync(args, timeoutSeconds, cancellationToken, standardInput, progress, liveOutput: null);
+
+    private async Task<DockerCliRunResult> RunProcessAsync(
+        IReadOnlyList<string> args,
+        int timeoutSeconds,
+        CancellationToken cancellationToken,
+        string? standardInput,
+        IProgress<string>? progress,
+        CommandOutputWindow? liveOutput)
     {
         ProcessStartInfo startInfo;
         try
@@ -105,14 +122,14 @@ public class DockerCliRunner(IPackageContext packageContext)
                     redirectStandardInput: standardInput is not null,
                     cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new DockerCliRunResult(127, $"Failed to start Docker CLI: {FormatStartError(ex)}", TimedOut: false, WasTruncated: false);
         }
 
         var run = await BoundedProcessRunner.RunAsync(
             startInfo,
-            new ProcessRunOptions(timeoutSeconds, MaxOutputLength, standardInput, progress),
+            new ProcessRunOptions(timeoutSeconds, MaxOutputLength, standardInput, progress) { LiveOutput = liveOutput },
             cancellationToken).ConfigureAwait(false);
         if (run.StartException is not null)
         {

@@ -14,6 +14,67 @@ namespace Sunder.Package.Agent.Tests;
 [Collection("Workspace component behavior")]
 public sealed class DockerWorkspaceExecutionTests
 {
+    [UnixFact("The controlled Docker CLI fixture is a POSIX executable.")]
+    [UnsupportedOSPlatform("windows")]
+    public async Task DockerShellStreamsBeforeExitAndWakesAReaderWhenTheCommandFinishesSilently()
+    {
+        using var scope = TestScope.Create();
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var cli = Path.Combine(root, "fixture-docker");
+        await File.WriteAllTextAsync(cli, """
+            #!/bin/sh
+            printf '%s\n' "$@" >> "$0.args"
+            printf 'already visible'
+            while [ ! -f "$0.release" ]; do sleep 0.05; done
+            """);
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var runner = new DockerCommandRunner(scope.Context, new FixtureEndpointCli(scope.Context));
+        var config = new DockerExecutionRuntimeConfig("image", "fixture", "/bin/sh", [], [new(root, "/work")], "/work")
+        { DockerCliPath = cli, DefaultTimeoutSeconds = 15 };
+        using var configuration = runner.UseConfiguration(config);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var output = new CommandOutputWindow(128);
+        var run = runner.ExecuteShellAsync(config, "fixture", ToDockerExecutionContext(
+                new AgentExecutionTargetContext(Guid.NewGuid(), null, workspace, binding)),
+            new() { Command = "echo test", WorkingDirectory = "/work", TimeoutSeconds = 15 },
+            deadline.Token, output).AsTask();
+        const string expected = "already visible";
+        Task next;
+        try
+        {
+            var page = output.Read(0, 128);
+            while (page.EndOffset < expected.Length && !page.IsComplete)
+            {
+                await output.WaitForOutputAsync(page.EndOffset, deadline.Token);
+                page = output.Read(0, 128);
+            }
+            Assert.False(run.IsCompleted);
+            Assert.Equal(expected, page.Text);
+            Assert.False(page.IsComplete);
+            next = output.WaitForOutputAsync(page.NextOffset, deadline.Token);
+            Assert.False(next.IsCompleted);
+        }
+        finally
+        {
+            await File.WriteAllTextAsync(cli + ".release", "");
+            await run;
+        }
+        await next;
+        var tail = output.Read(expected.Length, 128);
+        Assert.True(tail.IsComplete);
+        Assert.Empty(tail.Text);
+        Assert.Equal(0, (await run).ExitCode);
+        Assert.Equal(["--host", FixtureEndpointCli.Endpoint, "exec", "-w", "/work", "fixture", "/bin/sh", "-c", "echo test"],
+            await File.ReadAllLinesAsync(cli + ".args"));
+    }
+
+    private sealed class FixtureEndpointCli(Sunder.Sdk.Abstractions.IPackageContext context) : DockerCliRunner(context)
+    {
+        internal const string Endpoint = "unix:///fixture/sunder-command.sock";
+        protected override Task<string> ResolveEndpointAsync(CancellationToken cancellationToken) => Task.FromResult(Endpoint);
+    }
+
     [Fact]
     public async Task DockerExecutionTarget_WriteFileAsync_UsesApprovedVerifiedHostBind()
     {

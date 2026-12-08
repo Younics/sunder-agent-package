@@ -148,6 +148,61 @@ public sealed class LocalWorkspaceExecutionTests
         Assert.Equal(marker, Assert.Single(Directory.EnumerateFiles(root)));
     }
 
+    [PlatformFact(TestPlatform.Unix, "The fixture uses a POSIX shell and a file to release the running command.")]
+    public async Task LocalShellShowsPartialOutputAndReconnectsToTheSameCommandBeforeExit()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "command")).FullName;
+        var configService = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configService);
+        var executor = new LocalShellExecutor(scope.Context, new LocalShellCatalogService(scope.Context));
+        var config = new LocalExecutionRuntimeConfig([root], root)
+        {
+            SelectedShell = new("sh", "Shell", "/bin/sh", AgentShellSyntaxKinds.PosixSh, true),
+        };
+        var output = new CommandOutputWindow(128);
+        const string prefix = "first  \npartial";
+        const string command = "echo start >> launches; printf 'first  \\npartial'; while [ ! -f release ]; do sleep 0.05; done; printf ' done' >&2";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var run = executor.ExecuteShellAsync(config, ToLocalExecutionContext(new AgentExecutionTargetContext(null, null, workspace, binding)),
+            new() { Command = command, WorkingDirectory = root, TimeoutSeconds = 12 }, deadline.Token, output).AsTask();
+        try
+        {
+            var page = output.Read(0, 128);
+            while (page.EndOffset < prefix.Length)
+            {
+                await output.WaitForOutputAsync(page.EndOffset, deadline.Token);
+                page = output.Read(0, 128);
+            }
+            Assert.False(run.IsCompleted);
+            Assert.Equal(prefix, page.Text);
+            Assert.Empty(output.Read(page.NextOffset, 128).Text);
+        }
+        finally { File.WriteAllText(Path.Combine(root, "release"), "finish"); }
+
+        var result = await run;
+        Assert.Equal(0, result.ExitCode);
+        var final = output.Read(prefix.Length, 128);
+        Assert.Equal(" done", final.Text);
+        Assert.True(final.IsComplete);
+        await output.WaitForOutputAsync(final.NextOffset, deadline.Token);
+        Assert.Equal(prefix + " done", result.Output);
+        Assert.Equal(["start"], File.ReadAllLines(Path.Combine(root, "launches")));
+    }
+
+    [Fact]
+    public void BoundedCommandOutputReportsLostOffsetsAndKeepsCompleteUnicodeScalars()
+    {
+        var output = new CommandOutputWindow(6);
+        output.Append("ab😀cd");
+        var first = output.Read(0, 3);
+        Assert.Equal(new CommandOutputPage(0, 2, 6, "ab"), first);
+        Assert.Equal(new CommandOutputPage(2, 4, 6, "😀"), output.Read(first.NextOffset, 2));
+        output.Append("efg");
+        Assert.Equal(new CommandOutputPage(4, 9, 9, "cdefg"), output.Read(0, 64));
+        Assert.Throws<ArgumentOutOfRangeException>(() => output.Read(10, 64));
+    }
+
     private static Sunder.Sdk.Rpc.SunderRpcOffsetDateTime LocalTime(DateTimeOffset value)
         => new(value.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
 

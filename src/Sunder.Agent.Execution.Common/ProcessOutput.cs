@@ -27,9 +27,9 @@ public static partial class ProcessOutput
     public static string Truncate(string output, int maxLength, out bool wasTruncated)
     {
         wasTruncated = output.Length > maxLength;
-        return wasTruncated
-            ? output[..maxLength] + Environment.NewLine + "[output truncated]"
-            : output;
+        if (!wasTruncated) return output;
+        if (maxLength > 0 && char.IsHighSurrogate(output[maxLength - 1])) maxLength--;
+        return output[..maxLength] + Environment.NewLine + "[output truncated]";
     }
 
     public static string StripAnsiEscapeSequences(string output)

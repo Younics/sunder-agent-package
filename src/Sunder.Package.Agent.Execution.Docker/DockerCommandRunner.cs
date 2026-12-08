@@ -1,3 +1,4 @@
+using Sunder.Agent.Execution.Common;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Abstractions;
 
@@ -24,13 +25,15 @@ internal sealed class DockerCommandRunner(IPackageContext packageContext, Docker
         string containerName,
         AgentExecutionTargetContext context,
         AgentShellCommandRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CommandOutputWindow? liveOutput = null)
     {
         var workingDirectory = DockerPathResolver.ResolveWorkingDirectory(config, request.WorkingDirectory, context.AllowOutsideConfiguredScope);
-        var result = await RunAsync(
-            ["exec", "-w", workingDirectory, containerName, ResolveShellPath(config), "-c", ApplyPathEntries(request.Command, config.PathEntries)],
-            checked((int?)request.TimeoutSeconds) ?? await ResolveDefaultTimeoutSecondsAsync(cancellationToken),
-            cancellationToken);
+        string[] args = ["exec", "-w", workingDirectory, containerName, ResolveShellPath(config), "-c", ApplyPathEntries(request.Command, config.PathEntries)];
+        var timeoutSeconds = checked((int?)request.TimeoutSeconds) ?? await ResolveDefaultTimeoutSecondsAsync(cancellationToken);
+        var result = liveOutput is null
+            ? await RunAsync(args, timeoutSeconds, cancellationToken)
+            : await dockerCliRunner.RunWithOutputAsync(args, timeoutSeconds, liveOutput, cancellationToken);
         return new AgentShellCommandResult { ExitCode = result.ExitCode, Output = result.Output, TimedOut = result.TimedOut,
             WorkingDirectory = workingDirectory, WasTruncated = result.WasTruncated };
     }

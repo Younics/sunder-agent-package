@@ -13,11 +13,12 @@ internal static class LocalCommandRunner
         int timeoutSeconds,
         string workingDirectory,
         ExecutableResolution? executableResolution,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CommandOutputWindow? liveOutput = null)
     {
         var run = await BoundedProcessRunner.RunAsync(
             startInfo,
-            new ProcessRunOptions(timeoutSeconds, MaxOutputLength),
+            new ProcessRunOptions(timeoutSeconds, MaxOutputLength) { LiveOutput = liveOutput },
             cancellationToken);
         if (run.StartException is not null)
         {
