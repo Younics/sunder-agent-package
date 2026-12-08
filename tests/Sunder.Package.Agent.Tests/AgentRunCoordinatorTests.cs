@@ -332,6 +332,117 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task SteerDuringFinalResponseReachesSameRunBeforeFifoQueuedTurns()
+    {
+        var inProvider = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new ScriptedProvider((_, cycle) => Complete($"answer {cycle}"), beforeExecutionHandler: async token =>
+        {
+            inProvider.TrySetResult();
+            await finishResponse.Task.WaitAsync(token);
+        });
+        using var runtime = AgentTestRuntime.Create(provider);
+        var session = await runtime.CreateSessionAsync("noop");
+        using var changes = new AgentRuntimeChangeHub(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService);
+        using var transfers = new AgentAttachmentTransferService(new TestPackageContext(runtime.RootPath));
+        var handler = new AgentRunCommandHandler(runtime.RunCoordinator, runtime.SessionService, transfers, changes);
+        AgentRunCommand Command(AgentRunCommandKind kind, string text, long? revision = null) =>
+            new(kind, session, runtime.CurrentProfileId, text, runtime.CurrentWorkspaceId,
+                UserTurnId: Guid.NewGuid(), ExpectedRunRevision: revision);
+        await runtime.Dispatcher.StartAsync();
+        var original = await handler.HandleAsync(Command(AgentRunCommandKind.Start, "original"));
+        await inProvider.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var revision = original.Checkpoint!.RunRevision;
+        var steer = Command(AgentRunCommandKind.Steer, "steer this response", revision);
+        var first = Command(AgentRunCommandKind.Queue, "next one", revision);
+        var second = Command(AgentRunCommandKind.Queue, "next two", revision);
+        try
+        {
+            await handler.HandleAsync(first);
+            var accepted = await handler.HandleAsync(steer);
+            Assert.Equal(AgentInputState.Pending, accepted.Input?.State);
+            Assert.Equal(accepted.Input, (await handler.HandleAsync(steer)).Input);
+            await handler.HandleAsync(second);
+            Assert.Equal(AgentRunCommandStatus.Committed, (await handler.HandleAsync(
+                new AgentRunCommandStatusRequest(session, steer.UserTurnId!.Value))).Status);
+            Assert.Equal(AgentRunCommandStatus.Absent, (await handler.HandleAsync(
+                new AgentRunCommandStatusRequest(Guid.NewGuid(), steer.UserTurnId.Value))).Status);
+            await Assert.ThrowsAsync<AgentOwnerOperationException>(() => handler.HandleAsync(Command(AgentRunCommandKind.Start, "stale Send")).AsTask());
+            Assert.Equal(original.RunId, runtime.SessionService.GetLatestRun(session)?.Key.RunId);
+        }
+        finally { finishResponse.TrySetResult(); }
+        await WaitUntilAsync(() => runtime.Store.GetRunByUserTurnId(second.UserTurnId!.Value)?.Status == AgentDurableRunStatus.Completed);
+        Assert.Equal(4, provider.Requests.Count);
+        var lastUsers = provider.Requests.Select(request => request.Turns.Last(turn => turn.Role == AgentMessageRole.User)
+            .Items.Last(item => item.Kind == AgentTurnItemKind.Text).TextContent).ToArray();
+        Assert.Equal(new[] { "original", "steer this response", "next one", "next two" }, lastUsers);
+        Assert.Equal(original.RunId, runtime.Store.GetTurn(steer.UserTurnId!.Value)?.RunId);
+        Assert.Equal(revision + 1, runtime.Store.GetRunByUserTurnId(first.UserTurnId!.Value)?.Key.RunRevision);
+        Assert.Equal(revision + 2, runtime.Store.GetRunByUserTurnId(second.UserTurnId!.Value)?.Key.RunRevision);
+    }
+
+    [Fact]
+    public async Task StopBetweenTurnsCancelsTheQueueWithoutChangingTheFinishedRun()
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("done"));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var sessionId = await runtime.CreateSessionAsync("noop");
+        using var changes = new AgentRuntimeChangeHub(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService);
+        using var transfers = new AgentAttachmentTransferService(new TestPackageContext(runtime.RootPath));
+        var handler = new AgentRunCommandHandler(runtime.RunCoordinator, runtime.SessionService, transfers, changes);
+        var completed = await runtime.RunCoordinator.QueueUserMessageAsync(sessionId, runtime.CurrentProfileId, "first", runtime.CurrentWorkspaceId);
+        var queued = new AgentRunCommand(AgentRunCommandKind.Queue, sessionId, runtime.CurrentProfileId, "next", runtime.CurrentWorkspaceId,
+            UserTurnId: Guid.NewGuid(), ExpectedRunRevision: completed.RunRevision);
+        Assert.Equal(AgentInputState.Pending, (await handler.HandleAsync(queued)).Input?.State);
+        Assert.Equal(AgentRunStatus.Completed, (await handler.HandleAsync(new AgentRunCommand(AgentRunCommandKind.Stop, sessionId))).Checkpoint?.Status);
+        Assert.Equal(AgentInputState.Cancelled, (await handler.HandleAsync(queued)).Input?.State);
+        Assert.Null(runtime.Store.AdmitNextQueuedInput());
+        Assert.Single(provider.Requests);
+    }
+
+    [Fact]
+    public async Task RetriedReplaceTargetsOneRevisionAndRollbackAndDeletionRetirePendingInputs()
+    {
+        using var runtime = AgentTestRuntime.Create(new ScriptedProvider((_, _) => Complete("done")));
+        var session = await runtime.CreateSessionAsync("noop");
+        using var changes = new AgentRuntimeChangeHub(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService);
+        using var transfers = new AgentAttachmentTransferService(new TestPackageContext(runtime.RootPath));
+        var handler = new AgentRunCommandHandler(runtime.RunCoordinator, runtime.SessionService, transfers, changes);
+        AgentRunCommand Command(AgentRunCommandKind kind, string message, long? revision = null) =>
+            new(kind, session, runtime.CurrentProfileId, message, runtime.CurrentWorkspaceId,
+                UserTurnId: Guid.NewGuid(), ExpectedRunRevision: revision);
+
+        var first = await handler.HandleAsync(Command(AgentRunCommandKind.Start, "original"));
+        var firstRevision = first.Checkpoint!.RunRevision;
+        var steer = Command(AgentRunCommandKind.Steer, "for original only", firstRevision);
+        Assert.Equal(AgentInputState.Pending, (await handler.HandleAsync(steer)).Input?.State);
+        var replace = Command(AgentRunCommandKind.Replace, "replacement", firstRevision);
+        var replacement = await handler.HandleAsync(replace);
+        var secondRevision = replacement.Checkpoint!.RunRevision;
+        Assert.Equal(firstRevision + 1, secondRevision);
+        Assert.Equal(AgentDurableRunStatus.Interrupted, runtime.Store.GetRun(first.RunId!.Value)?.Status);
+        Assert.Equal(AgentInputState.Cancelled, (await handler.HandleAsync(steer)).Input?.State);
+
+        var queued = Command(AgentRunCommandKind.Queue, "after replacement", secondRevision);
+        await handler.HandleAsync(queued);
+        Assert.Equal(replacement.RunId, (await handler.HandleAsync(replace)).RunId);
+        await Assert.ThrowsAsync<AgentOwnerOperationException>(() =>
+            handler.HandleAsync(replace with { ExpectedRunRevision = secondRevision }).AsTask());
+        await Assert.ThrowsAsync<AgentOwnerOperationException>(() =>
+            handler.HandleAsync(replace with { UserTurnId = Guid.NewGuid() }).AsTask());
+        Assert.Equal(AgentInputState.Pending, (await handler.HandleAsync(queued)).Input?.State);
+
+        var rollback = Command(AgentRunCommandKind.RollbackAndStart, "edited original") with { RollbackAnchorTurnId = first.UserTurnId };
+        var edited = await handler.HandleAsync(rollback);
+        Assert.Equal(AgentInputState.Cancelled, (await handler.HandleAsync(queued)).Input?.State);
+        var pending = Command(AgentRunCommandKind.Queue, "deleted with the session", edited.Checkpoint!.RunRevision);
+        await handler.HandleAsync(pending);
+        await runtime.SessionService.DeleteSessionAsync(session);
+        Assert.Equal(AgentRunCommandStatus.Absent, (await handler.HandleAsync(new AgentRunCommandStatusRequest(session, pending.UserTurnId!.Value))).Status);
+        Assert.Null(runtime.Store.AdmitNextQueuedInput());
+    }
+
+    [Fact]
     public async Task RuntimeStop_CancelsAcceptedRunningWorkExplicitly()
     {
         var executionStarted = new TaskCompletionSource(

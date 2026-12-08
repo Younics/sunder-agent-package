@@ -298,6 +298,7 @@ public sealed partial class AgentLocalStore
                 : "The parent ended while this delegated child was active. Recorded results are preserved.";
             if (TryTransitionRun(connection, transaction, child.Key, child.Epoch, status, summary) is not { } transition)
                 continue;
+            CancelPendingInputs(connection, transaction, child.Key.SessionId);
             TerminalizeAdmissionPermissions(connection, transaction, child.Key, summary, transition.Checkpoint.CreatedAtUtc);
             TerminalizeParentContinuationWork(connection, transaction, child.Key, summary, transition.Checkpoint.CreatedAtUtc);
             ended.Add(transition);

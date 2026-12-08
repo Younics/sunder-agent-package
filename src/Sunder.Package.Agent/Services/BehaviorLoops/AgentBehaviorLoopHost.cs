@@ -63,6 +63,8 @@ internal sealed partial class AgentBehaviorLoopHost(
 
     public bool IsCurrentRun() => _isCurrentRun();
 
+    internal bool DeliverSteers(bool completing) => _sessionService.DeliverSteers(_runLease, completing);
+
     AgentRunBudgetState IAgentRunBudgetRuntime.GetRunBudgetState()
         => _sessionService.GetRun(_runId)?.BudgetState
            ?? throw new AgentRunTranscriptWriteRejectedException();

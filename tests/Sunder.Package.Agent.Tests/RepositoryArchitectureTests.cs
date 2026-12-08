@@ -965,6 +965,11 @@ public sealed partial class RepositoryArchitectureTests
     private static readonly IReadOnlySet<string> ExplicitLocalAsyncRelayCommandBoundaries =
         new HashSet<string>(StringComparer.Ordinal)
         {
+            // All three busy-input commands use SubmitBusyAsync's single observed
+            // submission and authoritative chat-snapshot reconciliation.
+            "Sunder.Package.Agent/PackageViews/AgentChatViewModel.cs::SteerAsync",
+            "Sunder.Package.Agent/PackageViews/AgentChatViewModel.cs::QueueAsync",
+            "Sunder.Package.Agent/PackageViews/AgentChatViewModel.cs::ReplaceAsync",
             // These reserve/dismiss synchronously, then share ResolvePermissionAsync's
             // observed operation and reconciliation; decision/affinity tests cover all three.
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::ApprovePermissionAsync",

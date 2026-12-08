@@ -18,6 +18,21 @@
       <StreamGeometry x:Key="AgentChat.Icon.Workspace">M3.25 3.25 L7.25 3.25 L7.25 7.25 L3.25 7.25 Z M8.75 3.25 L12.75 3.25 L12.75 7.25 L8.75 7.25 Z M3.25 8.75 L7.25 8.75 L7.25 12.75 L3.25 12.75 Z M8.75 8.75 L12.75 8.75 L12.75 12.75 L8.75 12.75 Z</StreamGeometry>
       <StreamGeometry x:Key="AgentChat.Icon.Path">M2.75 5.25 L6.25 5.25 L7.3 6.45 L13.25 6.45 L13.25 12.25 L2.75 12.25 Z</StreamGeometry>
 
+      <DataTemplate x:Key="BusyInputActions" x:DataType="vm:AgentChatViewModel">
+        <StackPanel Spacing="4" HorizontalAlignment="Right">
+          <TextBlock Text="{Binding SessionInputStatus}" IsVisible="{Binding SessionInputStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                     Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" HorizontalAlignment="Right" />
+          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowStopAction}">
+            <Button Classes="primary-action compact-action" Content="Steer" Command="{Binding SteerCommand}"
+                    ToolTip.Tip="Deliver this message at the next model request" />
+            <Button Classes="secondary-action compact-action" Content="Queue" Command="{Binding QueueCommand}"
+                    ToolTip.Tip="Start a new turn after this run finishes" />
+            <Button Classes="secondary-action compact-action danger-action" Content="Replace" Command="{Binding ReplaceCommand}"
+                    ToolTip.Tip="Stop this run and start with this message" />
+          </StackPanel>
+        </StackPanel>
+      </DataTemplate>
+
       <DataTemplate x:Key="WorkspaceSelectionBoxTemplate"
                     x:DataType="m:AgentWorkspaceRecord">
         <Grid ColumnDefinitions="Auto,*"
@@ -1582,8 +1597,9 @@
                      AcceptsReturn="True"
                      TextWrapping="Wrap" />
             <Grid Grid.Row="2"
-                  RowDefinitions="Auto,Auto"
+                  RowDefinitions="Auto,Auto,Auto"
                   RowSpacing="8">
+              <ContentControl Grid.Row="2" Content="{Binding}" ContentTemplate="{StaticResource BusyInputActions}" />
               <Border Grid.Row="0"
                       Classes="attachment-tray"
                       IsVisible="{Binding HasPendingAttachments}">
@@ -1715,8 +1731,9 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <Grid RowDefinitions="Auto,Auto,Auto"
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto"
                   RowSpacing="8">
+              <ContentControl Grid.Row="3" Content="{Binding}" ContentTemplate="{StaticResource BusyInputActions}" />
               <TextBox x:Name="CollapsedComposerTextBox"
                        Grid.Row="0"
                        Classes="composer-input"

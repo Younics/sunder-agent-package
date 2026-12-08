@@ -111,6 +111,8 @@ public sealed class PackageLocalRpcDescriptorProfileTests
                 "younics.ai.agent.owner.runtime:#/$defs/AgentChatSnapshotRequest/properties/initialTranscriptLimit=500",
                 "younics.ai.agent.owner.runtime:#/$defs/AgentCompactTranscriptRequest/properties/limit=500",
                 "younics.ai.agent.owner.runtime:#/$defs/AgentRunRetryState/properties/attempt=11",
+                "younics.ai.agent.owner.runtime:#/$defs/AgentSessionInputStatus/properties/pendingSteers=32",
+                "younics.ai.agent.owner.runtime:#/$defs/AgentSessionInputStatus/properties/queuedTurns=32",
                 "younics.ai.agent.owner.runtime:#/$defs/AgentTranscriptActivityMembersRequest/properties/limit=200",
                 "younics.ai.agent.owner.runtime:#/$defs/AgentTranscriptAroundTurnRequest/properties/afterLimit=30",
                 "younics.ai.agent.owner.runtime:#/$defs/AgentTranscriptAroundTurnRequest/properties/beforeLimit=30",

@@ -61,7 +61,8 @@ public sealed partial class AgentLocalStore
         var sessionItems = includedSessions
             .Select(session => new AgentSessionSnapshot(
                 SanitizeSession(session),
-                SanitizeCheckpoint(GetLatestCheckpoint(connection, session.SessionId, transaction))))
+                SanitizeCheckpoint(GetLatestCheckpoint(connection, session.SessionId, transaction)),
+                InputStatus: session.SessionId == selectedSessionRecord?.SessionId ? GetInputStatus(connection, transaction, session.SessionId) : null))
             .ToArray();
         var selectedSession = selectedSessionRecord is null
             ? null

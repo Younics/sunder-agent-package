@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
+using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Storage;
 using Sunder.Sdk.Abstractions;
@@ -30,9 +31,87 @@ public sealed class AgentLocalStoreDurableRunTests
         Assert.Equal(
             [
                 ((long)AgentLocalStore.BaselineVersion, AgentLocalStore.BaselineName),
+                ((long)AgentLocalStore.InboxVersion, AgentLocalStore.InboxName),
             ],
             migrations.Select(static migration => (migration.Version, migration.Name)));
         Assert.All(migrations, migration => Assert.Matches("^[0-9a-f]{64}$", migration.Checksum));
+    }
+
+    [Fact]
+    public void ReopenedInboxPromotesAQueuedMessageOnceWithoutInterruptingTheActiveRun()
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var session = CreateSession(store);
+        var first = store.ReserveRun(session.SessionId, "profile.test", "first");
+        var id = Guid.NewGuid();
+        AgentInputReceipt Submit(AgentLocalStore database, string body) =>
+            database.SubmitSessionInput("test.caller", id, session.SessionId, first.ProfileId,
+                session.WorkspaceId!, AgentInputMode.Queue, first.Key.RunRevision, body);
+        var receipt = Submit(store, "follow up");
+        using var reopened = new AgentLocalStore(scope.Context);
+        Assert.Equal(receipt, Submit(reopened, "follow up"));
+        Assert.Throws<AgentUserTurnConflictException>(() => Submit(reopened, "different"));
+        Assert.Null(reopened.AdmitNextQueuedInput());
+        var active = store.TryTransitionRun(first.Key, first.Epoch, AgentRunStatus.Running, "started")!;
+        Assert.NotNull(store.TryTransitionRun(first.Key, active.Run.Epoch, AgentRunStatus.Completed, "finished"));
+        var admitted = reopened.AdmitNextQueuedInput();
+        Assert.NotNull(admitted);
+        Assert.Null(store.AdmitNextQueuedInput());
+        Assert.Equal(admitted.Run.Key.RunId, Submit(store, "follow up").RunId);
+        Assert.Null(store.GetInputReceipt("other.caller", id));
+        Assert.Contains("test.caller", admitted.Run.UserMessage);
+    }
+
+    [Fact]
+    public void SteeringIsDeliveredToTheExactRunAtABoundaryAndStopCancelsPendingInput()
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var session = CreateSession(store);
+        var first = store.ReserveRun(session.SessionId, "profile.test", "first");
+        var run = store.TryTransitionRun(first.Key, first.Epoch, AgentRunStatus.Running, "running")!.Run;
+        AgentInputReceipt Submit(AgentInputMode mode, string text) =>
+            store.SubmitSessionInput(AgentLocalStore.HumanCaller, Guid.NewGuid(), session.SessionId, run.ProfileId,
+                session.WorkspaceId!, mode, run.Key.RunRevision, text);
+        var steer = Submit(AgentInputMode.Steer, "check the other file");
+        var queue = Submit(AgentInputMode.Queue, "next");
+        Assert.Null(store.GetTurn(steer.RequestId));
+        Assert.Equal(steer.RequestId, Assert.Single(store.DeliverSteers(run.Key, run.Epoch, completing: false)).TurnId);
+        Assert.Empty(store.DeliverSteers(run.Key, run.Epoch, completing: true));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => Submit(AgentInputMode.Steer, "too late"));
+        Assert.NotNull(store.TryStopRunAndActivePermissions(run.Key, run.Epoch, "stopped"));
+        Assert.Equal(AgentInputState.Cancelled, store.GetInputReceipt(AgentLocalStore.HumanCaller, queue.RequestId)!.State);
+        Assert.Null(store.AdmitNextQueuedInput());
+        Assert.Equal(AgentInputState.Delivered, store.GetInputReceipt(AgentLocalStore.HumanCaller, steer.RequestId)!.State);
+    }
+
+    [Fact]
+    public async Task TwoDispatchersPromoteOnlyTheOldestQueueEntryAndStaleReplaceCannotDiscardIt()
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        using var secondDispatcher = new AgentLocalStore(scope.Context);
+        var session = CreateSession(store);
+        var first = store.ReserveRun(session.SessionId, "profile.test", "first");
+        var queued = Enumerable.Range(0, 2).Select(index =>
+            store.SubmitSessionInput(AgentLocalStore.HumanCaller, Guid.NewGuid(), session.SessionId, first.ProfileId,
+                session.WorkspaceId!, AgentInputMode.Queue, first.Key.RunRevision, $"queued {index}")).ToArray();
+        AgentUserTurnAdmissionRequest NewTurn() => new(Guid.NewGuid(), session.SessionId, first.ProfileId,
+            session.WorkspaceId!, "new turn", AgentRunAdmissionKind.Normal, null, new string('1', 64), []);
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.AdmitUserTurn(NewTurn() with { RequireIdleSession = true }));
+        var running = store.TryTransitionRun(first.Key, first.Epoch, AgentRunStatus.Running, "running")!.Run;
+        Assert.NotNull(store.TryTransitionRun(first.Key, running.Epoch, AgentRunStatus.Completed, "complete"));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.AdmitUserTurn(NewTurn() with { ReplacingRevision = first.Key.RunRevision }));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.AdmitUserTurn(NewTurn() with { RequireIdleSession = true }));
+        var winners = await Task.WhenAll(Task.Run(store.AdmitNextQueuedInput), Task.Run(secondDispatcher.AdmitNextQueuedInput));
+        var promoted = Assert.Single(winners.OfType<AgentUserTurnAdmissionResult>()).Run;
+        Assert.Equal(queued[0].RequestId, promoted.UserTurnId);
+        Assert.Throws<AgentUserTurnConflictException>(() => store.AdmitUserTurn(NewTurn() with { UserTurnId = queued[1].RequestId }));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.AdmitUserTurn(NewTurn() with { ReplacingRevision = first.Key.RunRevision }));
+        var replacement = store.AdmitUserTurn(NewTurn() with { ReplacingRevision = promoted.Key.RunRevision });
+        Assert.Equal(promoted.Key.RunRevision + 1, replacement.Run.Key.RunRevision);
+        Assert.Equal(AgentInputState.Cancelled, store.GetInputReceipt(AgentLocalStore.HumanCaller, queued[1].RequestId)!.State);
     }
 
     [Fact]

@@ -131,12 +131,28 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     public bool IsSelectedSessionRunInactive =>
         SelectedSession is not null
         && !IsSelectedSessionRunActive
+        && !HasPendingSessionInputs
         && !IsSendPending(SelectedSession.SessionId);
 
     public bool ShowSendAction =>
         !IsSelectedSessionSendPending() && (IsSelectedSessionRunInactive || IsRollbackPending);
 
-    public bool ShowStopAction => IsSelectedSessionRunActive && !IsRollbackPending;
+    public bool ShowStopAction => (IsSelectedSessionRunActive || HasPendingSessionInputs) && !IsRollbackPending;
+
+    private AgentSessionInputStatus? SelectedInputStatus => SelectedSession is { } session && _runCoordinator is IAgentBusyInputGateway busy
+        ? busy.GetInputStatus(session.SessionId) : null;
+
+    private bool HasPendingSessionInputs => SelectedInputStatus is { PendingSteers: > 0 } or { QueuedTurns: > 0 };
+
+    public string? SessionInputStatus => SelectedInputStatus switch
+    {
+        { PendingSteers: > 0, QueuedTurns: > 0 } input => $"{input.PendingSteers} pending for this run · {input.QueuedTurns} queued for later",
+        { PendingSteers: > 0 } input => $"{input.PendingSteers} pending for this run",
+        { QueuedTurns: > 0 } input => $"{input.QueuedTurns} queued for later",
+        { LastState: AgentInputState.Delivered } => "Last input delivered",
+        { LastState: AgentInputState.Cancelled } => "Last input cancelled",
+        _ => null,
+    };
 
     public bool IsDisplayedSessionRunActive => DisplayedSession?.IsRunActive == true;
 
@@ -289,6 +305,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         }
 
         SendMessageCommand.NotifyCanExecuteChanged();
+        NotifyBusyInputCommandsChanged();
         ClearComposerCommand.NotifyCanExecuteChanged();
     }
 
@@ -300,6 +317,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowSendAction));
         OnPropertyChanged(nameof(ShowStopAction));
         SendMessageCommand.NotifyCanExecuteChanged();
+        NotifyBusyInputCommandsChanged();
         ClearComposerCommand.NotifyCanExecuteChanged();
     }
 
@@ -328,10 +346,34 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     private Task SendMessageAsync()
         => _operations.SubmitAsync(
             SendMessageOperation,
-            SendMessageCoreAsync,
+            token => SendMessageCoreAsync(token),
             cancellationToken => ReconcileChatSnapshotAsync(cancellationToken));
 
-    private async Task SendMessageCoreAsync(CancellationToken cancellationToken)
+    private bool CanQueueInput() => CanUseChat && _runCoordinator is IAgentBusyInputGateway && ShowStopAction
+        && !IsSelectedSessionSendPending() && PendingAttachments.Count == 0 && !string.IsNullOrWhiteSpace(DraftMessage);
+
+    private bool CanSendBusyInput() => IsSelectedSessionRunActive && CanQueueInput();
+
+    private void NotifyBusyInputCommandsChanged()
+    {
+        SteerCommand.NotifyCanExecuteChanged();
+        QueueCommand.NotifyCanExecuteChanged();
+        ReplaceCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSendBusyInput))]
+    private Task SteerAsync() => SubmitBusyAsync(AgentRunCommandKind.Steer);
+
+    [RelayCommand(CanExecute = nameof(CanQueueInput))]
+    private Task QueueAsync() => SubmitBusyAsync(AgentRunCommandKind.Queue);
+
+    [RelayCommand(CanExecute = nameof(CanSendBusyInput))]
+    private Task ReplaceAsync() => SubmitBusyAsync(AgentRunCommandKind.Replace);
+
+    private Task SubmitBusyAsync(AgentRunCommandKind kind) => _operations.SubmitAsync(SendMessageOperation,
+        token => SendMessageCoreAsync(token, kind), token => ReconcileChatSnapshotAsync(token));
+
+    private async Task SendMessageCoreAsync(CancellationToken cancellationToken, AgentRunCommandKind? busyAction = null)
     {
         var selectedSession = SelectedSession;
         if (selectedSession is null)
@@ -351,6 +393,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         }
 
         var sessionId = selectedSession.SessionId;
+        var targetRevision = selectedSession.DisplayedRunRevision;
         var workspaceId = workspace.WorkspaceId;
         var draftSnapshot = DraftMessage;
         var message = draftSnapshot;
@@ -393,11 +436,32 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
 
         try
         {
-            var coordinator = _correlatedRunCoordinator
-                ?? throw new InvalidOperationException("Chat admission requires correlated user-turn identities.");
             // Runtime performs authoritative provider validation after durable
             // admission. UI catalog discovery must not delay accepting a message.
             shouldEndSubmission = false;
+            if (busyAction is { } action)
+            {
+                if (_runCoordinator is not IAgentBusyInputGateway busy || targetRevision is null
+                    || pendingAttachments.Length != 0 || submission.RollbackTurnId is not null)
+                    throw new InvalidOperationException("The session is no longer ready for busy input.");
+                await busy.SubmitBusyInputAsync(new(action, sessionId, profileId, message, workspaceId,
+                    UserTurnId: submission.UserTurnId, ExpectedRunRevision: targetRevision), cancellationToken).ConfigureAwait(false);
+                await InvokeOnUiThreadAsync(() =>
+                {
+                    submission.Commit();
+                    CompleteAuthoritativeComposerReconciliation(selectedSession, submission);
+                    ApplySessionStatus(selectedSession, action switch
+                    {
+                        AgentRunCommandKind.Steer => "Steering message saved for the next model request.",
+                        AgentRunCommandKind.Queue => "Message queued after this run.",
+                        _ => "Replacement message accepted.",
+                    });
+                }).ConfigureAwait(false);
+                shouldEndSubmission = true;
+                return;
+            }
+            var coordinator = _correlatedRunCoordinator
+                ?? throw new InvalidOperationException("Chat admission requires correlated user-turn identities.");
             if (submission.RollbackTurnId is { } anchorTurnId)
             {
                 await coordinator.RollbackAndQueueUserMessageAsync(

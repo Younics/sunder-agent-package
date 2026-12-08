@@ -162,7 +162,7 @@ internal static class RenderedChatFixture
         public IReadOnlyList<AgentPendingPermissionRequestRecord> ListPendingRequestsForSessionTree(Guid sessionId) => [];
     }
 
-    internal sealed class NoOpRunGateway : IAgentRunGateway
+    internal class NoOpRunGateway : IAgentRunGateway
     {
         public static NoOpRunGateway Instance { get; } = new();
         public Task<AgentRunCheckpointRecord> QueueUserMessageAsync(Guid sessionId, string profileId,

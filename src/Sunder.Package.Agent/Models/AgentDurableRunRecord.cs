@@ -115,6 +115,9 @@ internal sealed record AgentUserTurnAdmissionRequest(
     IReadOnlyList<AgentStoredAttachment> Attachments)
 {
     internal bool IsCallerOwned { get; init; }
+    internal string? CallerPackageId { get; init; }
+    internal long? ReplacingRevision { get; init; }
+    internal bool RequireIdleSession { get; init; }
 }
 
 internal sealed record AgentUserTurnAdmissionResult(

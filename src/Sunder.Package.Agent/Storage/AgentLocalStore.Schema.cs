@@ -612,6 +612,43 @@ public sealed partial class AgentLocalStore
 
     internal const string BaselineChecksum = "fbe804503f69edfed05b96b98a2e284a26fccdfd2145b9067a19f72618a513ca";
 
+    internal const int InboxVersion = 4;
+    internal const string InboxName = "session-input-inbox";
+    private static readonly string InboxSql = """
+        ALTER TABLE AgentRuns ADD COLUMN ClosedToSteering INTEGER NOT NULL DEFAULT 0 CHECK (ClosedToSteering IN (0, 1));
+        CREATE TABLE AgentSessionInputs (
+            Sequence INTEGER PRIMARY KEY,
+            Caller TEXT NOT NULL,
+            RequestId TEXT NOT NULL,
+            TurnId TEXT NOT NULL UNIQUE,
+            SessionId TEXT NOT NULL,
+            ProfileId TEXT NOT NULL,
+            WorkspaceId TEXT NOT NULL,
+            ExpectedRunRevision INTEGER NOT NULL CHECK (ExpectedRunRevision >= 0),
+            Mode TEXT NOT NULL CHECK (Mode IN ('Queue', 'Steer')),
+            Fingerprint TEXT NOT NULL CHECK (length(Fingerprint) = 64),
+            Body TEXT NULL,
+            State TEXT NOT NULL CHECK (State IN ('Pending', 'Delivered', 'Cancelled')),
+            DeliveredRunId TEXT NULL,
+            UNIQUE (Caller, RequestId),
+            CHECK (Mode != 'Steer' OR Caller = ''),
+            CHECK ((State = 'Pending') = (Body IS NOT NULL)),
+            CHECK ((State = 'Delivered') = (DeliveredRunId IS NOT NULL))
+        );
+        CREATE INDEX IX_AgentSessionInputs_Pending ON AgentSessionInputs(SessionId, Mode, Sequence) WHERE State = 'Pending';
+        CREATE INDEX IX_AgentSessionInputs_History ON AgentSessionInputs(SessionId, Sequence DESC);
+        CREATE TRIGGER TR_AgentSessionInputs_Delete AFTER DELETE ON AgentSessions BEGIN
+            DELETE FROM AgentSessionInputs WHERE SessionId = OLD.SessionId;
+        END;
+        CREATE TRIGGER TR_AgentSessionInputs_Close AFTER UPDATE OF FinishedAtUtc ON AgentRuns
+        WHEN NEW.FinishedAtUtc IS NOT NULL AND OLD.FinishedAtUtc IS NULL BEGIN
+            UPDATE AgentSessionInputs SET State = 'Cancelled', Body = NULL
+            WHERE SessionId = NEW.SessionId AND State = 'Pending' AND Mode = 'Steer'
+              AND ExpectedRunRevision = NEW.RunRevision;
+        END;
+        """.Replace("\r\n", "\n", StringComparison.Ordinal);
+    internal const string InboxChecksum = "518e2ce5763f4b47028a3272aa84672fb6508f1f8410608829b0c41f2970b9ff";
+
     private void ApplySchemaMigrations()
     {
         using var connection = CreateConnection();
@@ -620,9 +657,25 @@ public sealed partial class AgentLocalStore
         {
             InitializeEmptyDatabase(connection);
         }
-        else
+        if (!ValidateCurrentLedger(connection))
         {
-            ValidateCurrentLedger(connection);
+            using var transaction = connection.BeginTransaction(deferred: false);
+            if (!ValidateCurrentLedger(connection, transaction))
+            {
+                using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = InboxSql + """
+
+                    INSERT INTO SchemaMigrations (Version, Name, Checksum, AppliedAtUtc)
+                    VALUES ($version, $name, $checksum, $now);
+                    """;
+                command.Parameters.AddWithValue("$version", InboxVersion);
+                command.Parameters.AddWithValue("$name", InboxName);
+                command.Parameters.AddWithValue("$checksum", InboxChecksum);
+                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+                command.ExecuteNonQuery();
+            }
+            transaction.Commit();
         }
 
         EnableWriteAheadLogging(connection);
@@ -675,7 +728,7 @@ public sealed partial class AgentLocalStore
         return command.ExecuteScalar() is null;
     }
 
-    private static void ValidateCurrentLedger(
+    private static bool ValidateCurrentLedger(
         SqliteConnection connection,
         SqliteTransaction? transaction = null)
     {
@@ -706,10 +759,11 @@ public sealed partial class AgentLocalStore
             {
                 throw InvalidLedger("the baseline identity or checksum does not match this build");
             }
-            if (reader.Read())
-            {
-                throw InvalidLedger("the current baseline must be the sole schema entry");
-            }
+            if (!reader.Read()) return false;
+            if (reader.GetInt32(0) != InboxVersion || reader.GetString(1) != InboxName ||
+                !string.Equals(reader.GetString(2), InboxChecksum, StringComparison.OrdinalIgnoreCase) || reader.Read())
+                throw InvalidLedger("unexpected migration after the transcript baseline");
+            return true;
         }
         catch (InvalidOperationException exception) when (!exception.Message.StartsWith(
                    "Agent schema migration ledger validation failed:",
