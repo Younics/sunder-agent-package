@@ -45,9 +45,9 @@ does not. Stack dependencies derive from the actual owning package of each contr
 - `Sunder.Sdk.Services`: authoring, typed references/catalogs and content.
 - `Sunder.Sdk.Rpc`: advanced transport contracts and authenticated invocation context.
 
-AI Agent has 18 public contracts: four owned implementation-first services and 14
-declaration-only extension contracts. All 18 `younics.ai.agent.*` API identities
-start at `1.0.0`; the package and its private contracts remain `2.0.0`.
+AI Agent has 19 public contracts: four owned implementation-first services and 15
+declaration-only extension contracts. The optional `younics.ai.agent.execution.commands`
+starts at `1.0.0` alongside `execution.target` `2.0.0`. Private contracts follow their owning package versions.
 The platform-owned `sunder.stack.contributor` also remains `2.0.0`. There is no
 Protocol NuGet artifact or authored App/Worker helper project.
 

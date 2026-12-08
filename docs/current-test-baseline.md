@@ -245,11 +245,12 @@ contact a Registry. Local evidence does not grant native or publication authorit
 Fresh source qualification can select the current Agent archive in a Core-generated
 `obj` lock when its authored version satisfies the reviewed range and prerelease
 policy. The verifier checks that every consumer selects that archive's exact version,
-content identity and public inventory. The model projection must reproduce the
-original locked bytes with only its root version label restored. The reviewed public
-descriptors, freeze records, import intent and transitive authorities remain unchanged.
+content identity and public inventory. It checks the new `execution-commands` entry
+against its reviewed projection. Removing just that entry and restoring the locked
+package version must reproduce the original projection byte-for-byte. Only Local and
+Docker add the corresponding provider import.
 
-`--propose` prints `schemaVersion`, `inventorySha256`, all 31 canonical descriptor
+`--propose` prints `schemaVersion`, `inventorySha256`, all 33 canonical descriptor
 records and qualified-input hashes. Review this output against the authored
 inventory, current source and semantic tests; only then add
 `compatibility/agent-current-contracts.json`. Default mode compares qualified
@@ -260,7 +261,7 @@ future history/projection reviews; no identity-fork receipt is needed by Agent.
 ## Qualification prerequisites
 
 1. Finish clean-slate source and private value-shape adjustments.
-   The expected 13 private identities and methods come from current service source;
+   The expected 14 private identities and methods come from current service source;
    any intentional change requires a separate inventory review.
 2. Qualify owning public Accept/Freeze and all family selections through Core tools
    after source completion. Refresh active owned/lock JSON only through owning

@@ -49,6 +49,7 @@ File-local aliases keep provider attributes, method signatures and explicit
 | `IChildRunExecutorService` | `younics.ai.agent.child.run.executor` | `CYounics_Ai_Agent_Child_Run_Executor` |
 | `IDurableLifecycleObserverService` | `younics.ai.agent.durable.lifecycle.observer` | `CYounics_Ai_Agent_Durable_Lifecycle_Observer` |
 | `IEmbeddingProviderService` | `younics.ai.agent.embedding.provider` | `CYounics_Ai_Agent_Embedding_Provider` |
+| `IExecutionCommandsService` | `younics.ai.agent.execution.commands` | `CYounics_Ai_Agent_Execution_Commands` |
 | `IExecutionTargetService` | `younics.ai.agent.execution.target` | `CYounics_Ai_Agent_Execution_Target` |
 | `IPermissionSurfaceService` | `younics.ai.agent.permission.surface` | `CYounics_Ai_Agent_Permission_Surface` |
 | `IProfileCapabilityConsumerService` | `younics.ai.agent.profile.capability.consumer` | `CYounics_Ai_Agent_Profile_Capability_Consumer` |
@@ -78,7 +79,7 @@ evidence and separate review against source intent.
 
 ## Current Compatibility
 
-All 18 public APIs start at `1.0.0`, independently of package `2.0.0`; the 13 private
+All 19 public APIs start at `1.0.0`, independently of the package version; the 14 private
 APIs follow package SemVer. Qualified current receipts propose byte records, while
 the independent test inventory and functional suites constrain expected methods,
 values, errors, deadlines, authority and role grants. Historical captures remain

@@ -10,7 +10,7 @@ This guide is for extension authors. Maintainers releasing the complete first-pa
 ## Compatibility Contract
 
 Agent derives its compatibility surface from ordinary implementation and declaration
-source. It owns 18 public contracts and imports the Core Stack contract, each with
+source. It owns 19 public contracts and imports the Core Stack contract, each with
 an independent semantic version; private contracts follow package versions. Cross-package behavior uses generated
 APIs and manifest-declared providers, not implementation assembly references.
 
