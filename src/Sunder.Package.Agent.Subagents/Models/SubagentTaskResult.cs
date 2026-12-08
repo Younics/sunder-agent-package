@@ -10,6 +10,7 @@ internal enum SubagentTaskResultState
     Stopped = 3,
     Interrupted = 4,
     Queued = 5,
+    SteeringAccepted = 6,
 }
 
 internal sealed record SubagentTaskResult(

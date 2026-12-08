@@ -57,6 +57,19 @@ public sealed class SubagentRuntimeOrchestrationTests
     }
 
     [Fact]
+    public void SteeringNeedsAnExactRunIdOnTheSingleTaskTool()
+    {
+        var parser = new SubagentRequestParser();
+        var runId = Guid.NewGuid();
+        var task = JsonSerializer.Serialize(new { prompt = "Update", subagent_type = "scout", steer_run_id = runId });
+        Assert.True(parser.TryParseTask(task, out var parsed, out _));
+        Assert.Equal(runId, parsed.SteerRunId);
+        Assert.False(parser.TryParseBatch("{\"tasks\":[" + task + "]}", out _, out _));
+        foreach (var value in new[] { "null", "false", "\"scout\"", "\"00000000-0000-0000-0000-000000000000\"" })
+            Assert.False(parser.TryParseTask(task.Replace($"\"{runId}\"", value), out _, out _));
+    }
+
+    [Fact]
     public void BatchRenderer_PreservesMixedTerminalAndWaitingStates()
     {
         using var scope = RegressionTestPackageScope.Create();

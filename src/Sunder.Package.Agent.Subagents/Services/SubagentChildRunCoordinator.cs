@@ -69,7 +69,7 @@ internal sealed partial class SubagentChildRunCoordinator(
         await childRunExecutorReference.EnsureCurrentAsync(token).ConfigureAwait(false);
         var owner = childRunExecutorReference.PackageId == "younics.ai.agent" && childRunExecutorReference.ProviderId == "agent.child.runs";
         return (new SubagentChildRunEnvironment(context, parentProfile, childRunExecutorReference,
-            support.DurableAdmission && owner, support.BackgroundAdmission && owner), null);
+            support.DurableAdmission && owner, support.BackgroundAdmission && owner, support.ChildSteering && owner), null);
     }
 
     public async ValueTask<SubagentTaskResult> RunAsync(
@@ -85,6 +85,14 @@ internal sealed partial class SubagentChildRunCoordinator(
             : request.Description.Trim();
         var context = environment.Context;
         var executor = environment.ChildRunExecutorReference;
+        var kind = environment.DurableAdmission ? AgentDelegationProtocol.AdmissionKind(slot, background) : "subagent";
+        if (request.SteerRunId.HasValue)
+        {
+            if (!environment.ChildSteering || resultToolId != SubagentConstants.TaskToolId)
+                return _permissionStatusAdapter.CreateTaskFailure(resultToolId,
+                    "This executor cannot steer an existing child run.", "subagent-steering-unavailable");
+            kind = AgentDelegationProtocol.ChildSteering;
+        }
         if (executor.RetirementToken.IsCancellationRequested)
         {
             return _permissionStatusAdapter.CreateTaskFailure(
@@ -106,7 +114,7 @@ internal sealed partial class SubagentChildRunCoordinator(
                     ParentSessionId = context.SessionId!.Value, ParentRunId = context.RunId!.Value, ParentRunRevision = context.RunRevision!.Value,
                     ParentToolCallId = context.ToolCallId!, WorkspaceId = context.Workspace!.WorkspaceId, TaskId = request.TaskId,
                     ChildProfile = childProfile, UserMessage = request.Prompt!, Title = childSessionTitle,
-                    AgentKind = environment.DurableAdmission ? AgentDelegationProtocol.AdmissionKind(slot, background) : "subagent",
+                    AgentKind = kind,
                 }, invocation.Token);
                 await executor.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
                 if (retirementToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -124,6 +132,19 @@ internal sealed partial class SubagentChildRunCoordinator(
                     $"Child-run executor package '{executor.PackageId}' became unavailable while the task was running.",
                     AgentToolResultErrorCodes.PackageUnavailable);
             }
+        if (request.SteerRunId.HasValue)
+        {
+            if (result.Status != AgentRunStatus.Running)
+                return _permissionStatusAdapter.CreateTaskFailure(resultToolId, result.Summary, "subagent-steering-rejected");
+            var accepted = _resultRenderer.BuildChildSessionPayload(result, subagent, childSessionTitle, SubagentTaskResultState.SteeringAccepted);
+            return new(SubagentTaskResultState.SteeringAccepted, new AgentToolResult
+            {
+                ToolId = resultToolId, Summary = result.Summary, Content = result.Summary,
+                BackendId = result.SessionId.ToString("N"), StructuredPayloadJson = accepted,
+                IsError = false, WasTruncated = false, RequiresPromptContextRefresh = false,
+                Sources = null, ErrorCode = null, PresentationPayloadJson = null,
+            });
+        }
         var state = SubagentPermissionStatusAdapter.ToTaskState(result.Status, environment.DurableAdmission);
         var payload = _resultRenderer.BuildChildSessionPayload(result, subagent, childSessionTitle, state,
             state == SubagentTaskResultState.Queued && environment.DurableAdmission ? slot : null);
@@ -199,4 +220,5 @@ internal sealed partial record SubagentChildRunEnvironment(
     AgentProfileRecord ParentProfile,
     ServiceProvider<IChildRunExecutorService> ChildRunExecutorReference,
     bool DurableAdmission,
-    bool BackgroundAdmission = false);
+    bool BackgroundAdmission = false,
+    bool ChildSteering = false);

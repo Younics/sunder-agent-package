@@ -17,6 +17,12 @@ public sealed partial class AgentChildRunExecutor(
         SunderRpcInvocationContext context, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (request.AgentKind == AgentDelegationProtocol.ChildSteering)
+        {
+            if (context.CallerPackageId != AgentDelegationProtocol.SubagentsPackage)
+                throw new InvalidOperationException("Only the owning task tool may submit child steering.");
+            return ValueTask.FromResult(childRunSessionService.SteerChild(request));
+        }
         if (context.CallerPackageId == AgentDelegationProtocol.SubagentsPackage
             && AgentDelegationProtocol.TryReadSlot(request.AgentKind, out var slot, out var background))
         {

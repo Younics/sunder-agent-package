@@ -14,7 +14,7 @@ public sealed class AgentLocalStoreMigrationTests
         using var connection = OpenDatabase(store.DatabasePath);
 
         Assert.Equal("wal", ExecuteString(connection, "PRAGMA journal_mode;"));
-        Assert.Equal(2L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
+        Assert.Equal(3L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
         Assert.Equal(
             $"{AgentLocalStore.BaselineVersion}|{AgentLocalStore.BaselineName}|{AgentLocalStore.BaselineChecksum}",
             ExecuteString(connection, $"SELECT Version || '|' || Name || '|' || Checksum FROM SchemaMigrations WHERE Version = {AgentLocalStore.BaselineVersion};"));
@@ -22,6 +22,9 @@ public sealed class AgentLocalStoreMigrationTests
         Assert.Equal(AgentLocalStore.InboxChecksum, ExecuteString(connection, $"SELECT Checksum FROM SchemaMigrations WHERE Version = {AgentLocalStore.InboxVersion};"));
         Assert.Equal(AgentLocalStore.BaselineChecksum, Checksum(SchemaSql("BaselineSql") + SchemaSql("TranscriptIndexSql")));
         Assert.Equal(AgentLocalStore.InboxChecksum, Checksum(SchemaSql("InboxSql")));
+        Assert.True(TableExists(connection, "AgentSessionInputGrants"));
+        Assert.Equal(AgentLocalStore.SubmissionChecksum, Checksum(SchemaSql("SubmissionSql")));
+        Assert.Equal(AgentLocalStore.SubmissionChecksum, ExecuteString(connection, $"SELECT Checksum FROM SchemaMigrations WHERE Version = {AgentLocalStore.SubmissionVersion};"));
         Assert.True(TableExists(connection, "AgentRuntimeGenerations"));
         Assert.True(TableExists(connection, "AgentLifecycleGenerationState"));
         Assert.True(TableExists(connection, "AgentSessionCleanupJobs"));
@@ -88,6 +91,59 @@ public sealed class AgentLocalStoreMigrationTests
     }
 
     [Fact]
+    public void VersionFourInboxKeepsDeliveryIdentityAndFifoOrderWithoutGrantingPackageAccess()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var path = GetDatabasePath(scope);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var session = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var package = Guid.NewGuid();
+        var delivered = Guid.NewGuid();
+        var run = Guid.NewGuid();
+        using (var connection = OpenDatabase(path))
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = SchemaSql("BaselineSql") + SchemaSql("TranscriptIndexSql") + "\n" + SchemaSql("InboxSql") + """
+
+                INSERT INTO SchemaMigrations VALUES (3, $baseline, $baselineHash, 'old'), (4, $inbox, $inboxHash, 'old');
+                INSERT INTO AgentSessions (SessionId, Title, State, CreatedAtUtc, UpdatedAtUtc)
+                    VALUES ($session, 'Retained', 'Idle', $now, $now);
+                INSERT INTO AgentSessionInputs
+                    (Sequence, Caller, RequestId, TurnId, SessionId, ProfileId, WorkspaceId, ExpectedRunRevision, Mode, Fingerprint, Body, State, DeliveredRunId)
+                VALUES (7, '', $delivered, $delivered, $session, 'p', 'w', 2, 'Queue', $hash, NULL, 'Delivered', $run),
+                       (9, '', $first, $first, $session, 'p', 'w', 2, 'Queue', $hash, 'first', 'Pending', NULL),
+                       (12, 'example.package', $package, $package, $session, 'p', 'w', 0, 'Queue', $hash, 'old package', 'Pending', NULL),
+                       (14, '', $second, $second, $session, 'p', 'w', 2, 'Queue', $hash, 'second', 'Pending', NULL),
+                       (19, ':background-child', $child, $child, $session, 'p', 'w', 2, 'Queue', $hash, 'Scout', 'Pending', NULL);
+                """;
+            command.Parameters.AddWithValue("$baseline", AgentLocalStore.BaselineName);
+            command.Parameters.AddWithValue("$baselineHash", AgentLocalStore.BaselineChecksum);
+            command.Parameters.AddWithValue("$inbox", AgentLocalStore.InboxName);
+            command.Parameters.AddWithValue("$inboxHash", AgentLocalStore.InboxChecksum);
+            command.Parameters.AddWithValue("$session", session.ToString());
+            command.Parameters.AddWithValue("$first", first.ToString());
+            command.Parameters.AddWithValue("$second", second.ToString());
+            command.Parameters.AddWithValue("$package", package.ToString());
+            command.Parameters.AddWithValue("$delivered", delivered.ToString());
+            command.Parameters.AddWithValue("$child", Guid.NewGuid().ToString());
+            command.Parameters.AddWithValue("$run", run.ToString());
+            command.Parameters.AddWithValue("$hash", new string('a', 64));
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        }
+        using var migrated = new AgentLocalStore(scope.Context);
+        Assert.Equal(run, migrated.GetInputReceipt("", delivered)!.RunId);
+        using var verify = OpenDatabase(path);
+        Assert.Equal(0L, ExecuteInt64(verify, "SELECT COUNT(*) FROM AgentSessionInputGrants;"));
+        Assert.Equal("9:first|14:second|19:Scout", ExecuteString(verify,
+            "SELECT group_concat(Sequence || ':' || Body, '|' ORDER BY Sequence) FROM AgentSessionInputs WHERE State = 'Pending';"));
+        Assert.Equal("Cancelled", ExecuteString(verify, "SELECT State FROM AgentSessionInputs WHERE Caller = 'example.package' AND Body IS NULL;"));
+        Assert.Equal("old", ExecuteString(verify, "SELECT AppliedAtUtc FROM SchemaMigrations WHERE Version = 4;"));
+    }
+
+    [Fact]
     public void ChangedInboxLedgerIsRejectedWithoutRepair()
     {
         using var scope = RegressionTestPackageScope.Create();
@@ -109,7 +165,7 @@ public sealed class AgentLocalStoreMigrationTests
         Parallel.For(0, 12, _ => new AgentLocalStore(scope.Context));
 
         using var connection = OpenDatabase(GetDatabasePath(scope));
-        Assert.Equal(2L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
+        Assert.Equal(3L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
     }
 
     [Fact]
@@ -123,7 +179,7 @@ public sealed class AgentLocalStoreMigrationTests
         _ = new AgentLocalStore(scope.Context);
 
         using var connection = OpenDatabase(databasePath);
-        Assert.Equal(2L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
+        Assert.Equal(3L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
     }
 
     [Theory]

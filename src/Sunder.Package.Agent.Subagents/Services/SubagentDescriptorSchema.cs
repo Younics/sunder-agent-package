@@ -58,7 +58,8 @@ internal sealed partial class SubagentDescriptorSchema(
 
         var descriptors = new List<AgentToolDescriptor>
         {
-            TaskDescriptor(SubagentConstants.TaskToolId, "Task", BuildTaskToolDescription(enabledSubagents), false, BuildTaskArgumentsSchema(enabledSubagents)),
+            TaskDescriptor(SubagentConstants.TaskToolId, "Task", BuildTaskToolDescription(enabledSubagents), false,
+                BuildTaskArgumentsSchema(enabledSubagents, support.ChildSteering)),
         };
 
         var readOnlySubagents = new List<SubagentRecord>();
@@ -150,7 +151,7 @@ internal sealed partial class SubagentDescriptorSchema(
     public async ValueTask<bool> SupportsSubagentFeatureAsync(AgentProfileRecord? profile, CancellationToken token)
         => (await GetDelegationSupportAsync(profile, token).ConfigureAwait(false)).SupportsSubagents;
 
-    internal async ValueTask<(bool SupportsSubagents, bool DurableAdmission, bool BackgroundAdmission)> GetDelegationSupportAsync(
+    internal async ValueTask<(bool SupportsSubagents, bool DurableAdmission, bool BackgroundAdmission, bool ChildSteering)> GetDelegationSupportAsync(
         AgentProfileRecord? profile, CancellationToken token)
     {
         if (profile is null)
@@ -178,7 +179,8 @@ internal sealed partial class SubagentDescriptorSchema(
             && selected.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.OwnerDefaultLoop) == true
             && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.DurableAdmission) == true;
         return (selected?.Metadata.FeatureKinds?.Contains(SubagentConstants.FeatureKind, StringComparer.OrdinalIgnoreCase) == true,
-            durable, durable && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.BackgroundAdmission) == true);
+            durable, durable && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.BackgroundAdmission) == true,
+            durable && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.ChildSteering) == true);
     }
 
     private async ValueTask<AgentProfileRecord?> ResolveProfileAsync(string profileId, CancellationToken token)
@@ -241,14 +243,25 @@ internal sealed partial class SubagentDescriptorSchema(
     private static string FormatSubagentList(IReadOnlyList<SubagentRecord> agents)
         => string.Join("\n", agents.Select(agent => $"- {agent.DisplayName} (`{agent.SubagentId}`): {agent.Description!.Trim()}"));
 
-    private static string BuildTaskArgumentsSchema(IReadOnlyList<SubagentRecord> agents)
-        => JsonSerializer.Serialize(new Dictionary<string, object?>
+    private static string BuildTaskArgumentsSchema(IReadOnlyList<SubagentRecord> agents, bool supportsSteering)
+    {
+        var properties = TaskProperties(agents);
+        if (supportsSteering)
+        {
+            properties[AgentDelegationProtocol.SteerRunArgument] = new
+            {
+                type = "string", format = "uuid",
+                description = "To update a busy child, copy its steer_run_id here. The prompt reaches that run at its next input boundary. No new run is started.",
+            };
+        }
+        return JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["type"] = "object",
-            ["properties"] = TaskProperties(agents),
+            ["properties"] = properties,
             ["required"] = new[] { "description", "prompt", "subagent_type" },
             ["additionalProperties"] = false,
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    }
 
     private static string BuildDelegateTasksArgumentsSchema(IReadOnlyList<SubagentRecord> agents, bool supportsBackground)
     {

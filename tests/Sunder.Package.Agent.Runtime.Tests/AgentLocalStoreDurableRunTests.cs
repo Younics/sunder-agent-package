@@ -32,6 +32,7 @@ public sealed class AgentLocalStoreDurableRunTests
             [
                 ((long)AgentLocalStore.BaselineVersion, AgentLocalStore.BaselineName),
                 ((long)AgentLocalStore.InboxVersion, AgentLocalStore.InboxName),
+                ((long)AgentLocalStore.SubmissionVersion, AgentLocalStore.SubmissionName),
             ],
             migrations.Select(static migration => (migration.Version, migration.Name)));
         Assert.All(migrations, migration => Assert.Matches("^[0-9a-f]{64}$", migration.Checksum));

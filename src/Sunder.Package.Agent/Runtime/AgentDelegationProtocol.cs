@@ -9,6 +9,8 @@ internal static class AgentDelegationProtocol
 {
     internal const string DurableAdmission = "durable-child-admission.v1";
     internal const string BackgroundAdmission = "background-child-admission.v1";
+    internal const string ChildSteering = "subagent.steer.v1";
+    internal const string SteerRunArgument = "steer_run_id";
     internal const string BackgroundChild = "background-subagent";
     internal const string OwnerDefaultLoop = "agent-owned-default-loop.v1";
     internal const string SubagentsPackage = "younics.ai.agent.subagents";
