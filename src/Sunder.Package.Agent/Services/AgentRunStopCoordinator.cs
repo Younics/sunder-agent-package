@@ -73,14 +73,20 @@ public sealed class AgentRunStopCoordinator(
                 // Stop also applies between two runs. A dispatcher that promoted
                 // before this write is visible to the subsequent run lookup.
                 var cancelledInputs = _sessionService.Store.CancelPendingInputs(session.SessionId);
-                activeRun = _activeRunRegistry.Remove(session.SessionId);
+                activeRun = _activeRunRegistry.GetCurrent(session.SessionId);
                 latest = _sessionService.GetLatestCheckpoint(session.SessionId);
                 checkpoint = TrySaveStoppedCheckpoint(
                     session,
                     latest,
                     activeRun,
                     session.SessionId == sessionId);
-                activeRun?.RequestCancellation();
+                // A provider that observes retirement may record Interrupted.
+                // Commit Stop first, then retire only the handle we observed.
+                if (activeRun is not null)
+                {
+                    _activeRunRegistry.TryCleanupCurrent(session.SessionId, activeRun.RunId, activeRun.RunRevision);
+                    activeRun.RequestCancellation();
+                }
                 if (cancelledInputs && checkpoint is null)
                 {
                     _sessionService.PublishCommittedSessionChanged(session.SessionId);
