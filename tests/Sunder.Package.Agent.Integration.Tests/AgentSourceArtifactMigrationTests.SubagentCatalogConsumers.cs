@@ -140,6 +140,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     private sealed class CatalogTools : IAgentToolSource
     {
         internal bool ReadOnly = true;
+        internal bool IncludeDuplicateReadDescriptor = true;
         public string SourceId => "fixture.tools";
         public string DisplayName => "Fixture Tools";
         public string SourceKind => "fixture";
@@ -147,7 +148,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             var tool = new AgentToolDescriptor("fixture.read", "Read", "Read a fixture", ReadOnly, SourceId: SourceId, SourceKind: SourceKind, Aliases: ["fixture.alias"]);
-            return ValueTask.FromResult<IReadOnlyList<AgentToolDescriptor>>([tool, tool, tool with { ToolId = "fixture.group", SelectionScope = AgentToolSelectionScope.Group, SelectionGroupId = "group" }]);
+            var group = tool with
+            {
+                ToolId = "fixture.group", Aliases = null, SelectionScope = AgentToolSelectionScope.Group, SelectionGroupId = "group",
+            };
+            return ValueTask.FromResult<IReadOnlyList<AgentToolDescriptor>>(
+                IncludeDuplicateReadDescriptor ? [tool, tool, group] : [tool, group]);
         }
         public ValueTask<AgentToolReadiness?> GetReadinessAsync(string toolId, AgentToolSourceContext context, CancellationToken cancellationToken = default) => throw new InvalidOperationException("Catalog consumers cannot probe tool execution readiness.");
         public ValueTask<AgentToolResult> ExecuteAsync(AgentToolExecutionContext context, AgentToolRequest request, CancellationToken cancellationToken = default) => throw new InvalidOperationException("Catalog consumers cannot execute tools.");

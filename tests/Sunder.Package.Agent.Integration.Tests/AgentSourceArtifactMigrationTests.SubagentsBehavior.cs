@@ -129,6 +129,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 value => value.ProviderId == "subagents.prompt.context").Service;
             Assert.Equal(id, Assert.Single(await capabilityClient.ListAsync(profile)).CapabilityId);
             var sourceContext = new AgentToolSourceContext(null, profile);
+            var ambiguous = await toolClient.ListToolsAsync(sourceContext);
+            Assert.Equal("task", Assert.Single(ambiguous).ToolId);
+            catalogPeers.Tools.IncludeDuplicateReadDescriptor = false;
             var listed = await toolClient.ListToolsAsync(sourceContext);
             Assert.Equal(new[] { "task", "delegate_tasks" }, listed.Select(value => value.ToolId));
             catalogPeers.Tools.ReadOnly = false;
