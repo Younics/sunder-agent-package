@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <SunderPackageFamilyId>younics.ai.agent.tools.browser</SunderPackageFamilyId>
+    <SunderPackageRoleInputSourceRoot>$(MSBuildProjectDirectory)</SunderPackageRoleInputSourceRoot>
+  </PropertyGroup>
+  <Import Project="..\..\Sunder.Agent.Worker.props" />
+  <ItemGroup>
+    <PackageReference Include="PuppeteerSharp" />
+  </ItemGroup>
+</Project>

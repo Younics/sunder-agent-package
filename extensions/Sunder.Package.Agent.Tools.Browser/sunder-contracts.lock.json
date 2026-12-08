@@ -1,0 +1,270 @@
+{
+  "lockVersion": 1,
+  "packageArtifacts": {
+    "younics.ai.agent": {
+      "requestedVersionRange": ">=2.0.0 <3.0.0",
+      "includePrerelease": false,
+      "selectedPackageVersion": "2.1.0",
+      "selectedPackageContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+      "publicContractCount": 19,
+      "publicInventorySha256": "300633f14eb83551ee9b8ecfff97d2318dfa45aaa8f49e4194be554720cebfd2",
+      "modelProjectionBytes": 31865,
+      "modelProjectionSha256": "9bda3117a5243a919c259709e9ee206a948a9e05a0f1329372cc58c436c06e02",
+      "contracts": {
+        "sunder.stack.contributor": {
+          "artifactSource": "imported",
+          "authorityKind": "platform",
+          "authorityId": "sunder.core",
+          "selectedAuthorityRelease": "1.1.0",
+          "selectedAuthorityContentIdentity": "7c79ee38af47a3b7c45fb9b9715233887a9f581bea354d6d874144e545fa6210",
+          "resolvedContractVersion": "2.0.0",
+          "descriptorBytes": 11553,
+          "descriptorSha256": "38c8f49840f951aec29398d3641ff2306c906aee12ea80c2277db734bce49898",
+          "abiSha256": "6ca6d6385c720290548592de890f3e3ceb86f3d999167f4e80c6afb15f8a02d8",
+          "etag": "\"38c8f49840f951aec29398d3641ff2306c906aee12ea80c2277db734bce49898\""
+        },
+        "younics.ai.agent.behavior.loop": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 12181,
+          "descriptorSha256": "9a8d1db6072fb1306e2a26a649476d051990fa54f61ffd2ffccfe47cebf47f1f",
+          "abiSha256": "6f5c73a652ae0bf0971a44f3ce957c6525a1d5e76f7bb78995108f7e6bef18bd",
+          "etag": "\"9a8d1db6072fb1306e2a26a649476d051990fa54f61ffd2ffccfe47cebf47f1f\""
+        },
+        "younics.ai.agent.chat.provider": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "3.0.0",
+          "descriptorBytes": 11181,
+          "descriptorSha256": "691cc92120d319d827b1aaababbacb4f836e938f1e7b2cbafae02b502f195d29",
+          "abiSha256": "ad25af79a7b47626fbb297ce37ca1b501258a36f79c24ee398826fa46b8ecce6",
+          "etag": "\"691cc92120d319d827b1aaababbacb4f836e938f1e7b2cbafae02b502f195d29\""
+        },
+        "younics.ai.agent.child.run.executor": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 3805,
+          "descriptorSha256": "2eba6673ad084195d9795156ec9e68c11bf5887bdae32532704caee16e5ce99c",
+          "abiSha256": "dd7f715d3fd8a6e3cb409f414c3b519d959c96d0001fd5377f8c80ef8e19470c",
+          "etag": "\"2eba6673ad084195d9795156ec9e68c11bf5887bdae32532704caee16e5ce99c\""
+        },
+        "younics.ai.agent.durable.lifecycle.observer": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "3.0.0",
+          "descriptorBytes": 8814,
+          "descriptorSha256": "11530dd8b584a22dbeb386fc8ea4774b8ede28e85d638b0c60366c4cc03b3735",
+          "abiSha256": "839a9f2d55c43966bb7a71c3f764349a0f1982f716d5d4cf71d2eb3d0cfabcd5",
+          "etag": "\"11530dd8b584a22dbeb386fc8ea4774b8ede28e85d638b0c60366c4cc03b3735\""
+        },
+        "younics.ai.agent.embedding.provider": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 3726,
+          "descriptorSha256": "a97d2a4b288c8cee1229e9a30dd655c0002420de26318c92908ba931737c4a1c",
+          "abiSha256": "46f612dbab8e8999894279b36b4494a330432f8107045044fa8456300cdae4ad",
+          "etag": "\"a97d2a4b288c8cee1229e9a30dd655c0002420de26318c92908ba931737c4a1c\""
+        },
+        "younics.ai.agent.execution.target": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "2.0.0",
+          "descriptorBytes": 23940,
+          "descriptorSha256": "62fdc7556e03f72c620f1256ec3ccce7c989fc39976878fa5cced999d86cb7e2",
+          "abiSha256": "587b17017b89e6fd802ebcae56d7ed7458d8f08cee168d5caa6c30ca131b5c4c",
+          "etag": "\"62fdc7556e03f72c620f1256ec3ccce7c989fc39976878fa5cced999d86cb7e2\""
+        },
+        "younics.ai.agent.permission.surface": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 1571,
+          "descriptorSha256": "811d1236ebb824a909f592005b919d51eb8bf81507bd913f252e4689b3b16e5f",
+          "abiSha256": "7a8ce3b9ae2fffcc12fe7318bbe70eb92757e55bc3d54b8c4b14a29e082bd381",
+          "etag": "\"811d1236ebb824a909f592005b919d51eb8bf81507bd913f252e4689b3b16e5f\""
+        },
+        "younics.ai.agent.profile.capability.consumer": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 1125,
+          "descriptorSha256": "96f67524a329d8f4996d5c55aaef10f1248db80aa97fd9a6c1759b6a5f9e0286",
+          "abiSha256": "ebad50fc5bfe46ac0459fe2ccef3f56b429265fc1599b20dc2d50b335c479573",
+          "etag": "\"96f67524a329d8f4996d5c55aaef10f1248db80aa97fd9a6c1759b6a5f9e0286\""
+        },
+        "younics.ai.agent.prompt.context.contributor": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "4.0.0",
+          "descriptorBytes": 17487,
+          "descriptorSha256": "2caca7af66ab71ec429ef8c159124fd158a89ae3acf27c190d2b559288a2bd7e",
+          "abiSha256": "9fd84623ce89a001e5dcd318ce3655be4ccb34e9fb5a58b3000029fdcd605a7c",
+          "etag": "\"2caca7af66ab71ec429ef8c159124fd158a89ae3acf27c190d2b559288a2bd7e\""
+        },
+        "younics.ai.agent.run.control": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "4.0.0",
+          "descriptorBytes": 37070,
+          "descriptorSha256": "1ab1918d07538b789ad68a323d95aadc78855c9d8c577701766ca7b4f04a841c",
+          "abiSha256": "f5da63d676a278d5ac75c3635074cd955ffe30d7c19ae487621aa1659c425106",
+          "etag": "\"1ab1918d07538b789ad68a323d95aadc78855c9d8c577701766ca7b4f04a841c\""
+        },
+        "younics.ai.agent.runtime.catalog": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "5.0.0",
+          "descriptorBytes": 29688,
+          "descriptorSha256": "c5bf8fe280a2df27e64115384d9a542a773e69ca4780536a95e727b786ce8776",
+          "abiSha256": "4478ea0525278a470695f5b743a4cb5e6e8014f5f99336f4a2a0e61579450a40",
+          "etag": "\"c5bf8fe280a2df27e64115384d9a542a773e69ca4780536a95e727b786ce8776\""
+        },
+        "younics.ai.agent.selectable.capability.provider": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "2.0.0",
+          "descriptorBytes": 4627,
+          "descriptorSha256": "d62ab49fcc6389e0ba22806e8c1a5970e89569c4f4c89e0e9c6a7b633a35d1f3",
+          "abiSha256": "6fa4ce49dfe6584adf910e36ddb3ca70cfc1c617630164d3de3be4b61e20deda",
+          "etag": "\"d62ab49fcc6389e0ba22806e8c1a5970e89569c4f4c89e0e9c6a7b633a35d1f3\""
+        },
+        "younics.ai.agent.session.cleaner": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 927,
+          "descriptorSha256": "d253e962bb2287cf36b0633255fe17b58626fc5b325dc09d648402731ba91816",
+          "abiSha256": "a370084dc52cb4ad214d125c5991e36e56b92780edb643243bed03c48d49b95b",
+          "etag": "\"d253e962bb2287cf36b0633255fe17b58626fc5b325dc09d648402731ba91816\""
+        },
+        "younics.ai.agent.system.prompt.contributor": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "3.0.0",
+          "descriptorBytes": 14195,
+          "descriptorSha256": "101dade73ec2f225957b632dd13512007bc1168291b1a3c767fc6d3f05a588cb",
+          "abiSha256": "354fd5c175fc7550d086136fe27519043936ac12cee0c4300f979a2ca316deac",
+          "etag": "\"101dade73ec2f225957b632dd13512007bc1168291b1a3c767fc6d3f05a588cb\""
+        },
+        "younics.ai.agent.tool.execution.observed": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 9548,
+          "descriptorSha256": "6179ed3f63b2cc8e708852511d94b18a422b686be600b7d4da129d8673e9121b",
+          "abiSha256": "ac621bdd5c19b6548227c2f6999af99a3348457cf08bb208afb0e431c151420a",
+          "etag": "\"6179ed3f63b2cc8e708852511d94b18a422b686be600b7d4da129d8673e9121b\""
+        },
+        "younics.ai.agent.tool.source": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "3.0.0",
+          "descriptorBytes": 19258,
+          "descriptorSha256": "f79eeaee0f1099eddd7ed43a30ce08ca77c4304f10694f68b351ce8bf5d852ab",
+          "abiSha256": "0a21802b221d063c8f1acad990752823d0e3f248c2bdb9807b3e1be3f2ce1e2d",
+          "etag": "\"f79eeaee0f1099eddd7ed43a30ce08ca77c4304f10694f68b351ce8bf5d852ab\""
+        },
+        "younics.ai.agent.workspace.editor": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 6853,
+          "descriptorSha256": "bff318e641a1b2967c65664ec8d2352084d8abe8b3d5da54bceebb9c492cb066",
+          "abiSha256": "1ea0d9477579897830e7ed88eaa351b1c90ee8d0c4c78af0f0d1ef0c2d92a914",
+          "etag": "\"bff318e641a1b2967c65664ec8d2352084d8abe8b3d5da54bceebb9c492cb066\""
+        },
+        "younics.ai.agent.workspace.execution.resolver": {
+          "artifactSource": "owned",
+          "authorityKind": "package",
+          "authorityId": "younics.ai.agent",
+          "selectedAuthorityRelease": "2.1.0",
+          "selectedAuthorityContentIdentity": "22d780dd401fa36f2dfc98c828cfa7a0769a7fb0433502ef63e8010b341075f6",
+          "resolvedContractVersion": "1.0.0",
+          "descriptorBytes": 5360,
+          "descriptorSha256": "1eee6dc76825d467a85a858b044b43fe7f3373cc35315d2522bc3b25f3ef4fa4",
+          "abiSha256": "ee498da23e74b6dbed066f0ee0df51fcf58dc5316fd486165fa3694ec202b3fd",
+          "etag": "\"1eee6dc76825d467a85a858b044b43fe7f3373cc35315d2522bc3b25f3ef4fa4\""
+        }
+      }
+    }
+  },
+  "packageImports": {
+    "younics.ai.agent": {
+      "localName": "agent",
+      "presence": "required",
+      "requiredContracts": [],
+      "consumerRoles": [
+        "runtime"
+      ]
+    }
+  },
+  "providerImports": {
+    "cleaner": {
+      "packageId": "younics.ai.agent",
+      "contractId": "younics.ai.agent.session.cleaner"
+    },
+    "permissions": {
+      "packageId": "younics.ai.agent",
+      "contractId": "younics.ai.agent.permission.surface"
+    },
+    "tools": {
+      "packageId": "younics.ai.agent",
+      "contractId": "younics.ai.agent.tool.source"
+    }
+  },
+  "platformImports": {}
+}
