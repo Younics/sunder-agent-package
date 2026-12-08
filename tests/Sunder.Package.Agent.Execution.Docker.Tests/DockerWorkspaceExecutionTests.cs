@@ -65,8 +65,9 @@ public sealed class DockerWorkspaceExecutionTests
         Assert.True(tail.IsComplete);
         Assert.Empty(tail.Text);
         Assert.Equal(0, (await run).ExitCode);
-        Assert.Equal(["--host", FixtureEndpointCli.Endpoint, "exec", "-w", "/work", "fixture", "/bin/sh", "-c", "echo test"],
-            await File.ReadAllLinesAsync(cli + ".args"));
+        var arguments = await File.ReadAllLinesAsync(cli + ".args");
+        Assert.Equal(["--host", FixtureEndpointCli.Endpoint, "exec", "-i", "-w", "/work", "fixture", "/bin/sh", "-c"], arguments[..9]);
+        Assert.Equal(["/bin/sh", "echo test"], arguments[^2..]);
     }
 
     private sealed class FixtureEndpointCli(Sunder.Sdk.Abstractions.IPackageContext context) : DockerCliRunner(context)
@@ -377,6 +378,76 @@ public sealed class DockerWorkspaceExecutionTests
         Assert.Contains("Linux-container daemon is required", readiness.Message, StringComparison.Ordinal);
         Assert.Equal(0, verifier.VerifyCount);
         Assert.DoesNotContain(runner.Calls, args => args.Count > 0 && args[0] is "run" or "start" or "exec");
+    }
+
+    [DockerIntegrationFact]
+    [SupportedOSPlatform("windows")]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
+    [Trait("Category", "System")]
+    [Trait("Capability", "Docker")]
+    [Trait("Size", "Large")]
+    public async Task RealDaemonStopsOnlyTheAttachedShellGroupOnCancellationAndTimeout()
+    {
+        using var scope = TestScope.Create();
+        await using var lifecycle = new DockerContainerLifecycleService();
+        var runner = new DockerCliRunner(scope.Context);
+        var configs = new DockerExecutionWorkspaceConfigService(scope.Context);
+        var target = new DockerExecutionTarget(scope.Context, configs, lifecycle, dockerCliRunner: runner);
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var context = new AgentExecutionTargetContext(Guid.NewGuid(), null, workspace, binding);
+        var name = "sunder-command-test-" + Guid.NewGuid().ToString("N");
+        var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
+        await configs.SaveConfigAsync(binding.BindingId, new(image, name, "/bin/sh"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try
+        {
+            var completed = await ExecuteDockerShellAsync(target, context, new("printf ready; printf diagnostic >&2; exit 23"), deadline.Token);
+            Assert.Equal("readydiagnostic", completed.Output);
+            Assert.Equal(23, completed.ExitCode);
+            var directory = Assert.IsType<string>((await GetDockerExecutionScopeAsync(target, context)).DefaultWorkingDirectory);
+            var sibling = runner.RunAsync(["exec", "-w", directory, name, "/bin/sh", "-c",
+                "touch sibling-ready; while [ ! -e release-sibling ]; do sleep 0.05; done; printf survived"], 60, deadline.Token);
+            await WaitUntilAsync(() => File.Exists(Path.Combine(root, "sibling-ready")));
+            foreach (var timeout in new[] { false, true })
+            {
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                var shell = ExecuteDockerShellAsync(target, context, new(
+                    "sleep 60 & child=$!; printf '%s %s' \"$$\" \"$child\" > pids.tmp; mv pids.tmp pids; wait",
+                    TimeoutSeconds: timeout ? 2 : 60), stop.Token).AsTask();
+                var marker = Path.Combine(root, "pids");
+                await WaitUntilAsync(() => File.Exists(marker), TimeSpan.FromSeconds(20));
+                var pids = (await File.ReadAllTextAsync(marker, deadline.Token)).Split(' ');
+                Assert.Equal(2, pids.Length);
+                Assert.All(pids, pid => Assert.True(int.TryParse(pid, out var value) && value > 1));
+                File.Delete(marker);
+                if (timeout)
+                {
+                    var result = await shell;
+                    Assert.True(result.TimedOut);
+                    Assert.Equal(124, result.ExitCode);
+                }
+                else
+                {
+                    await stop.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => shell);
+                }
+                var absent = await runner.RunAsync(["exec", name, "/bin/sh", "-c",
+                    "for p do if [ -e /proc/\"$p\"/stat ]; then read -r id name state rest < /proc/\"$p\"/stat; [ \"$state\" = Z ] || exit 1; fi; done",
+                    "check", .. pids], 10, deadline.Token);
+                Assert.True(absent.ExitCode == 0, "The cancelled job or its child is still running.");
+                Assert.False(sibling.IsCompleted);
+            }
+            await File.WriteAllTextAsync(Path.Combine(root, "release-sibling"), "", deadline.Token);
+            var survivor = await sibling;
+            Assert.Equal(0, survivor.ExitCode);
+            Assert.Equal("survived", survivor.Output);
+        }
+        finally
+        {
+            await runner.RunAsync(["rm", "-f", name], 30, CancellationToken.None);
+        }
     }
 
     [Fact]
@@ -1130,7 +1201,8 @@ public sealed class DockerWorkspaceExecutionTests
     private static ValueTask<DockerWorkerModels.AgentShellCommandResult> ExecuteDockerShellAsync(
         DockerExecutionTarget target,
         AgentExecutionTargetContext context,
-        AgentShellCommandRequest request)
+        AgentShellCommandRequest request,
+        CancellationToken cancellationToken = default)
         => target.ExecuteShellAsync(new()
         {
             Context = ToDockerExecutionContext(context),
@@ -1140,7 +1212,7 @@ public sealed class DockerWorkspaceExecutionTests
                 WorkingDirectory = request.WorkingDirectory,
                 TimeoutSeconds = request.TimeoutSeconds,
             },
-        });
+        }, cancellationToken);
 
     private static ValueTask<DockerWorkerModels.AgentScopedInstructionDiscoveryResult> DiscoverDockerInstructionsAsync(
         DockerExecutionTarget target,

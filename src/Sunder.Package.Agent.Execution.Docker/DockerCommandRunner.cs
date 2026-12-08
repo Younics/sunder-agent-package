@@ -6,6 +6,38 @@ namespace Sunder.Package.Agent.Execution.Docker;
 
 internal sealed class DockerCommandRunner(IPackageContext packageContext, DockerCliRunner dockerCliRunner) : IDockerCommandExecutor
 {
+    // Docker's attached stdin belongs only to the supervisor. On EOF it signals
+    // its own verified process group; neither a PID file nor a second exec is used.
+    private const string CommandSupervisor = """
+        IFS=' ' read -r pid name state parent group rest < /proc/self/stat || exit 125
+        if [ "$pid" != "$$" ] || [ "$group" != "$$" ]; then
+            echo 'Could not establish a dedicated command process group.' >&5
+            exit 125
+        fi
+        (IFS= read -r unused <&4; kill -KILL 0) </dev/null >&2 &
+        "$@" </dev/null >&3 2>&5 3>&- 4<&- 5>&-
+        printf '%s' "$?"
+        kill -KILL 0
+        """;
+
+    // fd 3 carries user stdout, fd 4 the control channel, and fd 5 user stderr.
+    // Only the supervisor writes the captured status. Its final group signal
+    // cleans up ordinary background children even after the command shell exits.
+    private const string AttachedCommand = """
+        exec 3>&1 4<&0 5>&2
+        code=$(
+            exec 2>/dev/null
+            setsid /bin/sh -c "$1" sunder-command "$2" -c "$3" <&4 &
+            wait "$!"
+        )
+        status=$?
+        case "$code" in
+            '') exit "$status" ;;
+            *[!0-9]*) exit 125 ;;
+            *) exit "$code" ;;
+        esac
+        """;
+
     private readonly AsyncLocal<DockerExecutionRuntimeConfig?> _executionConfiguration = new();
 
     public IDisposable UseConfiguration(DockerExecutionRuntimeConfig config)
@@ -29,11 +61,10 @@ internal sealed class DockerCommandRunner(IPackageContext packageContext, Docker
         CommandOutputWindow? liveOutput = null)
     {
         var workingDirectory = DockerPathResolver.ResolveWorkingDirectory(config, request.WorkingDirectory, context.AllowOutsideConfiguredScope);
-        string[] args = ["exec", "-w", workingDirectory, containerName, ResolveShellPath(config), "-c", ApplyPathEntries(request.Command, config.PathEntries)];
+        string[] args = ["exec", "-i", "-w", workingDirectory, containerName, "/bin/sh", "-c", AttachedCommand,
+            "sunder-exec", CommandSupervisor, ResolveShellPath(config), ApplyPathEntries(request.Command, config.PathEntries)];
         var timeoutSeconds = checked((int?)request.TimeoutSeconds) ?? await ResolveDefaultTimeoutSecondsAsync(cancellationToken);
-        var result = liveOutput is null
-            ? await RunAsync(args, timeoutSeconds, cancellationToken)
-            : await dockerCliRunner.RunWithOutputAsync(args, timeoutSeconds, liveOutput, cancellationToken);
+        var result = await dockerCliRunner.RunAttachedCommandAsync(args, timeoutSeconds, liveOutput, cancellationToken);
         return new AgentShellCommandResult { ExitCode = result.ExitCode, Output = result.Output, TimedOut = result.TimedOut,
             WorkingDirectory = workingDirectory, WasTruncated = result.WasTruncated };
     }

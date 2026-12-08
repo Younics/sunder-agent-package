@@ -84,12 +84,12 @@ public class DockerCliRunner(IPackageContext packageContext)
         return DockerLocalEndpointPolicy.NormalizeEndpointReportedByDocker(context.Output);
     }
 
-    internal async Task<DockerCliRunResult> RunWithOutputAsync(
-        IReadOnlyList<string> args, int timeoutSeconds, CommandOutputWindow output, CancellationToken cancellationToken)
+    internal async Task<DockerCliRunResult> RunAttachedCommandAsync(
+        IReadOnlyList<string> args, int timeoutSeconds, CommandOutputWindow? output, CancellationToken cancellationToken)
     {
         var endpoint = await GetPinnedEndpointAsync(cancellationToken).ConfigureAwait(false);
         return await RunProcessAsync(["--host", endpoint, .. args], timeoutSeconds, cancellationToken,
-            standardInput: null, progress: null, output).ConfigureAwait(false);
+            standardInput: null, progress: null, liveOutput: output, closeInputToTerminate: true).ConfigureAwait(false);
     }
 
     protected virtual Task<DockerCliRunResult> RunCoreAsync(
@@ -106,7 +106,8 @@ public class DockerCliRunner(IPackageContext packageContext)
         CancellationToken cancellationToken,
         string? standardInput,
         IProgress<string>? progress,
-        CommandOutputWindow? liveOutput)
+        CommandOutputWindow? liveOutput,
+        bool closeInputToTerminate = false)
     {
         ProcessStartInfo startInfo;
         try
@@ -115,11 +116,11 @@ public class DockerCliRunner(IPackageContext packageContext)
                 ? DockerCli.CreateStartInfo(
                     executablePath,
                     args,
-                    redirectStandardInput: standardInput is not null)
+                    redirectStandardInput: standardInput is not null || closeInputToTerminate)
                 : await DockerCli.CreateStartInfoAsync(
                     packageContext,
                     args,
-                    redirectStandardInput: standardInput is not null,
+                    redirectStandardInput: standardInput is not null || closeInputToTerminate,
                     cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -129,7 +130,11 @@ public class DockerCliRunner(IPackageContext packageContext)
 
         var run = await BoundedProcessRunner.RunAsync(
             startInfo,
-            new ProcessRunOptions(timeoutSeconds, MaxOutputLength, standardInput, progress) { LiveOutput = liveOutput },
+            new ProcessRunOptions(timeoutSeconds, MaxOutputLength, standardInput, progress)
+            {
+                LiveOutput = liveOutput,
+                CloseInputToTerminate = closeInputToTerminate,
+            },
             cancellationToken).ConfigureAwait(false);
         if (run.StartException is not null)
         {

@@ -10,6 +10,8 @@ public sealed record ProcessRunOptions(
     IProgress<string>? Progress = null)
 {
     internal CommandOutputWindow? LiveOutput { get; init; }
+    // Some attached workers own a remote command for the lifetime of stdin.
+    internal bool CloseInputToTerminate { get; init; }
 }
 
 public sealed record ProcessRunResult(
@@ -78,8 +80,7 @@ public static class BoundedProcessRunner
         }
         catch (OperationCanceledException) when (timeoutCts?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
         {
-            TryKill(process);
-            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+            await TerminateAsync(process, options).ConfigureAwait(false);
             await ObserveTaskAsync(stdinTask).ConfigureAwait(false);
             var timeoutStdout = await CompleteOutputTaskAsync(stdoutTask).ConfigureAwait(false);
             var timeoutStderr = await CompleteOutputTaskAsync(stderrTask).ConfigureAwait(false);
@@ -92,8 +93,7 @@ public static class BoundedProcessRunner
         }
         catch (OperationCanceledException)
         {
-            TryKill(process);
-            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+            await TerminateAsync(process, options).ConfigureAwait(false);
             ObserveFaults(stdoutTask);
             ObserveFaults(stderrTask);
             ObserveFaults(stdinTask);
@@ -101,8 +101,7 @@ public static class BoundedProcessRunner
         }
         catch
         {
-            TryKill(process);
-            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+            await TerminateAsync(process, options).ConfigureAwait(false);
             ObserveFaults(stdoutTask);
             ObserveFaults(stderrTask);
             ObserveFaults(stdinTask);
@@ -153,6 +152,10 @@ public static class BoundedProcessRunner
         if (options.StandardInput is not null && !startInfo.RedirectStandardInput)
         {
             throw new ArgumentException("Standard input must be redirected when input content is provided.", nameof(startInfo));
+        }
+        if (options.CloseInputToTerminate && (!startInfo.RedirectStandardInput || options.StandardInput is not null))
+        {
+            throw new ArgumentException("An attached worker needs a dedicated, redirected input stream.", nameof(options));
         }
     }
 
@@ -247,6 +250,28 @@ public static class BoundedProcessRunner
         => chunk.Replace('\r', '\n')
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .LastOrDefault() ?? string.Empty;
+
+    private static async Task TerminateAsync(Process process, ProcessRunOptions options)
+    {
+        if (options.CloseInputToTerminate)
+        {
+            try
+            {
+                process.StandardInput.Close();
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)
+            {
+                TryKill(process);
+                await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+                throw new IOException("The attached command's termination could not be confirmed.", error);
+            }
+        }
+
+        TryKill(process);
+        await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+    }
 
     private static void TryKill(Process process)
     {
