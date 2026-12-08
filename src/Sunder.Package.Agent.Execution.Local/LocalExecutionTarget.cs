@@ -8,7 +8,7 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Local;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "local.execution.target")]
-public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDisposable, Sunder.Sdk.Worker.ISunderWorkerSettingsSchemaProvider
+public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDisposable, IAsyncDisposable, Sunder.Sdk.Worker.ISunderWorkerSettingsSchemaProvider
 {
     private readonly LocalExecutionWorkspaceConfigService _configService;
     private readonly IPackageContext _packageContext;
@@ -16,6 +16,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     private readonly LocalShellExecutor _shellExecutor;
     private readonly LocalProcessExecutor _processExecutor;
     private readonly LocalResourceReference _resourceReferences;
+    private readonly TargetCommandJobs _commandJobs = new();
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public LocalExecutionTarget(IPackageContext packageContext, LocalExecutionWorkspaceConfigService configService, LocalShellCatalogService shellCatalogService)
@@ -159,7 +160,9 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     {
         var (context, request) = (invocation.Context, invocation.Request);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        return await _shellExecutor.ExecuteShellAsync(config, context, request, cancellationToken);
+        return await _commandJobs.RunForegroundAsync(
+            new(context.SessionId, context.Workspace.WorkspaceId, context.Binding.BindingId),
+            (output, stop) => _shellExecutor.ExecuteShellAsync(config, context, request, stop, output), cancellationToken);
     }
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
@@ -310,7 +313,13 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
 
     internal LocalResourceReference ResourceReferences => _resourceReferences;
 
-    public void Dispose() => _resourceReferences.Dispose();
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await _commandJobs.DisposeAsync().ConfigureAwait(false); }
+        finally { _resourceReferences.Dispose(); }
+    }
 
     private async Task<AgentExecutionTargetReadiness> GetReadinessCoreAsync(
         AgentExecutionTargetContext context,

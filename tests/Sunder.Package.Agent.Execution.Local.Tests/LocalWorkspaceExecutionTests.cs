@@ -191,6 +191,57 @@ public sealed class LocalWorkspaceExecutionTests
     }
 
     [Fact]
+    public async Task CommandTicketReconnectsWithoutRelaunchAndOnlyItsOwnerCanStopIt()
+    {
+        await using var target = new TargetCommandJobs();
+        var owner = new CommandJobScope(Guid.NewGuid(), "workspace", "binding");
+        var other = owner with { SessionId = Guid.NewGuid() };
+        var started = 0;
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ticket = target.Reserve(owner, async (output, stop) =>
+        {
+            Interlocked.Increment(ref started);
+            output.Append("running");
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, stop); }
+            finally { stopped.SetResult(); }
+            throw new InvalidOperationException("The test command should only finish on cancellation.");
+        });
+        Assert.Equal(0, started);
+        var command = target.Start(owner, ticket);
+        Assert.Same(command, target.Start(owner, ticket));
+        var first = await target.ReadAsync(owner, ticket, 0, 16, TimeSpan.FromSeconds(5), deadline.Token);
+        Assert.Equal("running", first.Text);
+        Assert.False(first.IsComplete);
+        var next = await target.ReadAsync(owner, ticket, first.NextOffset, 16, TimeSpan.FromMilliseconds(5), deadline.Token);
+        Assert.Empty(next.Text);
+        Assert.False(command.IsCompleted);
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => target.ReadAsync(other, ticket, 0, 16, TimeSpan.Zero, deadline.Token));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => target.CancelAsync(other, ticket));
+        Assert.False(stopped.Task.IsCompleted);
+        await target.CancelAsync(owner, ticket).WaitAsync(deadline.Token);
+        Assert.True(stopped.Task.IsCompletedSuccessfully);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => target.Start(owner, ticket));
+        Assert.True((await target.ReadAsync(owner, ticket, next.NextOffset, 16, TimeSpan.Zero, deadline.Token)).IsComplete);
+        Assert.Equal(1, started);
+    }
+
+    [Fact]
+    public async Task CancelledOrRetiredReservationCannotLaunch()
+    {
+        var target = new TargetCommandJobs();
+        var owner = new CommandJobScope(Guid.NewGuid(), "workspace", "binding");
+        var ticket = target.Reserve(owner, (_, _) => throw new InvalidOperationException("Must never launch."));
+        await target.CancelAsync(owner, ticket);
+        await target.CancelAsync(owner, ticket);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => target.Start(owner, ticket));
+        await target.DisposeAsync();
+        await using var replacement = new TargetCommandJobs();
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => replacement.Start(owner, ticket));
+    }
+
+    [Fact]
     public void BoundedCommandOutputReportsLostOffsetsAndKeepsCompleteUnicodeScalars()
     {
         var output = new CommandOutputWindow(6);

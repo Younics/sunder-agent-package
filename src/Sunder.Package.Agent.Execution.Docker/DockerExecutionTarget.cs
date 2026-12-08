@@ -12,7 +12,7 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Docker;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "docker.execution.target")]
-public sealed partial class DockerExecutionTarget : IExecutionTargetService
+public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAsyncDisposable
 {
     internal const string DefaultNetworkPolicy = "none";
     internal const string DefaultMemoryLimit = "2g";
@@ -25,6 +25,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
     private readonly DockerContainerLifecycleService _lifecycleService;
     private readonly DockerImageCatalogService _imageCatalogService;
     private readonly DockerCommandRunner _commandRunner;
+    private readonly TargetCommandJobs _commandJobs = new();
     private readonly DockerCliRunner _dockerCliRunner;
     private readonly DockerFileSystemExecutor _fileSystemExecutor;
     private readonly IDockerMountIdentityVerifier _mountIdentityVerifier;
@@ -253,8 +254,13 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         using var configurationScope = _commandRunner.UseConfiguration(config);
         using var lease = await AcquireContainerAsync(context, config, cancellationToken);
-        return await _commandRunner.ExecuteShellAsync(config, lease.ContainerName, context, request, cancellationToken);
+        return await _commandJobs.RunForegroundAsync(
+            new(context.SessionId, context.Workspace.WorkspaceId, context.Binding.BindingId),
+            (output, stop) => _commandRunner.ExecuteShellAsync(config, lease.ContainerName, context, request, stop, output),
+            cancellationToken);
     }
+
+    public ValueTask DisposeAsync() => _commandJobs.DisposeAsync();
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,
