@@ -335,7 +335,7 @@ public sealed class McpRefactorTests
             CreateToolRequest(McpToolIdentity.CreateStable("one", "edit_screens"), "{}"));
 
         Assert.False(result.WasTruncated);
-        Assert.NotNull(result.Content);
+        Assert.Null(result.Content);
         Assert.NotNull(result.StructuredPayloadJson);
         Assert.True(Encoding.UTF8.GetByteCount(result.StructuredPayloadJson) > formerMaximumBytes);
         using var serialized = JsonDocument.Parse(result.StructuredPayloadJson);
@@ -363,9 +363,38 @@ public sealed class McpRefactorTests
 
         Assert.False(result.WasTruncated);
         Assert.NotNull(result.Content);
-        using var serialized = JsonDocument.Parse(result.Content);
-        Assert.Equal(content.Count, serialized.RootElement.GetArrayLength());
-        Assert.Equal("item-1024", serialized.RootElement[formerMaximumItems].GetProperty("text").GetString());
+        Assert.Equal(content.Cast<TextContentBlock>().Select(item => item.Text), result.Content.Split("\n\n"));
+        Assert.Null(result.StructuredPayloadJson);
+    }
+
+    [Fact]
+    public async Task ToolExecution_PreservesTextStructuredDataAndPdfInSeparateParts()
+    {
+        var catalog = new McpServerCatalogService(new TestPackageContext());
+        await catalog.SaveServerAsync(CreateServer("one", "documents"), Empty, Empty);
+        var pdf = "%PDF-1.7\nfixture\n%%EOF\n"u8.ToArray();
+        var factory = new InvokableConnectionFactory((_, _, _) => ValueTask.FromResult(new CallToolResult
+        {
+            Content = [
+                new TextContentBlock { Text = "Page from the report" },
+                new EmbeddedResourceBlock { Resource = BlobResourceContents.FromBytes(pdf, "report://page", "application/pdf") },
+                new TextContentBlock { Text = "End of report" },
+            ],
+            StructuredContent = JsonSerializer.SerializeToElement(new { pages = 1 }),
+        }));
+        await using var manager = new McpClientConnectionManager(NullLoggerFactory.Instance, factory);
+        var source = new McpToolSource(catalog, manager);
+        var result = await source.ExecuteAsync(CreateToolExecutionContext(Guid.NewGuid()),
+            CreateToolRequest(McpToolIdentity.CreateStable("one", "edit_screens"), "{}"));
+        Assert.False(result.IsError, result.Content);
+        Assert.False(result.WasTruncated);
+        Assert.Contains("Page from the report", result.Content);
+        Assert.Contains("End of report", result.Content);
+        Assert.DoesNotContain(Convert.ToBase64String(pdf), result.Content);
+        using var envelope = JsonDocument.Parse(result.StructuredPayloadJson!);
+        Assert.Equal("application/pdf", envelope.RootElement.GetProperty("mediaType").GetString());
+        Assert.Equal(pdf, envelope.RootElement.GetProperty("bytes").GetBytesFromBase64());
+        Assert.Equal(1, envelope.RootElement.GetProperty("structuredContent").GetProperty("pages").GetInt32());
     }
 
     [Fact]

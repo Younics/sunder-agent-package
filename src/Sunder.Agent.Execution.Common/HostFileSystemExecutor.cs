@@ -1,5 +1,6 @@
 using System.Text;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Protocol;
 
 namespace Sunder.Agent.Execution.Common;
 
@@ -59,7 +60,14 @@ internal static partial class HostFileSystemExecutor
                     AgentFileReadErrorCodes.TooLarge,
                     $"Ranged reads support at most {HostFileSystemLimits.MaxRangedReadBytes} bytes.");
             }
-            if (await IsBinaryFileAsync(stream, cancellationToken).ConfigureAwait(false))
+            var prefix = new byte[(int)Math.Min(openedLength, 8192)];
+            await stream.ReadExactlyAsync(prefix, cancellationToken).ConfigureAwait(false);
+            stream.Position = 0;
+            if (AgentToolMedia.DetectType(prefix) is { } mediaType)
+            {
+                return await ReadMediaAsync(stream, displayPath, openedLength, mediaType, request, cancellationToken).ConfigureAwait(false);
+            }
+            if (prefix.AsSpan().Contains((byte)0))
             {
                 return FileOperation.ReadFailure(
                     displayPath,
@@ -380,15 +388,23 @@ internal static partial class HostFileSystemExecutor
     private static FileStream OpenReadStream(LocalSecureHandle handle)
         => new(handle.DuplicateHandle(), FileAccess.Read, 64 * 1024, isAsync: false);
 
-    private static async Task<bool> IsBinaryFileAsync(FileStream stream, CancellationToken cancellationToken)
+    private static async Task<AgentFileReadResult> ReadMediaAsync(FileStream stream, string path, long length,
+        string mediaType, AgentFileReadRequest request, CancellationToken cancellationToken)
     {
-        var buffer = new byte[Math.Min(8192, checked((int)Math.Min(stream.Length, 8192)))];
-        stream.Position = 0;
-        var read = buffer.Length == 0
-            ? 0
-            : await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-        stream.Position = 0;
-        return buffer.AsSpan(0, read).Contains((byte)0);
+        // Null/null is the existing complete-text snapshot used by edit and write.
+        // Explicit line offsets always request text; neither may receive media.
+        if (request.Offset is not null || request.Limit is null)
+            return FileOperation.ReadFailure(path, AgentFileReadErrorCodes.BinaryFile,
+                $"This is a {mediaType} file. Read it without a line range to request its attachment.");
+        if (length > AgentToolMedia.MaximumBytes)
+            return FileOperation.ReadFailure(path, AgentFileReadErrorCodes.TooLarge, "Image and PDF attachments must be at most 2 MiB.");
+
+        var bytes = new byte[(int)length];
+        await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+        if (stream.Length != length || AgentToolMedia.DetectType(bytes) != mediaType)
+            return FileOperation.ReadFailure(path, AgentFileReadErrorCodes.ReadFailed, $"File changed while it was being read: {path}");
+        return FileOperation.ReadFailure(path, AgentFileReadErrorCodes.MediaAvailable,
+            $"The file contains {mediaType} media instead of text.") with { Content = AgentToolMedia.Encode(mediaType, bytes) };
     }
 
     private static async Task<AgentFileReadResult> ReadFullAsync(

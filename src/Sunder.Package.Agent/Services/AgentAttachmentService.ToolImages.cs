@@ -1,4 +1,5 @@
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Protocol;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -8,7 +9,7 @@ public sealed partial class AgentAttachmentService
 
     internal async Task<byte[]> ReadToolImageAsync(AgentAttachmentMetadata metadata, CancellationToken token)
     {
-        if (metadata.SizeBytes is < 57 or > 2 * 1024 * 1024) throw new InvalidDataException("Invalid stored tool image size.");
+        if (metadata.SizeBytes is < 1 or > AgentToolMedia.MaximumBytes) throw new InvalidDataException("Invalid stored tool media size.");
         var path = GetAttachmentContentPath(metadata);
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous);
         var bytes = new byte[(int)metadata.SizeBytes];
@@ -17,16 +18,24 @@ public sealed partial class AgentAttachmentService
         return bytes;
     }
 
-    internal async Task<AgentStoredAttachment> StoreToolImageAsync(Guid session, Guid call, byte[] png, CancellationToken token)
+    internal Task<AgentStoredAttachment> StoreToolImageAsync(Guid session, Guid call, byte[] png, CancellationToken token)
+        => StoreToolMediaAsync(session, call, new("package-view.png", "image/png", png), token);
+
+    internal async Task<AgentStoredAttachment> StoreToolMediaAsync(Guid session, Guid call, AgentAttachmentUploadRequest upload, CancellationToken token)
     {
         await _toolImageAdmission.WaitAsync(token).ConfigureAwait(false);
         try
         {
             var folder = Path.Combine(_attachmentRootPath, session.ToString("N"));
-            var files = Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*-package-view.png", SearchOption.AllDirectories).Take(65).ToArray() : [];
-            if (files.Length >= 64 || files.Sum(path => new FileInfo(path).Length) + png.Length > 32 * 1024 * 1024)
-                throw new InvalidOperationException("This session's screenshot storage budget is full; saved screenshots are not silently deleted.");
-            return await StoreAttachmentAsync(session, call, new("package-view.png", "image/png", png), token).ConfigureAwait(false);
+            var files = Directory.Exists(folder)
+                ? Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                    .Where(path => path.EndsWith("-package-view.png", StringComparison.Ordinal)
+                        || Path.GetFileNameWithoutExtension(path).EndsWith("-tool-output", StringComparison.Ordinal))
+                    .Take(64).ToArray()
+                : [];
+            if (files.Length >= 64 || files.Sum(path => new FileInfo(path).Length) + upload.Content.Length > 32 * 1024 * 1024)
+                throw new InvalidOperationException("This session's tool media storage budget is full.");
+            return await StoreAttachmentAsync(session, call, upload, token).ConfigureAwait(false);
         }
         finally { _toolImageAdmission.Release(); }
     }

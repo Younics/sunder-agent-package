@@ -3,12 +3,14 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Protocol;
 
 namespace Sunder.Package.Agent.Services;
 
 public sealed partial class AgentToolService
 {
     internal const string StoredToolImageType = "sunder.stored-tool-image.v1";
+    private const string StoredToolMediaType = "sunder.stored-tool-media.v1";
     internal static Guid ToolImageOwner(Guid runId, string callId)
         => new(SHA256.HashData(Encoding.UTF8.GetBytes("tool-image\n" + runId + "\n" + callId)).AsSpan(0, 16));
 
@@ -16,27 +18,42 @@ public sealed partial class AgentToolService
     {
         if (result.StructuredPayloadJson is not { } payload) return result;
         JsonDocument document;
-        try { document = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 32 }); }
+        try { document = JsonDocument.Parse(payload); }
         catch (JsonException) { return result; }
         using var scope = document;
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String) return result;
-        if (type.GetString() == StoredToolImageType) throw new InvalidDataException("A tool cannot supply host-owned attachment metadata.");
-        if (type.GetString() != "sunder.tool-image.v1") return result;
-        if (payload.Length > 3 * 1024 * 1024) throw new InvalidDataException("Tool image envelope exceeds its byte budget.");
+        if (type.GetString() is StoredToolImageType or StoredToolMediaType) throw new InvalidDataException("A tool cannot supply host-owned attachment metadata.");
+        var screenshot = type.GetString() == "sunder.tool-image.v1";
+        if (!screenshot && type.GetString() != AgentToolMedia.EnvelopeType) return result;
+        if (screenshot && payload.Length > 3 * 1024 * 1024) throw new InvalidDataException("Tool image envelope exceeds its byte budget.");
         if (_toolAttachmentStore is null || context.SessionId is not { } session || context.RunId is not { } run || string.IsNullOrWhiteSpace(context.ToolCallId))
-            return new(result.ToolId, "Screenshot storage unavailable", Content: "Screenshot requires session-owned attachment storage.", IsError: true, ErrorCode: "tool-image-unavailable");
+            return new(result.ToolId, "Tool media storage unavailable", Content: "The attachment requires session-owned storage.", IsError: true, ErrorCode: "tool-image-unavailable");
         if (root.EnumerateObject().GroupBy(member => member.Name, StringComparer.Ordinal).Any(group => group.Count() != 1)
-            || root.EnumerateObject().Count() != 4 || !root.TryGetProperty("mediaType", out var mediaType) || mediaType.ValueKind != JsonValueKind.String || mediaType.GetString() != "image/png"
+            || root.EnumerateObject().Count() != (screenshot ? 4 : 5)
+            || !root.TryGetProperty("mediaType", out var mediaType) || mediaType.ValueKind != JsonValueKind.String
+            || AgentToolMedia.FileName(mediaType.GetString()) is not { } fileName || screenshot && mediaType.GetString() != "image/png"
             || !root.TryGetProperty("bytes", out var data) || data.ValueKind != JsonValueKind.String
+            || data.GetString()!.Length > AgentToolMedia.MaximumBase64Length
             || !root.TryGetProperty("sha256", out var digest) || digest.ValueKind != JsonValueKind.String)
-            throw new InvalidDataException("Invalid tool image envelope.");
+            throw new InvalidDataException("Invalid tool media envelope.");
         var bytes = data.GetBytesFromBase64();
-        var (width, height) = ValidateToolPng(bytes);
-        if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest.GetString()) throw new InvalidDataException("Tool image hash mismatch.");
-        var stored = await _toolAttachmentStore.StoreToolImageAsync(session, ToolImageOwner(run, context.ToolCallId), bytes, token).ConfigureAwait(false);
-        return result with { Content = JsonSerializer.Serialize(new { image = "package-view", width, height }),
-            StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolImageType, attachment = stored.Metadata }) };
+        if (bytes.Length > AgentToolMedia.MaximumBytes || AgentToolMedia.DetectType(bytes) != mediaType.GetString()
+            || Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest.GetString())
+            throw new InvalidDataException("Tool media size, type, or hash does not match.");
+        var owner = ToolImageOwner(run, context.ToolCallId);
+        if (screenshot)
+        {
+            var (width, height) = ValidateToolPng(bytes);
+            var stored = await _toolAttachmentStore.StoreToolImageAsync(session, owner, bytes, token).ConfigureAwait(false);
+            return result with { Content = JsonSerializer.Serialize(new { image = "package-view", width, height }),
+                StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolImageType, attachment = stored.Metadata }) };
+        }
+        if (!root.TryGetProperty("structuredContent", out var structured))
+            throw new InvalidDataException("Invalid tool media envelope.");
+        if (mediaType.GetString() == "image/png") ValidateToolPng(bytes);
+        var media = await _toolAttachmentStore.StoreToolMediaAsync(session, owner, new(fileName, mediaType.GetString(), bytes), token).ConfigureAwait(false);
+        return result with { StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolMediaType, attachment = media.Metadata, structuredContent = structured }) };
     }
 
     internal static (int Width, int Height) ValidateToolPng(byte[] bytes)
@@ -76,15 +93,39 @@ public sealed partial class AgentToolService
 
     internal static AgentAttachmentMetadata? ReadStoredToolImage(string? json)
     {
-        if (json is null || json.Length > 4096) return null;
+        if (json is null || (json.Length > 4096 && !json.StartsWith("{\"type\":\"" + StoredToolMediaType + "\",", StringComparison.Ordinal))) return null;
         try
         {
-            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 4 });
-            var metadata = document.RootElement.TryGetProperty("type", out var type) && type.GetString() == StoredToolImageType
+            using var document = JsonDocument.Parse(json);
+            var metadata = document.RootElement.TryGetProperty("type", out var type) && type.GetString() is StoredToolImageType or StoredToolMediaType
                 ? document.RootElement.GetProperty("attachment").Deserialize<AgentAttachmentMetadata>() : null;
-            return metadata is { MediaType: "image/png", Kind: AgentAttachmentKind.Image, IsText: false, SizeBytes: >= 57 and <= 2 * 1024 * 1024,
-                StorageRelativePath: { Length: > 0 and <= 1024 }, Sha256: { Length: 64 } } ? metadata : null;
+            if (metadata is not { IsText: false, SizeBytes: >= 1 and <= AgentToolMedia.MaximumBytes,
+                StorageRelativePath: { Length: > 0 and <= 1024 }, Sha256: { Length: 64 } }) return null;
+            if (type.GetString() == StoredToolImageType)
+                return metadata is { MediaType: "image/png", Kind: AgentAttachmentKind.Image, SizeBytes: >= 57 } ? metadata : null;
+            return AgentToolMedia.FileName(metadata.MediaType) is not null && metadata.Kind ==
+                (metadata.MediaType == "application/pdf" ? AgentAttachmentKind.Pdf : AgentAttachmentKind.Image) ? metadata : null;
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException) { return null; }
+    }
+
+    internal static string? GetStructuredResultText(string? payload, string? caption)
+    {
+        if (payload is not null && (payload.StartsWith("{\"type\":\"" + StoredToolMediaType + "\",", StringComparison.Ordinal)
+            || payload.StartsWith("{\"type\":\"" + AgentToolMedia.StructuredResultType + "\",", StringComparison.Ordinal)))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(payload);
+                if (document.RootElement.TryGetProperty("structuredContent", out var structured))
+                {
+                    if (structured.ValueKind == JsonValueKind.Null) return caption;
+                    var json = structured.GetRawText();
+                    return string.IsNullOrEmpty(caption) || caption == json ? json : $"{caption}\n\nStructured result:\n{json}";
+                }
+            }
+            catch (JsonException) { /* Render ordinary malformed tool output as text. */ }
+        }
+        return string.IsNullOrWhiteSpace(caption) ? payload : caption;
     }
 }

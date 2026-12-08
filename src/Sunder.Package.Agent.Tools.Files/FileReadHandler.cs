@@ -1,6 +1,7 @@
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
 using System.Text;
+using System.Text.Json;
 
 namespace Sunder.Package.Agent.Tools.Files;
 
@@ -21,8 +22,20 @@ internal static class FileReadHandler
                 IsDirectory: false);
         }
 
+        var acceptMedia = args.Offset is null && args.Limit is null
+            && FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.MediaFileRead);
         var result = await target.Service.ReadFileAsync(new()
-        { Context = context, Request = new() { Path = args.Path, Offset = args.EffectiveOffset, Limit = args.EffectiveLimit } }, cancellationToken);
+        {
+            Context = context,
+            Request = new() { Path = args.Path, Offset = acceptMedia ? null : args.EffectiveOffset, Limit = args.EffectiveLimit },
+        }, cancellationToken);
+        if (acceptMedia && result.IsError && result.ErrorCode == AgentFileReadErrorCodes.MediaAvailable)
+        {
+            if (!result.WasTruncated && !result.IsDirectory && ReadAttachmentType(result.Content) is { } mime)
+                return new(FileToolResult.Success(request.ToolId, $"Read {result.Path}", $"Attached {mime} from {result.Path}.",
+                    FileToolResult.BackendId(target), structuredPayloadJson: result.Content), false);
+            return new(FileToolResult.Error(request.ToolId, "The execution target returned an invalid media attachment.", AgentFileReadErrorCodes.ReadFailed), false);
+        }
         if (result.IsError)
         {
             return new FileReadToolResult(FileToolResult.ReadError(request.ToolId, result), IsDirectory: false);
@@ -38,6 +51,21 @@ internal static class FileReadHandler
         return new FileReadToolResult(
             FileToolResult.Success(request.ToolId, $"Read {result.Path}", page.Content, FileToolResult.BackendId(target), page.WasTruncated),
             IsDirectory: result.IsDirectory);
+    }
+
+    private static string? ReadAttachmentType(string payload)
+    {
+        if (payload.Length > AgentToolMedia.MaximumBase64Length + 512) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out var type)
+                && type.ValueKind == JsonValueKind.String && type.GetString() == AgentToolMedia.EnvelopeType
+                && root.TryGetProperty("mediaType", out var mime) && mime.ValueKind == JsonValueKind.String
+                && AgentToolMedia.FileName(mime.GetString()) is not null ? mime.GetString() : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     // Bound model-visible output even for older or nonconforming execution targets.

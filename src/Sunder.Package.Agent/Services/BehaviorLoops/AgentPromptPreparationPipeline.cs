@@ -469,14 +469,15 @@ internal sealed partial class AgentPromptPreparationPipeline(
                     var resultText = BuildToolResultContent(item) + _sessionContextProjectionService?.DescribeInterruptedDelegation(item);
                     if (AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is { } image)
                     {
+                        var label = image.Kind == AgentAttachmentKind.Pdf ? "PDF" : "Image";
                         DataContent? part = null;
                         if (item.ItemId == newestToolImage)
                         {
                             try { part = await BuildToolImageAsync(turn, item, image, runCapabilities, cancellationToken).ConfigureAwait(false); }
                             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
-                            { resultText += "\n[Image unavailable: stored bytes could not be validated or read.]"; }
+                            { resultText += $"\n[{label} unavailable: stored bytes could not be validated or read.]"; }
                         }
-                        contents.Add(new FunctionResultContent(item.CallId, part is null ? resultText + "\n[Image not included: historical or unsupported for this model.]"
+                        contents.Add(new FunctionResultContent(item.CallId, part is null ? resultText + $"\n[{label} not included: historical or unsupported for this model.]"
                             : (object)new List<AIContent> { new TextContent(resultText), part }));
                     }
                     else contents.Add(new FunctionResultContent(item.CallId, resultText));
@@ -502,14 +503,17 @@ internal sealed partial class AgentPromptPreparationPipeline(
     private async Task<DataContent?> BuildToolImageAsync(AgentTurnRecord turn, AgentTurnItemRecord item, AgentAttachmentMetadata image,
         AgentProviderRunCapabilities capabilities, CancellationToken token)
     {
-        if (_attachmentStore is null || !SupportsAttachmentInput(capabilities, AgentAttachmentKind.Image) || turn.RunId is not { } run
-            || image.MediaType != "image/png" || image.SizeBytes is < 33 or > 2 * 1024 * 1024) return null;
+        if (_attachmentStore is null || !SupportsAttachmentInput(capabilities, image.Kind) || turn.RunId is not { } run) return null;
         var prefix = turn.SessionId.ToString("N") + "/" + AgentToolService.ToolImageOwner(run, item.CallId!).ToString("N") + "/";
-        if (!image.StorageRelativePath.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidDataException("Tool image belongs to a different session/call.");
+        if (!image.StorageRelativePath.StartsWith(prefix, StringComparison.Ordinal)
+            || image.StorageRelativePath.AsSpan(prefix.Length).IndexOfAny('/', '\\') >= 0)
+            throw new InvalidDataException("Tool attachment belongs to a different session/call.");
         var bytes = await _attachmentStore.ReadToolImageAsync(image, token).ConfigureAwait(false);
         if (bytes.LongLength != image.SizeBytes || Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != image.Sha256)
             throw new InvalidDataException("Stored tool image integrity mismatch.");
-        AgentToolService.ValidateToolPng(bytes);
+        if (Sunder.Package.Agent.Protocol.AgentToolMedia.DetectType(bytes) != image.MediaType)
+            throw new InvalidDataException("Stored tool attachment has a different media type.");
+        if (image.MediaType == "image/png") AgentToolService.ValidateToolPng(bytes);
         return new DataContent(bytes, image.MediaType) { Name = image.FileName };
     }
 
@@ -684,11 +688,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
 
     private static string BuildToolResultContent(AgentTurnItemRecord item)
     {
-        var outputContent = !string.IsNullOrWhiteSpace(item.TextContent)
-            ? item.TextContent
-            : !string.IsNullOrWhiteSpace(item.StructuredPayloadJson)
-                ? item.StructuredPayloadJson
-                : string.Empty;
+        var outputContent = AgentToolService.GetStructuredResultText(item.StructuredPayloadJson, item.TextContent) ?? string.Empty;
         var status = item.ToolExecutionStatus == AgentToolExecutionStatus.Ambiguous
             ? AgentToolExecutionStatus.Ambiguous
             : item.ToolExecutionStatus == AgentToolExecutionStatus.Failed

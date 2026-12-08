@@ -148,11 +148,26 @@ public sealed partial class AgentSourceArtifactMigrationTests
         finally { load.Unload(); }
     }
 
+    private static async Task VerifyArtifactMediaRead(AgentServices.IExecutionTargetService client,
+        AgentExecutionTargetContext context, string hostDirectory, string reportedPath)
+    {
+        var pdf = "%PDF-1.4\nfixture\n%%EOF\n"u8.ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(hostDirectory, "report.bin"), pdf);
+        var result = await client.ReadFileAsync(context, new AgentFileReadRequest(reportedPath, Limit: 2000));
+        Assert.Equal(AgentFileReadErrorCodes.MediaAvailable, result.ErrorCode);
+        using var envelope = JsonDocument.Parse(result.Content);
+        Assert.Equal("application/pdf", envelope.RootElement.GetProperty("mediaType").GetString());
+        Assert.Equal(pdf, envelope.RootElement.GetProperty("bytes").GetBytesFromBase64());
+        var snapshot = await client.ReadFileAsync(context, new AgentFileReadRequest(reportedPath));
+        Assert.Equal(AgentFileReadErrorCodes.BinaryFile, snapshot.ErrorCode);
+        Assert.Empty(snapshot.Content);
+    }
+
     private static async Task VerifyLocalExecution(AgentExecutionTargetContext context, string workspace, string outside, string shell,
         AgentServices.IExecutionTargetService client)
     {
         var descriptor = Json(await client.DescribeAsync());
-        Assert.Equal(9, descriptor.GetProperty("facets").GetArrayLength());
+        Assert.Equal(10, descriptor.GetProperty("facets").GetArrayLength());
         var generation = await client.ConfigurationGenerationAsync(context);
         Assert.Equal("ready", Json(await client.ReadinessAsync(context)).GetProperty("status").GetString());
         Assert.Equal(shell, (await client.ShellAsync(context)).ExecutablePath);
@@ -162,6 +177,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var read = Json(await client.ReadFileAsync(context, new AgentFileReadRequest("artifact.txt", 2, 1)));
         Assert.Equal("needle", read.GetProperty("content").GetString()); Assert.Equal(3, read.GetProperty("totalLines").GetInt32());
         Assert.True(read.GetProperty("wasTruncated").GetBoolean());
+        await VerifyArtifactMediaRead(client, context, workspace, "report.bin");
         var search = Json(await client.StructuredFileSearchAsync(context, new AgentFileSearchRequest(".", AgentFileSearchKind.Grep, "needle")));
         Assert.Single(search.GetProperty("matches").EnumerateArray());
         var mapping = Json(await client.MapPathAsync(context, file));

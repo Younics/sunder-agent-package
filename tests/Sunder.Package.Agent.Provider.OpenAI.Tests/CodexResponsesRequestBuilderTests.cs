@@ -469,6 +469,26 @@ public sealed class CodexResponsesRequestBuilderTests
     }
 
     [Fact]
+    public void Build_PdfToolResultUsesInputFileWithOriginalData()
+    {
+        var pdf = "%PDF-1.7\nfixture\n%%EOF\n"u8.ToArray();
+        var request = CodexResponsesRequestBuilder.Build(new AgentChatClientContext("openai", "openai/gpt-5.5"),
+            [
+                new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("read1", "read", new Dictionary<string, object?>())]),
+                new ChatMessage(ChatRole.Tool, [new FunctionResultContent("read1", new List<AIContent>
+                {
+                    new TextContent("Report"), new DataContent(pdf, "application/pdf") { Name = "report.pdf" },
+                })]),
+            ], new ChatOptions(), toolAware: false);
+        using var document = JsonDocument.Parse(request.Body);
+        var output = document.RootElement.GetProperty("input")[1].GetProperty("output");
+        Assert.Equal("Report", output[0].GetProperty("text").GetString());
+        Assert.Equal("input_file", output[1].GetProperty("type").GetString());
+        Assert.Equal("report.pdf", output[1].GetProperty("filename").GetString());
+        Assert.Equal("data:application/pdf;base64," + Convert.ToBase64String(pdf), output[1].GetProperty("file_data").GetString());
+    }
+
+    [Fact]
     public void Build_OrphanToolResult_SkipsResponsesFunctionCallOutput()
     {
         var request = CodexResponsesRequestBuilder.Build(

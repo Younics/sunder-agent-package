@@ -53,6 +53,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
             AgentExecutionFacetIds.PathMapping,
             AgentExecutionFacetIds.PathEnvironment,
             AgentExecutionFacetIds.RangedFileRead,
+            AgentExecutionFacetIds.MediaFileRead,
             AgentExecutionFacetIds.StructuredFileSearch,
             AgentExecutionFacetIds.ScopedInstructionDiscovery,
         ],
