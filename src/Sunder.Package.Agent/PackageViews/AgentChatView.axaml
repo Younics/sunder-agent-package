@@ -20,6 +20,28 @@
 
       <DataTemplate x:Key="BusyInputActions" x:DataType="vm:AgentChatViewModel">
         <StackPanel Spacing="4" HorizontalAlignment="Right">
+          <StackPanel Spacing="6" MaxWidth="440"
+                      IsVisible="{Binding QuestionPrompt, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock Text="Question from the agent" FontWeight="SemiBold" />
+            <ScrollViewer MaxHeight="160" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding QuestionPrompt}" TextWrapping="Wrap" />
+                <ItemsControl ItemsSource="{Binding QuestionOptions}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Button CommandParameter="{Binding}"
+                              Command="{Binding $parent[UserControl].((vm:AgentChatViewModel)DataContext).ChooseAnswerCommand}">
+                        <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </ScrollViewer>
+            <TextBox Text="{Binding AnswerDraft, Mode=TwoWay}" MaxLength="8192"
+                     PlaceholderText="Your answer" AutomationProperties.Name="Your answer" />
+            <Button Classes="primary-action compact-action" Content="Answer" Command="{Binding AnswerQuestionCommand}" />
+          </StackPanel>
           <TextBlock Text="{Binding SessionInputStatus}" IsVisible="{Binding SessionInputStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                      Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" HorizontalAlignment="Right" />
           <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowStopAction}">

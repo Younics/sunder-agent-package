@@ -66,6 +66,61 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 
 public sealed partial class AgentRunCoordinatorTests
 {
+    [Fact]
+    public async Task DurableQuestion_ReleasesDispatcherSlotsAndResumesOnlyItsRunWithoutGrantingPermission()
+    {
+        const string answer = "Use the blue version";
+        const string arguments = """{"question":"Which version?","options":["Blue","Green"]}""";
+        var provider = new ScriptedProvider((request, _) =>
+        {
+            var items = request.Turns.SelectMany(turn => turn.Items);
+            return items.Any(item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "choice")
+                ? Complete("Used the answer.")
+                : ToolRequests(new("choice", "question", arguments), new("second-choice", "question", arguments));
+        }, supportsMultipleToolCalls: true);
+        using var runtime = AgentTestRuntime.Create(provider);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, new AgentQuestionToolSource(), AgentQuestionToolSource.Owner);
+        var first = await runtime.CreateSessionAsync("question");
+        using var changes = new AgentRuntimeChangeHub(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService);
+        using var transfers = new AgentAttachmentTransferService(new TestPackageContext(runtime.RootPath));
+        var handler = new AgentRunCommandHandler(runtime.RunCoordinator, runtime.SessionService, transfers, changes);
+        await runtime.Dispatcher.StartAsync();
+        var pending = new List<AgentPendingQuestion>();
+        // A fifth session must reach its own question while all four earlier questions are still pending.
+        for (var index = 0; index < 5; index++)
+        {
+            var session = index == 0 ? first : runtime.SessionService.CreateSession($"Session {index}",
+                workspaceId: runtime.CurrentWorkspaceId).SessionId;
+            var admission = await handler.HandleAsync(new AgentRunCommand(AgentRunCommandKind.Start, session,
+                runtime.CurrentProfileId, "Choose a version.", runtime.CurrentWorkspaceId));
+            await WaitUntilAsync(() => runtime.Store.GetPendingQuestion(session) is not null
+                || runtime.Store.GetRun(admission.RunId!.Value)?.FinishedAtUtc is not null, TimeSpan.FromSeconds(15));
+            var question = Assert.IsType<AgentPendingQuestion>(runtime.Store.GetPendingQuestion(session));
+            Assert.Equal(admission.RunId, question.RunId);
+            Assert.Empty(runtime.PermissionService.ListPendingRequests(session));
+            pending.Add(question);
+        }
+        var chosen = pending[2];
+        var command = new AgentRunCommand(AgentRunCommandKind.AnswerQuestion, chosen.SessionId,
+            UserMessage: answer, ExpectedRunRevision: chosen.RunRevision, QuestionId: chosen.QuestionId);
+        var acknowledged = await handler.HandleAsync(command);
+        Assert.Equal(chosen.QuestionId, acknowledged.QuestionId);
+        Assert.Equal(chosen.RunId, acknowledged.RunId);
+        await WaitUntilAsync(() => runtime.Store.GetRun(chosen.RunId)?.FinishedAtUtc is not null, TimeSpan.FromSeconds(15));
+        Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetRun(chosen.RunId)?.Status);
+        Assert.Equal(chosen.RunId, (await handler.HandleAsync(command)).RunId);
+        Assert.Equal(6, provider.Requests.Count);
+        var result = Assert.Single(provider.Requests[^1].Turns.SelectMany(turn => turn.Items),
+            item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "choice");
+        Assert.Contains(answer, result.TextContent);
+        var sibling = Assert.Single(runtime.Store.ListToolExecutions(chosen.SessionId), execution => execution.CallId == "second-choice");
+        Assert.Null(sibling.StartedAtUtc);
+        Assert.Equal("tool-batch-canceled", runtime.Store.GetToolExecutionResult(sibling.ExecutionId)?.ErrorCode);
+        Assert.Single(runtime.SessionService.ListTurns(chosen.SessionId), turn => turn.Role == AgentMessageRole.User);
+        Assert.Empty(runtime.Store.ListSessionPermissionApprovals(chosen.SessionId));
+        foreach (var other in pending.Where(question => question != chosen))
+            Assert.Equal(other.QuestionId, runtime.Store.GetPendingQuestion(other.SessionId)?.QuestionId);
+    }
 
     [Fact]
     public async Task CorrectiveArgumentFeedbackReachesTheNextProviderCycleAndStillCountsToolUsage()

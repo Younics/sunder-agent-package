@@ -32,8 +32,8 @@ public sealed class AgentBehaviorLoopHostFactory(
         Guid userTurnId,
         AgentWorkspaceBindingRecord? executionBinding)
     {
-        var runLease = _activeRunRegistry
-                           .GetCurrent(session.SessionId, runId, runRevision)?.DurableLease
+        var active = _activeRunRegistry.GetCurrent(session.SessionId, runId, runRevision);
+        var runLease = active?.DurableLease
                        ?? _sessionService.GetRunLease(runId)
                        ?? throw new InvalidOperationException($"Durable run '{runId}' was not found.");
         return new(
@@ -53,6 +53,7 @@ public sealed class AgentBehaviorLoopHostFactory(
             userTurnId,
             executionBinding,
             runLease,
+            active?.IsCallerOwned == true,
             _defaultBehaviorLoop,
             () => _activeRunRegistry.IsCurrent(session.SessionId, runId, runRevision));
     }

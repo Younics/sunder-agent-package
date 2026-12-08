@@ -52,7 +52,7 @@ No new invocation authority or permission to replay mutations is introduced.
 | Roles | 15 exact-RID framework-dependent Worker V2; 12 App (the three Tools packages have no App) |
 | Public APIs | 18: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; nine at `1.0.0`; four concrete owner services, fourteen declaration-only contracts |
 | Private APIs | 13 at the authored package versions (reviewed at `2.0.0`): Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Skills; Subagents |
-| Providers | 64 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
+| Providers | 65 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
 | Agent consumer policy | 15 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
 | Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |

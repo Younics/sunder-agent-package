@@ -11,6 +11,7 @@
       "agent.child.runs": "younics.ai.agent.child.run.executor",
       "agent.history.cleaner": "younics.ai.agent.session.cleaner",
       "agent.owner.runtime": "younics.ai.agent.owner.runtime",
+      "agent.questions": "younics.ai.agent.tool.source",
       "agent.run.control": "younics.ai.agent.run.control",
       "agent.runtime.catalog": "younics.ai.agent.runtime.catalog",
       "agent.stack.profiles": "sunder.stack.contributor",

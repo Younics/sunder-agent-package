@@ -18,7 +18,11 @@ public sealed partial class AgentLocalStore
         foreach (var execution in open)
         {
             if (execution.Status == AgentToolExecutionStatus.Prepared
-                && IsValidPreparedPermissionSuspension(connection, transaction, execution))
+                && (IsValidPreparedPermissionSuspension(connection, transaction, execution)
+                    || execution is { ToolId: Services.AgentQuestionToolSource.ToolId, OwnerPackageId: Services.AgentQuestionToolSource.Owner, IsReadOnly: true }
+                    && GetRun(connection, transaction, execution.RunId) is { Status: AgentDurableRunStatus.WaitingForAnswer } waiting
+                    && waiting.Key.SessionId == execution.SessionId && waiting.Key.RunRevision == execution.RunRevision
+                    && waiting.ContinuationToken == execution.ExecutionId.ToString()))
             {
                 continue;
             }

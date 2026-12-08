@@ -646,7 +646,7 @@ public sealed partial class AgentLocalStore
               AND (
                   (Status IN ('Preparing', 'Idle') AND $status IN ('Running', 'Interrupted', 'Stopped', 'Failed'))
                   OR (Status = 'Running' AND $status IN ('Running', 'Interrupted', 'Stopped', 'Completed', 'Failed'))
-                  OR (Status IN ('WaitingForApproval', 'WaitingForChildren', 'AwaitingParent') AND $status IN ('Interrupted', 'Stopped', 'Failed'))
+                  OR (Status IN ('WaitingForApproval', 'WaitingForChildren', 'AwaitingParent', 'WaitingForAnswer', 'AnswerReady') AND $status IN ('Interrupted', 'Stopped', 'Failed'))
               );
             """;
         command.Parameters.AddWithValue("$status", checkpoint.Status.ToString());

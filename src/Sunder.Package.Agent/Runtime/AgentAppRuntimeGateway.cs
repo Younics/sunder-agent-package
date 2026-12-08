@@ -54,6 +54,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     IAgentChatRunGateway,
     IAgentCorrelatedRunGateway,
     IAgentBusyInputGateway,
+    IAgentQuestionGateway,
     IAgentRunCommandStatusGateway,
     IAgentPresentationInitialization,
     IAgentDashboardLoader,
@@ -485,6 +486,21 @@ internal sealed partial class AgentAppRuntimeGateway :
     {
         lock (_cacheLock) return _knownSessions.GetValueOrDefault(sessionId)?.InputStatus;
     }
+
+    public AgentPendingQuestion? GetPendingQuestion(Guid sessionId)
+    {
+        lock (_cacheLock) return _knownSessions.GetValueOrDefault(sessionId)?.PendingQuestion;
+    }
+
+    public async Task AnswerQuestionAsync(AgentPendingQuestion question, string answer, CancellationToken token)
+    {
+        var result = await InvokeAsync(_owner.ExecuteRunCommandAsync,
+            new AgentRunCommand(AgentRunCommandKind.AnswerQuestion, question.SessionId, UserMessage: answer,
+                ExpectedRunRevision: question.RunRevision, QuestionId: question.QuestionId), token).ConfigureAwait(false);
+        if (result.QuestionId != question.QuestionId || result.RunId != question.RunId)
+            throw new InvalidDataException("Runtime did not confirm the answer for this question.");
+    }
+
     public async Task<AgentRunCheckpointRecord?> StopAsync(Guid sessionId, CancellationToken cancellationToken = default)
         => (await InvokeAsync(_owner.ExecuteRunCommandAsync,
             new AgentRunCommand(AgentRunCommandKind.Stop, sessionId), cancellationToken).ConfigureAwait(false)).Checkpoint;

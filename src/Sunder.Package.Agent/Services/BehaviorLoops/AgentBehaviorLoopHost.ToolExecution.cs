@@ -18,6 +18,13 @@ internal sealed partial class AgentBehaviorLoopHost
                 _session.SessionId,
                 _workspace,
                 cancellationToken);
+            // An inline child belongs to its RPC caller. A human answer cannot
+            // transfer that caller's work to the background dispatcher.
+            if (isCallerOwned)
+            {
+                ownedTools = ownedTools.Where(tool => tool.OwnerPackageId != AgentQuestionToolSource.Owner
+                    || tool.RuntimeTool.Descriptor.SourceId != AgentQuestionToolSource.SourceId).ToArray();
+            }
             _availableOwnedToolsById = ownedTools
                 .ToDictionary(tool => tool.RuntimeTool.Descriptor.ToolId, StringComparer.OrdinalIgnoreCase);
             _availableToolsById = ownedTools

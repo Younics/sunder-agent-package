@@ -24,6 +24,7 @@ internal sealed partial class AgentBehaviorLoopHost(
     Guid userTurnId,
     AgentWorkspaceBindingRecord? executionBinding,
     AgentDurableRunLease runLease,
+    bool isCallerOwned,
     IAgentBehaviorLoop defaultBehaviorLoop,
     Func<bool> isCurrentRun) : IAgentBehaviorLoopRuntime, IAgentInnerBehaviorLoopRuntime, IAgentRunActivitySink, IAgentProviderRetrySink, IAgentRunBudgetRuntime, IAgentSessionContextSelectionRuntime, IAgentPromptContextAcknowledgmentRuntime
 {
@@ -234,7 +235,6 @@ internal sealed partial class AgentBehaviorLoopHost(
             CompleteToolExecution(toolCall, validation, AgentToolExecutionStatus.Failed, validation.ErrorCode!);
             return new AgentToolCallOutcome(AgentToolCallOutcomeKind.Executed, Result: validation);
         }
-
         var permissionStopwatch = Stopwatch.StartNew();
         LogEvent(PackageLogLevel.Debug, "tool.permission.start", "Evaluating tool permission.", attributes: new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -283,6 +283,13 @@ internal sealed partial class AgentBehaviorLoopHost(
         }
 
         var permissionRequest = permissionResolution.PermissionRequest;
+        if (permissionRequest is null && preparedExecution is
+            { OwnerPackageId: AgentQuestionToolSource.Owner, ToolId: AgentQuestionToolSource.ToolId, IsReadOnly: true }
+            && advertisedDescriptor.SourceId == AgentQuestionToolSource.SourceId && AgentToolService.IsInvocationAvailable(preparedInvocation))
+        {
+            await _toolService.ReleasePreparedInvocationAsync(preparedExecution.ExecutionId).ConfigureAwait(false);
+            return PendingQuestion;
+        }
         _allowOutsideConfiguredScopeByCallId[toolCall.CallId] = false;
         _approvedResourceReferencesByCallId[toolCall.CallId] = [];
         _approvedResourceClaimsByCallId[toolCall.CallId] = [];

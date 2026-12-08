@@ -36,7 +36,7 @@ internal sealed record AgentDurableRunRecord(
     internal static AgentRunStatus ToPublicStatus(AgentDurableRunStatus status) => status switch
     {
         AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline or AgentDurableRunStatus.AwaitingParent => AgentRunStatus.Idle,
-        AgentDurableRunStatus.WaitingForChildren => AgentRunStatus.Running,
+        AgentDurableRunStatus.WaitingForChildren or AgentDurableRunStatus.WaitingForAnswer or AgentDurableRunStatus.AnswerReady => AgentRunStatus.Running,
         _ => Enum.Parse<AgentRunStatus>(status.ToString()),
     };
 }
@@ -153,4 +153,6 @@ internal enum AgentDurableRunStatus
     AwaitingParent = 8,
     WaitingForChildren = 9,
     PreparingInline = 10,
+    WaitingForAnswer = 11,
+    AnswerReady = 12,
 }

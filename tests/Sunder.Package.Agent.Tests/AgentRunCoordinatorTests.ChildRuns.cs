@@ -66,6 +66,77 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 
 public sealed partial class AgentRunCoordinatorTests
 {
+    [Fact]
+    public async Task DurableQuestion_JoinedChildAnswersFromRootBeforeParentContinues()
+    {
+        var provider = new ScriptedProvider((_, index) => index switch
+        {
+            1 => ToolRequest("delegate", "task", "{}"),
+            2 => ToolRequest("ask", "question", """{"question":"Which version should I inspect?"}"""),
+            3 => Complete("Inspected the tagged version."),
+            4 => Complete("The child finished."),
+            _ => throw new InvalidOperationException("Unexpected additional provider request."),
+        });
+        using var runtime = AgentTestRuntime.Create(provider);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, new AgentQuestionToolSource(), AgentQuestionToolSource.Owner);
+        var delegateTask = new TestTool("task", isReadOnly: false, execute: context =>
+        {
+            var key = new AgentDurableRunKey(context.RunId!.Value, context.SessionId!.Value, context.RunRevision!.Value);
+            var child = runtime.CurrentProfile with
+            {
+                ProfileId = "reviewer",
+                ModelBindings = null,
+                SelectableCapabilityAssignments = [new(AgentProfileSelectableCapabilityKinds.Tool, "question")],
+            };
+            runtime.Store.StageChildAdmission(new(key.SessionId, key.RunId, key.RunRevision, context.ToolCallId!,
+                runtime.CurrentWorkspaceId, null, child, "Inspect the version the user chooses.", "Reviewer"), 0);
+            return runtime.Store.ReadChildAdmissionReceipts(key, context.ToolCallId!)!;
+        });
+        runtime.ExtensionCatalog.AddTool(delegateTask, AgentDelegationProtocol.SubagentsPackage);
+        var parent = await runtime.CreateSessionAsync("task");
+        runtime.PermissionService.SetSessionUnrestrictedMode(parent, true);
+        await runtime.RunCoordinator.QueueUserMessageAsync(parent, runtime.CurrentProfileId, "Ask the reviewer.", runtime.CurrentWorkspaceId);
+        await runtime.Dispatcher.StartAsync();
+        await WaitUntilAsync(() => runtime.Store.GetPendingQuestion(parent) is not null, TimeSpan.FromSeconds(15));
+        var pending = Assert.IsType<AgentPendingQuestion>(runtime.Store.GetPendingQuestion(parent));
+        Assert.NotEqual(parent, pending.SessionId);
+        Assert.Equal(AgentDurableRunStatus.WaitingForChildren, runtime.Store.GetLatestRun(parent)?.Status);
+        using var changes = new AgentRuntimeChangeHub(runtime.ProfileService, runtime.WorkspaceService, runtime.SessionService);
+        using var transfers = new AgentAttachmentTransferService(new TestPackageContext(runtime.RootPath));
+        var handler = new AgentRunCommandHandler(runtime.RunCoordinator, runtime.SessionService, transfers, changes);
+        await handler.HandleAsync(new AgentRunCommand(AgentRunCommandKind.AnswerQuestion, pending.SessionId,
+            UserMessage: "The tagged version.", ExpectedRunRevision: pending.RunRevision, QuestionId: pending.QuestionId));
+        await WaitUntilAsync(() => runtime.Store.GetLatestRun(parent)?.Status == AgentDurableRunStatus.Completed, TimeSpan.FromSeconds(15));
+        Assert.Equal(4, provider.Requests.Count);
+        Assert.Contains(provider.Requests[2].Turns.SelectMany(turn => turn.Items), item => item.CallId == "ask"
+            && item.Kind == AgentTurnItemKind.ToolResult && item.TextContent!.Contains("The tagged version.", StringComparison.Ordinal));
+        Assert.Contains(provider.Requests[3].Turns.SelectMany(turn => turn.Items), item => item.CallId == "delegate"
+            && item.Kind == AgentTurnItemKind.ToolResult && item.TextContent!.Contains("Inspected the tagged version.", StringComparison.Ordinal));
+        Assert.Equal(1, delegateTask.ExecutionCount);
+        Assert.Null(runtime.Store.GetPendingQuestion(parent));
+    }
+
+    [Fact]
+    public async Task DurableQuestion_CallerOwnedChildCannotTransferWorkToTheDispatcher()
+    {
+        var provider = new ScriptedProvider((request, _) =>
+        {
+            Assert.DoesNotContain(request.AvailableTools ?? [], tool => tool.ToolId == "question");
+            return ToolRequest("unavailable", "question", """{"question":"Continue after the caller leaves?"}""");
+        });
+        using var runtime = AgentTestRuntime.Create(provider);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, new AgentQuestionToolSource(), AgentQuestionToolSource.Owner);
+        var parent = await runtime.CreateSessionAsync("question");
+        var childProfile = runtime.CurrentProfile with { ProfileId = "inline", ModelBindings = null };
+        var child = await runtime.RunCoordinator.RunChildAsync(new(parent, Guid.NewGuid(), 1, "delegate",
+            runtime.CurrentWorkspaceId, null, childProfile, "Check the current version.", "Inline"));
+        Assert.Equal(AgentRunStatus.Failed, child.Status);
+        var execution = Assert.Single(runtime.Store.ListToolExecutions(child.SessionId));
+        Assert.Equal(AgentToolSecurityErrorCodes.NotAdvertised, execution.OutcomeCode);
+        Assert.Null(runtime.Store.GetPendingQuestion(parent));
+        Assert.Empty(runtime.Store.ListPreparingAdmissions(10));
+    }
+
     [Theory]
     [InlineData("task", 1, true)]
     [InlineData("task", 0, false)]

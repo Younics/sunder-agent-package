@@ -143,14 +143,22 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
     private void OnSessionChanged(Guid sessionId)
     {
         var session = _sessions.GetSession(sessionId);
+        PublishSessionSnapshot(sessionId, session);
+        // The root chat also displays questions from its children, including
+        // transitions that answered, stopped or superseded the child.
+        if (session?.RootSessionId is { } rootId && rootId != sessionId)
+            PublishSessionSnapshot(rootId, _sessions.GetSession(rootId));
+    }
+
+    private void PublishSessionSnapshot(Guid sessionId, AgentSessionRecord? session)
+    {
         Publish(new AgentRuntimeChange(
             0, AgentRuntimeChangeKind.Session, SessionId: sessionId,
             WorkspaceId: session?.WorkspaceId,
             Session: session is null
                 ? null
                 : new AgentSessionSnapshot(session, _sessions.GetLatestCheckpoint(sessionId), _sessions.GetRunActivity(sessionId),
-                    _sessions.Store.GetInputStatus(sessionId))));
-
+                    _sessions.Store.GetInputStatus(sessionId), _sessions.Store.GetPendingQuestion(sessionId))));
     }
 
     internal AgentRunActivityUpdate? GetRunActivity(Guid sessionId) => _sessions.GetRunActivity(sessionId);
@@ -623,7 +631,7 @@ internal sealed class AgentSessionCommandHandler(
             return new AgentSessionCommandResult(
                 changes.Revision,
                 session is null ? null : new AgentSessionSnapshot(session, sessions.GetLatestCheckpoint(session.SessionId),
-                    sessions.GetRunActivity(session.SessionId), sessions.Store.GetInputStatus(session.SessionId)));
+                    sessions.GetRunActivity(session.SessionId), sessions.Store.GetInputStatus(session.SessionId), sessions.Store.GetPendingQuestion(session.SessionId)));
         }
         catch (AgentSessionOperationException exception)
         {
@@ -650,7 +658,8 @@ internal sealed class AgentRunCommandHandler(
     AgentSessionService sessions,
     AgentAttachmentTransferService attachmentTransfers,
     AgentRuntimeChangeHub changes,
-    AgentRuntimeTransportBudgetState? transportBudgets = null)
+    AgentRuntimeTransportBudgetState? transportBudgets = null,
+    AgentSessionTransitionGate? transitionGate = null)
 {
     private readonly ConcurrentDictionary<Guid, Guid> _pendingUserTurns = new();
     private readonly AgentRuntimeTransportBudgetState _transportBudgets = transportBudgets ?? new();
@@ -658,6 +667,15 @@ internal sealed class AgentRunCommandHandler(
     public async ValueTask<AgentRunCommandResult> HandleAsync(
         AgentRunCommand request, CancellationToken cancellationToken = default)
     {
+        if (request.Kind == AgentRunCommandKind.AnswerQuestion)
+        {
+            if (request.QuestionId is not { } questionId || request.ExpectedRunRevision is not { } revision || request.UserMessage is null)
+                throw new AgentOwnerOperationException("The displayed question, run revision and answer are required.");
+            using var gate = await (transitionGate ?? AgentSessionTransitionGate.Shared).EnterAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+            var runId = sessions.AnswerQuestion(request.SessionId, revision, questionId, request.UserMessage);
+            runs.SignalDispatcher();
+            return new(changes.Revision, null, runId, QuestionId: questionId);
+        }
         if (request.Kind is AgentRunCommandKind.Start or AgentRunCommandKind.RollbackAndStart or AgentRunCommandKind.Replace
             or AgentRunCommandKind.Queue or AgentRunCommandKind.Steer)
         {

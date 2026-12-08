@@ -129,7 +129,8 @@ public sealed class AgentRunStopCoordinator(
         if (durableRun is not null)
         {
             var lease = activeRun?.DurableLease is { } activeLease
-                        && activeLease.Key == durableRun.Key
+                         && activeLease.Key == durableRun.Key
+                         && durableRun.Status != Models.AgentDurableRunStatus.AnswerReady
                 ? activeLease
                 : new Sunder.Package.Agent.Models.AgentDurableRunLease(durableRun);
             var stopped = _sessionService.TryStopRun(lease, summary);

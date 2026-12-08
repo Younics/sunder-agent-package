@@ -6,6 +6,17 @@ namespace Sunder.Package.Agent.Services.BehaviorLoops;
 
 internal sealed partial class AgentBehaviorLoopHost
 {
+    // The selected v1 loop contract has one resumable-wait discriminator.
+    // The persisted run state, exact question and answer are independent of permissions.
+    internal static readonly AgentToolCallOutcome PendingQuestion = new(AgentToolCallOutcomeKind.WaitingForApproval);
+
+    internal AgentToolCallOutcome WaitForQuestion(AgentToolCallRequest call)
+    {
+        CompleteOpenAssistantTurn();
+        var checkpoint = _sessionService.WaitForQuestion(_runLease, GetToolExecution(call.CallId).ExecutionId);
+        return PendingQuestion with { Checkpoint = checkpoint };
+    }
+
     private AgentTurnRecord CompleteToolExecution(
         AgentToolCallRequest call,
         AgentToolResult result,

@@ -18,15 +18,18 @@ public sealed class AgentRunEventLogger(IPackageContext packageContext)
         AgentBehaviorLoopResult loopResult,
         long elapsedMilliseconds)
     {
-        var waitingForChildren = loopResult.Checkpoint.Status == AgentRunStatus.Running
+        var waiting = loopResult.Checkpoint.Status == AgentRunStatus.Running
             && loopResult.CompletionKind == AgentBehaviorLoopCompletionKind.WaitingForApproval;
+        var waitingForAnswer = waiting && loopResult.Checkpoint.Summary == AgentQuestionToolSource.WaitingSummary;
+        var completion = waiting ? (waitingForAnswer ? "WaitingForAnswer" : "WaitingForChildren") : loopResult.CompletionKind.ToString();
         var eventName = loopResult.Checkpoint.Status switch
         {
             AgentRunStatus.Failed => "run.failed",
             AgentRunStatus.Interrupted => "run.interrupted",
             AgentRunStatus.Stopped => "run.stopped",
             AgentRunStatus.WaitingForApproval => "run.waiting_for_approval",
-            AgentRunStatus.Running when waitingForChildren => "run.waiting_for_children",
+            AgentRunStatus.Running when waitingForAnswer => "run.waiting_for_answer",
+            AgentRunStatus.Running when waiting => "run.waiting_for_children",
             _ => "run.completed",
         };
         var level = loopResult.Checkpoint.Status == AgentRunStatus.Failed
@@ -38,12 +41,12 @@ public sealed class AgentRunEventLogger(IPackageContext packageContext)
             runId,
             runRevision,
             eventName,
-            waitingForChildren ? "Waiting for delegated children." : loopResult.CompletionKind.ToString(),
+            waiting ? loopResult.Checkpoint.Summary ?? completion : completion,
             elapsedMilliseconds,
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["run.status"] = loopResult.Checkpoint.Status,
-                ["run.completion_kind"] = waitingForChildren ? "WaitingForChildren" : loopResult.CompletionKind.ToString(),
+                ["run.completion_kind"] = completion,
             });
     }
 

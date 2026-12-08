@@ -109,6 +109,64 @@ public sealed class AgentChatLayoutTests
         }
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DurableQuestion_ComposerCanChooseOrTypeAnAnswerForTheDisplayedCall(bool expanded)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profileService = services.ProfileService;
+        var session = Assert.Single(services.SessionService.ListSessions());
+        services.SessionService.SaveCheckpoint(session.SessionId, 3, AgentRunStatus.Running, "Waiting for your answer.");
+        var question = new AgentPendingQuestion(Guid.NewGuid(), session.SessionId, Guid.NewGuid(), 3,
+            "Which colour should I use?", ["Teal", "Amber"]);
+        var gateway = new RecordingQuestionGateway(question);
+        using var view = RegressionTestAppViews.ChatView(profileService, services.WorkspaceService, services.SessionService,
+            NoOpPermissionGateway.Instance, gateway, new AgentChatSelectionStateService(scope.Context), new AgentToolPresentationService(),
+            new AgentExecutionTargetWarmupService(services.WorkspaceService, services.TargetService), null!,
+            new AgentAttachmentService(scope.Context), NullPackageNotificationService.Instance);
+        var window = new Window { Width = 700, Height = 750, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
+            model.IsComposerExpanded = expanded;
+            model.DraftMessage = "A separate message";
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.Equal(question.Prompt, model.QuestionPrompt);
+            Button VisibleButton(Func<Button, bool> matches) =>
+                Assert.Single(view.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible && matches(button));
+            var submit = VisibleButton(button => Equals(button.Content, "Answer"));
+            Assert.False(submit.IsEffectivelyEnabled);
+            var choice = VisibleButton(button => Equals(button.CommandParameter, "Amber"));
+            choice.Command!.Execute(choice.CommandParameter);
+            Assert.Equal("Amber", model.AnswerDraft);
+            var text = Assert.Single(view.GetVisualDescendants().OfType<TextBox>(),
+                box => box.IsEffectivelyVisible && box.PlaceholderText == "Your answer");
+            text.Text = "  Amber with teal trim.";
+            Assert.True(submit.IsEffectivelyEnabled);
+            submit.Command!.Execute(submit.CommandParameter);
+            await WaitUntilAsync(() => model.QuestionPrompt is null);
+            Assert.Equal((question.QuestionId, question.RunRevision, "  Amber with teal trim."), gateway.Received);
+            Assert.Equal("A separate message", model.DraftMessage);
+        }
+        finally { window.Close(); }
+    }
+
+    private sealed class RecordingQuestionGateway(AgentPendingQuestion question) : NoOpRunGateway, IAgentQuestionGateway
+    {
+        public (Guid QuestionId, long Revision, string Answer)? Received { get; private set; }
+        public AgentPendingQuestion? GetPendingQuestion(Guid sessionId)
+            => sessionId == question.SessionId && Received is null ? question : null;
+        public Task AnswerQuestionAsync(AgentPendingQuestion displayed, string answer, CancellationToken token)
+        {
+            Received = (displayed.QuestionId, displayed.RunRevision, answer);
+            return Task.CompletedTask;
+        }
+    }
+
     [AvaloniaFact]
     public async Task AgentChatView_TranscriptUsesFullWidthResponsiveGutters()
     {
