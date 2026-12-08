@@ -78,6 +78,11 @@ internal sealed class SubagentDelegationOrchestrator(
             return preparationFailure!.ToolResult;
         }
 
+        if (batch.Background && !environment.BackgroundAdmission)
+        {
+            return _permissionStatusAdapter.CreateError(SubagentConstants.DelegateTasksToolId,
+                "This parent run does not support background delegation.", "subagent-background-unavailable");
+        }
         var resolvedTasks = new List<(SubagentTaskRequest Request, SubagentRecord Subagent)>(batch.Tasks.Count);
         foreach (var task in batch.Tasks)
         {
@@ -108,7 +113,7 @@ internal sealed class SubagentDelegationOrchestrator(
                 SubagentConstants.DelegateTasksToolId,
                 task.Request,
                 task.Subagent,
-                cancellationToken, slot).AsTask())
+                cancellationToken, slot, batch.Background).AsTask())
             .ToArray();
         var results = await Task.WhenAll(executions);
         if (results.Any(result => result.State == SubagentTaskResultState.Queued)
@@ -118,7 +123,10 @@ internal sealed class SubagentDelegationOrchestrator(
             return _permissionStatusAdapter.CreateError(SubagentConstants.DelegateTasksToolId,
                 $"The batch could not be admitted. No child was started. {failure.Summary}", "subagent-batch-not-admitted");
         }
-        return _resultRenderer.BuildBatchResult(results);
+        var result = _resultRenderer.BuildBatchResult(results);
+        return batch.Background && results.All(child => child.State == SubagentTaskResultState.Queued)
+            ? result with { Summary = "Read-only tasks accepted in the background.", ErrorCode = AgentToolResultErrorCodes.BackgroundChildAdmitted }
+            : result;
     }
 
     private bool TryResolveSubagent(

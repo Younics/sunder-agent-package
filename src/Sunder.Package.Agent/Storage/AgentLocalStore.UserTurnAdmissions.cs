@@ -36,9 +36,10 @@ public sealed partial class AgentLocalStore
             if (request.RequireIdleSession)
             {
                 input.Parameters.AddWithValue("$session", request.SessionId.ToString());
-                input.CommandText = """
+                input.Parameters.AddWithValue("$background", BackgroundResultCaller);
+                input.CommandText = $"""
                     SELECT EXISTS (SELECT 1 FROM AgentRuns WHERE SessionId = $session AND FinishedAtUtc IS NULL)
-                        OR EXISTS (SELECT 1 FROM AgentSessionInputs WHERE SessionId = $session AND State = 'Pending');
+                        OR EXISTS (SELECT 1 FROM AgentSessionInputs i WHERE SessionId = $session AND State = 'Pending' AND {ReadyInputPredicate});
                     """;
                 if ((long)input.ExecuteScalar()! != 0)
                     throw new AgentUserTurnAdmissionException("This session already has work. Use Steer, Queue, or Replace.");

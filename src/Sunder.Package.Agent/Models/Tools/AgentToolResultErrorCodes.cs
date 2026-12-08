@@ -12,6 +12,8 @@ public static class AgentToolResultErrorCodes
     public const string ChildWaitingForApproval = "child-waiting-for-approval";
     /// <summary>The child admissions must be joined before they become runnable.</summary>
     public const string ChildAdmitted = "child-admitted";
+    /// <summary>The parent can continue after committing this background batch and its result notifications.</summary>
+    public const string BackgroundChildAdmitted = "background-child-admitted";
 
     /// <summary>Indicates that a delegated subagent run reached a terminal failure.</summary>
     public const string SubagentRunFailed = "subagent-run-failed";

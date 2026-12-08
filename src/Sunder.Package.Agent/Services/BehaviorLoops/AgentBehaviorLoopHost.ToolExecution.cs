@@ -18,6 +18,8 @@ internal sealed partial class AgentBehaviorLoopHost
                 _session.SessionId,
                 _workspace,
                 cancellationToken);
+            if (_session.AgentKind == AgentDelegationProtocol.BackgroundChild)
+                ownedTools = ownedTools.Where(tool => tool.RuntimeTool.Descriptor.IsReadOnly).ToArray();
             _availableOwnedToolsById = ownedTools
                 .ToDictionary(tool => tool.RuntimeTool.Descriptor.ToolId, StringComparer.OrdinalIgnoreCase);
             _availableToolsById = ownedTools
@@ -507,7 +509,8 @@ internal sealed partial class AgentBehaviorLoopHost
     private static bool IsCacheableReadOnlyTool(
         string toolId,
         IReadOnlyDictionary<string, AgentToolDescriptor> availableToolsById)
-        => availableToolsById.TryGetValue(toolId, out var descriptor) && descriptor.IsReadOnly;
+        => availableToolsById.TryGetValue(toolId, out var descriptor) && descriptor.IsReadOnly
+           && !(toolId == "delegate_tasks" && descriptor.SourceId == AgentDelegationProtocol.SubagentsPackage);
 
     private bool HasTransientResourceCapabilities(string callId)
         => _approvedResourceCapabilitiesByCallId.GetValueOrDefault(callId)?.Count > 0;

@@ -373,6 +373,62 @@ public sealed class AgentToolExecutionLedgerTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BackgroundScoutReturnsOneResultAtABoundaryOrAfterParentCompletesAndRestarts(bool parentStillRunning)
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var workspace = new AgentWorkspaceService(store).CreateWorkspace("Scout workspace");
+        var session = store.CreateSession("Director", profileId: "director", workspaceId: workspace.WorkspaceId);
+        var parentAdmission = store.AdmitUserTurn(new(Guid.NewGuid(), session.SessionId, "director", workspace.WorkspaceId,
+            "Ask Scout", AgentRunAdmissionKind.Normal, null, new string('a', 64), []));
+        var parent = store.TryBeginAdmittedRunExecution(parentAdmission.Run.Key, parentAdmission.Run.Epoch, "Working")!.Run;
+        var call = Prepare("scout-call", "delegate_tasks", """{"background":true,"tasks":[{"subagent_type":"scout","prompt":"Read"}]}""",
+            true, AgentDelegationProtocol.SubagentsPackage);
+        var execution = Assert.Single(store.TryPrepareToolExecutions(parent.Key, parent.Epoch, [call])!).Execution;
+        Assert.NotNull(store.TryStartToolExecution(parent.Key, parent.Epoch, execution.ExecutionId, execution.InvocationFingerprint));
+        var now = DateTimeOffset.UtcNow;
+        var profile = new AgentProfileRecord("scout", "Scout", null, null, null, null, null, null, now, now);
+        var request = new AgentChildRunRequest(session.SessionId, parent.Key.RunId, parent.Key.RunRevision,
+            execution.CallId, workspace.WorkspaceId, "map", profile, "Read", "Scout");
+        Assert.Throws<InvalidOperationException>(() => store.StageChildAdmission(request, 0));
+        var child = store.StageChildAdmission(request, 0, background: true);
+        Assert.True(store.StageChildAdmission(request, 0, background: true).Admission.IsExisting);
+        Assert.Empty(store.ListPreparingAdmissions(64));
+
+        var receipt = store.ReadChildAdmissionReceipts(parent.Key, execution.CallId)!;
+        Assert.Equal(AgentToolResultErrorCodes.BackgroundChildAdmitted, receipt.ErrorCode);
+        Assert.NotNull(store.TryCompleteToolExecution(parent.Key, parent.Epoch, execution.ExecutionId,
+            AgentToolExecutionStatus.Completed, receipt, receipt.ErrorCode!));
+        Assert.Equal(AgentDurableRunStatus.Running, store.GetRun(parent.Key.RunId)!.Status);
+        Assert.Empty(store.DeliverSteers(parent.Key, parent.Epoch, completing: false));
+        if (!parentStillRunning)
+            Assert.NotNull(store.TryTransitionRun(parent.Key, parent.Epoch, AgentRunStatus.Completed, "Director finished"));
+
+        using var reopened = new AgentLocalStore(scope.Context);
+        if (!parentStillRunning) reopened.RecoverInterruptedWork();
+        Assert.Null(reopened.AdmitNextQueuedInput());
+        var preparing = Assert.Single(reopened.ListPreparingAdmissions(64));
+        Assert.Equal(child.Admission.Run.Key, preparing.Key);
+        var scout = reopened.TryBeginAdmittedRunExecution(preparing.Key, preparing.Epoch, "Reading")!.Run;
+        Assert.NotNull(reopened.TryAppendTextTurn(scout.Key, scout.Epoch, AgentMessageRole.Assistant, "The map has two routes."));
+        Assert.NotNull(reopened.TryTransitionRun(scout.Key, scout.Epoch, AgentRunStatus.Completed, "Finished"));
+        using var delivery = new AgentLocalStore(scope.Context);
+        if (!parentStillRunning) delivery.RecoverInterruptedWork();
+        var message = parentStillRunning ? Assert.Single(delivery.DeliverSteers(parent.Key, parent.Epoch, completing: true))
+            : delivery.AdmitNextQueuedInput()!.UserTurn!;
+        Assert.Equal(session.SessionId, message.SessionId);
+        Assert.Contains("The map has two routes.", Assert.Single(message.Items).TextContent);
+        Assert.Equal(parentStillRunning, message.RunId == parent.Key.RunId);
+        Assert.Equal(message.RunId, delivery.GetInputReceipt(AgentLocalStore.BackgroundResultCaller, scout.Key.RunId)!.RunId);
+        Assert.Contains("Scout", Assert.Single(message.Items).TextContent);
+        if (parentStillRunning) Assert.Empty(delivery.DeliverSteers(parent.Key, parent.Epoch, completing: true));
+        Assert.Null(delivery.AdmitNextQueuedInput());
+        Assert.Single(delivery.ListLifecycleOutboxEvents(), e => e.Kind == AgentLifecycleEventKind.UserTurnAdded);
+    }
+
     private static void VerifyCommittedJoin(AgentLocalStore restarted, AgentDurableRunRecord run,
         AgentUserTurnAdmissionResult first, AgentUserTurnAdmissionResult second)
     {

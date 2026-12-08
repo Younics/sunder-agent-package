@@ -528,6 +528,17 @@ public sealed partial class AgentLocalStore
 
     private static void DeleteSession(SqliteConnection connection, SqliteTransaction transaction, string sessionId)
     {
+        using (var cancel = connection.CreateCommand())
+        {
+            cancel.Transaction = transaction;
+            cancel.CommandText = """
+                UPDATE AgentSessionInputs SET State = 'Cancelled', Body = NULL WHERE Caller = $background AND State = 'Pending'
+                    AND RequestId IN (SELECT RunId FROM AgentRuns WHERE SessionId = $session);
+                """;
+            cancel.Parameters.AddWithValue("$background", BackgroundResultCaller);
+            cancel.Parameters.AddWithValue("$session", sessionId);
+            cancel.ExecuteNonQuery();
+        }
         using (var index = connection.CreateCommand())
         {
             index.Transaction = transaction;
