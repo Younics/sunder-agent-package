@@ -1,11 +1,13 @@
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="Sunder.Package.Agent.Tools.Shell.CommandsView">
-  <Grid Margin="8" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
-    <TextBlock Text="Commands" FontWeight="SemiBold"/>
+             x:Class="Sunder.Package.Agent.Tools.Shell.CommandsView" Classes="agent-page">
+  <UserControl.Styles><StyleInclude Source="/Presentation/PresentationStyles.axaml" /></UserControl.Styles>
+  <Grid Margin="{DynamicResource Sunder.Padding.Panel}" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
+    <TextBlock Text="Commands" Classes="agent-heading"/>
     <ComboBox x:Name="Runs" Grid.Row="1" HorizontalAlignment="Stretch" PlaceholderText="Select a command"
               SelectionChanged="OnSelected" AutomationProperties.Name="Command runs"/>
     <TextBlock x:Name="Status" Grid.Row="2" TextWrapping="Wrap" Text="No commands yet."/>
     <TextBox x:Name="Output" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-             VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Command output"/>
+              FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" VerticalContentAlignment="Top"
+              ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Command output"/>
   </Grid>
 </UserControl>

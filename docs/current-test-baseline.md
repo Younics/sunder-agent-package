@@ -66,6 +66,9 @@ every existing contract pin and adding the commands provider import only on thos
 two targets. Builds with the checked-in locks still use unary execution. Shell's
 owner-only `shell.commands` provider supplies list and detail reads to the Commands
 view in both builds; live tickets add bounded output reads before process exit.
+The Agent Worker uses `worker-execution-observations.v1` to distinguish a trusted
+pre-dispatch rejection from a lost Start reply. The Shell App uses `theming.v1`
+for the shared panel styles and command-output font.
 
 The initial `agent-current-contracts.json` is now populated from qualified current
 artifacts and separate source/intent review. Only Agent owns a public baseline file;
