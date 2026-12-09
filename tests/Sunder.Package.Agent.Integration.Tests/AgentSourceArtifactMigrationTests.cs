@@ -126,7 +126,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var manifest = JsonDocument.Parse(manifestStream);
         var root = manifest.RootElement;
         Assert.Equal("younics.ai.agent", root.GetProperty("id").GetString());
-        Assert.Equal(22, root.GetProperty("contractBundles").GetArrayLength());
+        Assert.Equal(23, root.GetProperty("contractBundles").GetArrayLength());
         Assert.Equal(13, root.GetProperty("provides").GetArrayLength());
         Assert.Equal(new[]
         {
@@ -135,7 +135,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             "app:younics.ai.agent.runtime.catalog", "app:younics.ai.agent.workspace.editor",
             "runtime:younics.ai.agent.behavior.loop", "runtime:younics.ai.agent.chat.provider",
             "runtime:younics.ai.agent.durable.lifecycle.observer", "runtime:younics.ai.agent.embedding.provider",
-            "runtime:younics.ai.agent.execution.target", "runtime:younics.ai.agent.permission.surface",
+            "runtime:younics.ai.agent.execution.commands", "runtime:younics.ai.agent.execution.target", "runtime:younics.ai.agent.permission.surface",
             "runtime:younics.ai.agent.profile.capability.consumer", "runtime:younics.ai.agent.prompt.context.contributor",
             "runtime:younics.ai.agent.run.control", "runtime:younics.ai.agent.runtime.catalog",
             "runtime:younics.ai.agent.selectable.capability.provider", "runtime:younics.ai.agent.session.cleaner",

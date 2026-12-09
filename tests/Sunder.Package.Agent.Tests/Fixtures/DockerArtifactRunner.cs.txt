@@ -10,11 +10,17 @@ public sealed class ArtifactDockerCli(IPackageContext context,
         => Task.FromResult(new DockerCliResolution(Path.Combine(AppContext.BaseDirectory, "controlled-docker"), [], null));
     protected override Task<string> ResolveEndpointAsync(CancellationToken cancellationToken)
         => Task.FromResult("unix:///var/run/sunder-artifact-docker.sock");
-    protected override async Task<DockerCliRunResult> RunCoreAsync(IReadOnlyList<string> args, int timeoutSeconds,
-        CancellationToken cancellationToken, string? standardInput = null, IProgress<string>? progress = null)
+    internal override async Task<DockerCliRunResult> RunProcessAsync(IReadOnlyList<string> args, int timeoutSeconds,
+        CancellationToken cancellationToken, string? standardInput, IProgress<string>? progress,
+        Sunder.Agent.Execution.Common.CommandOutputWindow? liveOutput, bool closeInputToTerminate = false)
     {
-        var logical = args.Count >= 2 && args[0] == "--host" ? args.Skip(2).ToArray() : args.ToArray();
+        if (args.Count < 3 || args[0] != "--host" || args[1] != "unix:///var/run/sunder-artifact-docker.sock")
+            throw new InvalidOperationException("Docker command did not use the controlled endpoint.");
+        var logical = args.Skip(2).ToArray();
+        if (closeInputToTerminate && (logical[0] != "exec" || logical[1] != "-i" || standardInput is not null))
+            throw new InvalidOperationException("Attached command needs an exclusive control input.");
         var result = await run(logical, timeoutSeconds, cancellationToken, standardInput);
+        liveOutput?.Append(result.Output);
         return new(result.ExitCode, result.Output, result.TimedOut, result.WasTruncated);
     }
 }

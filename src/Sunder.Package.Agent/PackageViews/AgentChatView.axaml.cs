@@ -443,6 +443,7 @@ public partial class AgentChatView : UserControl,
         var deleteItem = new MenuItem { Header = "Delete" };
         deleteItem.Click += (_, _) => viewModel.DeleteSessionCommand.Execute(session);
 
+        var stopItem = new MenuItem { Header = "Stop session work", Command = viewModel.StopRunCommand, CommandParameter = session };
         var flyout = new MenuFlyout();
         flyout.Closed += (_, _) =>
         {
@@ -454,6 +455,7 @@ public partial class AgentChatView : UserControl,
             _renameFocus.Request(session, reopenDropDown: true);
         };
         flyout.Items.Add(renameItem);
+        flyout.Items.Add(stopItem);
         if (viewModel.OpenPackageAccessCommand.CanExecute(session))
             flyout.Items.Add(new MenuItem { Header = "Package access…", Command = viewModel.OpenPackageAccessCommand, CommandParameter = session });
         flyout.Items.Add(deleteItem);

@@ -586,7 +586,8 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         ISunderRpcServiceHandler handler,
         IDisposable ownedCatalog,
         string? providerId = null,
-        string packageVersion = "1.0.0")
+        string packageVersion = "1.0.0",
+        Guid? packageActivationId = null)
     {
         lock (_gate)
         {
@@ -601,7 +602,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
                 descriptor.Sha256,
                 descriptor.AbiSha256 ?? throw new InvalidOperationException(
                     $"Agent RPC contract '{descriptor.ContractId}' does not expose an ABI SHA-256."),
-                Guid.NewGuid(),
+                packageActivationId ?? Guid.NewGuid(),
                 sequence,
                 1,
                 endpoint,

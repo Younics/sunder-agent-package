@@ -320,6 +320,12 @@ public sealed class ArchitectureReferenceTests
                 Assert.Single(project.Descendants("Import"), item => item.Attribute("Project")?.Value.Replace('\\', '/')
                     .EndsWith("Sunder.Package.Agent.Provider.Shared/ProviderSettingsSources.props", StringComparison.Ordinal) == true);
             }
+            else if (projectName == "Sunder.Package.Agent.Tools.Shell")
+            {
+                Assert.Empty(sharedImports);
+                Assert.Equal(new[] { "AgentToolPresentationMarkdown.cs", "PresentationStyles.axaml" },
+                    directSharedItems.Select(include => Path.GetFileName(include!.Replace('\\', '/'))).Order(StringComparer.Ordinal));
+            }
             else
             {
                 Assert.Single(sharedImports);
@@ -517,6 +523,7 @@ public sealed class ArchitectureReferenceTests
         "src/Sunder.Package.Agent/Models/Tools/AgentFileWriteRequest.cs",
         "src/Sunder.Package.Agent/Models/Tools/AgentFileDeleteRequest.cs",
         "src/Sunder.Package.Agent/Models/Tools/AgentFileMutationResult.cs",
+        "src/Sunder.Package.Agent/Models/Tools/AgentShellCommandResult.cs",
     };
 
     private static readonly IReadOnlySet<string> AllowedFriendAssemblies = new HashSet<string>(

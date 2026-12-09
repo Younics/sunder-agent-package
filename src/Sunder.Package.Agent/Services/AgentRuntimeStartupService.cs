@@ -17,7 +17,8 @@ internal sealed partial class AgentRuntimeStartupService(
     AgentParentRunContinuationService parentContinuations,
     HistorySearchIndexingService historySearch,
     AgentRuntimeGenerationOptions generationOptions,
-    IPackageContext packageContext)
+    IPackageContext packageContext,
+    AgentRunShellCommands? shellCommands = null)
     : IAsyncDisposable
 {
     private static readonly TimeSpan AttachmentOrphanGrace = TimeSpan.FromHours(1);
@@ -142,6 +143,8 @@ internal sealed partial class AgentRuntimeStartupService(
             parentContinuations.StartRecovery();
 
             backgroundWork.TryQueue(SweepAttachmentsAsync);
+            if (shellCommands is not null)
+                _ = backgroundWork.RunOwnedAsync(shellCommands.ReconcileUntilStoppedAsync);
 
             lock (_syncRoot)
             {

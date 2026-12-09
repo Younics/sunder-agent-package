@@ -49,24 +49,34 @@ No new invocation authority or permission to replay mutations is introduced.
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 15, including C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
-| Roles | 15 exact-RID framework-dependent Worker V2; 12 App (the three Tools packages have no App) |
-| Public APIs | 19: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; ten at `1.0.0`, including `session-submissions`; five concrete owner services, fourteen declaration-only contracts |
-| Private APIs | 13 at the authored package versions (reviewed at `2.0.0`): Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Skills; Subagents |
-| Providers | 65 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
-| Agent consumer policy | 15 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
+| Roles | 15 exact-RID framework-dependent Worker V2; 13 App (Files and Web have no App) |
+| Public APIs | 20: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; eleven at `1.0.0`, including `execution-commands` and `session-submissions`; five concrete owner services, fifteen declaration-only contracts |
+| Private APIs | 14 at the authored package versions: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Shell Commands; Skills; Subagents |
+| Providers | 68 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
+| Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
 | Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
 | Capabilities | Exact authored sets in `packages.json`, compared to the union of actual target capabilities |
 
+Local and Docker can implement `execution-commands` `1.0.0` alongside
+`execution-target` `2.0.0`. The fixture selects the fresh owner offline, keeping
+every existing contract pin and adding the commands provider import only on those
+two targets. Builds with the checked-in locks still use unary execution. Shell's
+owner-only `shell.commands` provider supplies list and detail reads to the Commands
+view in both builds; live tickets add bounded output reads before process exit.
+The Agent Worker uses `worker-execution-observations.v1` to distinguish a trusted
+pre-dispatch rejection from a lost Start reply. The Shell App uses `theming.v1`
+for the shared panel styles and command-output font.
+
 `session-submissions` binds `submit`, `get-status` and `cancel` to the authenticated
 caller and its request ID. The owner App grants access to one session, workspace
 and profile. Omitted mode means queue; steering needs a separate grant and the
 current run revision. Only a completed queued submission exposes response text.
 The existing locks still select 18 Agent contracts plus `sunder.stack.contributor`.
-The fresh-candidate lane selects all 20 entries and checks the original tuples
-and model projection alongside the new API.
+The fresh-candidate lane selects all 21 entries and checks the original tuples
+and model projection alongside both additive APIs.
 
 The initial `agent-current-contracts.json` is now populated from qualified current
 artifacts and separate source/intent review. Only Agent owns a public baseline file;
@@ -246,11 +256,12 @@ contact a Registry. Local evidence does not grant native or publication authorit
 Fresh source qualification can select the current Agent archive in a Core-generated
 `obj` lock when its authored version satisfies the reviewed range and prerelease
 policy. The verifier checks that every consumer selects that archive's exact version,
-content identity and public inventory. The model projection must reproduce the
-original locked bytes with only its root version label restored. The reviewed public
-descriptors, freeze records, import intent and transitive authorities remain unchanged.
+content identity and public inventory. It checks the `execution-commands` and
+`session-submissions` entries against their reviewed projections. Removing those entries and restoring the locked
+package version must reproduce the original projection byte-for-byte. Only Local and
+Docker add the corresponding provider import.
 
-`--propose` prints `schemaVersion`, `inventorySha256`, all 31 canonical descriptor
+`--propose` prints `schemaVersion`, `inventorySha256`, all 34 canonical descriptor
 records and qualified-input hashes. Review this output against the authored
 inventory, current source and semantic tests; only then add
 `compatibility/agent-current-contracts.json`. Default mode compares qualified
@@ -261,7 +272,7 @@ future history/projection reviews; no identity-fork receipt is needed by Agent.
 ## Qualification prerequisites
 
 1. Finish clean-slate source and private value-shape adjustments.
-   The expected 13 private identities and methods come from current service source;
+   The expected 14 private identities and methods come from current service source;
    any intentional change requires a separate inventory review.
 2. Qualify owning public Accept/Freeze and all family selections through Core tools
    after source completion. Refresh active owned/lock JSON only through owning

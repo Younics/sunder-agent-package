@@ -65,7 +65,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Same(runtimeServices.GetRequiredService(runtime.GetType("Sunder.Package.Agent.Execution.Local.LocalExecutionWorkspaceConfigService", true)!),
                 targetService.GetType().GetField("_configService", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(targetService));
             var registrations = options.Providers.ToDictionary(value => value.ProviderId);
-            Assert.Equal(new[] { "local.execution.target", "local.presentation", "local.workspace.editor" }, registrations.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(new[] { "local.execution.target", "local.execution.target.commands", "local.presentation", "local.workspace.editor" }, registrations.Keys.Order(StringComparer.Ordinal));
             foreach (var provider in options.Providers)
             {
                 var descriptor = provider.ProviderId == "local.presentation" ? CurrentPrivateRpcDescriptors.Get("younics.ai.agent.execution.local.presentation") : CurrentPublicRpcDescriptors.Get(provider.ContractId);
@@ -166,8 +166,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
     private static async Task VerifyLocalExecution(AgentExecutionTargetContext context, string workspace, string outside, string shell,
         AgentServices.IExecutionTargetService client)
     {
-        var descriptor = Json(await client.DescribeAsync());
-        Assert.Equal(10, descriptor.GetProperty("facets").GetArrayLength());
+        var facets = (await client.DescribeAsync()).Facets;
+        Assert.Equal(11, facets.Count);
+        Assert.Contains("live-commands", facets);
+        Assert.Contains("media-file-read", facets);
         var generation = await client.ConfigurationGenerationAsync(context);
         Assert.Equal("ready", Json(await client.ReadinessAsync(context)).GetProperty("status").GetString());
         Assert.Equal(shell, (await client.ShellAsync(context)).ExecutablePath);

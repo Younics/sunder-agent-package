@@ -142,6 +142,21 @@ public sealed partial class AgentLocalStore
         return GetInputStatus(connection, null, sessionId);
     }
 
+    internal bool HasPendingSteer(AgentDurableRunKey key)
+    {
+        using var connection = CreateConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT 1 FROM AgentSessionInputs
+            WHERE SessionId = $session AND ExpectedRunRevision = $revision AND Mode = 'Steer' AND State = 'Pending'
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$session", key.SessionId.ToString());
+        command.Parameters.AddWithValue("$revision", key.RunRevision);
+        return command.ExecuteScalar() is not null;
+    }
+
     private static AgentSessionInputStatus? GetInputStatus(SqliteConnection connection, SqliteTransaction? transaction, Guid sessionId)
     {
         using var command = connection.CreateCommand();

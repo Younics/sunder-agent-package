@@ -15,6 +15,68 @@ namespace Sunder.Package.Agent.Tests;
 [Collection("Workspace component behavior")]
 public sealed class DockerWorkspaceExecutionTests
 {
+    [UnixFact("The controlled Docker CLI fixture is a POSIX executable.")]
+    [UnsupportedOSPlatform("windows")]
+    public async Task DockerShellStreamsBeforeExitAndWakesAReaderWhenTheCommandFinishesSilently()
+    {
+        using var scope = TestScope.Create();
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var cli = Path.Combine(root, "fixture-docker");
+        await File.WriteAllTextAsync(cli, """
+            #!/bin/sh
+            printf '%s\n' "$@" >> "$0.args"
+            printf 'already visible'
+            while [ ! -f "$0.release" ]; do sleep 0.05; done
+            """);
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var runner = new DockerCommandRunner(scope.Context, new FixtureEndpointCli(scope.Context));
+        var config = new DockerExecutionRuntimeConfig("image", "fixture", "/bin/sh", [], [new(root, "/work")], "/work")
+        { DockerCliPath = cli, DefaultTimeoutSeconds = 15 };
+        using var configuration = runner.UseConfiguration(config);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var output = new CommandOutputWindow(128);
+        var run = runner.ExecuteShellAsync(config, "fixture", ToDockerExecutionContext(
+                new AgentExecutionTargetContext(Guid.NewGuid(), null, workspace, binding)),
+            new() { Command = "echo test", WorkingDirectory = "/work", TimeoutSeconds = 15 },
+            deadline.Token, output).AsTask();
+        const string expected = "already visible";
+        Task next;
+        try
+        {
+            var page = output.Read(0, 128);
+            while (page.EndOffset < expected.Length && !page.IsComplete)
+            {
+                await output.WaitForOutputAsync(page.EndOffset, deadline.Token);
+                page = output.Read(0, 128);
+            }
+            Assert.False(run.IsCompleted);
+            Assert.Equal(expected, page.Text);
+            Assert.False(page.IsComplete);
+            next = output.WaitForOutputAsync(page.NextOffset, deadline.Token);
+            Assert.False(next.IsCompleted);
+        }
+        finally
+        {
+            await File.WriteAllTextAsync(cli + ".release", "");
+            await run;
+        }
+        await next;
+        var tail = output.Read(expected.Length, 128);
+        Assert.True(tail.IsComplete);
+        Assert.Empty(tail.Text);
+        Assert.Equal(0, (await run).ExitCode);
+        var arguments = await File.ReadAllLinesAsync(cli + ".args");
+        Assert.Equal(["--host", FixtureEndpointCli.Endpoint, "exec", "-i", "-w", "/work", "fixture", "/bin/sh", "-c"], arguments[..9]);
+        Assert.Equal(["/bin/sh", "echo test"], arguments[^2..]);
+    }
+
+    private sealed class FixtureEndpointCli(Sunder.Sdk.Abstractions.IPackageContext context) : DockerCliRunner(context)
+    {
+        internal const string Endpoint = "unix:///fixture/sunder-command.sock";
+        protected override Task<string> ResolveEndpointAsync(CancellationToken cancellationToken) => Task.FromResult(Endpoint);
+    }
+
     [Fact]
     public async Task DockerExecutionTarget_WriteFileAsync_UsesApprovedVerifiedHostBind()
     {
@@ -346,6 +408,136 @@ public sealed class DockerWorkspaceExecutionTests
         Assert.Contains("Linux-container daemon is required", readiness.Message, StringComparison.Ordinal);
         Assert.Equal(0, verifier.VerifyCount);
         Assert.DoesNotContain(runner.Calls, args => args.Count > 0 && args[0] is "run" or "start" or "exec");
+    }
+
+    [DockerIntegrationFact]
+    [SupportedOSPlatform("windows")]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
+    [Trait("Category", "System")]
+    [Trait("Capability", "Docker")]
+    [Trait("Size", "Large")]
+    public async Task DockerCommandKeepsItsContainerLeaseAfterOutputReaderDisconnects()
+    {
+        using var scope = TestScope.Create();
+        await using var lifecycle = new DockerContainerLifecycleService(TimeSpan.FromMilliseconds(100));
+        var runner = new DockerCliRunner(scope.Context);
+        var configs = new DockerExecutionWorkspaceConfigService(scope.Context);
+        await using var target = new DockerExecutionTarget(scope.Context, configs, lifecycle, dockerCliRunner: runner);
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var context = ToDockerExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        var owner = CommandJobScope.From(context);
+        var name = "sunder-command-lease-" + Guid.NewGuid().ToString("N");
+        var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
+        await configs.SaveConfigAsync(binding.BindingId, new(image, name, "/bin/sh"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var ticket = target.ReserveCommand(context, new() { Command =
+            "echo started >> launches; printf ready; while [ ! -e release ]; do sleep 0.05; done; printf done; exit 23",
+            WorkingDirectory = null, TimeoutSeconds = 60 });
+        var work = target.CommandJobs.Start(owner, ticket);
+        try
+        {
+            var page = await target.CommandJobs.ReadAsync(owner, ticket, 0, 32, TimeSpan.FromSeconds(20), deadline.Token);
+            Assert.Equal("ready", page.Text);
+            Assert.False(page.IsComplete);
+            using var reader = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var following = target.CommandJobs.ReadAsync(owner, ticket, page.NextOffset, 32, TimeSpan.FromSeconds(20), reader.Token);
+            await reader.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => following);
+
+            // A different container operation still cannot take the lease, even
+            // after the idle interval has passed with no output reader attached.
+            using var contender = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                using var lease = await lifecycle.AcquireOperationAsync(name, contender.Token);
+            });
+            Assert.Equal("true", (await runner.RunAsync(["inspect", "-f", "{{.State.Running}}", name], 10, deadline.Token)).Output.Trim());
+            Assert.Same(work, target.CommandJobs.Start(owner, ticket));
+            await File.WriteAllTextAsync(Path.Combine(root, "release"), "", deadline.Token);
+            Assert.Equal(23, (await work.WaitAsync(deadline.Token)).ExitCode);
+            var rest = await target.CommandJobs.ReadAsync(owner, ticket, page.NextOffset, 32, TimeSpan.Zero, deadline.Token);
+            Assert.Equal("done", rest.Text);
+            Assert.True(rest.IsComplete);
+            Assert.Equal(["started"], File.ReadAllLines(Path.Combine(root, "launches")));
+            using var released = await lifecycle.AcquireOperationAsync(name, deadline.Token);
+        }
+        finally
+        {
+            await target.CommandJobs.CancelAsync(owner, ticket);
+            await runner.RunAsync(["rm", "-f", name], 30, CancellationToken.None);
+        }
+    }
+
+    [DockerIntegrationFact]
+    [SupportedOSPlatform("windows")]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
+    [Trait("Category", "System")]
+    [Trait("Capability", "Docker")]
+    [Trait("Size", "Large")]
+    public async Task RealDaemonStopsOnlyTheAttachedShellGroupOnCancellationAndTimeout()
+    {
+        using var scope = TestScope.Create();
+        await using var lifecycle = new DockerContainerLifecycleService();
+        var runner = new DockerCliRunner(scope.Context);
+        var configs = new DockerExecutionWorkspaceConfigService(scope.Context);
+        var target = new DockerExecutionTarget(scope.Context, configs, lifecycle, dockerCliRunner: runner);
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var context = new AgentExecutionTargetContext(Guid.NewGuid(), null, workspace, binding);
+        var name = "sunder-command-test-" + Guid.NewGuid().ToString("N");
+        var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
+        await configs.SaveConfigAsync(binding.BindingId, new(image, name, "/bin/sh"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try
+        {
+            var completed = await ExecuteDockerShellAsync(target, context, new("printf ready; printf diagnostic >&2; exit 23"), deadline.Token);
+            Assert.Equal("readydiagnostic", completed.Output);
+            Assert.Equal(23, completed.ExitCode);
+            var directory = Assert.IsType<string>((await GetDockerExecutionScopeAsync(target, context)).DefaultWorkingDirectory);
+            var sibling = runner.RunAsync(["exec", "-w", directory, name, "/bin/sh", "-c",
+                "touch sibling-ready; while [ ! -e release-sibling ]; do sleep 0.05; done; printf survived"], 60, deadline.Token);
+            await WaitUntilAsync(() => File.Exists(Path.Combine(root, "sibling-ready")));
+            foreach (var timeout in new[] { false, true })
+            {
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                var shell = ExecuteDockerShellAsync(target, context, new(
+                    "sleep 60 & child=$!; printf '%s %s' \"$$\" \"$child\" > pids.tmp; mv pids.tmp pids; wait",
+                    TimeoutSeconds: timeout ? 2 : 60), stop.Token).AsTask();
+                var marker = Path.Combine(root, "pids");
+                await WaitUntilAsync(() => File.Exists(marker), TimeSpan.FromSeconds(20));
+                var pids = (await File.ReadAllTextAsync(marker, deadline.Token)).Split(' ');
+                Assert.Equal(2, pids.Length);
+                Assert.All(pids, pid => Assert.True(int.TryParse(pid, out var value) && value > 1));
+                File.Delete(marker);
+                if (timeout)
+                {
+                    var result = await shell;
+                    Assert.True(result.TimedOut);
+                    Assert.Equal(124, result.ExitCode);
+                }
+                else
+                {
+                    await stop.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => shell);
+                }
+                var absent = await runner.RunAsync(["exec", name, "/bin/sh", "-c",
+                    "for p do if [ -e /proc/\"$p\"/stat ]; then read -r id name state rest < /proc/\"$p\"/stat; [ \"$state\" = Z ] || exit 1; fi; done",
+                    "check", .. pids], 10, deadline.Token);
+                Assert.True(absent.ExitCode == 0, "The cancelled job or its child is still running.");
+                Assert.False(sibling.IsCompleted);
+            }
+            await File.WriteAllTextAsync(Path.Combine(root, "release-sibling"), "", deadline.Token);
+            var survivor = await sibling;
+            Assert.Equal(0, survivor.ExitCode);
+            Assert.Equal("survived", survivor.Output);
+        }
+        finally
+        {
+            await runner.RunAsync(["rm", "-f", name], 30, CancellationToken.None);
+        }
     }
 
     [Fact]
@@ -1099,7 +1291,8 @@ public sealed class DockerWorkspaceExecutionTests
     private static ValueTask<DockerWorkerModels.AgentShellCommandResult> ExecuteDockerShellAsync(
         DockerExecutionTarget target,
         AgentExecutionTargetContext context,
-        AgentShellCommandRequest request)
+        AgentShellCommandRequest request,
+        CancellationToken cancellationToken = default)
         => target.ExecuteShellAsync(new()
         {
             Context = ToDockerExecutionContext(context),
@@ -1109,7 +1302,7 @@ public sealed class DockerWorkspaceExecutionTests
                 WorkingDirectory = request.WorkingDirectory,
                 TimeoutSeconds = request.TimeoutSeconds,
             },
-        });
+        }, cancellationToken);
 
     private static ValueTask<DockerWorkerModels.AgentScopedInstructionDiscoveryResult> DiscoverDockerInstructionsAsync(
         DockerExecutionTarget target,

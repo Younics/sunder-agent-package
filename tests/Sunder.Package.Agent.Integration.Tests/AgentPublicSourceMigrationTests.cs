@@ -32,7 +32,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             var baselineBytes = File.ReadAllBytes(baselinePath);
             var owned = JsonNode.Parse(baselineBytes)!["contracts"]!.AsObject()
                 .Where(entry => entry.Value!["current"]!["exposure"]!.GetValue<string>() == "public").ToArray();
-            Assert.Equal(19, owned.Length);
+            Assert.Equal(20, owned.Length);
             var descriptors = new Dictionary<string, SunderRpcContractDescriptor>(StringComparer.Ordinal);
             foreach (var entry in owned)
             {
@@ -48,7 +48,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             using (var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(sourceRoot, "obj", configuration, "net10.0/sunder-analysis",
                 System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, "sunder-rpc/authoring-receipt.v1.json"))))
             {
-                Assert.Equal(22, receipt.RootElement.GetProperty("bundles").GetArrayLength());
+                Assert.Equal(23, receipt.RootElement.GetProperty("bundles").GetArrayLength());
                 Assert.Equal(13, receipt.RootElement.GetProperty("providers").GetArrayLength());
                 var contractIds = receipt.RootElement.GetProperty("contracts").EnumerateArray().ToDictionary(
                     contract => contract.GetProperty("contractKey").GetString()!, contract => contract.GetProperty("contractId").GetString()!, StringComparer.Ordinal);
@@ -83,7 +83,7 @@ public sealed partial class AgentPublicSourceMigrationTests
                 Assert.True(generated.IsInterface);
                 Assert.Equal(count, generated.GetMethods().Length);
             }
-            foreach (var (name, count) in new[] { ("WorkspaceEditor", 4), ("PermissionSurface", 1), ("ProfileCapabilityConsumer", 1), ("SelectableCapabilityProvider", 3), ("EmbeddingProvider", 6), ("ToolSource", 8), ("ToolExecutionObserved", 2), ("DurableLifecycleObserver", 2), ("SystemPromptContributor", 2), ("ChatProvider", 6) })
+            foreach (var (name, count) in new[] { ("ExecutionCommands", 4), ("WorkspaceEditor", 4), ("PermissionSurface", 1), ("ProfileCapabilityConsumer", 1), ("SelectableCapabilityProvider", 3), ("EmbeddingProvider", 6), ("ToolSource", 8), ("ToolExecutionObserved", 2), ("DurableLifecycleObserver", 2), ("SystemPromptContributor", 2), ("ChatProvider", 6) })
             {
                 var extension = assembly.GetType("Sunder.Package.Agent.Rpc.Public." + name + "Service", true)!;
                 Assert.True(extension.IsInterface);

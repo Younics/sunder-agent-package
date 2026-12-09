@@ -1,11 +1,10 @@
 # RPC Contract Catalog
 
-AI Agent owns 19 public contracts under `younics.ai.agent`, each starting its
-contract identity family at `1.0.0`, independently of the package version.
-Private contracts follow the package version; the platform-owned
+AI Agent 2.x owns 20 public contracts under `younics.ai.agent`, versioned independently
+of the package. Private contracts follow their owning package versions; the platform-owned
 `sunder.stack.contributor` remains `2.0.0`. Five public contracts are owned concrete
-services; 14 are declaration-only extension contracts. The third-party integration surface
-contains 13 provider contracts and five base-Agent APIs;
+services; 15 are declaration-only extension contracts. The third-party integration surface
+contains 14 provider contracts and five base-Agent APIs;
 `younics.ai.agent.tool.execution.observed` is the reserved first-party bridge.
 Each provider declaration has a stable provider id,
 contract id/version, host-stamped owner and opaque endpoint reference. See the
@@ -33,6 +32,7 @@ contract id/version, host-stamped owner and opaque endpoint reference. See the
 | `younics.ai.agent.behavior.loop` | `behavior-loop` | Base Agent or orchestration package | Loop descriptor and one run invocation |
 | `younics.ai.agent.tool.source` | `tool-source` | Tool, MCP, skill, or subagent package | Discovery, readiness, preflight, permission, execution, presentation |
 | `younics.ai.agent.execution.target` | `execution-target` | Local, container, or remote execution package | Declared execution facets and bounded operations |
+| `younics.ai.agent.execution.commands` | `execution-commands` | Execution package with live commands | Reserve, start, read and cancel tickets bound to the selected target, session, workspace and binding |
 | `younics.ai.agent.permission.surface` | `permission-surface` | Tool or execution package | Stable action and boundary declarations |
 | `younics.ai.agent.system.prompt.contributor` | `system-prompt-contributor` | Trusted instruction package | Identity and trusted prompt blocks |
 | `younics.ai.agent.prompt.context.contributor` | `prompt-context-contributor` | Memory, skill, files, or subagent package | Reference context and optional acknowledgment |
@@ -87,7 +87,7 @@ It uses the existing Save flow and grants no permissions or workspace access.
 - Durable lifecycle handlers must be idempotent by event id because delivery is at least once.
 - Session cleaners must be bounded and idempotent because pending jobs survive restart and provider absence.
 
-The 14 declaration-only contracts live under the owner's `Rpc/Public`; the four
+The 15 declaration-only contracts live under the owner's `Rpc/Public`; the four
 owned public services declare their APIs on their implementations under `Services`.
 External implementations use contract-scoped generated Services and the shared
 Models namespace. File-local type aliases keep signatures natural; the

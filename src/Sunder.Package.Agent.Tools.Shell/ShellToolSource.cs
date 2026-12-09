@@ -18,12 +18,18 @@ namespace Sunder.Package.Agent.Tools.Shell;
 [SunderServiceProvider(typeof(IPromptContextContributorService), ProviderId = "shell.prompt.context")]
 public sealed partial class ShellToolSource : IToolSourceService, IPermissionSurfaceService, IPromptContextContributorService
 {
+    private readonly ShellCommandRuns? _commands;
+    public ShellToolSource() { }
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    internal ShellToolSource(ShellCommandRuns commands) => _commands = commands;
+
     private static readonly AgentToolDescriptor Descriptor = new()
     {
         ToolId = "shell", DisplayName = "Shell Command", Description = ShellDescription,
         IsReadOnly = false, RequiresNetwork = false,
         ArgumentsJsonSchema = """
-        {"type":"object","properties":{"command":{"type":"string"},"workingDirectory":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400}},"required":["command"],"additionalProperties":false}
+        {"type":"object","properties":{"command":{"type":"string"},"workingDirectory":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400},"foregroundWaitSeconds":{"type":"integer","minimum":0,"maximum":60}},"required":["command"],"additionalProperties":false}
         """,
         SourceKind = "workspace", SourceId = "shell", SourceDisplayName = "Workspace Shell",
         Aliases = ["bash"], RuntimeInstructions = ShellInstructions, Priority = AgentToolPriority.Low,
@@ -204,9 +210,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             cancellationToken,
             async (target, descriptor, invocationToken) =>
             {
-                var result = await target.ExecuteShellAsync(new()
-                {
-                    Context = TargetContext(context.SessionId, context.ProfileId, context.Workspace, context.ExecutionBinding) with
+                var targetContext = TargetContext(context.SessionId, context.ProfileId, context.Workspace, context.ExecutionBinding) with
                     {
                         AllowOutsideConfiguredScope = context.AllowOutsideConfiguredScope,
                         ApprovedResourceReferences = context.ApprovedResourceReferences,
@@ -214,21 +218,15 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
                         ApprovedResourceCapabilities = context.ApprovedResourceCapabilities,
                         ResourceOperation = context.ResourceOperation,
                         ExpectedConfigurationGeneration = context.ExecutionTargetConfigurationGeneration,
-                    },
-                    Request = new() { Command = args.Command, WorkingDirectory = args.WorkingDirectory, TimeoutSeconds = args.TimeoutSeconds },
-                }, invocationToken);
-
-                var content = string.IsNullOrWhiteSpace(result.Output)
-                    ? $"Command exited with code {result.ExitCode} and no output."
-                    : result.Output;
-                return new AgentToolResult
-                {
-                    ToolId = request.ToolId, Summary = result.TimedOut ? "Shell command timed out" : $"Shell command exited with code {result.ExitCode}",
-                    Content = content, WasTruncated = result.WasTruncated, IsError = result.ExitCode != 0,
-                    ErrorCode = result.ExitCode == 0 ? null : result.TimedOut ? AgentToolResultErrorCodes.ShellTimeout : AgentToolResultErrorCodes.ShellNonZeroExit,
-                    BackendId = $"{descriptor.TargetKind}:{descriptor.TargetId}", StructuredPayloadJson = null, Sources = null, PresentationPayloadJson = null,
-                    RequiresPromptContextRefresh = true,
-                };
+                    };
+                var command = new AgentShellCommandRequest { Command = args.Command, WorkingDirectory = args.WorkingDirectory, TimeoutSeconds = args.TimeoutSeconds };
+                if (_commands is not null && ShellCommandRuns.HasRunIdentity(context))
+                    return await _commands.ExecuteAsync(context, request, targetLease.Reference, descriptor, targetContext, command,
+                        args.ForegroundWaitSeconds, invocationToken).ConfigureAwait(false);
+                if (args.ForegroundWaitSeconds is not null)
+                    return Error(request.ToolId, "A foreground wait requires a live command target and a durable Agent run.", "shell-live-unavailable");
+                var result = await target.ExecuteShellAsync(new() { Context = targetContext, Request = command }, invocationToken);
+                return Completed(request.ToolId, descriptor, result);
             },
             () => Error(
                 request.ToolId,
@@ -236,6 +234,17 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
                 AgentToolResultErrorCodes.PackageUnavailable),
             preserveDispatchFailure: true);
     }
+
+    internal static AgentToolResult Completed(string toolId, AgentExecutionTargetDescriptor descriptor, AgentShellCommandResult result)
+        => new()
+        {
+            ToolId = toolId, Summary = result.TimedOut ? "Shell command timed out" : $"Shell command exited with code {result.ExitCode}",
+            Content = string.IsNullOrWhiteSpace(result.Output) ? $"Command exited with code {result.ExitCode} and no output." : result.Output,
+            WasTruncated = result.WasTruncated, IsError = result.ExitCode != 0,
+            ErrorCode = result.ExitCode == 0 ? null : result.TimedOut ? AgentToolResultErrorCodes.ShellTimeout : AgentToolResultErrorCodes.ShellNonZeroExit,
+            BackendId = $"{descriptor.TargetKind}:{descriptor.TargetId}", StructuredPayloadJson = null, Sources = null, PresentationPayloadJson = null,
+            RequiresPromptContextRefresh = true,
+        };
 
     public ValueTask<AgentPermissionRequest?> PermissionAsync(
         CYounics_Ai_Agent_Tool_Source_ToolSourcePermissionRequest invocation,
@@ -392,7 +401,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         => string.Equals(toolId, Descriptor.ToolId, StringComparison.OrdinalIgnoreCase)
            || (Descriptor.Aliases?.Any(alias => string.Equals(alias, toolId, StringComparison.OrdinalIgnoreCase)) ?? false);
 
-    private static AgentToolResult Error(string toolId, string message, string code)
+    internal static AgentToolResult Error(string toolId, string message, string code)
         => new()
         {
             ToolId = toolId, Summary = message, Content = AgentToolPresentationMarkdown.BuildFailureMarkdown("Shell tool failed", message),
@@ -425,7 +434,8 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         if (!AgentToolArgumentObject.TryParse(argumentsJson, out var arguments, out error)
             || !arguments!.TryReadRequiredString("command", out var command, out error)
             || !arguments.TryReadOptionalString("workingDirectory", out var workingDirectory, out error)
-            || !arguments.TryReadOptionalInt32("timeoutSeconds", out var timeoutSeconds, out error))
+            || !arguments.TryReadOptionalInt32("timeoutSeconds", out var timeoutSeconds, out error)
+            || !arguments.TryReadOptionalInt32("foregroundWaitSeconds", out var foregroundWait, out error))
         {
             error = $"Invalid shell arguments: {error ?? "arguments were empty or invalid."}";
             return false;
@@ -437,7 +447,12 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             return false;
         }
 
-        args = new ShellArgs(command!, workingDirectory, timeoutSeconds);
+        if (!BoundedValue.IsInRange(foregroundWait, 0, 60))
+        {
+            error = "Invalid shell arguments: foregroundWaitSeconds must be between 0 and 60.";
+            return false;
+        }
+        args = new ShellArgs(command!, workingDirectory, timeoutSeconds, foregroundWait);
         return true;
     }
 
@@ -445,7 +460,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
     {
         var builder = new StringBuilder();
         builder.AppendLine(AgentToolPresentationMarkdown.BuildFencedMarkdown("Command", "sh", args.Command));
-        if (!string.IsNullOrWhiteSpace(args.WorkingDirectory) || args.TimeoutSeconds is not null)
+        if (!string.IsNullOrWhiteSpace(args.WorkingDirectory) || args.TimeoutSeconds is not null || args.ForegroundWaitSeconds is not null)
         {
             builder.AppendLine();
             builder.AppendLine("**Options**");
@@ -458,6 +473,8 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             {
                 builder.Append("- Timeout: `").Append(args.TimeoutSeconds.Value).AppendLine("s`");
             }
+            if (args.ForegroundWaitSeconds is { } wait)
+                builder.Append("- Foreground wait: `").Append(wait).AppendLine("s`");
         }
 
         return builder.ToString().Trim();
@@ -466,7 +483,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
     private static string FormatCount(int count, string noun)
         => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
-    private sealed record ShellArgs(string Command, string? WorkingDirectory = null, int? TimeoutSeconds = null);
+    private sealed record ShellArgs(string Command, string? WorkingDirectory = null, int? TimeoutSeconds = null, int? ForegroundWaitSeconds = null);
 
     private const string ShellDescription = "Execute a non-interactive command in the selected workspace executor.";
 
@@ -480,6 +497,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         - Use the workingDirectory parameter instead of changing directories inside the command when possible.
         - Quote paths that contain spaces.
         - Capture the command output and report relevant failures.
+        - On a live target, foregroundWaitSeconds controls how long to wait for a result; timeoutSeconds controls how long the command may run. A command shown as running can be opened in Commands. Do not launch it again.
         - Scoped AGENTS.md mutation preflight applies only to structured Files tools. Shell command paths cannot be inferred safely, so do not claim that shell mutations are instruction-enforced. Shell completion refreshes workspace-root and previously known scoped claims for the next provider cycle.
         """;
 }

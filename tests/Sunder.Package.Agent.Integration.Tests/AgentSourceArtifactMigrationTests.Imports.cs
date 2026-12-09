@@ -38,14 +38,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(selected, File.ReadAllBytes(Path.Combine(directory, "sunder-contracts.lock.json")));
             using var locked = JsonDocument.Parse(selected);
             var artifact = locked.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
-            Assert.Equal(20, artifact.GetProperty("publicContractCount").GetInt32());
-            Assert.Equal(20, artifact.GetProperty("contracts").EnumerateObject().Count());
+            Assert.Equal(21, artifact.GetProperty("publicContractCount").GetInt32());
+            Assert.Equal(21, artifact.GetProperty("contracts").EnumerateObject().Count());
             Assert.False(artifact.GetProperty("contracts").TryGetProperty("younics.ai.agent.owner.runtime", out _));
             Assert.Equal("platform", artifact.GetProperty("contracts").GetProperty("sunder.stack.contributor").GetProperty("authorityKind").GetString());
             using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj", BuilderSourceMigrationTests.FixtureConfiguration, "net10.0/sunder-rpc/authoring-receipt.v1.json")));
-            Assert.Equal(isProvider ? 1 : 19, receipt.RootElement.GetProperty("bundles").GetArrayLength());
+            Assert.Equal(isProvider ? 1 : 20, receipt.RootElement.GetProperty("bundles").GetArrayLength());
             Assert.Equal(isProvider ? 1 : 0, receipt.RootElement.GetProperty("providers").GetArrayLength());
-            Assert.Equal(isProvider ? 0 : 19, receipt.RootElement.GetProperty("uses").GetArrayLength());
+            Assert.Equal(isProvider ? 0 : 20, receipt.RootElement.GetProperty("uses").GetArrayLength());
             Assert.Empty(receipt.RootElement.GetProperty("platformImports").EnumerateArray());
             Assert.DoesNotContain(receipt.RootElement.GetProperty("contracts").EnumerateArray(), contract => contract.GetProperty("contractId").GetString() is "sunder.stack.contributor" or "younics.ai.agent.owner.runtime");
             if (!isProvider) Assert.Single(receipt.RootElement.GetProperty("uses").EnumerateArray(), use => use.GetProperty("required").GetBoolean());
@@ -82,7 +82,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var catalogs = consumerAssembly.GetTypes().Where(type => type.IsClass && !type.IsAbstract
                 && !type.ContainsGenericParameters && type.GetInterfaces().Any(contract => contract.IsGenericType
                     && contract.GetGenericTypeDefinition() == typeof(IServiceProviders<>))).ToArray();
-            Assert.Equal(19, catalogs.Length);
+            Assert.Equal(20, catalogs.Length);
             Assert.All(catalogs, catalog => Assert.Single(catalog.GetInterfaces(), contract => contract.IsGenericType
                 && contract.GetGenericTypeDefinition() == typeof(IServiceProviders<>)));
             var instance = Activator.CreateInstance(providerAssembly.GetType("ExternalCleaner", true)!)!;

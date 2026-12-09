@@ -27,7 +27,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
         Assert.Empty(receipt.GetProperty("packageArtifactImports").EnumerateArray());
         using var export = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(CanonicalAgentRoles.AnalysisRoot, "package-export.v1.json")));
         Assert.Equal(OwnerVersion, export.RootElement.GetProperty("packageVersion").GetString());
-        Assert.Equal(21, export.RootElement.GetProperty("contracts").GetArrayLength());
+        Assert.Equal(22, export.RootElement.GetProperty("contracts").GetArrayLength());
         Assert.DoesNotContain(export.RootElement.GetProperty("contracts").EnumerateArray(), value => value.GetProperty("contractId").GetString() == "sunder.stack.contributor");
 
         var catalog = Environment.GetEnvironmentVariable("SUNDER_AGENT_SOURCE_PLATFORM_CATALOG");

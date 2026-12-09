@@ -2,6 +2,7 @@ extern alias AgentApp;
 
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using AgentApp::Sunder.Package.Agent.Shared.PackageViews;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Headless;
@@ -164,6 +165,43 @@ public sealed class AgentChatLayoutTests
             Commands.Add(command);
             return command.Kind == AgentRunCommandKind.Replace ? ConfirmReplace.Task.WaitAsync(token) : Task.CompletedTask;
         }
+    }
+
+    [AvaloniaFact]
+    public async Task SessionActionsStopTargetsTheClickedSessionBetweenTurns()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var original = Assert.Single(services.SessionService.ListSessions());
+        services.SessionService.CreateSession("Other session", workspaceId: original.WorkspaceId, profileId: original.ProfileId);
+        using var view = CreateAgentChatView(scope, services, profiles);
+        var window = new Window { Width = 900, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
+            var displayed = Assert.IsType<AgentSessionListItemViewModel>(model.SelectedSession);
+            var other = Assert.Single(model.Sessions, item => item.SessionId != displayed.SessionId);
+            var picker = Assert.Single(view.GetVisualDescendants().OfType<ComboBox>(),
+                item => item.Name?.EndsWith("SessionComboBox", StringComparison.Ordinal) == true && item.IsEffectivelyVisible);
+            picker.IsDropDownOpen = true;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            var actions = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                button => button.DataContext == other && AutomationProperties.GetName(button) == "Session actions");
+            actions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            var stop = Assert.Single(window.GetVisualDescendants().OfType<MenuItem>(), item => Equals(item.Header, "Stop session work"));
+            Assert.True(stop.IsEffectivelyEnabled);
+            Assert.Same(model.StopRunCommand, stop.Command);
+            Assert.Same(other, stop.CommandParameter);
+            await Assert.IsAssignableFrom<IAsyncRelayCommand>(stop.Command).ExecuteAsync(stop.CommandParameter);
+            Assert.Equal("No active run to stop.", other.StatusText);
+            Assert.NotEqual(other.StatusText, displayed.StatusText);
+            Assert.Same(displayed, model.SelectedSession);
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]

@@ -24,7 +24,7 @@
       "key": "agent-execution-docker",
       "packageId": "younics.ai.agent.execution.docker",
       "projectPath": "src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj",
-      "providerIds": ["docker.execution.target", "docker.presentation", "docker.stack", "docker.workspace.editor"],
+      "providerIds": ["docker.execution.target", "docker.execution.target.commands", "docker.presentation", "docker.stack", "docker.workspace.editor"],
       "releaseTitle": "AI Agent - Docker Execution",
       "artifactName": "sunder-agent-execution-docker-package",
       "artifactType": "sunderpkg"
@@ -33,7 +33,7 @@
       "key": "agent-execution-local",
       "packageId": "younics.ai.agent.execution.local",
       "projectPath": "src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj",
-      "providerIds": ["local.execution.target", "local.presentation", "local.workspace.editor"],
+      "providerIds": ["local.execution.target", "local.execution.target.commands", "local.presentation", "local.workspace.editor"],
       "releaseTitle": "AI Agent - Local Execution",
       "artifactName": "sunder-agent-execution-local-package",
       "artifactType": "sunderpkg"
@@ -123,7 +123,7 @@
       "key": "agent-tools-shell",
       "packageId": "younics.ai.agent.tools.shell",
       "projectPath": "src/Sunder.Package.Agent.Tools.Shell/Sunder.Package.Agent.Tools.Shell.csproj",
-      "providerIds": ["shell.permissions", "shell.prompt.context", "shell.tools"],
+      "providerIds": ["shell.commands", "shell.permissions", "shell.prompt.context", "shell.tools"],
       "releaseTitle": "AI Agent - Shell",
       "artifactName": "sunder-agent-tools-shell-package",
       "artifactType": "sunderpkg"
@@ -143,7 +143,7 @@
       "app-bridge.v1", "background-services.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1",
       "notifications.v1", "packaging.v1", "role-local-workspace.v1", "rpc.call-ownership.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "runtime-generations.v1",
       "settings-navigation.v1", "settings-views.v1", "shell-view.v1",
-      "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v2"
+      "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-execution-observations.v1", "worker-protocol.v2"
     ],
     "younics.sunder.package.maker": [
       "app-activation-services.v1", "app-bridge.v1", "app-state-updates.v1", "background-processes.v1", "contributions.v1", "core.v1", "development-toolchain.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
@@ -207,8 +207,9 @@
       "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "storage.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.shell": [
-      "contributions.v1", "core.v1", "execution-runtime.v1",
-      "packaging.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "worker-protocol.v2"
+      "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1",
+      "packaging.v1", "role-local-workspace.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1",
+      "shell-view.v1", "storage.v1", "theming.v1", "views.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.web": [
       "contributions.v1", "core.v1", "execution-runtime.v1",

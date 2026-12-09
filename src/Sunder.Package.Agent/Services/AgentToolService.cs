@@ -18,7 +18,8 @@ public sealed partial class AgentToolService(
     AgentExecutionTargetService executionTargetService,
     IServiceProviders<AgentServices.IToolSourceService> sources,
     IServiceProviders<AgentServices.IToolExecutionObservedService> observedExecutions,
-    AgentAttachmentService? attachmentStore = null)
+    AgentAttachmentService? attachmentStore = null,
+    AgentRunShellCommands? shellCommands = null)
 {
     private readonly AgentSessionService _sessionService = sessionService;
     private readonly AgentWorkspaceService _workspaceService = workspaceService;
@@ -142,12 +143,13 @@ public sealed partial class AgentToolService(
             {
                 return PermissionContextChangedResult(toolId);
             }
+            var reserveShell = shellCommands is not null && AgentRunShellCommands.IsRunCommand(resolvedTool.Invocation, context);
             var executionContext = context with
             {
                 ResourceOperation = CreateResourceOperation(
                     context,
                     resolvedTool.Invocation,
-                    ResolveActionId(toolId),
+                    reserveShell ? AgentShellCommandReservation.ReserveAction : ResolveActionId(toolId),
                     canIssueOutsideAuthority: false),
             };
             var request = new AgentToolRequest(toolId, argumentsJson);
@@ -165,6 +167,17 @@ public sealed partial class AgentToolService(
                     executionContext,
                     request,
                     cancellationToken)).ConfigureAwait(false);
+            if (reserveShell && result.ErrorCode == AgentShellCommandReservation.Reserved)
+            {
+                // Reserve does not execute anything. Check the approved workspace again at
+                // the actual launch, after both Shell and Agent have journaled the ticket.
+                ValueTask<AgentToolResult?> StartInWorkspace(AgentServices.IExecutionCommandsService issuer,
+                    AgentCommandTicket ticket, CancellationToken token)
+                    => StartWorkspaceBoundInvocation<AgentToolResult?>(workspace, executionBinding, PermissionContextChangedResult(toolId),
+                        async () => { await issuer.StartCommandAsync(ticket, token).ConfigureAwait(false); return null; });
+                return await shellCommands!.ExecuteReservedAsync(resolvedTool.Invocation, executionContext, result,
+                    StartInWorkspace, cancellationToken).ConfigureAwait(false);
+            }
             try { return await AdoptToolImageAsync(result, context, cancellationToken).ConfigureAwait(false); }
             catch (Exception error) when (error is InvalidDataException or JsonException or FormatException or InvalidOperationException)
             { return new(toolId, "Tool image rejected", Content: "The returned image could not be validated or stored. No image was sent to the model.", IsError: true, ErrorCode: "tool-image-invalid"); }

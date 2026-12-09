@@ -40,10 +40,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var manifestStream = archive.GetEntry("manifest/sunder-package.json")!.Open();
         using var manifest = JsonDocument.Parse(manifestStream);
         var value = manifest.RootElement;
-        Assert.Equal(4, value.GetProperty("contractBundles").GetArrayLength()); Assert.Equal(4, value.GetProperty("provides").GetArrayLength());
+        Assert.Equal(5, value.GetProperty("contractBundles").GetArrayLength()); Assert.Equal(5, value.GetProperty("provides").GetArrayLength());
         var use = Assert.Single(value.GetProperty("usesContracts").EnumerateArray());
         Assert.Equal("app", use.GetProperty("role").GetString()); Assert.True(use.GetProperty("required").GetBoolean());
-        Assert.Equal(2, value.GetProperty("providerImports").GetArrayLength()); Assert.Single(value.GetProperty("platformImports").EnumerateArray());
+        Assert.Equal(3, value.GetProperty("providerImports").GetArrayLength()); Assert.Single(value.GetProperty("platformImports").EnumerateArray());
         Assert.True(!value.TryGetProperty("packageApiImports", out var apis) || apis.GetArrayLength() == 0);
         Assert.Equal("required", Assert.Single(value.GetProperty("dependsOn").EnumerateArray()).GetProperty("presence").GetString());
         await ProjectCanonicalWorker(worker);
@@ -55,8 +55,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await active.Prepare(); await active.Activate();
             Assert.True(active.StateReads >= 2);
             var descriptor = await active.Invoke("docker.execution.target", "execution-target", "describe", new { });
-            Assert.Equal(9, descriptor.GetProperty("facets").GetArrayLength());
-            Assert.DoesNotContain(descriptor.GetProperty("facets").EnumerateArray(), item => item.GetString() == "resource-resolution");
+            var facets = descriptor.GetProperty("facets").EnumerateArray().Select(item => item.GetString()).ToArray();
+            Assert.Equal(10, facets.Length);
+            Assert.Contains("live-commands", facets);
+            Assert.Contains("media-file-read", facets);
+            Assert.DoesNotContain("resource-resolution", facets);
             Assert.True((await active.Invoke("docker.stack", "stack-contributor", "metadata", new { })).GetProperty("supportsImport").GetBoolean());
             await active.Shutdown();
         }

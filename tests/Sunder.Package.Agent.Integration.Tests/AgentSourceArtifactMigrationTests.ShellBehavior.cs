@@ -19,7 +19,18 @@ using LocalWorker::Sunder.Package.Agent.Execution.Local;
 
 public sealed partial class AgentSourceArtifactMigrationTests
 {
-    private static async Task VerifyShellBehavior(string worker, string localWorker)
+    [AgentPublicSourceMigrationFact]
+    public Task ShellGeneratedRoles_ExerciseSelectedExecutionContract()
+    {
+        var shell = CanonicalPackageRoles.Source("Tools.Shell");
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(shell, "bin", CanonicalPackageRoles.Configuration,
+            "net10.0/sunder-dev/manifest/sunder-package.json")));
+        var live = manifest.RootElement.GetProperty("usesContracts").EnumerateArray()
+            .Any(use => use.GetProperty("contractId").GetString() == "younics.ai.agent.execution.commands");
+        return VerifyShellBehavior(shell, CanonicalPackageRoles.Source("Execution.Local"), live);
+    }
+
+    private static async Task VerifyShellBehavior(string worker, string localWorker, bool liveCommands)
     {
         var load = new AssemblyLoadContext("shell-generated-local-execution", isCollectible: true);
         try
@@ -37,12 +48,21 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await using var ownedLocal = localLifetime;
             var targetRegistration = Assert.Single(localOptions.Providers, provider => provider.ProviderId == "local.execution.target");
             var target = new FilesTargetProbe(targetRegistration.Handler);
+            var commandRegistration = localOptions.Providers.SingleOrDefault(provider => provider.ProviderId == "local.execution.target.commands");
+            Assert.Equal(liveCommands, commandRegistration is not null);
+            var commandTarget = commandRegistration is null ? null : new FilesTargetProbe(commandRegistration.Handler);
+            var localActivation = Guid.NewGuid();
             var descriptor = CurrentPublicRpcDescriptors.Get(RegressionTestBindings.ExecutionTargets);
             foreach (var provider in localOptions.Providers)
             {
                 var contract = provider.ProviderId == "local.presentation" ? CurrentPrivateRpcDescriptors.Get("younics.ai.agent.execution.local.presentation") : CurrentPublicRpcDescriptors.Get(provider.ContractId);
-                var handler = provider.ProviderId == "local.execution.target" ? (ISunderRpcServiceHandler)target : provider.Handler;
-                state.Add(localContext.PackageId, contract, handler, handler, Noop.Instance, provider.ProviderId, localContext.Version);
+                var handler = provider.ProviderId switch
+                {
+                    "local.execution.target" => target,
+                    "local.execution.target.commands" => commandTarget!,
+                    _ => provider.Handler,
+                };
+                state.Add(localContext.PackageId, contract, handler, handler, Noop.Instance, provider.ProviderId, localContext.Version, localActivation);
             }
             var localRpc = new RegressionTestRpcClient(state, localContext.PackageId);
             await using var targetReceiver = new GeneratedServiceTestScope(localRpc);
@@ -85,10 +105,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Null(runtime.GetType("Sunder.Package.Agent.Tools.Shell.Rpc.ShellExecutionBindings"));
             Assert.NotNull(services.GetService(runtime.GetType("Sunder.Package.Agent.Tools.Shell.ShellToolSource", true)!));
             var registrations = options.Providers.ToDictionary(provider => provider.ProviderId);
-            Assert.Equal(new[] { "shell.permissions", "shell.prompt.context", "shell.tools" }, registrations.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(new[] { "shell.commands", "shell.permissions", "shell.prompt.context", "shell.tools" }, registrations.Keys.Order(StringComparer.Ordinal));
             foreach (var provider in options.Providers)
             {
-                var expected = CurrentPublicRpcDescriptors.Get(provider.ContractId);
+                var expected = provider.ProviderId == "shell.commands" ? CurrentPrivateRpcDescriptors.Get(provider.ContractId)
+                    : CurrentPublicRpcDescriptors.Get(provider.ContractId);
                 Assert.Equal(expected.Sha256, provider.DescriptorSha256); Assert.Equal(expected.AbiSha256, provider.AbiSha256);
                 state.Add("younics.ai.agent.tools.shell", expected, provider.Handler, provider.Handler, Noop.Instance, provider.ProviderId, context.Version);
             }
@@ -117,6 +138,18 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(AgentPermissionBoundaryIds.SelectedExecutionTarget, permission.BoundaryId); Assert.True(permission.IsMutation);
             Assert.Equal(echo, permission.Command); Assert.Empty(permission.ResourceCapabilities);
             Assert.Null(await toolSource.PreflightAsync(execution, new("shell", JsonSerializer.Serialize(new { command = echo }))));
+            if (commandTarget is not null)
+            {
+                await VerifyLiveShellCommand(workspaceRoot, execution, context, state, commandTarget, target, Execute);
+                await VerifyRunOwnedShell(workspaceRoot, workspace, binding, state, commandTarget);
+            }
+            else
+            {
+                var unary = ShellRunContext(execution, "unary-call", context.PackageId);
+                Assert.False((await Execute("shell", new { command = echo }, unary)).IsError);
+                Assert.Equal("shell-live-unavailable", (await Execute("shell", new { command = echo, foregroundWaitSeconds = 0 },
+                    ShellRunContext(execution, "live-not-selected", context.PackageId))).ErrorCode);
+            }
             var session = new AgentSessionContextRecord(sessionId, "profile.shell", "Shell", "Shell", AgentSessionState.Active);
             var run = new AgentRunContextRecord(runId, 1, AgentRunStatus.Running, false, now);
             var prompt = await promptClient.ContributeAsync(new AgentPromptContextRequest(

@@ -8,7 +8,13 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Local;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "local.execution.target")]
-public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDisposable, Sunder.Sdk.Worker.ISunderWorkerSettingsSchemaProvider
+#if SUNDER_AGENT_LIVE_COMMANDS
+[SunderServiceProvider(typeof(Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService), ProviderId = "local.execution.target.commands")]
+#endif
+public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDisposable, IAsyncDisposable, Sunder.Sdk.Worker.ISunderWorkerSettingsSchemaProvider
+#if SUNDER_AGENT_LIVE_COMMANDS
+    , Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService
+#endif
 {
     private readonly LocalExecutionWorkspaceConfigService _configService;
     private readonly IPackageContext _packageContext;
@@ -16,6 +22,8 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     private readonly LocalShellExecutor _shellExecutor;
     private readonly LocalProcessExecutor _processExecutor;
     private readonly LocalResourceReference _resourceReferences;
+    private readonly HostMutationGate _workspaceWriters = new(StringComparer.OrdinalIgnoreCase);
+    internal TargetCommandJobs CommandJobs { get; } = new();
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public LocalExecutionTarget(IPackageContext packageContext, LocalExecutionWorkspaceConfigService configService, LocalShellCatalogService shellCatalogService)
@@ -47,6 +55,9 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         Facets =
         [
             AgentExecutionFacetIds.ProcessExecution,
+#if SUNDER_AGENT_LIVE_COMMANDS
+            AgentExecutionFacetIds.LiveCommands,
+#endif
             AgentExecutionFacetIds.ResourceResolution,
             AgentExecutionFacetIds.ResourceAuthority,
             AgentExecutionFacetIds.ExecutionScope,
@@ -154,20 +165,38 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         return ValueTask.CompletedTask;
     }
 
-    public async ValueTask<AgentShellCommandResult> ExecuteShellAsync(
+    public ValueTask<AgentShellCommandResult> ExecuteShellAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteShellRequest invocation,
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
-        var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        return await _shellExecutor.ExecuteShellAsync(config, context, request, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return CommandJobs.RunForegroundAsync(CommandJobScope.From(context), ReserveCommand(context, request), cancellationToken);
     }
+
+    internal Guid ReserveCommand(AgentExecutionTargetContext context, AgentShellCommandRequest request)
+        => CommandJobs.Reserve(CommandJobScope.From(context), async (output, stop) =>
+        {
+            using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, stop).ConfigureAwait(false);
+            var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
+            return await _shellExecutor.ExecuteShellAsync(config, context, request, stop, output).ConfigureAwait(false);
+        });
+
+#if SUNDER_AGENT_LIVE_COMMANDS
+    public ValueTask<AgentCommandTicket> ReserveCommandAsync(CYounics_Ai_Agent_Execution_Commands_ExecutionCommandsReserveCommandRequest request, CancellationToken token = default)
+        => TargetCommandJobs.ReserveTicket(request, ReserveCommand, token);
+    public ValueTask StartCommandAsync(AgentCommandTicket ticket, CancellationToken token = default) => CommandJobs.StartTicketAsync(ticket, token);
+    public ValueTask<AgentCommandPage> ReadCommandAsync(CYounics_Ai_Agent_Execution_Commands_ExecutionCommandsReadCommandRequest request, CancellationToken token = default)
+        => CommandJobs.ReadTicketAsync(request, token);
+    public ValueTask CancelCommandAsync(AgentCommandTicket ticket, CancellationToken token = default) => CommandJobs.CancelTicketAsync(ticket, token);
+#endif
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         return await _processExecutor.ExecuteProcessAsync(config, context, request, cancellationToken);
     }
@@ -268,6 +297,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         return await LocalFileSystemExecutor.WriteFileAsync(
             config,
@@ -284,6 +314,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         return await LocalFileSystemExecutor.DeleteFileAsync(
             config,
@@ -311,7 +342,13 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
 
     internal LocalResourceReference ResourceReferences => _resourceReferences;
 
-    public void Dispose() => _resourceReferences.Dispose();
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await CommandJobs.DisposeAsync().ConfigureAwait(false); }
+        finally { _resourceReferences.Dispose(); }
+    }
 
     private async Task<AgentExecutionTargetReadiness> GetReadinessCoreAsync(
         AgentExecutionTargetContext context,

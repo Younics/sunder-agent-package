@@ -7,7 +7,12 @@ public sealed record ProcessRunOptions(
     int TimeoutSeconds,
     int MaxOutputLength,
     string? StandardInput = null,
-    IProgress<string>? Progress = null);
+    IProgress<string>? Progress = null)
+{
+    internal CommandOutputWindow? LiveOutput { get; init; }
+    // Some attached workers own a remote command for the lifetime of stdin.
+    internal bool CloseInputToTerminate { get; init; }
+}
 
 public sealed record ProcessRunResult(
     int ExitCode,
@@ -32,8 +37,15 @@ public static class BoundedProcessRunner
         ProcessRunOptions options,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentNullException.ThrowIfNull(options);
+        try { return await RunCoreAsync(startInfo, options, cancellationToken).ConfigureAwait(false); }
+        finally { options.LiveOutput?.Complete(); }
+    }
+
+    private static async Task<ProcessRunResult> RunCoreAsync(
+        ProcessStartInfo startInfo, ProcessRunOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(startInfo);
         cancellationToken.ThrowIfCancellationRequested();
         ValidateOptions(startInfo, options);
         using var process = new Process
@@ -58,18 +70,17 @@ public static class BoundedProcessRunner
 
         try
         {
-            stdoutTask = ReadToEndBoundedAsync(process.StandardOutput, options.MaxOutputLength, options.Progress, cancellationToken);
-            stderrTask = ReadToEndBoundedAsync(process.StandardError, options.MaxOutputLength, options.Progress, cancellationToken);
+            stdoutTask = ReadToEndBoundedAsync(process.StandardOutput, options, cancellationToken);
+            stderrTask = ReadToEndBoundedAsync(process.StandardError, options, cancellationToken);
             stdinTask = WriteStandardInputAsync(process, options.StandardInput, cancellationToken);
             timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
             var exitTask = process.WaitForExitAsync(timeoutCts.Token);
-            await WaitForOperationsAsync(exitTask, stdinTask, stdoutTask, stderrTask).ConfigureAwait(false);
+            await WaitForOperationsAsync(timeoutCts.Token, exitTask, stdinTask, stdoutTask, stderrTask).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (timeoutCts?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
         {
-            TryKill(process);
-            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+            await TerminateAsync(process, options).ConfigureAwait(false);
             await ObserveTaskAsync(stdinTask).ConfigureAwait(false);
             var timeoutStdout = await CompleteOutputTaskAsync(stdoutTask).ConfigureAwait(false);
             var timeoutStderr = await CompleteOutputTaskAsync(stderrTask).ConfigureAwait(false);
@@ -82,8 +93,7 @@ public static class BoundedProcessRunner
         }
         catch (OperationCanceledException)
         {
-            TryKill(process);
-            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+            await TerminateAsync(process, options).ConfigureAwait(false);
             ObserveFaults(stdoutTask);
             ObserveFaults(stderrTask);
             ObserveFaults(stdinTask);
@@ -91,8 +101,7 @@ public static class BoundedProcessRunner
         }
         catch
         {
-            TryKill(process);
-            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+            await TerminateAsync(process, options).ConfigureAwait(false);
             ObserveFaults(stdoutTask);
             ObserveFaults(stderrTask);
             ObserveFaults(stdinTask);
@@ -144,14 +153,20 @@ public static class BoundedProcessRunner
         {
             throw new ArgumentException("Standard input must be redirected when input content is provided.", nameof(startInfo));
         }
+        if (options.CloseInputToTerminate && (!startInfo.RedirectStandardInput || options.StandardInput is not null))
+        {
+            throw new ArgumentException("An attached worker needs a dedicated, redirected input stream.", nameof(options));
+        }
     }
 
-    private static async Task WaitForOperationsAsync(params Task[] operations)
+    private static async Task WaitForOperationsAsync(CancellationToken cancellationToken, params Task[] operations)
     {
         var pending = operations.ToList();
         while (pending.Count > 0)
         {
-            var completed = await Task.WhenAny(pending).ConfigureAwait(false);
+            // An exited launcher can leave a pipe open in a descendant. The
+            // command deadline also bounds the remaining stream operations.
+            var completed = await Task.WhenAny(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
             await completed.ConfigureAwait(false);
             pending.Remove(completed);
         }
@@ -159,23 +174,29 @@ public static class BoundedProcessRunner
 
     private static async Task<BoundedProcessOutput> ReadToEndBoundedAsync(
         StreamReader reader,
-        int maxLength,
-        IProgress<string>? progress,
+        ProcessRunOptions options,
         CancellationToken cancellationToken)
     {
-        var buffer = new char[4096];
-        var builder = new StringBuilder(capacity: Math.Min(maxLength, buffer.Length));
+        var buffer = new char[4097];
+        var builder = new StringBuilder(capacity: Math.Min(options.MaxOutputLength, buffer.Length));
         var wasTruncated = false;
+        var carry = 0;
 
         while (true)
         {
-            var read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
+            var received = await reader.ReadAsync(buffer.AsMemory(carry, 4096), cancellationToken).ConfigureAwait(false);
+            var read = carry + received;
             if (read == 0)
             {
                 break;
             }
 
-            if (progress is not null)
+            // Keep a split scalar on its own stream until its other half arrives.
+            // Otherwise a simultaneous stderr chunk could split it in the combined log.
+            var trailing = received > 0 && char.IsHighSurrogate(buffer[read - 1]) ? buffer[--read] : '\0';
+            if (received == 0) buffer[0] = '\uFFFD';
+            options.LiveOutput?.Append(buffer.AsSpan(0, read));
+            if (options.Progress is { } progress)
             {
                 var progressLine = NormalizeProgressChunk(new string(buffer, 0, read));
                 if (!string.IsNullOrWhiteSpace(progressLine))
@@ -184,16 +205,15 @@ public static class BoundedProcessRunner
                 }
             }
 
-            var remaining = maxLength - builder.Length;
-            if (remaining > 0)
+            if (!wasTruncated)
             {
-                builder.Append(buffer, 0, Math.Min(read, remaining));
+                var count = Math.Min(read, options.MaxOutputLength - builder.Length);
+                wasTruncated = count < read;
+                if (wasTruncated && count > 0 && char.IsHighSurrogate(buffer[count - 1])) count--;
+                builder.Append(buffer, 0, count);
             }
-
-            if (read > remaining)
-            {
-                wasTruncated = true;
-            }
+            carry = trailing == '\0' ? 0 : 1;
+            if (carry != 0) buffer[0] = trailing;
         }
 
         return new BoundedProcessOutput(builder.ToString(), wasTruncated);
@@ -230,6 +250,28 @@ public static class BoundedProcessRunner
         => chunk.Replace('\r', '\n')
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .LastOrDefault() ?? string.Empty;
+
+    private static async Task TerminateAsync(Process process, ProcessRunOptions options)
+    {
+        if (options.CloseInputToTerminate)
+        {
+            try
+            {
+                process.StandardInput.Close();
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)
+            {
+                TryKill(process);
+                await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+                throw new IOException("The attached command's termination could not be confirmed.", error);
+            }
+        }
+
+        TryKill(process);
+        await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
+    }
 
     private static void TryKill(Process process)
     {
