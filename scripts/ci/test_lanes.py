@@ -71,7 +71,7 @@ def run_project(state_path, source, project, common, filter_value, output):
         "report": name + ".trx", "tests": cases,
         "prerequisites": {key: environment.get(key, "") for key in (
             "SUNDER_REQUIRE_TEST_PREREQUISITES", "SUNDER_REQUIRE_FILESYSTEM_TEST_PREREQUISITES", "SUNDER_DOCKER_INTEGRATION",
-            "SUNDER_AGENT_PACKAGE_ARCHIVE_DIR", "SUNDER_AGENT_NATIVE_ARCHIVE_DIR")},
+            "SUNDER_AGENT_PACKAGE_ARCHIVE_DIR", "SUNDER_AGENT_NATIVE_ARCHIVE_DIR", "SUNDER_BROWSER_DESKTOP_TESTS")},
     }
     (output / (name + ".discovery.json")).write_text(json.dumps(discovery, indent=2) + "\n", encoding="utf-8")
     if not cases:

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <SunderPackageFamilyId>younics.ai.agent.tools.browser</SunderPackageFamilyId>
+    <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
+    <SunderPackageRoleInputSourceRoot>$(MSBuildProjectDirectory)</SunderPackageRoleInputSourceRoot>
+  </PropertyGroup>
+  <Import Project="..\..\Sunder.Agent.Worker.props" />
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="PuppeteerSharp" />
+    <AvaloniaResource Include="Assets\browser-icon.png" />
+  </ItemGroup>
+</Project>

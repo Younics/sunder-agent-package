@@ -18,6 +18,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
 SKIP_ATTRIBUTE_NAMES = {
+    "DesktopBrowserFact",
     "DockerIntegrationFact",
     "FileSystemFact",
     "FileSystemTheory",
@@ -458,7 +459,9 @@ def skip_policy(
                     reason = strings[-1] if strings else ""
                     platform_match = re.search(r"TestPlatform\.([A-Za-z_]\w*)", attribute)
                     capabilities = re.findall(r"TestFileSystemCapability\.([A-Za-z_]\w*)", attribute)
-                    if name == "DockerIntegrationFact":
+                    if name == "DesktopBrowserFact":
+                        reason = "Requires installed Chrome or Chromium. Set SUNDER_BROWSER_DESKTOP_TESTS=1 to run."
+                    elif name == "DockerIntegrationFact":
                         reason = "Set SUNDER_DOCKER_INTEGRATION=1 and provide a reachable Docker daemon."
                     elif name == "PackageArtifactsFact":
                         reason = "Set SUNDER_AGENT_PACKAGE_ARCHIVE_DIR to the complete package archive directory."
@@ -572,6 +575,8 @@ def expected_skip(
         elif os.geteuid() == 0 and not filesystem_required:
             should_skip = True
             reason = "A real permission-denied fixture requires a non-root Unix user."
+    elif attribute == "DesktopBrowserFact":
+        should_skip = environment.get("SUNDER_BROWSER_DESKTOP_TESTS") != "1"
     elif attribute == "DockerIntegrationFact":
         should_skip = (
             environment.get("SUNDER_DOCKER_INTEGRATION") != "1"
