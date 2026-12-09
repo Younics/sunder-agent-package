@@ -134,6 +134,7 @@ public sealed class AgentLocalStoreMigrationTests
             command.ExecuteNonQuery();
         }
         using var migrated = new AgentLocalStore(scope.Context);
+        Assert.Empty(migrated.GetSubmissionGrants(session));
         Assert.Equal(run, migrated.GetInputReceipt("", delivered)!.RunId);
         using var verify = OpenDatabase(path);
         Assert.Equal(0L, ExecuteInt64(verify, "SELECT COUNT(*) FROM AgentSessionInputGrants;"));

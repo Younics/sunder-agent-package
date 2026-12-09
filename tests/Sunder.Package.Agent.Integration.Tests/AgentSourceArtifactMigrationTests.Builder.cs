@@ -41,7 +41,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var manifest = JsonDocument.Parse(manifestStream);
         var value = manifest.RootElement;
         Assert.Equal("younics.sunder.package.maker", value.GetProperty("id").GetString());
-        Assert.Equal(19, value.GetProperty("contractBundles").GetArrayLength());
+        Assert.Equal(20, value.GetProperty("contractBundles").GetArrayLength());
         Assert.Equal(new[] { "builder.runtime", "maker.permissions", "maker.tools" },
             value.GetProperty("provides").EnumerateArray().Select(provider => provider.GetProperty("providerId").GetString()).Order(StringComparer.Ordinal));
         var uses = value.GetProperty("usesContracts").EnumerateArray().ToArray();
@@ -49,7 +49,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal("app", use.GetProperty("role").GetString()); Assert.True(use.GetProperty("required").GetBoolean());
         Assert.Equal("younics.sunder.package.maker.runtime", use.GetProperty("contractId").GetString());
         var runtimeUses = uses.Where(entry => entry.GetProperty("role").GetString() == "runtime").ToArray();
-        Assert.Equal(19, uses.Length);
+        Assert.Equal(20, uses.Length);
         Assert.Equal(CurrentPublicRpcDescriptors.ContractIds.Order(StringComparer.Ordinal),
             runtimeUses.Select(entry => entry.GetProperty("contractId").GetString()).Order(StringComparer.Ordinal));
         Assert.All(runtimeUses, entry => Assert.False(entry.GetProperty("required").GetBoolean()));

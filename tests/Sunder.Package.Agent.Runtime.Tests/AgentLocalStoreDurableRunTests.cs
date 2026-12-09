@@ -43,8 +43,9 @@ public sealed class AgentLocalStoreDurableRunTests
     {
         using var scope = DurableRunTestScope.Create();
         using var store = new AgentLocalStore(scope.Context);
-        var session = CreateSession(store);
-        var first = store.ReserveRun(session.SessionId, "profile.test", "first");
+        var session = Assert.Single(store.ListSessions());
+        var first = store.ReserveRun(session.SessionId, session.ProfileId!, "first");
+        store.SetSubmissionGrant(session.SessionId, session.WorkspaceId!, first.ProfileId, "test.caller", false);
         var id = Guid.NewGuid();
         AgentInputReceipt Submit(AgentLocalStore database, string body) =>
             database.SubmitSessionInput("test.caller", id, session.SessionId, first.ProfileId,
@@ -62,6 +63,73 @@ public sealed class AgentLocalStoreDurableRunTests
         Assert.Equal(admitted.Run.Key.RunId, Submit(store, "follow up").RunId);
         Assert.Null(store.GetInputReceipt("other.caller", id));
         Assert.Contains("test.caller", admitted.Run.UserMessage);
+    }
+
+    [Fact]
+    public async Task PackageRequestsUseExactCallerAndRunAcrossRevocationCancellationAndRestart()
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var session = Assert.Single(store.ListSessions());
+        var sessionId = session.SessionId;
+        var workspace = session.WorkspaceId!;
+        var profile = session.ProfileId!;
+        const string a = "example.automation";
+        const string b = "example.another";
+        var id = Guid.NewGuid();
+        AgentInputReceipt Submit(string caller, Guid key, AgentInputMode mode, long revision = 0) =>
+            store.SubmitSessionInput(caller, key, sessionId, profile, workspace, mode, revision, $"input {caller}");
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(a, id, AgentInputMode.Queue));
+        store.SetSubmissionGrant(sessionId, workspace, profile, a, false);
+        store.SetSubmissionGrant(sessionId, workspace, profile, b, false);
+        Assert.Throws<AgentSubmissionAccessException>(() => store.SubmitSessionInput(a, id, sessionId, "other", workspace,
+            AgentInputMode.Queue, 0, "same session, different profile"));
+        Assert.Equal(AgentInputState.Pending, Submit(a, id, AgentInputMode.Queue).State);
+        Assert.Null(store.GetPackageSubmissionStatus(b, id));
+        Assert.False(store.CancelPendingPackageInput(b, id));
+        Assert.Equal(AgentInputState.Pending, Submit(b, id, AgentInputMode.Queue).State);
+        Assert.Throws<AgentUserTurnConflictException>(() => store.SubmitSessionInput(a, id, sessionId, profile, workspace,
+            AgentInputMode.Queue, 0, "different payload"));
+
+        var sessionService = new AgentSessionService(store);
+        var registry = new AgentActiveRunRegistry();
+        var stop = new AgentRunStopCoordinator(sessionService, null!, null!, registry, null!);
+        var first = store.AdmitNextQueuedInput()!.Run;
+        var running = store.TryTransitionRun(first.Key, first.Epoch, AgentRunStatus.Running, "running")!.Run;
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(b, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision));
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(
+            AgentLocalStore.ChildSteerCaller, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision));
+        store.SetSubmissionGrant(sessionId, workspace, profile, b, true);
+        var steer = Submit(b, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision);
+        Assert.Single(store.DeliverSteers(running.Key, running.Epoch, completing: false));
+        Assert.Equal(AgentSubmissionState.Delivered, (await stop.CancelPackageSubmissionAsync(b, steer.RequestId, default))!.State);
+        Assert.Equal(AgentDurableRunStatus.Running, store.GetRun(running.Key.RunId)!.Status);
+        var revoked = Submit(b, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision);
+        store.SetSubmissionGrant(sessionId, workspace, profile, b, false);
+        Assert.Equal(AgentSubmissionState.Cancelled, store.GetPackageSubmissionStatus(b, revoked.RequestId)!.State);
+        Assert.Equal(AgentSubmissionState.Cancelled, (await stop.CancelPackageSubmissionAsync(a, id, default))!.State);
+        Assert.Equal(AgentSubmissionState.Pending, store.GetPackageSubmissionStatus(b, id)!.State);
+
+        var second = store.AdmitNextQueuedInput()!.Run;
+        running = store.TryTransitionRun(second.Key, second.Epoch, AgentRunStatus.Running, "running")!.Run;
+        Assert.Equal(AgentSubmissionState.Cancelled, (await stop.CancelPackageSubmissionAsync(a, id, default))!.State);
+        Assert.NotNull(store.TryAppendTextTurn(running.Key, running.Epoch, AgentMessageRole.Assistant, "exact response"));
+        Assert.NotNull(store.TryTransitionRun(running.Key, running.Epoch, AgentRunStatus.Completed, "done"));
+        store.AppendTextTurn(sessionId, AgentMessageRole.Assistant, "unrelated later response");
+        using var reopened = new AgentLocalStore(scope.Context);
+        Assert.Equal(new AgentSubmissionStatus(id, sessionId, AgentSubmissionMode.Queue, AgentSubmissionState.Completed,
+            second.Key.RunId, second.Key.RunRevision, "exact response"), reopened.GetPackageSubmissionStatus(b, id));
+        Assert.NotEqual(id, second.UserTurnId);
+        Assert.Equal(AgentRunCommandStatus.Absent, reopened.GetHumanCommandStatus(sessionId, second.UserTurnId!.Value));
+        using var connection = OpenDatabase(store.DatabasePath);
+        using var check = connection.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM AgentLifecycleOutbox WHERE SessionId = $session AND EventType = 'UserTurnAdded';";
+        check.Parameters.AddWithValue("$session", sessionId.ToString());
+        Assert.Equal(0L, check.ExecuteScalar());
+        store.DeleteSessionTree(sessionId);
+        Assert.Equal(AgentSubmissionState.Retired, reopened.GetPackageSubmissionStatus(b, id)!.State);
+        Assert.Equal(AgentInputState.Delivered, Submit(b, id, AgentInputMode.Queue).State);
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(b, Guid.NewGuid(), AgentInputMode.Queue));
     }
 
     [Fact]

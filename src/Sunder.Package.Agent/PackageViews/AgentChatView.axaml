@@ -1832,6 +1832,25 @@
     </Border>
 
     <Border Classes="attachment-preview-backdrop"
+            IsVisible="{Binding IsPackageAccessVisible}">
+      <Border Classes="attachment-preview-card" Margin="16" MaxWidth="510" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBlock Text="{Binding PackageAccessTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <Button Grid.Column="1" Content="Close" Command="{Binding ClosePackageAccessCommand}" />
+          </Grid>
+          <TextBlock Text="Allow a package to submit requests to this session and read its own results. Steering also lets it add input to an active run." TextWrapping="Wrap" />
+          <ScrollViewer MaxHeight="180"><TextBlock Text="{Binding PackageAccessSummary}" TextWrapping="Wrap" /></ScrollViewer>
+          <TextBox PlaceholderText="Package ID" AutomationProperties.Name="Package ID" MaxLength="128" Text="{Binding PackageIdForAccess, Mode=TwoWay}" />
+          <WrapPanel>
+            <Button Content="Allow queue" Command="{Binding SetPackageAccessCommand}" CommandParameter="Queue" />
+            <Button Content="Allow queue and steer" Command="{Binding SetPackageAccessCommand}" CommandParameter="QueueAndSteer" />
+            <Button Content="Revoke" Command="{Binding SetPackageAccessCommand}" CommandParameter="Revoke" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+    <Border Classes="attachment-preview-backdrop"
             IsVisible="{Binding IsAttachmentPreviewVisible}">
       <Grid Margin="28">
         <Border Classes="attachment-preview-card"

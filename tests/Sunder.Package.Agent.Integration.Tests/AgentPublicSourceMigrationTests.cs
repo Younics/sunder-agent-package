@@ -32,7 +32,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             var baselineBytes = File.ReadAllBytes(baselinePath);
             var owned = JsonNode.Parse(baselineBytes)!["contracts"]!.AsObject()
                 .Where(entry => entry.Value!["current"]!["exposure"]!.GetValue<string>() == "public").ToArray();
-            Assert.Equal(18, owned.Length);
+            Assert.Equal(19, owned.Length);
             var descriptors = new Dictionary<string, SunderRpcContractDescriptor>(StringComparer.Ordinal);
             foreach (var entry in owned)
             {
@@ -48,13 +48,13 @@ public sealed partial class AgentPublicSourceMigrationTests
             using (var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(sourceRoot, "obj", configuration, "net10.0/sunder-analysis",
                 System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, "sunder-rpc/authoring-receipt.v1.json"))))
             {
-                Assert.Equal(21, receipt.RootElement.GetProperty("bundles").GetArrayLength());
-                Assert.Equal(12, receipt.RootElement.GetProperty("providers").GetArrayLength());
+                Assert.Equal(22, receipt.RootElement.GetProperty("bundles").GetArrayLength());
+                Assert.Equal(13, receipt.RootElement.GetProperty("providers").GetArrayLength());
                 var contractIds = receipt.RootElement.GetProperty("contracts").EnumerateArray().ToDictionary(
                     contract => contract.GetProperty("contractKey").GetString()!, contract => contract.GetProperty("contractId").GetString()!, StringComparer.Ordinal);
                 var declaredProviders = receipt.RootElement.GetProperty("providers").EnumerateArray()
                     .Where(provider => descriptors.ContainsKey(contractIds[provider.GetProperty("contractKey").GetString()!])).ToArray();
-                Assert.Equal(["agent.attachment.cleaner", "agent.behavior.loop", "agent.child.runs", "agent.history.cleaner", "agent.run.control", "agent.runtime.catalog", "agent.workspace.documentation", "agent.workspace.execution.resolver"],
+                Assert.Equal(["agent.attachment.cleaner", "agent.behavior.loop", "agent.child.runs", "agent.history.cleaner", "agent.run.control", "agent.runtime.catalog", "agent.session.submissions", "agent.workspace.documentation", "agent.workspace.execution.resolver"],
                     declaredProviders.Select(provider => provider.GetProperty("providerId").GetString()!).Order(StringComparer.Ordinal).ToArray());
                 Assert.All(declaredProviders, provider =>
                 {
@@ -70,7 +70,8 @@ public sealed partial class AgentPublicSourceMigrationTests
             Assert.Equal(19, execution.GetMethods().Length);
             foreach (var (contract, implementation, count) in new[]
                      {
-                         ("RuntimeCatalog", "AgentRuntimeCatalog", 24), ("RunControl", "AgentRunControlService", 20),
+                          ("RuntimeCatalog", "AgentRuntimeCatalog", 24), ("RunControl", "AgentRunControlService", 20),
+                          ("SessionSubmissions", "AgentSessionSubmissionService", 3),
                          ("WorkspaceExecutionResolver", "AgentWorkspaceExecutionResolver", 2), ("ChildRunExecutor", "AgentChildRunExecutor", 1),
                      })
             {

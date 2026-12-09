@@ -41,6 +41,8 @@ internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, I
         => RespondAsync<AgentWorkspaceCommand, AgentWorkspaceCommandResult>(request, token);
     public ValueTask<AgentSessionCommandResult> ExecuteSessionCommandAsync(AgentSessionCommand request, CancellationToken token)
         => RespondAsync<AgentSessionCommand, AgentSessionCommandResult>(request, token);
+    public ValueTask<AgentPackageAccessSnapshot> ManagePackageAccessAsync(AgentPackageAccessRequest request, CancellationToken token)
+        => RespondAsync<AgentPackageAccessRequest, AgentPackageAccessSnapshot>(request, token);
     public ValueTask<AgentRunCommandResult> ExecuteRunCommandAsync(AgentRunCommand request, CancellationToken token)
         => RespondAsync<AgentRunCommand, AgentRunCommandResult>(request, token);
     public ValueTask<AgentRunCommandStatusResult> GetRunStatusAsync(AgentRunCommandStatusRequest request, CancellationToken token)

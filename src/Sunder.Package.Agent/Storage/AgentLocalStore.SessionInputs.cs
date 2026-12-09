@@ -13,8 +13,9 @@ public sealed partial class AgentLocalStore
     internal AgentInputReceipt SubmitSessionInput(string caller, Guid requestId, Guid sessionId, string profileId,
         string workspaceId, AgentInputMode mode, long expectedRevision, string message)
     {
-        if (caller == ChildSteerCaller || caller != HumanCaller && mode == AgentInputMode.Steer)
-            throw new AgentUserTurnAdmissionException("Package submissions may only queue work.");
+        // SteerChild writes the reserved parent-task sender only after validating the active delegation.
+        if (caller != HumanCaller && !IsSubmissionPackageId(caller))
+            throw new AgentSubmissionAccessException();
         using var connection = CreateConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
@@ -53,6 +54,8 @@ public sealed partial class AgentLocalStore
                     reader.IsDBNull(5) ? null : Guid.Parse(reader.GetString(5)));
             }
         }
+        if (caller != HumanCaller && caller != ChildSteerCaller)
+            RequireSubmissionGrant(connection, transaction, sessionId, profileId, workspaceId, caller, mode);
         if (!string.Equals(GetSession(connection, transaction, sessionId)?.WorkspaceId, workspaceId, StringComparison.OrdinalIgnoreCase))
             throw new AgentUserTurnAdmissionException("The selected session is unavailable in this workspace.");
         command.Parameters.AddWithValue("$session", sessionId.ToString());
@@ -67,7 +70,8 @@ public sealed partial class AgentLocalStore
         using (var reader = command.ExecuteReader())
         {
             var hasRun = reader.Read();
-            if ((hasRun ? reader.GetInt64(0) : 0) != expectedRevision)
+            var needsRevision = caller == HumanCaller || mode == AgentInputMode.Steer;
+            if (needsRevision && (hasRun ? reader.GetInt64(0) : 0) != expectedRevision)
                 throw new AgentUserTurnAdmissionException("The session has moved to another run. Review it before sending.");
             if (mode == AgentInputMode.Steer &&
                 (!hasRun || reader.GetString(1) != profileId || reader.GetBoolean(2) || !reader.IsDBNull(3)))
@@ -123,7 +127,8 @@ public sealed partial class AgentLocalStore
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT EXISTS (SELECT 1 FROM AgentSessionInputs WHERE Caller = '' AND RequestId = $id AND SessionId = $session)
-                OR EXISTS (SELECT 1 FROM AgentRuns WHERE UserTurnId = $id AND SessionId = $session);
+                OR EXISTS (SELECT 1 FROM AgentRuns r WHERE UserTurnId = $id AND SessionId = $session
+                    AND NOT EXISTS (SELECT 1 FROM AgentSessionInputs i WHERE i.TurnId = r.UserTurnId AND i.Caller != ''));
             """;
         command.Parameters.AddWithValue("$id", userTurnId.ToString());
         command.Parameters.AddWithValue("$session", sessionId.ToString());

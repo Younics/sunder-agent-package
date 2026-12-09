@@ -454,6 +454,8 @@ public partial class AgentChatView : UserControl,
             _renameFocus.Request(session, reopenDropDown: true);
         };
         flyout.Items.Add(renameItem);
+        if (viewModel.OpenPackageAccessCommand.CanExecute(session))
+            flyout.Items.Add(new MenuItem { Header = "Package access…", Command = viewModel.OpenPackageAccessCommand, CommandParameter = session });
         flyout.Items.Add(deleteItem);
         flyout.ShowAt(button);
     }

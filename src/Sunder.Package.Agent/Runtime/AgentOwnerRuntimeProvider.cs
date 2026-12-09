@@ -95,6 +95,10 @@ internal sealed partial class AgentOwnerRuntimeProvider(
         CancellationToken cancellationToken)
         => FitAsync(() => sessions.HandleAsync(request, cancellationToken));
 
+    [SunderMethod(MethodId = "session-package-access", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
+    public ValueTask<AgentPackageAccessSnapshot> ManagePackageAccessAsync(AgentPackageAccessRequest request, CancellationToken cancellationToken)
+        => FitAsync(() => sessions.HandleAsync(request, cancellationToken));
+
     [SunderMethod(MethodId = "run-command", Errors = [OperationFailed])]
     public ValueTask<AgentRunCommandResult> ExecuteRunCommandAsync(
         AgentRunCommand request,

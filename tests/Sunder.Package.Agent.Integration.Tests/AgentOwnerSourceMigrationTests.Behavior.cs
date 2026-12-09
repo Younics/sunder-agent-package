@@ -59,6 +59,10 @@ public sealed partial class AgentOwnerSourceMigrationTests
         await app.Invoke("workspace-command", new AgentWorkspaceCommand(AgentWorkspaceCommandKind.Save, WorkspaceId: workspace.WorkspaceId,
             DisplayName: "Updated workspace", Paths: [], Documents: []));
         await app.Invoke("session-command", new AgentSessionCommand(AgentSessionCommandKind.Update, Session: session with { Title = "Updated session" }));
+        const string caller = "example.automations";
+        var access = new AgentPackageAccessRequest(session.SessionId, workspace.WorkspaceId, profile.ProfileId, AgentPackageAccess.Read);
+        await app.Invoke("session-package-access", access with { Access = AgentPackageAccess.Queue, PackageId = caller });
+        Assert.Equal(new AgentSessionInputGrant(caller, false), Assert.Single(sessions.Store.GetSubmissionGrants(session.SessionId)));
         var compactRequest = new AgentCompactTranscriptRequest(session.SessionId, AgentCompactTranscriptDirection.Recent, 10);
         var compactPage = await implementation.GetCompactTranscriptPageAsync(compactRequest, default);
         var group = Assert.Single(compactPage.Entries, entry => entry.Group is not null).Group!;
@@ -73,6 +77,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             ("activity-members", new AgentTranscriptActivityMembersRequest(session.SessionId, group.First.ItemId, group.TranscriptEpoch, group.Last)),
             ("catalog", new AgentCatalogRequest()),
             ("run-status", new AgentRunCommandStatusRequest(session.SessionId, Guid.NewGuid())),
+            ("session-package-access", access),
             ("permission-command", new AgentPermissionCommand(AgentPermissionCommandKind.Read, session.SessionId)),
             ("history-search", new HistorySearchRequest("owner", IncludeChildSessions: false, Limit: 10)),
             ("history-state", new HistorySearchStateRequest(Limit: 10, IncludeAdvancedFilters: false)),
@@ -87,6 +92,8 @@ public sealed partial class AgentOwnerSourceMigrationTests
             Assert.True(JsonElement.DeepEquals(expected, actual), $"{route}: {expected} != {actual}");
             Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(request, request.GetType(), OwnerJson), probe.Requests[^1].Request));
         }
+        await app.Invoke("session-package-access", access with { Access = AgentPackageAccess.Revoke, PackageId = caller });
+        Assert.Empty(sessions.Store.GetSubmissionGrants(session.SessionId));
         Assert.Single(probe.Requests, value => value.Route == "transport-profile");
         await app.Invoke("permission-command", new AgentPermissionCommand(AgentPermissionCommandKind.SetUnrestricted, session.SessionId, false));
         await app.Invoke("history-command", new HistorySearchCommand(HistorySearchCommandKind.ConfigureSemantic, SemanticEnabled: false));
@@ -235,6 +242,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             "activity-members" => await provider.GetActivityMembersAsync((AgentTranscriptActivityMembersRequest)request, default),
             "catalog" => await provider.GetCatalogAsync((AgentCatalogRequest)request, default),
             "run-status" => await provider.GetRunStatusAsync((AgentRunCommandStatusRequest)request, default),
+            "session-package-access" => await provider.ManagePackageAccessAsync((AgentPackageAccessRequest)request, default),
             "permission-command" => await provider.ExecutePermissionCommandAsync((AgentPermissionCommand)request, default),
             "history-search" => await provider.SearchHistoryAsync((HistorySearchRequest)request, default),
             "history-state" => await provider.GetHistoryStateAsync((HistorySearchStateRequest)request, default),
