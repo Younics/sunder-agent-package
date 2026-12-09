@@ -12,7 +12,7 @@ using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-[SunderPackageView(ViewId, "Browser", DefaultPlacement = PackageViewPlacement.Middle)]
+[SunderPackageView(ViewId, "Browser", IconPath = "Assets/browser-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
 public sealed partial class BrowserView : UserControl, IPackageViewNavigationTarget, IDisposable
 {
     public const string ViewId = "younics.ai.agent.tools.browser";

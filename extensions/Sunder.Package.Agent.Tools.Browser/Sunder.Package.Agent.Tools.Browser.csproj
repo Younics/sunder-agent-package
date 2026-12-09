@@ -9,5 +9,6 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="PuppeteerSharp" />
+    <AvaloniaResource Include="Assets\browser-icon.png" />
   </ItemGroup>
 </Project>

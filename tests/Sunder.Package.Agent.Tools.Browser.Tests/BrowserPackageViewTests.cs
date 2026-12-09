@@ -34,6 +34,7 @@ public sealed class BrowserPackageViewTests
         Assert.Equal(typeof(BrowserView), view.ViewType);
         Assert.Equal(("younics.ai.agent.tools.browser", "Browser", PackageViewPlacement.Middle, true),
             (view.Registration.Id, view.Registration.Name, view.Registration.DefaultPlacement, view.Registration.ShowInHotbarByDefault));
+        Assert.Equal("Assets/browser-icon.png", view.Registration.IconAssetPath);
     }
 
     [Fact]
