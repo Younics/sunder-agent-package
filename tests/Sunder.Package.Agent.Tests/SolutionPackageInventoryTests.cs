@@ -428,11 +428,10 @@ public sealed class SolutionPackageInventoryTests
                 ((string?)item.Attribute("Include"))?.Contains(".Legacy.cs", StringComparison.Ordinal) == true);
         }
 
-        Assert.Equal(12, workers.Count(static worker => worker.HasAppRole));
+        Assert.Equal(13, workers.Count(static worker => worker.HasAppRole));
         Assert.Equal(
             [
                 "younics.ai.agent.tools.files",
-                "younics.ai.agent.tools.shell",
                 "younics.ai.agent.tools.web",
             ],
             workers.Where(static worker => !worker.HasAppRole).Select(static worker => worker.FamilyId).Order());

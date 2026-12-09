@@ -255,10 +255,12 @@ internal static class AgentChatMapper
         if (result.Result is not IEnumerable<AIContent> parts) return new("tool-result", CallId: result.CallId, Json: new(JsonSerializer.SerializeToElement(result.Result)));
         var materialized = parts.ToArray();
         var image = materialized.OfType<DataContent>().Single();
-        if (materialized.Any(part => part is not (TextContent or DataContent)) || image.MediaType != "image/png" || image.Data.Length > 2 * 1024 * 1024)
+        if (materialized.Any(part => part is not (TextContent or DataContent))
+            || Sunder.Package.Agent.Protocol.AgentToolMedia.FileName(image.MediaType) is not { } fallbackName
+            || image.Data.Length is 0 or > Sunder.Package.Agent.Protocol.AgentToolMedia.MaximumBytes)
             throw new InvalidDataException("Unsupported bounded tool media content.");
         return new("tool-result", CallId: result.CallId, Json: new(JsonSerializer.SerializeToElement(string.Join("\n", materialized.OfType<TextContent>().Select(text => text.Text)))),
-            Content: SunderContent.FromBytes(image.Data, "image/png", "package-view.png"));
+            Content: SunderContent.FromBytes(image.Data, image.MediaType, string.IsNullOrWhiteSpace(image.Name) ? fallbackName : image.Name));
     }
 
     private static AIContent ToContent(

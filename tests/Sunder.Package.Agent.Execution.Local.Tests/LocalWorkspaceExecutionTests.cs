@@ -148,6 +148,176 @@ public sealed class LocalWorkspaceExecutionTests
         Assert.Equal(marker, Assert.Single(Directory.EnumerateFiles(root)));
     }
 
+    [PlatformFact(TestPlatform.Unix, "The fixture uses a POSIX shell and a file to release the running command.")]
+    public async Task LocalShellShowsPartialOutputAndReconnectsToTheSameCommandBeforeExit()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "command")).FullName;
+        var configService = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configService);
+        var executor = new LocalShellExecutor(scope.Context, new LocalShellCatalogService(scope.Context));
+        var config = new LocalExecutionRuntimeConfig([root], root)
+        {
+            SelectedShell = new("sh", "Shell", "/bin/sh", AgentShellSyntaxKinds.PosixSh, true),
+        };
+        var output = new CommandOutputWindow(128);
+        const string prefix = "first  \npartial";
+        const string command = "echo start >> launches; printf 'first  \\npartial'; while [ ! -f release ]; do sleep 0.05; done; printf ' done' >&2";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var run = executor.ExecuteShellAsync(config, ToLocalExecutionContext(new AgentExecutionTargetContext(null, null, workspace, binding)),
+            new() { Command = command, WorkingDirectory = root, TimeoutSeconds = 12 }, deadline.Token, output).AsTask();
+        try
+        {
+            var page = output.Read(0, 128);
+            while (page.EndOffset < prefix.Length)
+            {
+                await output.WaitForOutputAsync(page.EndOffset, deadline.Token);
+                page = output.Read(0, 128);
+            }
+            Assert.False(run.IsCompleted);
+            Assert.Equal(prefix, page.Text);
+            Assert.Empty(output.Read(page.NextOffset, 128).Text);
+        }
+        finally { File.WriteAllText(Path.Combine(root, "release"), "finish"); }
+
+        var result = await run;
+        Assert.Equal(0, result.ExitCode);
+        var final = output.Read(prefix.Length, 128);
+        Assert.Equal(" done", final.Text);
+        Assert.True(final.IsComplete);
+        await output.WaitForOutputAsync(final.NextOffset, deadline.Token);
+        Assert.Equal(prefix + " done", result.Output);
+        Assert.Equal(["start"], File.ReadAllLines(Path.Combine(root, "launches")));
+    }
+
+    [Fact]
+    public async Task CommandTicketReconnectsWithoutRelaunchAndOnlyItsOwnerCanStopIt()
+    {
+        await using var target = new TargetCommandJobs();
+        var owner = new CommandJobScope(Guid.NewGuid(), "workspace", "binding");
+        var other = owner with { SessionId = Guid.NewGuid() };
+        var started = 0;
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ticket = target.Reserve(owner, async (output, stop) =>
+        {
+            Interlocked.Increment(ref started);
+            output.Append("running");
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, stop); }
+            finally { stopped.SetResult(); }
+            throw new InvalidOperationException("The test command should only finish on cancellation.");
+        });
+        Assert.Equal(0, started);
+        var command = target.Start(owner, ticket);
+        Assert.Same(command, target.Start(owner, ticket));
+        var first = await target.ReadAsync(owner, ticket, 0, 16, TimeSpan.FromSeconds(5), deadline.Token);
+        Assert.Equal("running", first.Text);
+        Assert.False(first.IsComplete);
+        var next = await target.ReadAsync(owner, ticket, first.NextOffset, 16, TimeSpan.FromMilliseconds(5), deadline.Token);
+        Assert.Empty(next.Text);
+        Assert.False(command.IsCompleted);
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => target.ReadAsync(other, ticket, 0, 16, TimeSpan.Zero, deadline.Token));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => target.CancelAsync(other, ticket));
+        Assert.False(stopped.Task.IsCompleted);
+        await target.CancelAsync(owner, ticket).WaitAsync(deadline.Token);
+        Assert.True(stopped.Task.IsCompletedSuccessfully);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => target.Start(owner, ticket));
+        Assert.True((await target.ReadAsync(owner, ticket, next.NextOffset, 16, TimeSpan.Zero, deadline.Token)).IsComplete);
+        Assert.Equal(1, started);
+    }
+
+    [PlatformFact(TestPlatform.Unix, "Uses a POSIX command with a file-controlled exit.")]
+    public async Task LocalCommandKeepsWorkspaceWriterAfterReaderDisconnects()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "work")).FullName;
+        var configs = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configs);
+        await configs.SaveConfigAsync(binding.BindingId, new("sh", []));
+        await using var target = new LocalExecutionTarget(scope.Context, configs, new(scope.Context));
+        var context = ToLocalExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        var other = context with { SessionId = Guid.NewGuid() };
+        var owner = CommandJobScope.From(context);
+        var ticket = target.ReserveCommand(context, new() { Command =
+            "echo start >> launches; printf ready; while [ ! -f release ]; do sleep 0.05; done",
+            WorkingDirectory = root, TimeoutSeconds = 20 });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var run = target.CommandJobs.Start(owner, ticket);
+        try
+        {
+            var page = await target.CommandJobs.ReadAsync(owner, ticket, 0, 32, TimeSpan.FromSeconds(10), deadline.Token);
+            Assert.Equal("ready", page.Text);
+            using var reader = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var follow = target.CommandJobs.ReadAsync(owner, ticket, page.NextOffset, 32, TimeSpan.FromSeconds(10), reader.Token);
+            await reader.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => follow);
+
+            var write = target.WriteFileAsync(new() { Context = other,
+                Request = new() { Path = "after.txt", Content = "written", Overwrite = false, ExpectedContentHash = null } }, deadline.Token).AsTask();
+            var reads = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => target.ReadFileAsync(new() { Context = other,
+                Request = new() { Path = "launches", Offset = null, Limit = null } }, deadline.Token).AsTask()));
+            Assert.All(reads, read => Assert.Equal("start", read.Content.TrimEnd()));
+            Assert.False(write.IsCompleted);
+            Assert.False(File.Exists(Path.Combine(root, "after.txt")));
+            Assert.Same(run, target.CommandJobs.Start(owner, ticket));
+
+            await File.WriteAllTextAsync(Path.Combine(root, "release"), "", deadline.Token);
+            Assert.Equal(0, (await run.WaitAsync(deadline.Token)).ExitCode);
+            var result = await write.WaitAsync(deadline.Token);
+            Assert.False(result.IsError, result.Summary);
+            Assert.Equal("written", File.ReadAllText(Path.Combine(root, "after.txt")));
+            Assert.Equal(["start"], File.ReadAllLines(Path.Combine(root, "launches")));
+        }
+        finally { await target.CommandJobs.CancelAsync(owner, ticket); }
+    }
+
+    [Fact]
+    public async Task LocalReservationRevalidatesApprovedConfigurationAtLaunch()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "work")).FullName;
+        var configs = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configs);
+        await using var target = new LocalExecutionTarget(scope.Context, configs, new(scope.Context));
+        var context = ToLocalExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        context = context with { ExpectedConfigurationGeneration = await target.ConfigurationGenerationAsync(context) };
+        var ticket = target.ReserveCommand(context, new() { Command = "echo start > launches", WorkingDirectory = root, TimeoutSeconds = 5 });
+        await configs.SaveConfigAsync(binding.BindingId, new(null, [root]));
+        var work = target.CommandJobs.Start(CommandJobScope.From(context), ticket);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => work);
+        Assert.Contains("reapproval", error.Message);
+        Assert.Same(work, target.CommandJobs.Start(CommandJobScope.From(context), ticket));
+        Assert.False(File.Exists(Path.Combine(root, "launches")));
+    }
+
+    [Fact]
+    public async Task CancelledOrRetiredReservationCannotLaunch()
+    {
+        var target = new TargetCommandJobs();
+        var owner = new CommandJobScope(Guid.NewGuid(), "workspace", "binding");
+        var ticket = target.Reserve(owner, (_, _) => throw new InvalidOperationException("Must never launch."));
+        await target.CancelAsync(owner, ticket);
+        await target.CancelAsync(owner, ticket);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => target.Start(owner, ticket));
+        await target.DisposeAsync();
+        await using var replacement = new TargetCommandJobs();
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => replacement.Start(owner, ticket));
+    }
+
+    [Fact]
+    public void BoundedCommandOutputReportsLostOffsetsAndKeepsCompleteUnicodeScalars()
+    {
+        var output = new CommandOutputWindow(6);
+        output.Append("ab😀cd");
+        var first = output.Read(0, 3);
+        Assert.Equal(new CommandOutputPage(0, 2, 6, "ab"), first);
+        Assert.Equal(new CommandOutputPage(2, 4, 6, "😀"), output.Read(first.NextOffset, 2));
+        output.Append("efg");
+        Assert.Equal(new CommandOutputPage(4, 9, 9, "cdefg"), output.Read(0, 64));
+        Assert.Throws<ArgumentOutOfRangeException>(() => output.Read(10, 64));
+    }
+
     private static Sunder.Sdk.Rpc.SunderRpcOffsetDateTime LocalTime(DateTimeOffset value)
         => new(value.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
 

@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 POLICY = json.loads((ROOT / "scripts/test/ci-scenarios.json").read_text())
 BUILDER_PROJECT = "tests/Sunder.Package.Agent.Builder.Tests/Sunder.Package.Agent.Builder.Tests.csproj"
 ARCHIVE_PROJECT = "tests/Sunder.Package.Agent.Archive.Tests/Sunder.Package.Agent.Archive.Tests.csproj"
+OWNER_ROLE_HANDOFF = (
+    "Sunder.Package.Agent.Tests.AgentOwnerSourceMigrationTests.OwnerSource_MatchesCurrentContractsWithRoleHandoff"
+)
 BUILDER_FOCUS = ("BuilderLocalNuGetTests", "BuilderTemplateCacheTests", "BuilderProjectMetadataTests", "BuilderToolSourceTests", "BuilderToolchainTests")
 
 
@@ -71,16 +74,19 @@ def run_project(state_path, source, project, common, filter_value, output):
         "report": name + ".trx", "tests": cases,
         "prerequisites": {key: environment.get(key, "") for key in (
             "SUNDER_REQUIRE_TEST_PREREQUISITES", "SUNDER_REQUIRE_FILESYSTEM_TEST_PREREQUISITES", "SUNDER_DOCKER_INTEGRATION",
-            "SUNDER_AGENT_PACKAGE_ARCHIVE_DIR", "SUNDER_AGENT_NATIVE_ARCHIVE_DIR")},
+            "SUNDER_AGENT_PACKAGE_ARCHIVE_DIR", "SUNDER_AGENT_NATIVE_ARCHIVE_DIR", "SUNDER_BROWSER_DESKTOP_TESTS")},
     }
     (output / (name + ".discovery.json")).write_text(json.dumps(discovery, indent=2) + "\n", encoding="utf-8")
     if not cases:
         return 0
     # The all-family case owns bounded child builds and the existing CI job budget;
     # one ordinary-case watchdog must not truncate its fifteen-family production.
+    # The owner handoff also runs several individually bounded source builds
+    # sequentially. Its inactivity budget must cover the whole recovery probe.
+    hang_timeout = "30m" if OWNER_ROLE_HANDOFF in cases else "15m"
     diagnostics = (["--blame", "--logger", "console;verbosity=normal"]
                    if any(POLICY["artifactProducer"] in case for case in cases)
-                   else ["--blame-hang", "--blame-hang-timeout", "15m"])
+                   else ["--blame-hang", "--blame-hang-timeout", hang_timeout])
     command = [*base, "--logger", f"trx;LogFileName={name}.trx", "--results-directory", str(output),
                "--diag", str(output / (name + ".vstest.log")), *diagnostics]
     status = agent_ci.execute(state_path, command, log=output / (name + ".run.log"))

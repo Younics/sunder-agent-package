@@ -19,10 +19,19 @@ public sealed partial class AgentSourceArtifactMigrationTests
 {
     private static async Task VerifyWebBehavior(string root, string worker)
     {
+        var path = Path.Combine(SingleProjectRoleOutput(worker, "worker"), "Sunder.Package.Agent.Tools.Web.dll");
+        var resolver = new AssemblyDependencyResolver(path);
         var load = new AssemblyLoadContext("web-generated-artifact", isCollectible: true);
+        // Resolve role dependencies that aren't shared with the test host.
+        load.Resolving += (loadContext, name) =>
+        {
+            if (resolver.ResolveAssemblyToPath(name) is not { } dependency)
+                return null;
+            using var bytes = File.OpenRead(dependency);
+            return loadContext.LoadFromStream(bytes);
+        };
         try
         {
-            var path = Path.Combine(SingleProjectRoleOutput(worker, "worker"), "Sunder.Package.Agent.Tools.Web.dll");
             using var bytes = File.OpenRead(path);
             var runtime = load.LoadFromStream(bytes);
             Assert.NotNull(runtime.GetType("Sunder.Package.Agent.Tools.Web.Services.WebToolSource"));

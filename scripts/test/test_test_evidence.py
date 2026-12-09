@@ -138,6 +138,26 @@ public sealed class EvidenceTests
                     else:
                         self.assertEqual(policy["reason"], observed["reason"])
 
+    def test_browser_desktop_skip_is_rejected_when_the_recorded_run_opts_in(self):
+        source = self.root / "tests/Fixture.Tests/EvidenceTests.cs"
+        source.write_text(source.read_text().replace("[Fact]\n    public void OrdinaryTest()",
+                                                     "[DesktopBrowserFact]\n    public void OrdinaryTest()"))
+        reason = "Requires installed Chrome or Chromium. Set SUNDER_BROWSER_DESKTOP_TESTS=1 to run."
+        self.rows[1] = ("OrdinaryTest", None, "NotExecuted", reason)
+        self.write_reports()
+        self.report()
+
+        discovery_path = self.results / "Fixture.Tests.discovery.json"
+        discovery = json.loads(discovery_path.read_text())
+        discovery["prerequisites"] = {"SUNDER_BROWSER_DESKTOP_TESTS": "1"}
+        discovery_path.write_text(json.dumps(discovery))
+        report = self.report(success=False)
+        self.assertTrue(any("exact identity, reason, or owner" in error for error in report["evidenceViolations"]))
+
+        self.rows[1] = ("OrdinaryTest", None, "Passed", "")
+        self.write_reports(discovery=False)
+        self.report()
+
     def test_discovered_theory_rows_and_whole_methods_cannot_disappear(self):
         for omitted in (1, 3):
             with self.subTest(omitted=omitted):

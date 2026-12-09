@@ -101,6 +101,23 @@ public sealed partial class AgentLocalStore
             throw new AgentSubmissionAccessException();
     }
 
+    internal bool HasOwnedPackageSubmission(AgentDurableRunKey run)
+    {
+        using var connection = CreateConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT 1 FROM AgentSessionInputs
+            WHERE SessionId = $session AND DeliveredRunId = $run AND Mode = 'Queue'
+              AND State = 'Delivered' AND Caller NOT IN ($human, $background);
+            """;
+        command.Parameters.AddWithValue("$session", run.SessionId.ToString());
+        command.Parameters.AddWithValue("$run", run.RunId.ToString());
+        command.Parameters.AddWithValue("$human", HumanCaller);
+        command.Parameters.AddWithValue("$background", BackgroundResultCaller);
+        return command.ExecuteScalar() is not null;
+    }
+
     internal AgentSubmissionStatus? GetPackageSubmissionStatus(string caller, Guid requestId)
     {
         if (!IsSubmissionPackageId(caller)) throw new AgentSubmissionAccessException();

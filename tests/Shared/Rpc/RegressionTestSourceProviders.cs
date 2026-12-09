@@ -19,6 +19,18 @@ internal partial class RegressionTestExtensionCatalog
         _client.State.AddGenerated(packageId, identity, registration, EmptyProviderLifetime.Instance, registration.ProviderId);
     }
 
+    // Independently packaged extensions carry their own private contract in the payload.
+    internal void AddPackagedProvider(string packageId, string version, SunderRpcContractDescriptor descriptor,
+        SunderWorkerProviderRegistration registration)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _catalogDisposed) != 0, this);
+        if (descriptor.ContractId != registration.ContractId || descriptor.Version != registration.ContractVersion
+            || descriptor.Sha256 != registration.DescriptorSha256 || descriptor.AbiSha256 != registration.AbiSha256)
+            throw new InvalidDataException("The packaged descriptor does not match its generated provider.");
+        _client.State.Add(packageId, descriptor, registration.Handler, registration.Handler, EmptyProviderLifetime.Instance,
+            registration.ProviderId, version);
+    }
+
     internal async ValueTask<ServiceProvider<TService>> AddAndSelectProviderAsync<TService>(
         string contractId, IServiceProviders<TService> providers, object implementation, string packageId,
         CancellationToken cancellationToken = default) where TService : class

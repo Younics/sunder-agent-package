@@ -82,7 +82,7 @@ public sealed class PackageLocalRpcDescriptorProfileTests
         var descriptors = CanonicalDescriptorInventory.Read();
         var retainedMaximums = new List<string>();
 
-        Assert.Equal(32, descriptors.Count);
+        Assert.Equal(34, descriptors.Count);
         foreach (var entry in descriptors)
         {
             var descriptor = entry.Descriptor;
@@ -104,6 +104,8 @@ public sealed class PackageLocalRpcDescriptorProfileTests
                 "younics.ai.agent.behavior.loop:#/$defs/CYounics_Ai_Agent_Run_Control_RunControl_ServiceReference/properties/activationEpoch=9007199254740991",
                 "younics.ai.agent.behavior.loop:#/$defs/CYounics_Ai_Agent_Run_Control_RunControl_ServiceReference/properties/sessionGeneration=9007199254740991",
                 "younics.ai.agent.chat.provider:#/$defs/AgentChatErrorEvent/properties/retryAfterMilliseconds/oneOf/1=900000",
+                "younics.ai.agent.execution.commands:#/$defs/ExecutionCommandsReadCommandRequest/properties/maximumCharacters=51200",
+                "younics.ai.agent.execution.commands:#/$defs/ExecutionCommandsReadCommandRequest/properties/waitMilliseconds=20000",
                 "younics.ai.agent.execution.target:#/$defs/AgentFileReadRequest/properties/limit/oneOf/1=2000",
                 "younics.ai.agent.execution.target:#/$defs/AgentFileSearchRequest/properties/limit/oneOf/1=1000",
                 "younics.ai.agent.owner.runtime:#/$defs/AgentChatSnapshotRequest/properties/initialTranscriptLimit=500",

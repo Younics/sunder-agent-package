@@ -36,6 +36,7 @@ internal static class FileToolDescriptorRegistry
         Usage:
         - Use the path parameter for the workspace-relative or executor-resolved file or directory path.
         - By default, this tool returns up to 2000 lines from the start of a file.
+        - On Local and Docker, read a PNG, JPEG, GIF, WebP or PDF without offset or limit to attach its original bytes (up to 2 MiB). Line ranges apply to text.
         - The offset parameter is the line number to start from, using 1-based indexing.
         - To read later sections, call this tool again with a larger offset.
         - Use grep to find specific content in large files or files with long lines.

@@ -127,6 +127,52 @@ public sealed class AgentToolImageTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PdfToolResultUsesPdfCapabilityAndCarriesTheOriginalBytes(bool pdfCapable, bool imageCapable)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var attachments = new AgentAttachmentService(scope.Context);
+        var tools = new AgentToolService(null!, null!, null!, null!, null!, attachments);
+        using var store = new AgentLocalStore(scope.Context);
+        var sessions = new AgentSessionService(store);
+        var workspace = new AgentWorkspaceService(store).CreateWorkspace("Document workspace");
+        var session = sessions.CreateSession("Report", workspaceId: workspace.WorkspaceId);
+        var run = Guid.NewGuid();
+        var user = sessions.AppendUserTurn(session.SessionId, AgentMessageRole.User, "Read the report", []);
+        var bytes = "%PDF-1.7\nfixture\n%%EOF\n"u8.ToArray();
+        var payload = Sunder.Package.Agent.Protocol.AgentToolMedia.Encode("application/pdf", bytes, JsonSerializer.SerializeToElement(new { pages = 1 }));
+        var adopted = await tools.AdoptToolImageAsync(new("read", "Read report", "Report from read", payload),
+            new(session.SessionId, RunId: run, RunRevision: 1, ToolCallId: "read1"), default);
+        Assert.DoesNotContain(Convert.ToBase64String(bytes), adopted.StructuredPayloadJson);
+        var call = sessions.AppendToolCallTurn(session.SessionId, AgentMessageRole.Assistant, "read1", "read", "{}") with { RunId = run, RunRevision = 1 };
+        var result = sessions.AppendToolResultTurn(session.SessionId, "read1", "read", "{}", adopted.Content, adopted.Summary,
+            adopted.StructuredPayloadJson, null, false, false, null, null) with { RunId = run, RunRevision = 1 };
+        var pipeline = new AgentPromptPreparationPipeline(new AgentSystemPromptComposer(null!), attachments);
+        var messages = await pipeline.BuildPromptMessagesAsync([user, call, result], user.TurnId, false, false,
+            new(true, true, true, "fixture", SupportsImageInput: imageCapable, SupportsPdfInput: pdfCapable), default, run, 1);
+        var tool = Assert.Single(messages.SelectMany(message => message.Contents).OfType<FunctionResultContent>());
+        if (pdfCapable)
+        {
+            var wire = AgentChatMapper.FromContent(tool);
+            Assert.True(wire.Json.TryGetValue(out var caption));
+            Assert.Contains("Report from read", caption.GetString());
+            Assert.Contains("\"pages\":1", caption.GetString());
+            await using var content = wire.Content!;
+            Assert.Equal("application/pdf", content.MediaType);
+            await using var stream = await content.OpenReadAsync();
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy);
+            Assert.Equal(bytes, copy.ToArray());
+        }
+        else
+        {
+            Assert.Contains("PDF not included", Assert.IsType<string>(tool.Result));
+        }
+        Assert.Single(store.ListReferencedAttachmentPaths());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ScreenshotQuotaDoesNotDeletePreviouslyStoredImages(bool byteQuota)

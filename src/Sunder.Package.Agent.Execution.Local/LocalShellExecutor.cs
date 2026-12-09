@@ -21,7 +21,8 @@ internal sealed class LocalShellExecutor(IPackageContext packageContext, LocalSh
         LocalExecutionRuntimeConfig config,
         AgentExecutionTargetContext context,
         AgentShellCommandRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CommandOutputWindow? liveOutput = null)
     {
         if (string.IsNullOrWhiteSpace(request.Command))
         {
@@ -41,7 +42,8 @@ internal sealed class LocalShellExecutor(IPackageContext packageContext, LocalSh
             ?? await LocalExecutionConfiguration.ResolveDefaultTimeoutSecondsAsync(packageContext, cancellationToken),
             workingDirectory,
             executableResolution: null,
-            cancellationToken);
+            cancellationToken,
+            liveOutput);
     }
 
     private static ProcessStartInfo BuildShellStartInfo(LocalShellDefinition shell, string command, string workingDirectory)

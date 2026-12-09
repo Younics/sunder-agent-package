@@ -23,13 +23,14 @@ var skills = assembly.GetName().Name == "Sunder.Package.Agent.Skills.App";
 var subagents = assembly.GetName().Name == "Sunder.Package.Agent.Subagents.App";
 var builder = assembly.GetName().Name == "Sunder.Package.Agent.Builder.App";
 var agent = assembly.GetName().Name == "Sunder.Package.Agent.App";
+var shell = assembly.GetName().Name == "Sunder.Package.Agent.Tools.Shell.App";
 var module = (ISunderAppPackageModule)Activator.CreateInstance(assembly.GetType("Sunder.Generated.Package.AppModule", true)!)!;
 var context = DispatchProxy.Create<IPackageContext, MetadataHost>();
 var skillState = skills ? DispatchProxy.Create<IPackageKeyValueStore, SkillsStateProbe>() : null;
 var builderState = builder ? DispatchProxy.Create<IPackageKeyValueStore, BuilderStateProbe>() : null;
 var agentState = agent ? DispatchProxy.Create<IPackageKeyValueStore, AgentStateProbe>() : null;
 if ((skillState ?? builderState ?? agentState) is { } state) ((MetadataHost)context).Storage = new StateOnlyStorageProbe(state);
-var rpc = mcp || memory || skills || subagents || builder || agent ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
+var rpc = mcp || memory || skills || subagents || builder || agent || shell ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
 var blocked = rpc as BlockedOwnerRpc;
 if (blocked is not null)
 {
@@ -38,7 +39,8 @@ if (blocked is not null)
     blocked.PackageVersion = args[2];
     blocked.ContractId = memory ? "younics.ai.agent.memory.semantic.inspector"
         : skills ? "younics.ai.agent.skills.owner" : subagents ? "younics.ai.agent.subagents.owner"
-        : builder ? "younics.sunder.package.maker.runtime" : agent ? "younics.ai.agent.owner.runtime" : "younics.ai.agent.mcp.management";
+        : builder ? "younics.sunder.package.maker.runtime" : agent ? "younics.ai.agent.owner.runtime"
+        : shell ? "younics.ai.agent.tools.shell.commands" : "younics.ai.agent.mcp.management";
     BlockedOwnerRpc.Latest = blocked;
 }
 var notifications = DispatchProxy.Create<IPackageNotificationService, MetadataHost>();
@@ -77,6 +79,30 @@ if (navigationService.Opens != 0) throw new Exception("Registration performed se
 AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true }).SetupWithoutStarting();
 // Match the real shell's base control themes; package item themes inherit them.
 Application.Current!.Styles.Add(new FluentTheme());
+if (shell)
+{
+    var (type, registration) = registry.Views.Single();
+    if (registration.Id != "younics.ai.agent.tools.shell.commands" || registration.Name != "Commands"
+        || registration.DefaultPlacement != PackageViewPlacement.LeftBottom || type.Assembly != assembly || registry.Settings.Count != 0)
+        throw new Exception("The Commands view lost its Shell package registration.");
+    var view = (Control)services.GetRequiredService(type);
+    var picker = view.FindControl<ComboBox>("Runs")!;
+    var output = view.FindControl<TextBox>("Output")!;
+    var status = view.FindControl<TextBlock>("Status")!;
+    var window = new Window { Content = view, Width = 500, Height = 350 };
+    try
+    {
+        window.Show();
+        PumpUntil(() => picker.ItemCount == 2 && output.Text == "earlier command");
+        picker.SelectedIndex = 1;
+        PumpUntil(() => output.Text == "output before exit" && status.Text!.Contains("running"));
+        blocked!.CommandFinished = true;
+        PumpUntil(() => output.Text == "final output" && status.Text!.Contains("exit 23"));
+        if (picker.SelectedIndex != 1) throw new Exception("The Commands panel lost the open run on completion.");
+    }
+    finally { window.Close(); }
+    return;
+}
 if (agent)
 {
     VerifyAgentViews(assembly, services, registry, blocked!, shellService, navigationService);
@@ -665,6 +691,7 @@ public sealed class DormantBackgroundQueue : IBackgroundTaskQueue
 
 public class BlockedOwnerRpc : DispatchProxy
 {
+    public bool CommandFinished { get; set; }
     public static BlockedOwnerRpc? Latest { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _calls = new();
     public string Diagnostic => $"started={Started}, active={Active}, watches={Watches}, activeWatches={ActiveWatches}; calls={string.Join(';', _calls)}";
@@ -712,6 +739,7 @@ public class BlockedOwnerRpc : DispatchProxy
                             "younics.ai.agent.skills.owner" => "skills.management",
                             "younics.ai.agent.memory.semantic.inspector" => "semantic.memory.inspector",
                             "younics.ai.agent.mcp.management" => "mcp.management",
+                            "younics.ai.agent.tools.shell.commands" => "shell.commands",
                             _ => throw new Exception("Unexpected fixture contract: " + contract),
                         };
                         provider = new(packageId, PackageVersion, providerId,
@@ -728,7 +756,15 @@ public class BlockedOwnerRpc : DispatchProxy
                     _providers.Values.SingleOrDefault(value => value.Endpoint == (SunderRpcEndpointReference)arguments![0]!));
             }
             if (method?.Name == "CreateCallScopeAsync")
+            {
+                if (ContractId == "younics.ai.agent.tools.shell.commands")
+                {
+                    var scope = DispatchProxy.Create<ISunderRpcCallScope, CommandsViewScope>();
+                    ((CommandsViewScope)scope).Client = (ISunderRpcClient)(object)this;
+                    return ValueTask.FromResult(scope);
+                }
                 return new ValueTask<ISunderRpcCallScope>(WaitForRuntime<ISunderRpcCallScope>((CancellationToken)arguments![1]!));
+            }
         }
         if (method?.Name != "DiscoverAsync" || !(Equals(arguments![0], ContractId)
             || ContractId == "younics.ai.agent.owner.runtime" && Equals(arguments[0], "younics.ai.agent.agent.profile")))
@@ -747,5 +783,28 @@ public class BlockedOwnerRpc : DispatchProxy
         try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); }
         finally { Interlocked.Decrement(ref _activeWatches); }
         yield break;
+    }
+}
+
+public class CommandsViewScope : DispatchProxy
+{
+    public ISunderRpcClient Client { get; set; } = null!;
+    private static readonly Guid Earlier = Guid.NewGuid(), Live = Guid.NewGuid(), Session = Guid.NewGuid();
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+    {
+        if (method?.Name == "DisposeAsync") return ValueTask.CompletedTask;
+        if (method?.Name == "get_DeadlineUtc") return DateTimeOffset.UtcNow.AddMinutes(1);
+        if (method?.Name == "GetProviderAsync") return Client.GetProviderAsync((SunderRpcEndpointReference)args![0]!, (CancellationToken)args[1]!);
+        if (method?.Name != "InvokeAsync" || (string)args![1]! != "commands") throw new Exception("Unexpected Commands call: " + method?.Name);
+        var finished = ((BlockedOwnerRpc)Client).CommandFinished;
+        var rows = new[] {
+            new { commandId = Earlier, sessionId = Session, workspaceId = "test", command = "earlier", state = "completed", exitCode = (int?)0 },
+            new { commandId = Live, sessionId = Session, workspaceId = "test", command = "live", state = finished ? "completed" : "running", exitCode = finished ? (int?)23 : null },
+        };
+        if ((string)args[2]! == "list") return ValueTask.FromResult(JsonSerializer.SerializeToElement(rows));
+        if ((string)args[2]! != "detail") throw new Exception("Unexpected Commands method.");
+        var row = rows.Single(row => row.commandId == ((JsonElement)args[3]!).GetGuid());
+        var output = row.commandId == Earlier ? "earlier command" : finished ? "final output" : "output before exit";
+        return ValueTask.FromResult(JsonSerializer.SerializeToElement(new { item = row, output, wasTruncated = false }));
     }
 }

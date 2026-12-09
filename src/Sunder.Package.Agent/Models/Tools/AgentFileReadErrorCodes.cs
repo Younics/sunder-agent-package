@@ -9,6 +9,8 @@ public static class AgentFileReadErrorCodes
     public const string NotAFile = "file-not-regular";
     /// <summary>Binary content was found where text is required.</summary>
     public const string BinaryFile = "file-binary";
+    /// <summary>The text page is unavailable, but a media-aware reader can consume the bounded attachment in Content.</summary>
+    public const string MediaAvailable = "file-media-available";
     /// <summary>The path is outside the authorized configured scope.</summary>
     public const string OutsideConfiguredScope = "file-outside-scope";
     /// <summary>The requested offset or limit is invalid.</summary>

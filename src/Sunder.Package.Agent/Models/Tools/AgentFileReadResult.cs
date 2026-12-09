@@ -9,7 +9,9 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// stable after the operation completes.
 /// </remarks>
 /// <param name="Path">The target-resolved path, or the requested path when resolution failed.</param>
-/// <param name="Content">Text content or newline-delimited directory entries; empty for failures.</param>
+/// <param name="Content">Text content or newline-delimited directory entries. On a media-file-read target,
+/// a bounded initial read without a line offset may instead return <c>file-media-available</c> and a
+/// <c>sunder.tool-media.v1</c> attachment here. This is never a successful text or mutation snapshot.</param>
 /// <param name="IsDirectory">Whether <paramref name="Content" /> is a directory listing rather than file text.</param>
 /// <param name="WasTruncated">Whether entries or file content were omitted because a target limit was reached.</param>
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]

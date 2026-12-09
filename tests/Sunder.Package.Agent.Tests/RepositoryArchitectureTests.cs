@@ -71,12 +71,12 @@ public sealed partial class RepositoryArchitectureTests
         var slots = owned.RootElement.GetProperty("contracts").EnumerateObject().ToDictionary(
             slot => slot.Value.GetProperty("contractId").GetString()!, slot => slot.Name, StringComparer.Ordinal);
 
-        Assert.Equal(19, checkedIn.Length);
+        Assert.Equal(20, checkedIn.Length);
         Assert.False(
             Directory.Exists(authoredGeneratedRoot)
             && Directory.EnumerateFiles(authoredGeneratedRoot, "*.g.cs", SearchOption.TopDirectoryOnly).Any(),
             "Generated RPC bindings must remain build outputs rather than checked-in sources.");
-        Assert.Equal(19, checkedIn.Count(descriptor => File.Exists(Path.Combine(generatedRoot, slots[descriptor.ContractId] + ".g.cs"))));
+        Assert.Equal(20, checkedIn.Count(descriptor => File.Exists(Path.Combine(generatedRoot, slots[descriptor.ContractId] + ".g.cs"))));
         Assert.Equal(checkedIn.Select(static descriptor => descriptor.ContractId), embedded.Select(static descriptor => descriptor.ContractId));
         Assert.Equal(checkedIn.Select(static descriptor => descriptor.Sha256), embedded.Select(static descriptor => descriptor.Sha256));
         foreach (var descriptor in checkedIn)
@@ -103,9 +103,9 @@ public sealed partial class RepositoryArchitectureTests
     public void AllRpcBindings_AreGeneratedFromTheirExactDescriptors()
     {
         var bindings = CanonicalDescriptorInventory.Read();
-        Assert.Equal(32, bindings.Count);
-        Assert.Equal(19, bindings.Count(static binding => binding.Exposure == "public"));
-        Assert.Equal(13, bindings.Count(static binding => binding.Exposure == "package"));
+        Assert.Equal(34, bindings.Count);
+        Assert.Equal(20, bindings.Count(static binding => binding.Exposure == "public"));
+        Assert.Equal(14, bindings.Count(static binding => binding.Exposure == "package"));
         foreach (var binding in bindings)
         {
             var generatedPath = Path.Combine(CanonicalPackageRoles.Analysis(binding.ProjectDirectory), "bindings", binding.Slot + ".g.cs");
@@ -183,6 +183,7 @@ public sealed partial class RepositoryArchitectureTests
 
         Assert.Equal(
             [
+                "agent.execution.command-unavailable",
                 "agent.execution.facet-unavailable",
                 "agent.run-control.capability-unavailable",
                 "agent.run-control.default-loop-unavailable",
@@ -227,7 +228,7 @@ public sealed partial class RepositoryArchitectureTests
             .Where(item => item.GetProperty("source").GetString() == "owned" && item.GetProperty("exposure").GetString() == "public")
             .OrderBy(static item => item.GetProperty("contractId").GetString(), StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal(19, descriptors.Length);
+        Assert.Equal(20, descriptors.Length);
         Assert.Equal(
             descriptors.Select(static descriptor => descriptor.ContractId),
             buildAssets.Select(static item => item.GetProperty("contractId").GetString()));

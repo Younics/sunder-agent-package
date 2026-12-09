@@ -12,7 +12,13 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Docker;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "docker.execution.target")]
-public sealed partial class DockerExecutionTarget : IExecutionTargetService
+#if SUNDER_AGENT_LIVE_COMMANDS
+[SunderServiceProvider(typeof(Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService), ProviderId = "docker.execution.target.commands")]
+#endif
+public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAsyncDisposable
+#if SUNDER_AGENT_LIVE_COMMANDS
+    , Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService
+#endif
 {
     internal const string DefaultNetworkPolicy = "none";
     internal const string DefaultMemoryLimit = "2g";
@@ -25,6 +31,8 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
     private readonly DockerContainerLifecycleService _lifecycleService;
     private readonly DockerImageCatalogService _imageCatalogService;
     private readonly DockerCommandRunner _commandRunner;
+    private readonly HostMutationGate _workspaceWriters = new(StringComparer.OrdinalIgnoreCase);
+    internal TargetCommandJobs CommandJobs { get; } = new();
     private readonly DockerCliRunner _dockerCliRunner;
     private readonly DockerFileSystemExecutor _fileSystemExecutor;
     private readonly IDockerMountIdentityVerifier _mountIdentityVerifier;
@@ -78,11 +86,15 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
         Facets =
         [
             AgentExecutionFacetIds.ProcessExecution,
+#if SUNDER_AGENT_LIVE_COMMANDS
+            AgentExecutionFacetIds.LiveCommands,
+#endif
             AgentExecutionFacetIds.ResourceAuthority,
             AgentExecutionFacetIds.ExecutionScope,
             AgentExecutionFacetIds.PathMapping,
             AgentExecutionFacetIds.PathEnvironment,
             AgentExecutionFacetIds.RangedFileRead,
+            AgentExecutionFacetIds.MediaFileRead,
             AgentExecutionFacetIds.StructuredFileSearch,
             AgentExecutionFacetIds.ScopedInstructionDiscovery,
         ],
@@ -245,28 +257,6 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
             "agent.execution.facet-unavailable", "Execution target facet 'resource-resolution' is unavailable.")));
     }
 
-    public async ValueTask<AgentShellCommandResult> ExecuteShellAsync(
-        CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteShellRequest invocation,
-        CancellationToken cancellationToken = default)
-    {
-        var (context, request) = (invocation.Context, invocation.Request);
-        var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        using var configurationScope = _commandRunner.UseConfiguration(config);
-        using var lease = await AcquireContainerAsync(context, config, cancellationToken);
-        return await _commandRunner.ExecuteShellAsync(config, lease.ContainerName, context, request, cancellationToken);
-    }
-
-    public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
-        CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,
-        CancellationToken cancellationToken = default)
-    {
-        var (context, request) = (invocation.Context, invocation.Request);
-        var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        using var configurationScope = _commandRunner.UseConfiguration(config);
-        using var lease = await AcquireContainerAsync(context, config, cancellationToken);
-        return await _commandRunner.ExecuteProcessAsync(config, lease.ContainerName, context, request, cancellationToken);
-    }
-
     public async ValueTask<AgentFileSearchResult> StructuredFileSearchAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetStructuredFileSearchRequest invocation,
         CancellationToken cancellationToken = default)
@@ -420,6 +410,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         using var configurationScope = _commandRunner.UseConfiguration(config);
         try
@@ -471,6 +462,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
         CancellationToken cancellationToken = default)
     {
         var (context, request) = (invocation.Context, invocation.Request);
+        using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, cancellationToken).ConfigureAwait(false);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
         using var configurationScope = _commandRunner.UseConfiguration(config);
         try

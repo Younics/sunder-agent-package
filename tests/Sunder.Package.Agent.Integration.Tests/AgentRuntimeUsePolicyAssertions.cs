@@ -11,7 +11,7 @@ internal static class AgentRuntimeUsePolicyAssertions
             .Where(value => value.Role == "runtime").ToArray();
         var contracts = receipt.GetProperty("contracts").EnumerateArray().ToDictionary(value => value.GetProperty("contractKey").GetString()!);
         var uses = receipt.GetProperty("uses").EnumerateArray().ToArray();
-        Assert.Equal(15, expected.Length);
+        Assert.Equal(16, expected.Length);
         Assert.Equal(expected.Select(value => value.ContractId).Order(StringComparer.Ordinal),
             uses.Select(value => contracts[value.GetProperty("contractKey").GetString()!].GetProperty("contractId").GetString()).Order(StringComparer.Ordinal));
         foreach (var use in uses)
@@ -25,6 +25,6 @@ internal static class AgentRuntimeUsePolicyAssertions
             Assert.Equal(policy.Required, contract.GetProperty("runtimeUse").GetProperty("required").GetBoolean());
             Assert.True(JsonElement.DeepEquals(use.GetProperty("actions"), contract.GetProperty("runtimeUse").GetProperty("actions")));
         }
-        Assert.Equal(15, contracts.Values.Count(value => value.TryGetProperty("runtimeUse", out _)));
+        Assert.Equal(16, contracts.Values.Count(value => value.TryGetProperty("runtimeUse", out _)));
     }
 }

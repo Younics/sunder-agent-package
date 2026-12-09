@@ -117,6 +117,8 @@ internal static class AnthropicMessageTranslator
                 TextContent text => JsonSerializer.SerializeToElement(new { type = "text", text = text.Text }),
                 DataContent image when image.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
                     => JsonSerializer.SerializeToElement(new { type = "image", source = new { type = "base64", media_type = image.MediaType, data = image.Base64Data.ToString() } }),
+                DataContent pdf when pdf.MediaType == "application/pdf"
+                    => JsonSerializer.SerializeToElement(new { type = "document", source = new { type = "base64", media_type = pdf.MediaType, data = pdf.Base64Data.ToString() } }),
                 _ => throw new NotSupportedException("Unsupported tool result content."),
             }).ToArray();
             return JsonSerializer.Deserialize<ToolResultBlockParam>(JsonSerializer.Serialize(new { type = "tool_result", tool_use_id = functionResult.CallId,
