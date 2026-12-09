@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
@@ -17,16 +18,21 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     public const string ViewId = "younics.ai.agent.tools.browser";
     private readonly IBrowserSurfaceService? _surface;
     private readonly SemaphoreSlim _inputGate = new(1);
+    private readonly ObservableCollection<BrowserTabHeader> _headers = [];
     private CancellationTokenSource? _visible;
     private IReadOnlyList<BrowserViewTab> _tabs = [];
     private (Guid SessionId, Guid TabId)? _selection;
     private BrowserViewTarget? _frame;
     private string? _frameHash;
-    private bool _updatingPicker;
+    private bool _updatingTabStrip;
     private bool _disposed;
     private int _queuedInputs;
 
-    public BrowserView() => InitializeComponent();
+    public BrowserView()
+    {
+        InitializeComponent();
+        TabStrip.ItemsSource = _headers;
+    }
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     internal BrowserView(IBrowserSurfaceService surface) : this() => _surface = surface;
@@ -76,7 +82,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
                     {
                         var tabs = await _surface!.ListTabsAsync(token);
                         token.ThrowIfCancellationRequested();
-                        UpdatePicker(tabs);
+                        UpdateTabs(tabs);
                         if (CurrentTab() is { } tab)
                         {
                             await DisplayFrameAsync(tab.Target, token);
@@ -119,6 +125,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         _frame = target;
         _frameHash = frame.Sha256;
         EmptyMessage.IsVisible = false;
+        UpdateNavigationButtons();
     }
 
     private void ClearFrame()
@@ -129,32 +136,64 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         ViewportImage.Source = null;
         old?.Dispose();
         EmptyMessage.IsVisible = true;
+        UpdateNavigationButtons();
     }
 
-    private BrowserViewTab? CurrentTab() => _tabs.FirstOrDefault(tab => (tab.Target.SessionId, tab.Target.TabId) == _selection);
+    private BrowserViewTab? FindTab((Guid SessionId, Guid TabId)? key) =>
+        _tabs.FirstOrDefault(tab => BrowserTabHeader.KeyOf(tab.Target) == key);
 
-    private void UpdatePicker(IReadOnlyList<BrowserViewTab> tabs)
+    private BrowserViewTab? CurrentTab() => FindTab(_selection);
+
+    private void UpdateTabs(IReadOnlyList<BrowserViewTab> tabs)
     {
         var previous = CurrentTab();
+        var previousIndex = TabStrip.SelectedIndex;
         var changed = !_tabs.SequenceEqual(tabs);
         _tabs = tabs;
-        if (_selection is null && tabs.FirstOrDefault() is { } first) _selection = (first.Target.SessionId, first.Target.TabId);
-        var selected = CurrentTab();
-        _updatingPicker = true;
+        _updatingTabStrip = true;
         try
         {
-            if (changed)
-                TabPicker.ItemsSource = tabs.Select(tab => $"{tab.Address}  ·  {tab.Target.TabId.ToString("N")[..8]}").ToArray();
-            TabPicker.SelectedIndex = selected is null ? -1 : Enumerable.Range(0, tabs.Count).First(i => tabs[i] == selected);
+            if (changed) ReconcileTabHeaders();
+            if (CurrentTab() is null && (_selection is null || previous is not null))
+            {
+                // Closing the selected tab leaves the nearest remaining tab
+                // selected. An agent request for a not-yet-listed tab stays pending.
+                _selection = _headers.Count == 0 ? null : _headers[Math.Clamp(previousIndex, 0, _headers.Count - 1)].Key;
+                Status.Text = null;
+            }
+            TabStrip.SelectedItem = _headers.FirstOrDefault(header => header.Key == _selection);
         }
-        finally { _updatingPicker = false; }
+        finally { _updatingTabStrip = false; }
+        NoTabs.IsVisible = _headers.Count == 0;
+        var selected = CurrentTab();
         if (selected?.Target != _frame && _frame is not null) ClearFrame();
         if (previous?.Target.TabId != selected?.Target.TabId || previous?.Address != selected?.Address && !Address.IsFocused)
             Address.Text = selected?.Address;
         Address.IsReadOnly = selected is not { IsPreview: false };
-        GoButton.IsEnabled = !Address.IsReadOnly;
+        UpdateNavigationButtons();
         EmptyMessage.Text = selected is not null ? "Loading tab…" : tabs.Count == 0
             ? "Open a page or preview from an Agent session to see its tab here." : "Choose an open browser tab.";
+    }
+
+    private void ReconcileTabHeaders()
+    {
+        for (var i = _headers.Count - 1; i >= 0; i--)
+            if (FindTab(_headers[i].Key) is null) _headers.RemoveAt(i);
+
+        foreach (var tab in _tabs)
+        {
+            var key = BrowserTabHeader.KeyOf(tab.Target);
+            if (_headers.FirstOrDefault(header => header.Key == key) is { } header)
+                header.Update(tab);
+            else
+                _headers.Add(new(tab));
+        }
+    }
+
+    private void UpdateNavigationButtons()
+    {
+        BackButton.IsEnabled = ForwardButton.IsEnabled = ReloadButton.IsEnabled = _frame is not null;
+        GoButton.IsEnabled = _frame is not null && !Address.IsReadOnly;
     }
 
     private void Choose((Guid SessionId, Guid TabId) selection)
@@ -168,9 +207,8 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
 
     private void OnTabChanged(object? sender, SelectionChangedEventArgs args)
     {
-        var index = TabPicker.SelectedIndex;
-        if (!_updatingPicker && index >= 0 && index < _tabs.Count)
-            Choose((_tabs[index].Target.SessionId, _tabs[index].Target.TabId));
+        if (!_updatingTabStrip && TabStrip.SelectedItem is BrowserTabHeader header)
+            Choose(header.Key);
     }
 
     // Input coordinates are relative to the fitted page, not its letterbox or the desktop.
@@ -226,7 +264,11 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     private void OnBack(object? sender, RoutedEventArgs e) => Submit("back");
     private void OnForward(object? sender, RoutedEventArgs e) => Submit("forward");
     private void OnReload(object? sender, RoutedEventArgs e) => Submit("reload");
-    private void OnClose(object? sender, RoutedEventArgs e) => Submit("close");
+    private void OnCloseTab(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: BrowserTabHeader header } && FindTab(header.Key) is { } tab)
+            Submit("close", target: tab.Target);
+    }
     private void OnGo(object? sender, RoutedEventArgs e) => Submit("navigate", Address.Text);
     private void OnAddressKey(object? sender, KeyEventArgs e)
     {
@@ -235,9 +277,10 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         Submit("navigate", Address.Text);
     }
 
-    private void Submit(string action, string? value = null, int x = 0, int y = 0, int dx = 0, int dy = 0)
+    private void Submit(string action, string? value = null, int x = 0, int y = 0, int dx = 0, int dy = 0,
+        BrowserViewTarget? target = null)
     {
-        var target = action == "close" ? CurrentTab()?.Target : _frame;
+        target ??= _frame;
         if (_visible is not { } visible || target is null || _surface is null) return;
         if (_queuedInputs >= 32) { Status.Text = "Browser input is busy."; return; }
         _queuedInputs++;
@@ -251,20 +294,23 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
             await _inputGate.WaitAsync(token);
             try
             {
-                if (input.Action == "close" ? CurrentTab()?.Target.TabId != input.Target.TabId : _frame != input.Target) return;
+                if (!CanSend(input)) return;
                 await _surface!.SendInputAsync(input, token);
-                if (!token.IsCancellationRequested && _frame == input.Target) Status.Text = null;
+                if (!token.IsCancellationRequested && CanSend(input)) Status.Text = null;
             }
             finally { _inputGate.Release(); }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (IsSurfaceFailure(error))
         {
-            if (!token.IsCancellationRequested && _frame == input.Target)
+            if (!token.IsCancellationRequested && CanSend(input))
                 Status.Text = "The browser did not confirm this input. Check the current page before trying again.";
         }
         finally { _queuedInputs--; }
     }
+
+    private bool CanSend(BrowserViewInput input) => input.Action == "close"
+        ? FindTab(BrowserTabHeader.KeyOf(input.Target)) is not null : _frame == input.Target;
 
     private static bool IsSurfaceFailure(Exception error) =>
         error is SunderRpcException or IOException or InvalidOperationException or ArgumentException or TimeoutException or InvalidDataException;

@@ -9,6 +9,7 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     private readonly Queue<string> _console = new();
     private readonly Queue<string> _failures = new();
     private readonly object _logGate = new();
+    private volatile DocumentTitle? _title;
     internal Guid SessionId { get; } = sessionId;
     internal Guid Id { get; } = Guid.NewGuid();
     internal IBrowserContext Context { get; } = context;
@@ -37,7 +38,12 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
 
     internal object Describe() => new { tabId = Id, url = SafeUrl(Page.Url), preview = preview is not null };
 
-    internal BrowserViewTab ViewTab() => new(ViewTarget(), SafeUrl(Page.Url), preview is not null);
+    internal BrowserViewTab ViewTab()
+    {
+        var target = ViewTarget();
+        var title = _title is { } cached && cached.Document == target.Document ? cached.Text : null;
+        return new(target, SafeUrl(Page.Url), preview is not null, title);
+    }
 
     internal BrowserViewTarget ViewTarget() => new(SessionId, Id, DocumentReference, Page.Viewport.Width, Page.Viewport.Height);
 
@@ -175,6 +181,8 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
             }
             """);
         RequireSameDocument(document);
+        if (content.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String)
+            _title = new(document, title.GetString()!);
         return new("Visible browser tab", JsonSerializer.Serialize(new { tab = Describe(), page = content }));
     }
 
@@ -192,6 +200,8 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
             ? new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" }.Uri.GetLeftPart(UriPartial.Path)
             : "about:blank";
+
+    private sealed record DocumentTitle(string Document, string Text);
 }
 
 internal sealed record BrowserOutput(string Summary, string Content, string? Attachment = null);

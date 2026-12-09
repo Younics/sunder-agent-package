@@ -9,7 +9,7 @@ public sealed record BrowserViewTarget(Guid SessionId, Guid TabId, string Docume
     [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int Height);
 
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
-public sealed record BrowserViewTab(BrowserViewTarget Target, string Address, bool IsPreview);
+public sealed record BrowserViewTab(BrowserViewTarget Target, string Address, bool IsPreview, string? Title = null);
 
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserPanelRequest(Guid RequestId, Guid SessionId, Guid TabId);

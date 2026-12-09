@@ -6,8 +6,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using Avalonia.VisualTree;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Presentation.Tests;
 using Sunder.Package.Agent.TestSupport.Avalonia;
@@ -80,6 +83,7 @@ public sealed class BrowserPackageViewTests
     {
         using var ui = HeadlessUnitTestSession.StartNew(typeof(BrowserTestApplication));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        // Keep the dispatcher pumping while a timed-out wait unwinds and closes the browser.
         await ui.Dispatch(async () =>
         {
             await using var fixture = await BrowserFixture.CreateAsync();
@@ -138,20 +142,57 @@ public sealed class BrowserPackageViewTests
                 UiCapture.Save(window, "browser-package-view");
                 Assert.Contains("Sibling tab", (await fixture.InvokeAsync(new { action = "read", tabId = second })).Content);
 
-                var picker = view.FindControl<ComboBox>("TabPicker")!;
-                picker.SelectedIndex = 1 - picker.SelectedIndex;
+                var tabStrip = view.FindControl<ListBox>("TabStrip")!;
+                Assert.Equal(0, tabStrip.SelectedIndex);
+                Assert.Equal(2, tabStrip.Items.Count);
+                var scroller = Assert.Single(tabStrip.GetVisualDescendants().OfType<ScrollViewer>());
+                var labels = tabStrip.GetVisualDescendants().OfType<TextBlock>().Select(label => label.Text);
+                Assert.Contains("Shared tab", labels);
+                Assert.Contains("Other", labels);
+
+                tabStrip.MaxWidth = 330;
+                window.UpdateLayout();
+                await UntilAsync(() => scroller.Viewport.Width > 0 && scroller.Extent.Width > scroller.Viewport.Width,
+                    deadline.Token);
+                tabStrip.SelectedIndex = 1;
                 await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 1000, Height: 740 } }, deadline.Token);
+                await UntilAsync(() => scroller.Offset.X > 0, deadline.Token);
+
+                var selectedHeader = tabStrip.SelectedItem;
+                tabStrip.MaxWidth = double.PositiveInfinity;
+                window.UpdateLayout();
+                await UntilAsync(() => scroller.Extent.Width <= scroller.Viewport.Width && scroller.Offset.X == 0,
+                    deadline.Token);
+                var inactiveTab = Assert.IsType<ListBoxItem>(tabStrip.ContainerFromIndex(0));
+                var close = Assert.Single(inactiveTab.GetVisualDescendants().OfType<Button>(), button => button.Name == "CloseTabButton");
+                var closeCenter = new Point(close.Bounds.Width / 2, close.Bounds.Height / 2);
+                // The arranged bounds can update before the compositor's hit-test scene.
+                await UntilAsync(() =>
+                {
+                    using var frame = window.CaptureRenderedFrame();
+                    return close.GetVisualsAt(closeCenter).Any(visual => visual == close || close.IsVisualAncestorOf(visual));
+                }, deadline.Token);
+                var closePoint = close.TranslatePoint(closeCenter, window)!.Value;
+                var clicked = false;
+                close.Click += (_, _) => clicked = true;
+                window.MouseDown(closePoint, MouseButton.Left);
+                window.MouseUp(closePoint, MouseButton.Left);
+                Assert.True(clicked, "The pointer did not activate the inactive tab's close button.");
+                await UntilAsync(() => tabStrip.ItemCount == 1, deadline.Token);
+                Assert.Same(selectedHeader, tabStrip.SelectedItem);
+                Assert.Contains("Sibling tab", (await fixture.InvokeAsync(new { action = "read", tabId = second })).Content);
+
                 window.Content = null;
                 Assert.Null(image.Source);
                 window.Content = view;
                 await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 1000, Height: 740 } }, deadline.Token);
 
                 await fixture.Cleaner.DeleteSessionAsync(fixture.SessionId, deadline.Token);
-                await UntilAsync(() => image.Source is null && picker.ItemCount == 0, deadline.Token);
+                await UntilAsync(() => image.Source is null && tabStrip.ItemCount == 0, deadline.Token);
             }
             finally { window.Close(); }
             return true;
-        }, deadline.Token);
+        }, CancellationToken.None);
     }
 
     private static async Task UntilAsync(Func<bool> ready, CancellationToken token)
@@ -177,5 +218,21 @@ public sealed class BrowserTestApplication : Application
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<BrowserTestApplication>()
         .UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        RequestedThemeVariant = ThemeVariant.Dark;
+        Styles.Add(new FluentTheme());
+        // In the App the theme manager supplies these brushes. The headless
+        // fixture needs them too so the icon buttons have a painted hit surface.
+        Resources["Sunder.Brush.Surface.Base"] = Brush.Parse("#17191C");
+        Resources["Sunder.Brush.Surface.Raised"] = Brush.Parse("#1D2024");
+        Resources["Sunder.Brush.Surface.Hover"] = Brush.Parse("#2A2E33");
+        Resources["Sunder.Brush.Border.Subtle"] = Brush.Parse("#30343C");
+        Resources["Sunder.Brush.Border.Strong"] = Brush.Parse("#3A3E44");
+        Resources["Sunder.Brush.Foreground.Primary"] = Brush.Parse("#F2F3F4");
+        Resources["Sunder.Brush.Foreground.Secondary"] = Brush.Parse("#C5C9CE");
+        Resources["Sunder.Brush.Foreground.Muted"] = Brush.Parse("#8D949C");
+        Resources["Sunder.Brush.Accent"] = Brush.Parse("#D6A247");
+        Resources["Sunder.FontSize.Caption"] = 12.0;
+    }
 }

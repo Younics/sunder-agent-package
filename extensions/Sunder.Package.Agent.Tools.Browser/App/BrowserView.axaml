@@ -1,25 +1,149 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:browser="using:Sunder.Package.Agent.Tools.Browser"
              x:Class="Sunder.Package.Agent.Tools.Browser.BrowserView">
-  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6" Margin="8">
-    <ComboBox x:Name="TabPicker" HorizontalAlignment="Stretch" PlaceholderText="Session tabs"
-              AutomationProperties.Name="Browser tabs" SelectionChanged="OnTabChanged" />
-    <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
-      <Button Content="←" AutomationProperties.Name="Back" Click="OnBack" />
-      <Button Grid.Column="1" Content="→" AutomationProperties.Name="Forward" Click="OnForward" />
-      <Button Grid.Column="2" Content="↻" AutomationProperties.Name="Reload" Click="OnReload" />
-      <TextBox Grid.Column="3" x:Name="Address" PlaceholderText="Address" AutomationProperties.Name="Address"
-               KeyDown="OnAddressKey" />
-      <Button Grid.Column="4" x:Name="GoButton" Content="Go" Click="OnGo" />
-      <Button Grid.Column="5" Content="Close" AutomationProperties.Name="Close tab" Click="OnClose" />
-    </Grid>
-    <Grid Grid.Row="2" x:Name="ViewportHost" Background="Transparent" Focusable="True" ClipToBounds="True"
+  <UserControl.Resources>
+    <StreamGeometry x:Key="BrowserPageIcon">M 2,1 H 9 L 13,5 V 15 H 2 Z M 9,1 V 5 H 13 M 5,8 H 10 M 5,11 H 10</StreamGeometry>
+    <StreamGeometry x:Key="BrowserBackIcon">M 8,2 L 2,8 L 8,14 M 2,8 H 14</StreamGeometry>
+    <StreamGeometry x:Key="BrowserForwardIcon">M 8,2 L 14,8 L 8,14 M 2,8 H 14</StreamGeometry>
+    <StreamGeometry x:Key="BrowserReloadIcon">M 13.5,6 A 5.75,5.75 0 1 0 14,10 M 14,2 V 6 H 10</StreamGeometry>
+    <StreamGeometry x:Key="BrowserCloseIcon">M 3,3 L 13,13 M 13,3 L 3,13</StreamGeometry>
+  </UserControl.Resources>
+  <UserControl.Styles>
+    <Style Selector="Button.browser-icon">
+      <Setter Property="Width" Value="30" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.browser-icon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Hover}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.browser-icon:disabled">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+    <Style Selector="Button.browser-tab-close">
+      <Setter Property="Width" Value="22" />
+      <Setter Property="Height" Value="22" />
+    </Style>
+    <Style Selector="Path.browser-icon">
+      <Setter Property="Width" Value="13" />
+      <Setter Property="Height" Value="13" />
+      <Setter Property="Stretch" Value="Uniform" />
+      <Setter Property="StrokeThickness" Value="1.35" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="Stroke" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto">
+    <Border Background="{DynamicResource Sunder.Brush.Surface.Base}"
+            BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="0,0,0,1"
+            CornerRadius="7,7,0,0">
+      <Grid RowDefinitions="Auto,Auto">
+        <Border BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="0,0,0,1">
+          <Grid MinHeight="38" Margin="8,4,8,0">
+            <ListBox x:Name="TabStrip" AutomationProperties.Name="Browser tabs"
+                     Background="Transparent" BorderThickness="0" Padding="0"
+                     SelectionChanged="OnTabChanged" AutoScrollToSelectedItem="True"
+                     ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+              <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="4" />
+                </ItemsPanelTemplate>
+              </ListBox.ItemsPanel>
+              <ListBox.ItemContainerTheme>
+                <ControlTheme TargetType="ListBoxItem">
+                  <Setter Property="Focusable" Value="True" />
+                  <Setter Property="Background" Value="Transparent" />
+                  <Setter Property="BorderBrush" Value="Transparent" />
+                  <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+                  <Setter Property="Template">
+                    <ControlTemplate>
+                      <ContentPresenter x:Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                                        ContentTemplate="{TemplateBinding ContentTemplate}"
+                                        Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="1" CornerRadius="6" Padding="9,0,3,0" />
+                    </ControlTemplate>
+                  </Setter>
+                  <Style Selector="^:pointerover">
+                    <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Hover}" />
+                  </Style>
+                  <Style Selector="^:selected">
+                    <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Raised}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Strong}" />
+                    <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+                  </Style>
+                  <Style Selector="^:focus-visible">
+                    <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
+                  </Style>
+                </ControlTheme>
+              </ListBox.ItemContainerTheme>
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="browser:BrowserTabHeader">
+                  <Grid Width="176" Height="30" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7"
+                        AutomationProperties.Name="{Binding Label}" ToolTip.Tip="{Binding Address}">
+                    <Path Classes="browser-icon" Data="{StaticResource BrowserPageIcon}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding Label}" FontSize="{DynamicResource Sunder.FontSize.Caption}" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <Button Grid.Column="2" x:Name="CloseTabButton" Classes="browser-icon browser-tab-close"
+                            VerticalAlignment="Center" Click="OnCloseTab"
+                            AutomationProperties.Name="{Binding Label, StringFormat='Close {0}'}" ToolTip.Tip="Close tab">
+                      <Path Classes="browser-icon" Width="9" Height="9" Data="{StaticResource BrowserCloseIcon}" />
+                    </Button>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock x:Name="NoTabs" Text="No open tabs" FontSize="{DynamicResource Sunder.FontSize.Caption}" Margin="9,0,0,0"
+                       VerticalAlignment="Center" IsHitTestVisible="False"
+                       Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" />
+          </Grid>
+        </Border>
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7" Margin="8,5,8,6">
+          <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+            <Button x:Name="BackButton" Classes="browser-icon" IsEnabled="False"
+                    AutomationProperties.Name="Back" ToolTip.Tip="Back" Click="OnBack">
+              <Path Classes="browser-icon" Data="{StaticResource BrowserBackIcon}" />
+            </Button>
+            <Button x:Name="ForwardButton" Classes="browser-icon" IsEnabled="False"
+                    AutomationProperties.Name="Forward" ToolTip.Tip="Forward" Click="OnForward">
+              <Path Classes="browser-icon" Data="{StaticResource BrowserForwardIcon}" />
+            </Button>
+            <Button x:Name="ReloadButton" Classes="browser-icon" IsEnabled="False"
+                    AutomationProperties.Name="Reload" ToolTip.Tip="Reload" Click="OnReload">
+              <Path Classes="browser-icon" Data="{StaticResource BrowserReloadIcon}" />
+            </Button>
+          </StackPanel>
+          <TextBox Grid.Column="1" x:Name="Address" PlaceholderText="Address" AutomationProperties.Name="Address"
+                   IsReadOnly="True" MinHeight="30" Padding="10,4" CornerRadius="6"
+                   FontSize="{DynamicResource Sunder.FontSize.Caption}"
+                   Background="{DynamicResource Sunder.Brush.Surface.Raised}"
+                   BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" KeyDown="OnAddressKey" />
+          <Button Grid.Column="2" x:Name="GoButton" Classes="browser-icon" IsEnabled="False"
+                  AutomationProperties.Name="Go to address" ToolTip.Tip="Go to address" Click="OnGo">
+            <Path Classes="browser-icon" Data="{StaticResource BrowserForwardIcon}" />
+          </Button>
+        </Grid>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="1" x:Name="ViewportHost" Background="Transparent" Focusable="True" ClipToBounds="True"
           AutomationProperties.Name="Live browser viewport"
           PointerPressed="OnPagePressed" PointerWheelChanged="OnPageWheel" KeyDown="OnPageKey" TextInput="OnPageText">
       <Image x:Name="ViewportImage" Stretch="Uniform" IsHitTestVisible="False" />
       <TextBlock x:Name="EmptyMessage" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
+                 Margin="16" TextAlignment="Center" Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}"
                  Text="Open a page or preview from an Agent session to see its tab here." />
     </Grid>
-    <TextBlock Grid.Row="3" x:Name="Status" TextWrapping="Wrap" />
+    <TextBlock Grid.Row="2" x:Name="Status" TextWrapping="Wrap" Margin="8,0"
+               Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
   </Grid>
 </UserControl>
