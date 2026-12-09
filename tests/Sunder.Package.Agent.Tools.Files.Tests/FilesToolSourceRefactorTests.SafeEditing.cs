@@ -38,6 +38,50 @@ public sealed partial class FilesToolSourceRefactorTests
     }
 
     [Theory]
+    [InlineData("image/png")]
+    [InlineData("application/pdf")]
+    public async Task LocalReadReturnsOriginalMediaAndNeverOffersItAsEditableText(string mediaType)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var root = Path.Combine(scope.RootPath, "workspace");
+        var (source, context) = await CreateLocalSourceAsync(scope, root);
+        var bytes = mediaType == "application/pdf" ? "%PDF-1.4\nbody\n%%EOF\n"u8.ToArray()
+            : Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGO4I2fzHwAFRgI258Nk7wAAAABJRU5ErkJggg==");
+        var path = Path.Combine(root, "sample.bin");
+        await File.WriteAllBytesAsync(path, bytes);
+        var read = await source.ExecuteAsync(context, new("read", """{"path":"sample.bin"}"""));
+        Assert.False(read.IsError, read.Content);
+        Assert.Contains(mediaType, read.Content);
+        Assert.DoesNotContain(Convert.ToBase64String(bytes), read.Content);
+        using var payload = JsonDocument.Parse(read.StructuredPayloadJson!);
+        Assert.Equal("sunder.tool-media.v1", payload.RootElement.GetProperty("type").GetString());
+        Assert.Equal(bytes, payload.RootElement.GetProperty("bytes").GetBytesFromBase64());
+
+        var range = await source.ExecuteAsync(context, new("read", """{"path":"sample.bin","offset":1,"limit":3}"""));
+        Assert.Equal(AgentFileReadErrorCodes.BinaryFile, range.ErrorCode);
+        var edit = await source.ExecuteAsync(context, new("edit", """{"path":"sample.bin","oldString":"body","newString":"modified"}"""));
+        Assert.True(edit.IsError);
+        Assert.Null(edit.StructuredPayloadJson);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public async Task LocalReadRejectsOversizeMediaWithoutReturningPartialBytes()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var root = Path.Combine(scope.RootPath, "workspace");
+        var (source, context) = await CreateLocalSourceAsync(scope, root);
+        using (var file = File.Create(Path.Combine(root, "large.pdf")))
+        {
+            file.Write("%PDF-1.7\n"u8);
+            file.SetLength(2 * 1024 * 1024 + 1);
+        }
+        var result = await source.ExecuteAsync(context, new("read", """{"path":"large.pdf"}"""));
+        Assert.Equal(AgentFileReadErrorCodes.TooLarge, result.ErrorCode);
+        Assert.Null(result.StructuredPayloadJson);
+    }
+
+    [Theory]
     [InlineData("", "")]
     [InlineData("\n", "1: ")]
     [InlineData("\n\n", "1: \n2: ")]

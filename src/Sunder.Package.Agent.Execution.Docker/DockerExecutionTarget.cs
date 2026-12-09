@@ -83,6 +83,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService
             AgentExecutionFacetIds.PathMapping,
             AgentExecutionFacetIds.PathEnvironment,
             AgentExecutionFacetIds.RangedFileRead,
+            AgentExecutionFacetIds.MediaFileRead,
             AgentExecutionFacetIds.StructuredFileSearch,
             AgentExecutionFacetIds.ScopedInstructionDiscovery,
         ],

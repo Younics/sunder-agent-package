@@ -503,6 +503,7 @@ public sealed class ArchitectureReferenceTests
 
     private static readonly IReadOnlySet<string> ExecutionCommonDomainSources = new HashSet<string>(StringComparer.Ordinal)
     {
+        "src/Sunder.Package.Agent.Shared/Execution/AgentToolMedia.cs",
         "src/Sunder.Package.Agent/Models/AgentWorkspaceRecord.cs",
         "src/Sunder.Package.Agent/Models/Execution/AgentWorkspaceBindingRecord.cs",
         "src/Sunder.Package.Agent/Models/Execution/AgentExecutionTargetContext.cs",

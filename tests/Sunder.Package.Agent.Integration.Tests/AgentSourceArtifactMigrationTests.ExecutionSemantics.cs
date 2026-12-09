@@ -26,7 +26,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             foreach (var family in new[] { "Local", "Docker" })
                 Assert.Null(assembly.GetType($"Sunder.Package.Agent.Execution.{family}.{family}ExecutionTarget"));
         AssertImportedRoleModel(assembly, "AgentExecutionShellDescriptor");
-        Assert.Equal(new[] { "Sunder.Package.Agent.Protocol.AgentExecutionFacetIds" },
-            assembly.DefinedTypes.Where(type => type.Namespace == "Sunder.Package.Agent.Protocol").Select(type => type.FullName));
+        string[] protocolTypes = app ? ["AgentExecutionFacetIds"] : ["AgentExecutionFacetIds", "AgentToolMedia"];
+        Assert.Equal(protocolTypes, assembly.DefinedTypes.Where(type => type.Namespace == "Sunder.Package.Agent.Protocol")
+            .Select(type => type.Name).Order(StringComparer.Ordinal));
     }
 }

@@ -13,7 +13,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         AgentServices.IExecutionTargetService client)
     {
         var covered = new HashSet<string>(StringComparer.Ordinal);
-        Assert.Equal(8, (await Call("describe", () => client.DescribeAsync())).Facets.Count);
+        var facets = (await Call("describe", () => client.DescribeAsync())).Facets;
+        Assert.Equal(9, facets.Count);
+        Assert.Contains("media-file-read", facets);
         var unavailable = await Assert.ThrowsAsync<SunderRpcException>(() =>
             Call("resolve-resources", () => client.ResolveResourcesAsync(context, [])));
         Assert.Equal(SunderRpcErrorKind.Domain, unavailable.Error.Kind);
@@ -31,6 +33,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         await File.WriteAllTextAsync(hostPath, "first\nneedle\nthird");
         var read = await Call("read-file", () => client.ReadFileAsync(context, new AgentFileReadRequest(path, 2, 1)));
         Assert.False(read.IsError, read.Content); Assert.Equal("needle", read.Content); Assert.Equal(3, read.TotalLines);
+        await VerifyArtifactMediaRead(client, context, workspace, containerRoot.TrimEnd('/') + "/report.bin");
         Assert.Single((await Call("structured-file-search", () => client.StructuredFileSearchAsync(context,
             new AgentFileSearchRequest(containerRoot, AgentFileSearchKind.Grep, "needle")))).Matches);
         Assert.Equal(hostPath, (await Call("map-path", () => client.MapPathAsync(context, path))).HostPath);
