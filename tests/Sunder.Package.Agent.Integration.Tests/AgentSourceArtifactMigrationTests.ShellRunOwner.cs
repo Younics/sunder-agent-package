@@ -135,17 +135,60 @@ public sealed partial class AgentSourceArtifactMigrationTests
             active.Complete(inline.SessionId, inlineRun.Key.RunId, inlineRun.Key.RunRevision);
         }
 
-        (AgentSessionRecord, AgentDurableRunRecord, AgentBehaviorLoopHost) Start(string message, CancellationTokenSource cancel, bool callerOwned)
+        using var submissionCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var packageRequest = (Caller: "example.automation", Id: Guid.NewGuid());
+        var (submitted, submittedRun, submittedLoop) = Start("Run a command for the package", submissionCancellation,
+            callerOwned: false, submission: packageRequest);
+        try
+        {
+            var beforeReads = target.Calls.Count(item => item.Method == "read-command");
+            var pending = submittedLoop.InvokeToolAsync(new("package-command", "shell", JsonSerializer.Serialize(new
+                { command = BlockingCommand("package-command-launch"), foregroundWaitSeconds = 0, timeoutSeconds = 50 })),
+                null, submissionCancellation.Token).AsTask();
+            await Until(() => File.Exists(Path.Combine(root, "package-command-launch"))
+                && target.Calls.Count(item => item.Method == "read-command") >= beforeReads + 2, pending);
+            Assert.False(pending.IsCompleted);
+            Assert.Equal(AgentSubmissionState.Running, store.GetPackageSubmissionStatus(packageRequest.Caller, packageRequest.Id)!.State);
+            var ticket = target.Calls.Last(item => item.Method == "start-command").Request.GetProperty("ticketId").GetGuid();
+            var cancelled = await stops.CancelPackageSubmissionAsync(packageRequest.Caller, packageRequest.Id, token);
+            Assert.Equal(AgentSubmissionState.Cancelled, cancelled!.State);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(token));
+            Assert.Contains(target.Calls, item => item.Method == "cancel-command" && item.Request.GetProperty("ticketId").GetGuid() == ticket);
+        }
+        finally
+        {
+            await stops.StopAsync(submitted.SessionId);
+            active.Complete(submitted.SessionId, submittedRun.Key.RunId, submittedRun.Key.RunRevision);
+        }
+
+        (AgentSessionRecord, AgentDurableRunRecord, AgentBehaviorLoopHost) Start(string message, CancellationTokenSource cancel,
+            bool callerOwned, (string Caller, Guid Id)? submission = null)
         {
             var record = sessions.CreateSession(message, profileId: profile.ProfileId, workspaceId: workspace.WorkspaceId);
-            var reserved = sessions.ReserveRun(record.SessionId, profile.ProfileId, message);
-            var started = store.TryStartRun(reserved.Key, reserved.Epoch, message, [], null, "Running")!;
-            var running = started.Transition.Run;
+            AgentDurableRunRecord running;
+            Guid userTurnId;
+            if (submission is { } request)
+            {
+                store.SetSubmissionGrant(record.SessionId, workspace.WorkspaceId, profile.ProfileId, request.Caller, false);
+                store.SubmitSessionInput(request.Caller, request.Id, record.SessionId, profile.ProfileId, workspace.WorkspaceId,
+                    AgentInputMode.Queue, 0, message);
+                var admitted = store.AdmitNextQueuedInput()!.Run;
+                Assert.Equal(record.SessionId, admitted.Key.SessionId);
+                running = store.TryBeginAdmittedRunExecution(admitted.Key, admitted.Epoch, "Running")!.Run;
+                userTurnId = running.UserTurnId!.Value;
+            }
+            else
+            {
+                var reserved = sessions.ReserveRun(record.SessionId, profile.ProfileId, message);
+                var started = store.TryStartRun(reserved.Key, reserved.Epoch, message, [], null, "Running")!;
+                running = started.Transition.Run;
+                userTurnId = started.UserTurn.TurnId;
+            }
             active.Activate(record.SessionId, new(running.Key.RunId, running.Key.RunRevision, running.StartedAtUtc,
                 profile.ProfileId, message, cancel) { DurableLease = new(running), IsCallerOwned = callerOwned });
             var host = services.GetRequiredService<AgentBehaviorLoopHostFactory>().Create(
                 new(null, Descriptor: new("fixture", "Fixture", [], true, true)), record, profile, workspace, running.Key.RunId,
-                running.Key.RunRevision, running.StartedAtUtc, message, started.UserTurn.TurnId, binding);
+                running.Key.RunRevision, running.StartedAtUtc, message, userTurnId, binding);
             return (record, running, host);
         }
 

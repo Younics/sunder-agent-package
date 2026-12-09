@@ -44,6 +44,7 @@ public sealed partial class AgentRunShellCommands(
         var key = new AgentDurableRunKey(command.RunId, command.SessionId, command.RunRevision);
         AgentActiveRunHandle active;
         CancellationTokenSource runCancellation;
+        bool mustStayJoined;
         using (await transitions.EnterAsync(key.SessionId, token).ConfigureAwait(false))
         {
             active = runs.GetCurrent(key.SessionId, key.RunId, key.RunRevision) ?? throw new AgentRunTranscriptWriteRejectedException();
@@ -51,6 +52,7 @@ public sealed partial class AgentRunShellCommands(
                 throw new AgentRunTranscriptWriteRejectedException();
             if (await ReadOwnershipAsync(Key(command), token).ConfigureAwait(false) is not null)
                 throw new InvalidOperationException("The command already has a launch record; its launch will not be repeated.");
+            mustStayJoined = active.IsCallerOwned || sessions.Store.HasOwnedPackageSubmission(key);
             sessions.Store.EnsureRuntimeGenerationCurrent();
             await SaveAsync(new(command, Phase.Foreground), token).ConfigureAwait(false);
             _admissions.Writer.TryWrite(true);
@@ -87,8 +89,8 @@ public sealed partial class AgentRunShellCommands(
             {
                 token.ThrowIfCancellationRequested();
                 var remaining = TimeSpan.FromSeconds(command.ForegroundWaitSeconds) - Stopwatch.GetElapsedTime(started);
-                var detach = !active.IsCallerOwned && (remaining <= TimeSpan.Zero || sessions.Store.HasPendingSteer(key));
-                var wait = active.IsCallerOwned ? 1000 : (int)Math.Clamp(remaining.TotalMilliseconds, 0, 500);
+                var detach = !mustStayJoined && (remaining <= TimeSpan.Zero || sessions.Store.HasPendingSteer(key));
+                var wait = mustStayJoined ? 1000 : (int)Math.Clamp(remaining.TotalMilliseconds, 0, 500);
                 if (detach) wait = 0;
                 var page = await issuer.Service.ReadCommandAsync(ticket, offset, 51_200, wait, token).ConfigureAwait(false);
                 if (page.StartOffset < offset || page.StartOffset > page.NextOffset || page.NextOffset > page.EndOffset

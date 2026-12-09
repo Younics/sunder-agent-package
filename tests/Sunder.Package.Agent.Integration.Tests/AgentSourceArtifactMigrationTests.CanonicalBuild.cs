@@ -138,11 +138,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var newArtifact = after.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
             foreach (var property in new[] { "requestedVersionRange", "includePrerelease" })
                 Assert.True(JsonElement.DeepEquals(oldArtifact.GetProperty(property), newArtifact.GetProperty(property)), property + " changed");
+            const string submissions = "younics.ai.agent.session.submissions";
             var pinned = oldArtifact.GetProperty("contracts");
             var selected = newArtifact.GetProperty("contracts");
             Assert.False(pinned.TryGetProperty(commands, out _));
-            Assert.Equal(oldArtifact.GetProperty("publicContractCount").GetInt32() + 1, newArtifact.GetProperty("publicContractCount").GetInt32());
-            Assert.Equal(pinned.EnumerateObject().Select(value => value.Name).Append(commands).Order(StringComparer.Ordinal),
+            Assert.False(pinned.TryGetProperty(submissions, out _));
+            Assert.Equal(oldArtifact.GetProperty("publicContractCount").GetInt32() + 2, newArtifact.GetProperty("publicContractCount").GetInt32());
+            Assert.Equal(pinned.EnumerateObject().Select(value => value.Name).Append(commands).Append(submissions).Order(StringComparer.Ordinal),
                 selected.EnumerateObject().Select(value => value.Name).Order(StringComparer.Ordinal));
             foreach (var entry in pinned.EnumerateObject())
             {
@@ -150,9 +152,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 foreach (var field in new[] { "artifactSource", "authorityKind", "authorityId", "resolvedContractVersion", "descriptorBytes", "descriptorSha256", "abiSha256" })
                     Assert.True(JsonElement.DeepEquals(entry.Value.GetProperty(field), updated.GetProperty(field)), entry.Name + ": " + field);
             }
-            var reviewed = CurrentPublicRpcDescriptors.Get(commands);
-            Assert.Equal(reviewed.Sha256, selected.GetProperty(commands).GetProperty("descriptorSha256").GetString());
-            Assert.Equal(reviewed.AbiSha256, selected.GetProperty(commands).GetProperty("abiSha256").GetString());
+            foreach (var contract in new[] { commands, submissions })
+            {
+                var reviewed = CurrentPublicRpcDescriptors.Get(contract);
+                Assert.Equal(reviewed.Sha256, selected.GetProperty(contract).GetProperty("descriptorSha256").GetString());
+                Assert.Equal(reviewed.AbiSha256, selected.GetProperty(contract).GetProperty("abiSha256").GetString());
+            }
             using var zip = new ZipArchive(candidate, ZipArchiveMode.Read);
             using var manifestStream = zip.GetEntry(SunderPackageFormat.ManifestPath)!.Open();
             using var manifest = JsonDocument.Parse(manifestStream);

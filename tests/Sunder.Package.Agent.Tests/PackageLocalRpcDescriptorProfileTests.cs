@@ -82,7 +82,7 @@ public sealed class PackageLocalRpcDescriptorProfileTests
         var descriptors = CanonicalDescriptorInventory.Read();
         var retainedMaximums = new List<string>();
 
-        Assert.Equal(33, descriptors.Count);
+        Assert.Equal(34, descriptors.Count);
         foreach (var entry in descriptors)
         {
             var descriptor = entry.Descriptor;
@@ -298,6 +298,21 @@ public sealed class PackageLocalRpcDescriptorProfileTests
             return;
         }
         var expected = (Minimum: 64, Maximum: 64);
+        if (contractId == "younics.ai.agent.session.submissions")
+        {
+            if (schemaPath == "#/$defs/AgentSubmissionStatus/properties/responsePreview/oneOf/1")
+            {
+                Assert.False(value.TryGetProperty("minLength", out _));
+                Assert.Equal(8000, maximumLength.GetInt32());
+                return;
+            }
+            expected = schemaPath switch
+            {
+                "#/$defs/AgentSubmissionRequest/properties/workspaceId" or "#/$defs/AgentSubmissionRequest/properties/profileId" => (1, 256),
+                "#/$defs/AgentSubmissionRequest/properties/message" => (1, 65536),
+                _ => throw new InvalidOperationException("Unreviewed submission text bound: " + schemaPath),
+            };
+        }
         if (contractId == "younics.ai.agent.execution.docker.presentation"
             && schemaPath == "#/$defs/DockerImageDefinition/properties/imageReference")
             expected = (1, 512);

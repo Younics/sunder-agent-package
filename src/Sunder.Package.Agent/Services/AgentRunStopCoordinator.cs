@@ -1,4 +1,5 @@
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -18,6 +19,41 @@ public sealed class AgentRunStopCoordinator(
     private readonly AgentProfileService _profileService = profileService;
     private readonly AgentSessionTransitionGate _transitionGate =
         transitionGate ?? AgentSessionTransitionGate.Shared;
+
+    internal async ValueTask<AgentSubmissionStatus?> CancelPackageSubmissionAsync(string caller, Guid requestId,
+        CancellationToken cancellationToken)
+    {
+        var store = _sessionService.Store;
+        var receipt = store.GetPackageSubmissionStatus(caller, requestId);
+        if (receipt is null) return null;
+        using var gate = await _transitionGate.EnterAsync(receipt.SessionId, cancellationToken).ConfigureAwait(false);
+        if (store.CancelPendingPackageInput(caller, requestId))
+        {
+            _sessionService.PublishCommittedSessionChanged(receipt.SessionId);
+        }
+        else
+        {
+            // Promotion can win the pending-row update. Only a queue receipt owns
+            // a run; a delivered steer must never cancel its human recipient.
+            receipt = store.GetPackageSubmissionStatus(caller, requestId);
+            if (receipt is { Mode: AgentSubmissionMode.Queue, RunId: { } runId, RunRevision: { } revision }
+                && receipt.State != AgentSubmissionState.Retired
+                && _sessionService.GetRun(runId) is { FinishedAtUtc: null } run
+                && run.Key == new AgentDurableRunKey(runId, receipt.SessionId, revision))
+            {
+                var active = _activeRunRegistry.GetCurrent(receipt.SessionId, runId, revision);
+                var stopped = _sessionService.TryStopRun(active?.DurableLease ?? new(run),
+                    "Run cancelled by the submitting package.", cancelSessionInputs: false);
+                if (stopped is not null)
+                {
+                    _activeRunRegistry.TryCleanupCurrent(receipt.SessionId, runId, revision);
+                    active?.RequestCancellation();
+                    _activeRunRegistry.CancelEndedChildren(stopped.EndedChildren);
+                }
+            }
+        }
+        return store.GetPackageSubmissionStatus(caller, requestId);
+    }
 
     public async Task<AgentRunCheckpointRecord?> StopAsync(Guid sessionId)
     {
@@ -39,14 +75,20 @@ public sealed class AgentRunStopCoordinator(
                 // Stop also applies between two runs. A dispatcher that promoted
                 // before this write is visible to the subsequent run lookup.
                 var cancelledInputs = _sessionService.Store.CancelPendingInputs(session.SessionId);
-                activeRun = _activeRunRegistry.Remove(session.SessionId);
+                activeRun = _activeRunRegistry.GetCurrent(session.SessionId);
                 latest = _sessionService.GetLatestCheckpoint(session.SessionId);
                 checkpoint = TrySaveStoppedCheckpoint(
                     session,
                     latest,
                     activeRun,
                     session.SessionId == sessionId);
-                activeRun?.RequestCancellation();
+                // A provider that observes retirement may record Interrupted.
+                // Commit Stop first, then retire only the handle we observed.
+                if (activeRun is not null)
+                {
+                    _activeRunRegistry.TryCleanupCurrent(session.SessionId, activeRun.RunId, activeRun.RunRevision);
+                    activeRun.RequestCancellation();
+                }
                 if (shellCommands is not null)
                     commands.AddRange(await shellCommands.MarkStoppingAsync(session.SessionId).ConfigureAwait(false));
                 if (cancelledInputs && checkpoint is null)

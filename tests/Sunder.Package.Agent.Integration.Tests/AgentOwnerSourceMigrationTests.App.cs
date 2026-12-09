@@ -19,7 +19,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
         foreach (var member in new[] { "packageArtifacts", "packageArtifactImports", "packageApiImports", "providerImports", "platformImports" })
             Assert.Empty(receipt.RootElement.GetProperty(member).EnumerateArray());
         var contracts = receipt.RootElement.GetProperty("contracts").EnumerateArray().ToArray();
-        Assert.Equal(21, contracts.Length);
+        Assert.Equal(22, contracts.Length);
         Assert.DoesNotContain(contracts, contract => contract.GetProperty("contractId").GetString() == "sunder.stack.contributor");
         Assert.All(contracts, contract => Assert.False(contract.TryGetProperty("runtimeUse", out _)));
         // The App role imports only its authored current closure. The Worker role

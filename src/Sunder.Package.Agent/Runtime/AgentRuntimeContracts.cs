@@ -333,6 +333,20 @@ internal sealed record AgentSessionInputStatus(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0", Maximum = "32")] int QueuedTurns,
     AgentInputState LastState);
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record AgentSessionInputGrant(string PackageId, bool AllowSteer);
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal enum AgentPackageAccess { Read, Queue, QueueAndSteer, Revoke }
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record AgentPackageAccessRequest(Guid SessionId, string WorkspaceId, string ProfileId,
+    AgentPackageAccess Access, string? PackageId = null);
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record AgentPackageAccessSnapshot(Guid SessionId, string WorkspaceId, string ProfileId,
+    IReadOnlyList<AgentSessionInputGrant> Grants);
+internal interface IAgentPackageAccessGateway
+{
+    Task<AgentPackageAccessSnapshot> ManagePackageAccessAsync(AgentPackageAccessRequest request, CancellationToken cancellationToken);
+}
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentInputReceipt(Guid RequestId, Guid SessionId, AgentInputMode Mode, AgentInputState State, Guid? RunId);
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal interface IAgentBusyInputGateway

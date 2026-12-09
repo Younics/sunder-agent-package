@@ -103,14 +103,14 @@ public sealed class CurrentCompatibilityTests
     public void CurrentOutputs_MatchReviewedContractsProvidersPoliciesAuthoritiesAndCapabilities()
     {
         var root = RegressionTestRpcDescriptors.RepositoryRoot;
-        Assert.Equal(33, CanonicalDescriptorInventory.Read().Count);
+        Assert.Equal(34, CanonicalDescriptorInventory.Read().Count);
         using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "packages.json")));
         foreach (var package in AgentPackageRepositoryInventory.GetRuntimePackageProjects())
         {
             using var manifest = JsonDocument.Parse(File.ReadAllBytes(package.ManifestPath));
             CurrentPackagePolicyAssertions.AssertManifest(manifest.RootElement,
-                path => File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(package.ManifestPath)!, "../payload/shared", path)), inventory.RootElement,
-                useCheckedInSelection: true);
+                path => File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(package.ManifestPath)!, "../payload/shared", path)),
+                inventory.RootElement, useCheckedInSelection: true);
         }
     }
 }

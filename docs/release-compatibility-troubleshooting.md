@@ -10,7 +10,7 @@ This guide is for extension authors. Maintainers releasing the complete first-pa
 ## Compatibility Contract
 
 Agent derives its compatibility surface from ordinary implementation and declaration
-source. It owns 19 public contracts and imports the Core Stack contract, each with
+source. It owns 20 public contracts and imports the Core Stack contract, each with
 an independent semantic version; private contracts follow package versions. Cross-package behavior uses generated
 APIs and manifest-declared providers, not implementation assembly references.
 
@@ -60,7 +60,7 @@ Do not publish different bytes for an existing package id/version. Sunder packag
 Canonical packages retain a reviewed import lock. Owned public APIs use explicit
 Accept/Freeze and immutable history; private-only source needs no independent baseline.
 Pack checks current source and reviewed evidence. Historical central Protocol
-ledgers remain inert. Current tests use the independent 18-public/13-private
+ledgers remain inert. Current tests use the independent 19-public/13-private
 inventory and separately reviewed qualified-artifact records; there is no remote
 Protocol absence or predecessor-parity prerequisite.
 

@@ -1,7 +1,7 @@
 # Agent Service Contracts
 
-Agent exposes four owned concrete public services—RuntimeCatalog, RunControl,
-WorkspaceExecutionResolver and ChildRunExecutor—and 15 declaration-only extension
+Agent exposes five owned concrete public services—RuntimeCatalog, RunControl,
+WorkspaceExecutionResolver, ChildRunExecutor and SessionSubmissions—and 14 declaration-only extension
 contracts. Providers implement the imported generated interfaces. All 15 package
 families use one authored project with generated Worker/App roles.
 
@@ -58,6 +58,7 @@ File-local aliases keep provider attributes, method signatures and explicit
 | `IRuntimeCatalogService` | `younics.ai.agent.runtime.catalog` | `CYounics_Ai_Agent_Runtime_Catalog` |
 | `ISelectableCapabilityProviderService` | `younics.ai.agent.selectable.capability.provider` | `CYounics_Ai_Agent_Selectable_Capability_Provider` |
 | `ISessionCleanerService` | `younics.ai.agent.session.cleaner` | `CYounics_Ai_Agent_Session_Cleaner` |
+| `ISessionSubmissionsService` | `younics.ai.agent.session.submissions` | `CYounics_Ai_Agent_Session_Submissions` |
 | `ISystemPromptContributorService` | `younics.ai.agent.system.prompt.contributor` | `CYounics_Ai_Agent_System_Prompt_Contributor` |
 | `IToolExecutionObservedService` | `younics.ai.agent.tool.execution.observed` | `CYounics_Ai_Agent_Tool_Execution_Observed` |
 | `IToolSourceService` | `younics.ai.agent.tool.source` | `CYounics_Ai_Agent_Tool_Source` |
@@ -79,7 +80,7 @@ evidence and separate review against source intent.
 
 ## Current Compatibility
 
-All 19 public APIs start at `1.0.0`, independently of the package version; the 14 private
+All 20 public APIs start at `1.0.0`, independently of the package version; the 14 private
 APIs follow package SemVer. Qualified current receipts propose byte records, while
 the independent test inventory and functional suites constrain expected methods,
 values, errors, deadlines, authority and role grants. Historical captures remain

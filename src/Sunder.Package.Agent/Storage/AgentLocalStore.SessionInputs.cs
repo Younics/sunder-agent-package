@@ -17,8 +17,8 @@ public sealed partial class AgentLocalStore
             throw new AgentUserTurnAdmissionException("A session input needs a request ID and 1–65,536 characters of text.");
         if (expectedRevision < 0 || sessionId == Guid.Empty || string.IsNullOrWhiteSpace(profileId) || string.IsNullOrWhiteSpace(workspaceId))
             throw new AgentUserTurnAdmissionException("A session, workspace, profile, and valid run revision are required.");
-        if (caller != HumanCaller && mode == AgentInputMode.Steer)
-            throw new AgentUserTurnAdmissionException("Package submissions may only queue work.");
+        if (caller != HumanCaller && !IsSubmissionPackageId(caller))
+            throw new AgentSubmissionAccessException();
         var fingerprint = AgentUserTurnRequestFingerprint.Compute(sessionId, profileId, workspaceId, message,
             AgentRunAdmissionKind.Normal, null, []);
         using var connection = CreateConnection();
@@ -43,6 +43,8 @@ public sealed partial class AgentLocalStore
                     reader.IsDBNull(5) ? null : Guid.Parse(reader.GetString(5)));
             }
         }
+        if (caller != HumanCaller)
+            RequireSubmissionGrant(connection, transaction, sessionId, profileId, workspaceId, caller, mode);
         if (!string.Equals(GetSession(connection, transaction, sessionId)?.WorkspaceId, workspaceId, StringComparison.OrdinalIgnoreCase))
             throw new AgentUserTurnAdmissionException("The selected session is unavailable in this workspace.");
         command.Parameters.AddWithValue("$session", sessionId.ToString());
@@ -57,7 +59,8 @@ public sealed partial class AgentLocalStore
         using (var reader = command.ExecuteReader())
         {
             var hasRun = reader.Read();
-            if ((hasRun ? reader.GetInt64(0) : 0) != expectedRevision)
+            var needsRevision = caller == HumanCaller || mode == AgentInputMode.Steer;
+            if (needsRevision && (hasRun ? reader.GetInt64(0) : 0) != expectedRevision)
                 throw new AgentUserTurnAdmissionException("The session has moved to another run. Review it before sending.");
             if (mode == AgentInputMode.Steer &&
                 (!hasRun || reader.GetString(1) != profileId || reader.GetBoolean(2) || !reader.IsDBNull(3)))
@@ -108,7 +111,8 @@ public sealed partial class AgentLocalStore
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT EXISTS (SELECT 1 FROM AgentSessionInputs WHERE Caller = '' AND RequestId = $id AND SessionId = $session)
-                OR EXISTS (SELECT 1 FROM AgentRuns WHERE UserTurnId = $id AND SessionId = $session);
+                OR EXISTS (SELECT 1 FROM AgentRuns r WHERE UserTurnId = $id AND SessionId = $session
+                    AND NOT EXISTS (SELECT 1 FROM AgentSessionInputs i WHERE i.TurnId = r.UserTurnId AND i.Caller != ''));
             """;
         command.Parameters.AddWithValue("$id", userTurnId.ToString());
         command.Parameters.AddWithValue("$session", sessionId.ToString());

@@ -1,10 +1,10 @@
 # RPC Contract Catalog
 
-AI Agent 2.x owns 19 public contracts under `younics.ai.agent`, versioned independently
+AI Agent 2.x owns 20 public contracts under `younics.ai.agent`, versioned independently
 of the package. Private contracts follow their owning package versions; the platform-owned
-`sunder.stack.contributor` remains `2.0.0`. Four public contracts are owned concrete
+`sunder.stack.contributor` remains `2.0.0`. Five public contracts are owned concrete
 services; 15 are declaration-only extension contracts. The third-party integration surface
-contains 14 provider contracts and four base-Agent APIs;
+contains 14 provider contracts and five base-Agent APIs;
 `younics.ai.agent.tool.execution.observed` is the reserved first-party bridge.
 Each provider declaration has a stable provider id,
 contract id/version, host-stamped owner and opaque endpoint reference. See the
@@ -21,7 +21,7 @@ contract id/version, host-stamped owner and opaque endpoint reference. See the
 - Catalog order is not a precedence API. Resolve semantic ids explicitly and reject or deterministically handle duplicates.
 - Nullable references remain strict when non-null unless the declaring transferred property explicitly uses `SunderOptionalServiceReference`. Safe absence then becomes null; permissions, exact identity and unsafe-failure semantics remain enforced.
 - Narrow imported Runtime use can declare `SunderRuntimeUse(typeof(IExecutionTargetService), Actions = ["discover"])` on the consuming class. The contract must already be selected; this adds no invocation action.
-- Runtime catalog, run control, workspace resolution, and child execution are base-Agent-owned ports. Peer packages consume them and must not publish competing providers.
+- Runtime catalog, run control, workspace resolution, child execution, and session submissions are base-Agent-owned ports. Peer packages consume them and must not publish competing providers.
 
 ## Provider Contracts
 
@@ -50,6 +50,12 @@ contract id/version, host-stamped owner and opaque endpoint reference. See the
 | `younics.ai.agent.run.control` | `run-control` | Invocation-scoped behavior-loop operations and chat stream |
 | `younics.ai.agent.workspace.execution.resolver` | `workspace-execution-resolver` | Resolve a workspace to one exact execution-target endpoint |
 | `younics.ai.agent.child.run.executor` | `child-run-executor` | Launch and correlate durable child sessions |
+| `younics.ai.agent.session.submissions` | `session-submissions` | Submit to a granted session; get status or cancel by authenticated caller and request ID |
+
+`Submit` queues input by default. Steering requires a separate session grant and
+the current positive run revision. Retrying the same request ID and payload returns
+the original receipt. A delivered queue owns the run it starts; cancelling a
+delivered steer does not stop the run that received it.
 
 ## Reserved First-Party Bridge
 
