@@ -6,7 +6,7 @@ pins. Keep them separate from generated run receipts.
 
 `agent-current-inventory.json` is the independently reviewed expectation for the
 current product: **15 package/project pairs, 13 App / 15 Worker roles, 20 public
-APIs, 14 package-private APIs and 68 providers**. Runtime identities use Younics,
+APIs, 14 package-private APIs and 69 providers**. Runtime identities use Younics,
 including `younics.sunder.package.maker`; authored C# names remain stable.
 `packages.json` owns the reviewed release titles, artifact names and capability sets.
 

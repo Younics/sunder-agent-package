@@ -258,7 +258,8 @@ public sealed partial class AgentLocalStore
             // immediately before the process exits. That segment has a known outcome.
             var parent = GetRun(connection, transaction, work.ParentRunKey.RunId);
             var finishedSegment = parent?.Status is AgentDurableRunStatus.Completed
-                or AgentDurableRunStatus.WaitingForApproval or AgentDurableRunStatus.WaitingForChildren;
+                or AgentDurableRunStatus.WaitingForApproval or AgentDurableRunStatus.WaitingForChildren
+                or AgentDurableRunStatus.WaitingForAnswer or AgentDurableRunStatus.AnswerReady;
             const string summary =
                 "The prior process ended after parent continuation execution started; the provider outcome is ambiguous and the continuation will not be retried.";
             const AgentRunStatus runStatus = AgentRunStatus.Failed;

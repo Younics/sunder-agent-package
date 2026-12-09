@@ -62,7 +62,8 @@ public sealed partial class AgentLocalStore
             .Select(session => new AgentSessionSnapshot(
                 SanitizeSession(session),
                 SanitizeCheckpoint(GetLatestCheckpoint(connection, session.SessionId, transaction)),
-                InputStatus: session.SessionId == selectedSessionRecord?.SessionId ? GetInputStatus(connection, transaction, session.SessionId) : null))
+                InputStatus: session.SessionId == selectedSessionRecord?.SessionId ? GetInputStatus(connection, transaction, session.SessionId) : null,
+                PendingQuestion: session.SessionId == selectedSessionRecord?.SessionId ? GetPendingQuestion(connection, transaction, session.SessionId) : null))
             .ToArray();
         var selectedSession = selectedSessionRecord is null
             ? null

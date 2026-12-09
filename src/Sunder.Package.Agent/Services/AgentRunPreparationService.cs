@@ -67,7 +67,8 @@ internal sealed class AgentRunPreparationService(
 
         session = SynchronizeSessionProfile(session, profile);
         var providerSelection = await _providerResolver.ResolveChatProviderAsync(profile, cancellationToken).ConfigureAwait(false);
-        LogRunStarted(reservedRun, profile, workspace, providerSelection.ChatBinding);
+        if (reservedRun.Status != AgentDurableRunStatus.AnswerReady)
+            LogRunStarted(reservedRun, profile, workspace, providerSelection.ChatBinding);
         if (!providerSelection.IsAvailable
             || providerSelection.ChatBinding is null
             || string.IsNullOrWhiteSpace(providerSelection.ChatBinding.ModelId))

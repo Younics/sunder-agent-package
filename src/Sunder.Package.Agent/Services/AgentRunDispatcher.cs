@@ -297,7 +297,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         bool preservePreparingOnCancellation)
     {
         var run = _sessionService.GetRun(candidate.Key.RunId) ?? candidate;
-        if (run.Status is not (AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline) || run.FinishedAtUtc is not null)
+        if (run.Status is not (AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline or AgentDurableRunStatus.AnswerReady) || run.FinishedAtUtc is not null)
         {
             return await WaitForCurrentDispatchAsync(run, cancellationToken).ConfigureAwait(false);
         }
@@ -389,7 +389,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
             var start = await _startService.StartAdmittedAsync(
                 plan,
                 userTurn,
-                runCancellation.Token).ConfigureAwait(false);
+                runCancellation.Token, resumingQuestion: run.Status == AgentDurableRunStatus.AnswerReady).ConfigureAwait(false);
             return start switch
             {
                 AgentRunStartInterrupted interrupted => interrupted.Checkpoint,
@@ -399,7 +399,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         }
         catch (OperationCanceledException) when (
             preservePreparingOnCancellation
-            && _sessionService.GetRun(run.Key.RunId)?.Status == AgentDurableRunStatus.Preparing)
+            && _sessionService.GetRun(run.Key.RunId)?.Status is AgentDurableRunStatus.Preparing or AgentDurableRunStatus.AnswerReady)
         {
             return LatestCheckpoint(run);
         }

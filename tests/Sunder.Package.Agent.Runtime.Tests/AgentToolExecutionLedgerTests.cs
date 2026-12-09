@@ -2,6 +2,7 @@ extern alias AgentCore;
 
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
+using Sunder.Package.Agent.Runtime;
 using AgentCore::Sunder.Package.Agent.PackageViews;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Storage;
@@ -14,6 +15,109 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed class AgentToolExecutionLedgerTests
 {
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("stop")]
+    [InlineData("replace")]
+    public async Task DurableQuestion_SurvivesRestartAndAcceptsOnlyItsExactAnswer(string decision)
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var first = new AgentLocalStore(scope.Context);
+        var workspace = new AgentWorkspaceService(first).CreateWorkspace("Design");
+        var root = first.CreateSession("Parent", workspaceId: workspace.WorkspaceId);
+        var child = first.CreateSession("Child", parentSessionId: root.SessionId, workspaceId: workspace.WorkspaceId);
+        var request = new AgentUserTurnAdmissionRequest(Guid.NewGuid(), child.SessionId, "profile", workspace.WorkspaceId,
+            "Choose a colour.", AgentRunAdmissionKind.Normal, null, new string('a', 64), []);
+        var admitted = first.AdmitUserTurn(request).Run;
+        var key = admitted.Key;
+        var running = first.TryBeginAdmittedRunExecution(key, admitted.Epoch, "Started.")!.Run;
+        var question = Assert.Single(first.TryPrepareToolExecutions(key, running.Epoch, [
+            Prepare("ask-colour", "question", """{"question":"Which colour?","options":["Teal","Amber"]}""",
+                true, "younics.ai.agent")])!).Execution;
+        Assert.NotNull(first.WaitForQuestion(key, running.Epoch, question.ExecutionId));
+        Assert.Null(first.WaitForQuestion(key, running.Epoch, question.ExecutionId));
+        first.Dispose();
+
+        using var reopened = new AgentLocalStore(scope.Context);
+        reopened.RecoverRuntimeState();
+        var pending = Assert.IsType<AgentPendingQuestion>(reopened.GetPendingQuestion(root.SessionId));
+        Assert.Equal((child.SessionId, key.RunId, key.RunRevision, question.ExecutionId),
+            (pending.SessionId, pending.RunId, pending.RunRevision, pending.QuestionId));
+        Assert.Equal("Which colour?", pending.Prompt);
+        Assert.Equal(["Teal", "Amber"], pending.Options);
+        Assert.Empty(reopened.ListPreparingAdmissions(10));
+        var snapshot = await reopened.ReadChatSnapshotAsync(1,
+            new AgentChatSnapshotRequest(5, PreferredWorkspaceId: workspace.WorkspaceId, PreferredSessionId: root.SessionId));
+        Assert.Equal(pending.QuestionId, snapshot.SelectedSession?.PendingQuestion?.QuestionId);
+        Assert.Throws<AgentOwnerOperationException>(() => reopened.AnswerQuestion(root.SessionId, key.RunRevision, pending.QuestionId, "Teal"));
+        Assert.Throws<AgentOwnerOperationException>(() => reopened.AnswerQuestion(child.SessionId, key.RunRevision + 1, pending.QuestionId, "Teal"));
+        var waiting = reopened.GetRun(key.RunId)!;
+        if (decision == "answer")
+        {
+            const string answer = "  Teal, with an amber border.\n";
+            Assert.NotNull(reopened.AnswerQuestion(child.SessionId, key.RunRevision, pending.QuestionId, answer).NewResult);
+            Assert.Null(reopened.AnswerQuestion(child.SessionId, key.RunRevision, pending.QuestionId, answer).NewResult);
+            Assert.Throws<AgentOwnerOperationException>(() => reopened.AnswerQuestion(child.SessionId, key.RunRevision, pending.QuestionId, answer.Trim()));
+            using var afterAnswer = new AgentLocalStore(scope.Context);
+            afterAnswer.RecoverRuntimeState();
+            var ready = Assert.Single(afterAnswer.ListPreparingAdmissions(10));
+            Assert.Equal(key, ready.Key);
+            var resumed = afterAnswer.TryBeginAdmittedRunExecution(key, ready.Epoch, "Continuing.")!.Run;
+            Assert.Equal(running.ExecutionStartedAtUtc, resumed.ExecutionStartedAtUtc);
+            Assert.Null(afterAnswer.TryBeginAdmittedRunExecution(key, ready.Epoch, "Duplicate claim."));
+            Assert.Equal(answer, afterAnswer.GetToolExecutionResult(pending.QuestionId)?.Content);
+            Assert.Single(afterAnswer.ListLifecycleOutboxEvents(), item => item.Kind == AgentLifecycleEventKind.UserTurnAdded);
+        }
+        else
+        {
+            if (decision == "stop")
+                Assert.NotNull(reopened.TryStopRunAndActivePermissions(key, waiting.Epoch, "Stopped."));
+            else
+                reopened.AdmitUserTurn(request with { UserTurnId = Guid.NewGuid(), ReplacingRevision = key.RunRevision });
+            Assert.Throws<AgentOwnerOperationException>(() => reopened.AnswerQuestion(child.SessionId, key.RunRevision, pending.QuestionId, "Teal"));
+            Assert.Equal(AgentToolExecutionStatus.Failed, reopened.GetToolExecution(pending.QuestionId)?.Status);
+        }
+        Assert.Null(reopened.GetPendingQuestion(root.SessionId));
+        Assert.Empty(reopened.ListSessionPermissionApprovals(child.SessionId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedPackageSubmissionReportsAndCancelsADurableQuestion(bool answerAccepted)
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var session = Assert.Single(store.ListSessions());
+        const string caller = "example.automation";
+        var requestId = Guid.NewGuid();
+        store.SetSubmissionGrant(session.SessionId, session.WorkspaceId!, session.ProfileId!, caller, false);
+        store.SubmitSessionInput(caller, requestId, session.SessionId, session.ProfileId!, session.WorkspaceId!,
+            AgentInputMode.Queue, 0, "Choose a colour.");
+        var admitted = store.AdmitNextQueuedInput()!.Run;
+        var key = admitted.Key;
+        var running = store.TryBeginAdmittedRunExecution(key, admitted.Epoch, "Started.")!.Run;
+        var question = Assert.Single(store.TryPrepareToolExecutions(key, running.Epoch, [
+            Prepare("ask-colour", "question", """{"question":"Which colour?"}""", true, "younics.ai.agent")])!).Execution;
+        Assert.NotNull(store.WaitForQuestion(key, running.Epoch, question.ExecutionId));
+
+        var waiting = store.GetPackageSubmissionStatus(caller, requestId)!;
+        Assert.Equal(AgentSubmissionState.WaitingForApproval, waiting.State);
+        Assert.Equal(key.RunId, waiting.RunId);
+        Assert.Equal(key.RunRevision, waiting.RunRevision);
+        Assert.Null(waiting.ResponsePreview);
+        if (answerAccepted)
+        {
+            Assert.NotNull(store.AnswerQuestion(session.SessionId, key.RunRevision, question.ExecutionId, "Teal").NewResult);
+            Assert.Equal(waiting with { State = AgentSubmissionState.Preparing }, store.GetPackageSubmissionStatus(caller, requestId));
+        }
+
+        var stop = new AgentRunStopCoordinator(new AgentSessionService(store), null!, null!, new AgentActiveRunRegistry(), null!);
+        var cancelled = await stop.CancelPackageSubmissionAsync(caller, requestId, default);
+        Assert.Equal(waiting with { State = AgentSubmissionState.Cancelled }, cancelled);
+        Assert.Null(store.GetPendingQuestion(session.SessionId));
+    }
+
     [Fact]
     public void PrepareBatch_PersistsEveryCallAndTranscriptItemAtomically()
     {

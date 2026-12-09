@@ -20,6 +20,14 @@ internal sealed partial class AgentBehaviorLoopHost
                 cancellationToken);
             if (_session.AgentKind == AgentDelegationProtocol.BackgroundChild)
                 ownedTools = ownedTools.Where(tool => tool.RuntimeTool.Descriptor.IsReadOnly).ToArray();
+
+            // An inline child belongs to its RPC caller. A human answer cannot
+            // transfer that caller's work to the background dispatcher.
+            if (isCallerOwned)
+            {
+                ownedTools = ownedTools.Where(tool => tool.OwnerPackageId != AgentQuestionToolSource.Owner
+                    || tool.RuntimeTool.Descriptor.SourceId != AgentQuestionToolSource.SourceId).ToArray();
+            }
             _availableOwnedToolsById = ownedTools
                 .ToDictionary(tool => tool.RuntimeTool.Descriptor.ToolId, StringComparer.OrdinalIgnoreCase);
             _availableToolsById = ownedTools

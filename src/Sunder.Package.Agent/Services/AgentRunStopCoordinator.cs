@@ -42,7 +42,10 @@ public sealed class AgentRunStopCoordinator(
                 && run.Key == new AgentDurableRunKey(runId, receipt.SessionId, revision))
             {
                 var active = _activeRunRegistry.GetCurrent(receipt.SessionId, runId, revision);
-                var stopped = _sessionService.TryStopRun(active?.DurableLease ?? new(run),
+                var lease = active?.DurableLease is { } activeLease && activeLease.Epoch == run.Epoch
+                    ? activeLease
+                    : new AgentDurableRunLease(run);
+                var stopped = _sessionService.TryStopRun(lease,
                     "Run cancelled by the submitting package.", cancelSessionInputs: false);
                 if (stopped is not null)
                 {
@@ -177,7 +180,8 @@ public sealed class AgentRunStopCoordinator(
         if (durableRun is not null)
         {
             var lease = activeRun?.DurableLease is { } activeLease
-                        && activeLease.Key == durableRun.Key
+                         && activeLease.Key == durableRun.Key
+                         && durableRun.Status != Models.AgentDurableRunStatus.AnswerReady
                 ? activeLease
                 : new Sunder.Package.Agent.Models.AgentDurableRunLease(durableRun);
             var stopped = _sessionService.TryStopRun(lease, summary);

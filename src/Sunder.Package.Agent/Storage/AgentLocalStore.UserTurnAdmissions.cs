@@ -204,7 +204,7 @@ public sealed partial class AgentLocalStore
         command.CommandText = $"""
             SELECT {DurableRunColumns}
             FROM AgentRuns
-            WHERE Status = 'Preparing'
+            WHERE Status IN ('Preparing', 'AnswerReady')
               AND FinishedAtUtc IS NULL
               AND UserTurnId IS NOT NULL
             ORDER BY StartedAtUtc, SessionId, RunRevision
@@ -237,16 +237,16 @@ public sealed partial class AgentLocalStore
                 UPDATE AgentRuns
                 SET Epoch = Epoch + 1,
                     Status = 'Running',
-                    ExecutionStartedAtUtc = $startedAtUtc,
+                    ExecutionStartedAtUtc = COALESCE(ExecutionStartedAtUtc, $startedAtUtc),
                     UpdatedAtUtc = $startedAtUtc
                 WHERE RunId = $runId
                   AND SessionId = $sessionId
                   AND RunRevision = $runRevision
                   AND Epoch = $expectedEpoch
-                  AND Status IN ('Preparing', 'PreparingInline')
+                  AND ((Status IN ('Preparing', 'PreparingInline') AND ExecutionStartedAtUtc IS NULL)
+                       OR (Status = 'AnswerReady' AND ExecutionStartedAtUtc IS NOT NULL))
                   AND FinishedAtUtc IS NULL
                   AND UserTurnId IS NOT NULL
-                  AND ExecutionStartedAtUtc IS NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM AgentRuns newer
                       WHERE newer.SessionId = $sessionId

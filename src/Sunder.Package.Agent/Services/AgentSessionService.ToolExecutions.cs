@@ -13,6 +13,27 @@ public sealed partial class AgentSessionService
     internal AgentToolResult? GetToolExecutionResult(Guid executionId)
         => _store.GetToolExecutionResult(executionId);
 
+    internal AgentRunCheckpointRecord WaitForQuestion(AgentDurableRunLease lease, Guid questionId)
+    {
+        AgentRunCheckpointRecord checkpoint;
+        lock (lease.SyncRoot)
+        {
+            checkpoint = _store.WaitForQuestion(lease.Key, lease.Epoch, questionId)
+                ?? throw new AgentRunTranscriptWriteRejectedException();
+            lease.AdvanceTo(lease.Epoch + 1);
+            EnqueueLeaseNotification(lease, () => NotifySessionChanged(lease.Key.SessionId));
+        }
+        DrainLeaseNotifications(lease);
+        return checkpoint;
+    }
+
+    internal Guid AnswerQuestion(Guid sessionId, long revision, Guid questionId, string answer)
+    {
+        var (runId, result) = _store.AnswerQuestion(sessionId, revision, questionId, answer);
+        if (result is not null) NotifyTurnAndSessionChanged(sessionId, result);
+        return runId;
+    }
+
     internal AgentTranscriptToolDetailRecord? GetTranscriptToolDetail(
         AgentTranscriptToolDetailRequest request)
     {

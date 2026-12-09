@@ -360,7 +360,8 @@ public sealed partial class AgentChatViewModel
             .Select(session => new AgentSessionSnapshot(
                 session,
                 _sessionService.GetLatestCheckpoint(session.SessionId),
-                _sessionService.GetRunActivity(session.SessionId)))
+                _sessionService.GetRunActivity(session.SessionId),
+                PendingQuestion: (_runCoordinator as IAgentQuestionGateway)?.GetPendingQuestion(session.SessionId)))
             .ToArray();
         var selectedSession = selectedSessionRecord is null
             ? null

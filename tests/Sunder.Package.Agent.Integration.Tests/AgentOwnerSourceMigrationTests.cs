@@ -61,9 +61,9 @@ public sealed partial class AgentOwnerSourceMigrationTests
         }
         Assert.Equal(23, receipt.GetProperty("bundles").GetArrayLength());
         var providers = receipt.GetProperty("providers").EnumerateArray().ToArray();
-        Assert.Equal(13, providers.Length);
+        Assert.Equal(14, providers.Length);
         Assert.Equal(2, providers.Count(provider => provider.GetProperty("audience").GetString() == "owner"));
-        Assert.Equal(11, providers.Count(provider => provider.GetProperty("audience").GetString() == "public"));
+        Assert.Equal(12, providers.Count(provider => provider.GetProperty("audience").GetString() == "public"));
         AgentRuntimeUsePolicyAssertions.AssertWorkerReceipt(repository, receipt);
     }
 }

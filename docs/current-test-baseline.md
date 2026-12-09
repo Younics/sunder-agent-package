@@ -52,7 +52,7 @@ No new invocation authority or permission to replay mutations is introduced.
 | Roles | 15 exact-RID framework-dependent Worker V2; 13 App (Files and Web have no App) |
 | Public APIs | 20: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; eleven at `1.0.0`, including `execution-commands` and `session-submissions`; five concrete owner services, fifteen declaration-only contracts |
 | Private APIs | 14 at the authored package versions: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Shell Commands; Skills; Subagents |
-| Providers | 68 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
+| Providers | 69 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
 | Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
 | Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
@@ -74,6 +74,9 @@ for the shared panel styles and command-output font.
 caller and its request ID. The owner App grants access to one session, workspace
 and profile. Omitted mode means queue; steering needs a separate grant and the
 current run revision. Only a completed queued submission exposes response text.
+While a queued submission waits for an answer, its public state is
+`waiting-for-approval`. An accepted answer moves it to `preparing` until the
+dispatcher resumes the same run.
 The existing locks still select 18 Agent contracts plus `sunder.stack.contributor`.
 The fresh-candidate lane selects all 21 entries and checks the original tuples
 and model projection alongside both additive APIs.

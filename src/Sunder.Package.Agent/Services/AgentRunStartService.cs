@@ -36,7 +36,8 @@ internal sealed class AgentRunStartService(
     internal async Task<AgentRunStartResult> StartAdmittedAsync(
         AgentRunPlan plan,
         AgentTurnRecord userTurn,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool resumingQuestion = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsCurrent(plan))
@@ -45,7 +46,7 @@ internal sealed class AgentRunStartService(
         }
 
         AgentRunTransitionResult? transition;
-        var runningSummary = BuildRunningSummary(plan);
+        var runningSummary = resumingQuestion ? "Continuing after your answer." : BuildRunningSummary(plan);
         using (await _transitionGate
                    .EnterAsync(plan.RunKey.SessionId, cancellationToken)
                    .ConfigureAwait(false))
@@ -63,7 +64,7 @@ internal sealed class AgentRunStartService(
             return Interrupted(plan, SupersededBeforeExecution);
         }
 
-        if (plan.ShouldGenerateSessionTitle)
+        if (!resumingQuestion && plan.ShouldGenerateSessionTitle)
         {
             _sessionTitleService?.ScheduleTitleFromFirstUserMessage(
                 plan.Session,

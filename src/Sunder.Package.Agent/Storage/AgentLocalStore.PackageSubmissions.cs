@@ -155,7 +155,8 @@ public sealed partial class AgentLocalStore
             _ => Enum.Parse<AgentDurableRunStatus>(reader.GetString(5)) switch
             {
                 AgentDurableRunStatus.Preparing or AgentDurableRunStatus.PreparingInline or AgentDurableRunStatus.Idle
-                    or AgentDurableRunStatus.AwaitingParent => AgentSubmissionState.Preparing,
+                    or AgentDurableRunStatus.AwaitingParent or AgentDurableRunStatus.AnswerReady => AgentSubmissionState.Preparing,
+                AgentDurableRunStatus.WaitingForAnswer => AgentSubmissionState.WaitingForApproval,
                 AgentDurableRunStatus.Stopped => AgentSubmissionState.Cancelled,
                 var status => Enum.Parse<AgentSubmissionState>(status.ToString()),
             },

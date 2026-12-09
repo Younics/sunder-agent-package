@@ -87,7 +87,19 @@ internal interface IAgentDashboardLoader
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentSessionSnapshot(AgentSessionRecord Session, AgentRunCheckpointRecord? Checkpoint, AgentRunActivityUpdate? Activity = null,
-    AgentSessionInputStatus? InputStatus = null);
+    AgentSessionInputStatus? InputStatus = null, AgentPendingQuestion? PendingQuestion = null);
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record AgentPendingQuestion(Guid QuestionId, Guid SessionId, Guid RunId,
+    [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "1")] long RunRevision,
+    string Prompt, IReadOnlyList<string> Options);
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal interface IAgentQuestionGateway
+{
+    AgentPendingQuestion? GetPendingQuestion(Guid sessionId);
+    Task AnswerQuestionAsync(AgentPendingQuestion question, string answer, CancellationToken token);
+}
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum AgentTranscriptPageDirection { Recent, Before, After, Turn }
@@ -322,7 +334,7 @@ internal sealed record AgentSessionCommandResult(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long Revision, AgentSessionSnapshot? Session);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
-internal enum AgentRunCommandKind { Start, RollbackAndStart, Stop, ApprovePermission, DenyPermission, Queue, Steer, Replace }
+internal enum AgentRunCommandKind { Start, RollbackAndStart, Stop, ApprovePermission, DenyPermission, Queue, Steer, Replace, AnswerQuestion }
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum AgentInputMode { Queue, Steer }
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
@@ -366,14 +378,15 @@ internal sealed record AgentRunCommand(
     string? PermissionRequestId = null,
     bool ApproveForSession = false,
     Guid? UserTurnId = null,
-    [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long? ExpectedRunRevision = null);
+    [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long? ExpectedRunRevision = null,
+    Guid? QuestionId = null);
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentRunCommandResult(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long Revision,
     AgentRunCheckpointRecord? Checkpoint,
     Guid? RunId = null,
     Guid? UserTurnId = null,
-    AgentTurnRecord? UserTurn = null, AgentInputReceipt? Input = null);
+    AgentTurnRecord? UserTurn = null, AgentInputReceipt? Input = null, Guid? QuestionId = null);
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentRunCommandStatusRequest(Guid SessionId, Guid UserTurnId);
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]

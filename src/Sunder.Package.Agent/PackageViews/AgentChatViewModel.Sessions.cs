@@ -443,7 +443,9 @@ public sealed partial class AgentChatViewModel
         }
         _snapshotSessions[sessionId] = new AgentSessionSnapshot(
             changedSession,
-            _sessionService.GetLatestCheckpoint(sessionId));
+            _sessionService.GetLatestCheckpoint(sessionId),
+            PendingQuestion: (_runCoordinator as IAgentQuestionGateway)?.GetPendingQuestion(sessionId));
+        if (selectedSessionId == sessionId) RefreshQuestion();
 
         if (changedSession.ParentSessionId is null)
         {
@@ -636,6 +638,7 @@ public sealed partial class AgentChatViewModel
 
     private void NotifySelectedSessionRunStateChanged()
     {
+        RefreshQuestion();
         OnPropertyChanged(nameof(IsSelectedSessionRunActive));
         OnPropertyChanged(nameof(IsSelectedSessionRunInactive));
         OnPropertyChanged(nameof(ShowSendAction));

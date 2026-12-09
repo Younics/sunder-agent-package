@@ -199,7 +199,7 @@ public sealed partial class AgentLocalStore
                   AND SessionId = $sessionId
                   AND RunRevision = $runRevision
                   AND Epoch = $expectedEpoch
-                  AND Status IN ('Preparing', 'PreparingInline', 'Idle', 'Running', 'WaitingForApproval', 'AwaitingParent', 'WaitingForChildren')
+                  AND Status IN ('Preparing', 'PreparingInline', 'Idle', 'Running', 'WaitingForApproval', 'AwaitingParent', 'WaitingForChildren', 'WaitingForAnswer', 'AnswerReady')
                   AND FinishedAtUtc IS NULL
                   AND NOT EXISTS (
                       SELECT 1

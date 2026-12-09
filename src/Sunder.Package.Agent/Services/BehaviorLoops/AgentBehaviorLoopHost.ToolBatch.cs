@@ -68,6 +68,11 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
                 {
                     outcomes[batchStartIndex + batchIndex] = permissionOutcome;
                     await PairUnexecutedCallsAsync(toolCalls, outcomes, batchStartIndex + batchIndex, permissionOutcome).ConfigureAwait(false);
+                    if (ReferenceEquals(permissionOutcome, AgentBehaviorLoopHost.PendingQuestion))
+                    {
+                        // Pair every sibling before the UI can answer and advance the run epoch.
+                        outcomes[batchStartIndex + batchIndex] = _host.WaitForQuestion(toolCall);
+                    }
                     return outcomes.Select(outcome => outcome!).ToArray();
                 }
             }
@@ -131,6 +136,7 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
                     toolCalls[index],
                     terminalOutcome.Kind switch
                     {
+                        _ when ReferenceEquals(terminalOutcome, AgentBehaviorLoopHost.PendingQuestion) => "Tool call was not executed because the agent asked a question.",
                         AgentToolCallOutcomeKind.WaitingForApproval => "Tool call was not executed because another call in the provider batch is waiting for permission.",
                         AgentToolCallOutcomeKind.Executed => "Tool call was not executed because another call in this provider batch returned corrective argument feedback. Review the recorded results before requesting further work; no call was automatically retried.",
                         _ => "Tool call was not executed because another call in the provider batch terminated the run.",

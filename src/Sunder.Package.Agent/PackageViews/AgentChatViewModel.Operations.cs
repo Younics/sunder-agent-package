@@ -20,6 +20,9 @@ public sealed partial class AgentChatViewModel
     private static readonly PresentationOperation StopRunOperation = new(
         "agent-chat.stop-run",
         "The run could not be stopped. Agent Chat refreshed the session state.");
+    private static readonly PresentationOperation AnswerQuestionOperation = new(
+        "agent-chat.answer-question",
+        "The answer could not be confirmed. Agent Chat refreshed the question.");
     private static readonly PresentationOperation ChangeSessionPermissionOperation = new(
         "agent-chat.change-session-permission",
         "The session permission could not be changed. Agent Chat refreshed permission state.");
