@@ -148,7 +148,8 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
             WorkspaceId: session?.WorkspaceId,
             Session: session is null
                 ? null
-                : new AgentSessionSnapshot(session, _sessions.GetLatestCheckpoint(sessionId), _sessions.GetRunActivity(sessionId))));
+                : new AgentSessionSnapshot(session, _sessions.GetLatestCheckpoint(sessionId), _sessions.GetRunActivity(sessionId),
+                    _sessions.Store.GetInputStatus(sessionId))));
 
     }
 
@@ -621,7 +622,8 @@ internal sealed class AgentSessionCommandHandler(
             }
             return new AgentSessionCommandResult(
                 changes.Revision,
-                session is null ? null : new AgentSessionSnapshot(session, sessions.GetLatestCheckpoint(session.SessionId)));
+                session is null ? null : new AgentSessionSnapshot(session, sessions.GetLatestCheckpoint(session.SessionId),
+                    sessions.GetRunActivity(session.SessionId), sessions.Store.GetInputStatus(session.SessionId)));
         }
         catch (AgentSessionOperationException exception)
         {
@@ -656,28 +658,38 @@ internal sealed class AgentRunCommandHandler(
     public async ValueTask<AgentRunCommandResult> HandleAsync(
         AgentRunCommand request, CancellationToken cancellationToken = default)
     {
-        if (request.Kind is AgentRunCommandKind.Start or AgentRunCommandKind.RollbackAndStart)
+        if (request.Kind is AgentRunCommandKind.Start or AgentRunCommandKind.RollbackAndStart or AgentRunCommandKind.Replace
+            or AgentRunCommandKind.Queue or AgentRunCommandKind.Steer)
         {
-            var userTurnId = request.UserTurnId ?? Guid.NewGuid();
+            var userTurnId = request.UserTurnId ?? (request.Kind is AgentRunCommandKind.Start or AgentRunCommandKind.RollbackAndStart
+                ? Guid.NewGuid() : throw new AgentOwnerOperationException("A busy-session input needs a request ID."));
             if (!_pendingUserTurns.TryAdd(userTurnId, request.SessionId))
             {
                 throw new AgentOwnerOperationException("The correlated run command is already pending.");
             }
             try
             {
+                if (request.Kind is AgentRunCommandKind.Queue or AgentRunCommandKind.Steer)
+                {
+                    var receipt = await runs.SubmitInputAsync(request, cancellationToken).ConfigureAwait(false);
+                    return new(changes.Revision, null, receipt.RunId, receipt.RequestId, Input: receipt);
+                }
                 Guid? rollbackAnchorTurnId = request.Kind == AgentRunCommandKind.RollbackAndStart
                     ? request.RollbackAnchorTurnId
                       ?? throw new AgentOwnerOperationException("Rollback anchor is required.")
                     : null;
-                var admission = await AdmitTransferredUserTurnAsync(
+                var admission = await runs.AdmitTransferredUserTurnAsync(
                     request.SessionId,
                     Require(request.ProfileId, "Profile id"),
                     request.UserMessage ?? string.Empty,
                     Require(request.WorkspaceId, "Workspace id"),
                     request.AttachmentHandles ?? [],
+                    attachmentTransfers,
                     userTurnId,
                     rollbackAnchorTurnId,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken, request.Kind == AgentRunCommandKind.Replace
+                        ? request.ExpectedRunRevision ?? throw new AgentOwnerOperationException("Select the run to replace.")
+                        : null).ConfigureAwait(false);
                 runs.SignalDispatcher();
                 return new AgentRunCommandResult(
                     changes.Revision,
@@ -691,6 +703,10 @@ internal sealed class AgentRunCommandHandler(
                             maximumBytes: AgentRuntimePayloadLimits.GetResponsePayloadBytes(
                                 _transportBudgets.Current) / 2).Turns.Single()
                         : null);
+            }
+            catch (Exception error) when (error is AgentUserTurnAdmissionException or AgentUserTurnConflictException or AgentAttachmentTransferOperationException)
+            {
+                throw new AgentOwnerOperationException(error.Message, error);
             }
             finally
             {
@@ -719,49 +735,12 @@ internal sealed class AgentRunCommandHandler(
         return new AgentRunCommandResult(changes.Revision, checkpoint);
     }
 
-    private async Task<AgentUserTurnAdmissionResult> AdmitTransferredUserTurnAsync(
-        Guid sessionId,
-        string profileId,
-        string userMessage,
-        string workspaceId,
-        IReadOnlyList<AgentAttachmentUploadHandle> attachmentHandles,
-        Guid userTurnId,
-        Guid? rollbackAnchorTurnId,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await runs.AdmitTransferredUserTurnAsync(
-                sessionId,
-                profileId,
-                userMessage,
-                workspaceId,
-                attachmentHandles,
-                attachmentTransfers,
-                userTurnId,
-                rollbackAnchorTurnId,
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (AgentUserTurnAdmissionException exception)
-        {
-            throw new AgentOwnerOperationException(exception.Message, exception);
-        }
-        catch (AgentUserTurnConflictException exception)
-        {
-            throw new AgentOwnerOperationException(exception.Message, exception);
-        }
-        catch (AgentAttachmentTransferOperationException exception)
-        {
-            throw new AgentOwnerOperationException(exception.Message, exception);
-        }
-    }
-
     public ValueTask<AgentRunCommandStatusResult> HandleAsync(
         AgentRunCommandStatusRequest request,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var status = GetCommittedStatus(request);
+        var status = sessions.Store.GetHumanCommandStatus(request.SessionId, request.UserTurnId);
         if (status != AgentRunCommandStatus.Committed
             && _pendingUserTurns.TryGetValue(request.UserTurnId, out var pendingSessionId)
             && pendingSessionId == request.SessionId)
@@ -771,17 +750,9 @@ internal sealed class AgentRunCommandHandler(
         else if (status != AgentRunCommandStatus.Committed)
         {
             // Admission can commit between the first durable read and pending-map removal.
-            status = GetCommittedStatus(request);
+            status = sessions.Store.GetHumanCommandStatus(request.SessionId, request.UserTurnId);
         }
         return ValueTask.FromResult(new AgentRunCommandStatusResult(changes.Revision, status));
-    }
-
-    private AgentRunCommandStatus GetCommittedStatus(AgentRunCommandStatusRequest request)
-    {
-        var run = sessions.Store.GetRunByUserTurnId(request.UserTurnId);
-        return run?.Key.SessionId == request.SessionId
-            ? AgentRunCommandStatus.Committed
-            : AgentRunCommandStatus.Absent;
     }
 
     private static string Require(string? value, string name)

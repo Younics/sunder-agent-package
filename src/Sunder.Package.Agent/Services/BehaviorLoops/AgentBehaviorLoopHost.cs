@@ -63,6 +63,8 @@ internal sealed partial class AgentBehaviorLoopHost(
 
     public bool IsCurrentRun() => _isCurrentRun();
 
+    internal bool DeliverSteers(bool completing) => _sessionService.DeliverSteers(_runLease, completing);
+
     AgentRunBudgetState IAgentRunBudgetRuntime.GetRunBudgetState()
         => _sessionService.GetRun(_runId)?.BudgetState
            ?? throw new AgentRunTranscriptWriteRejectedException();
@@ -281,6 +283,9 @@ internal sealed partial class AgentBehaviorLoopHost(
         }
 
         var permissionRequest = permissionResolution.PermissionRequest;
+        if (_session.AgentKind == AgentDelegationProtocol.BackgroundChild && permissionRequest is { IsMutation: true })
+            return await RecordSecurityDenialAsync(toolCall, "A background child cannot request a workspace mutation.",
+                AgentToolSecurityErrorCodes.PermissionContextInsufficient, cancellationToken);
         _allowOutsideConfiguredScopeByCallId[toolCall.CallId] = false;
         _approvedResourceReferencesByCallId[toolCall.CallId] = [];
         _approvedResourceClaimsByCallId[toolCall.CallId] = [];

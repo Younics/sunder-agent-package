@@ -11,7 +11,9 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia;
+using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
@@ -28,6 +30,91 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class AgentChatLayoutTests
 {
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BusyComposerSendsChosenActionForTheDisplayedRevision(bool expanded)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profileService = services.ProfileService;
+        var session = Assert.Single(services.SessionService.ListSessions());
+        services.SessionService.SaveCheckpoint(session.SessionId, 3, AgentRunStatus.Running, "Displayed run");
+        var gateway = new RecordingBusyGateway();
+        using var view = RegressionTestAppViews.ChatView(profileService, services.WorkspaceService, services.SessionService,
+            NoOpPermissionGateway.Instance, gateway, new AgentChatSelectionStateService(scope.Context), new AgentToolPresentationService(),
+            new AgentExecutionTargetWarmupService(services.WorkspaceService, services.TargetService), null!,
+            new AgentAttachmentService(scope.Context), NullPackageNotificationService.Instance);
+        var window = new Window { Width = 700, Height = 750, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
+            model.IsComposerExpanded = expanded;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.False(model.ShowSendAction);
+            Assert.True(model.ShowStopAction);
+            // The live cache can be ahead of the last revision applied to the control.
+            services.SessionService.Store.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Running, "Newer run");
+            foreach (var kind in new[] { AgentRunCommandKind.Steer, AgentRunCommandKind.Queue, AgentRunCommandKind.Replace })
+            {
+                var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                    item => item.IsEffectivelyVisible && Equals(item.Content, kind.ToString()));
+                Assert.False(button.IsEffectivelyEnabled);
+                model.DraftMessage = $"Draft for {kind}";
+                Assert.True(button.IsEffectivelyEnabled);
+                var submission = Assert.IsAssignableFrom<IAsyncRelayCommand>(button.Command)
+                    .ExecuteAsync(button.CommandParameter);
+                if (kind == AgentRunCommandKind.Replace)
+                {
+                    await WaitUntilAsync(() => gateway.Commands.Count == 3);
+                    model.DraftMessage = "Keep typing while the reply is in flight";
+                    gateway.ConfirmReplace.TrySetResult();
+                    await submission.WaitAsync(TimeSpan.FromSeconds(10));
+                    await WaitUntilAsync(() => button.IsEffectivelyEnabled);
+                    Assert.Equal("Keep typing while the reply is in flight", model.DraftMessage);
+                }
+                else
+                {
+                    // Clearing the accepted draft precedes releasing this session's
+                    // submission slot. The next action must observe both changes.
+                    await submission.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Empty(model.DraftMessage);
+                }
+                var request = gateway.Commands[^1];
+                Assert.Equal(kind, request.Kind);
+                Assert.Equal(3, request.ExpectedRunRevision);
+                Assert.Equal(session.SessionId, request.SessionId);
+                Assert.Equal($"Draft for {kind}", request.UserMessage);
+            }
+            Assert.Equal(3, gateway.Commands.Select(command => command.UserTurnId).Distinct().Count());
+            gateway.InputStatus = new(0, 1, AgentInputState.Pending);
+            services.SessionService.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Completed, "Between queued turns");
+            await WaitUntilAsync(() => !model.IsSelectedSessionRunActive);
+            Assert.True(model.ShowStopAction);
+            Assert.False(model.ShowSendAction);
+            Assert.True(model.QueueCommand.CanExecute(null));
+            Assert.False(model.SteerCommand.CanExecute(null));
+            Assert.False(model.ReplaceCommand.CanExecute(null));
+            Assert.Equal("1 queued for later", model.SessionInputStatus);
+        }
+        finally { window.Close(); }
+    }
+
+    private sealed class RecordingBusyGateway : NoOpRunGateway, IAgentBusyInputGateway
+    {
+        internal List<AgentRunCommand> Commands { get; } = [];
+        internal TaskCompletionSource ConfirmReplace { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal AgentSessionInputStatus? InputStatus { get; set; }
+        public AgentSessionInputStatus? GetInputStatus(Guid sessionId) => InputStatus;
+        public Task SubmitBusyInputAsync(AgentRunCommand command, CancellationToken token)
+        {
+            Commands.Add(command);
+            return command.Kind == AgentRunCommandKind.Replace ? ConfirmReplace.Task.WaitAsync(token) : Task.CompletedTask;
+        }
+    }
+
     [AvaloniaFact]
     public async Task AgentChatView_TranscriptUsesFullWidthResponsiveGutters()
     {

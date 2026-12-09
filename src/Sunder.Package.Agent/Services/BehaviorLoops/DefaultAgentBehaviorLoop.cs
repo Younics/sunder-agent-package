@@ -54,7 +54,7 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
         LoopId,
         "Default",
         "Framework-backed provider/tool loop used by the base Agent runtime.",
-        SourceId: BuiltInSourceId, FeatureKinds: [AgentDelegationProtocol.DurableAdmission]);
+        SourceId: BuiltInSourceId, FeatureKinds: [AgentDelegationProtocol.DurableAdmission, AgentDelegationProtocol.BackgroundAdmission]);
 
     public ValueTask<AgentBehaviorLoopDescriptor> DescribeAsync(CancellationToken cancellationToken = default)
     {
@@ -116,6 +116,12 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
 
             while (true)
             {
+                if (host is AgentBehaviorLoopHost owner && owner.DeliverSteers(completing: false))
+                {
+                    await _promptPreparationPipeline.RefreshAfterToolCycleAsync(host, context, preparation,
+                        requiresPromptContextRefresh: false, runCancellationToken);
+                    providerSession.Options.Instructions = preparation.SystemInstructions;
+                }
                 var materializedRequest = await BuildAdmittedProviderRequestAsync(
                     host,
                     context,
@@ -264,6 +270,16 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
 
                 if (providerCycle.ToolCalls.Count == 0)
                 {
+                    if (host is AgentBehaviorLoopHost finishing && finishing.DeliverSteers(completing: true))
+                    {
+                        if (assistantTurnState.Turn is { } response) host.CompleteAssistantTurn(response);
+                        assistantTurnState.Turn = null;
+                        continuationInstruction = null;
+                        await _promptPreparationPipeline.RefreshAfterToolCycleAsync(host, context, preparation,
+                            requiresPromptContextRefresh: false, runCancellationToken);
+                        providerSession.Options.Instructions = preparation.SystemInstructions;
+                        continue;
+                    }
                     return await _terminalHandler.CompleteAsync(
                         host,
                         assistantTurnState,

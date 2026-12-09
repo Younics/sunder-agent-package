@@ -14,14 +14,14 @@ public sealed class AgentLocalStoreMigrationTests
         using var connection = OpenDatabase(store.DatabasePath);
 
         Assert.Equal("wal", ExecuteString(connection, "PRAGMA journal_mode;"));
-        Assert.Equal(1L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
+        Assert.Equal(2L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
         Assert.Equal(
             $"{AgentLocalStore.BaselineVersion}|{AgentLocalStore.BaselineName}|{AgentLocalStore.BaselineChecksum}",
-            ExecuteString(connection, "SELECT Version || '|' || Name || '|' || Checksum FROM SchemaMigrations;"));
-        var sql = string.Concat(new[] { "BaselineSql", "TranscriptIndexSql" }.Select(name =>
-            (string)typeof(AgentLocalStore).GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!));
-        Assert.Equal(AgentLocalStore.BaselineChecksum, Convert.ToHexStringLower(
-            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sql))));
+            ExecuteString(connection, $"SELECT Version || '|' || Name || '|' || Checksum FROM SchemaMigrations WHERE Version = {AgentLocalStore.BaselineVersion};"));
+        Assert.True(TableExists(connection, "AgentSessionInputs"));
+        Assert.Equal(AgentLocalStore.InboxChecksum, ExecuteString(connection, $"SELECT Checksum FROM SchemaMigrations WHERE Version = {AgentLocalStore.InboxVersion};"));
+        Assert.Equal(AgentLocalStore.BaselineChecksum, Checksum(SchemaSql("BaselineSql") + SchemaSql("TranscriptIndexSql")));
+        Assert.Equal(AgentLocalStore.InboxChecksum, Checksum(SchemaSql("InboxSql")));
         Assert.True(TableExists(connection, "AgentRuntimeGenerations"));
         Assert.True(TableExists(connection, "AgentLifecycleGenerationState"));
         Assert.True(TableExists(connection, "AgentSessionCleanupJobs"));
@@ -39,14 +39,77 @@ public sealed class AgentLocalStoreMigrationTests
     }
 
     [Fact]
-    public void ConcurrentFreshStores_CreateOneBaselineEntry()
+    public void TranscriptBaselineUpgradesInPlaceAndPreservesRunHistory()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var path = GetDatabasePath(scope);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var sessionId = Guid.NewGuid();
+        var userTurnId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        using (var connection = OpenDatabase(path))
+        using (var command = connection.CreateCommand())
+        {
+            // Use the independently checksummed version 3 SQL, including its transcript indexes.
+            var baseline = SchemaSql("BaselineSql") + SchemaSql("TranscriptIndexSql");
+            command.CommandText = baseline + """
+
+                INSERT INTO SchemaMigrations VALUES (3, $name, $checksum, 'previous-install');
+                INSERT INTO AgentSessions (SessionId, Title, State, CreatedAtUtc, UpdatedAtUtc, NextTurnSequence)
+                    VALUES ($id, 'Existing conversation', 'Completed', $now, $now, 2);
+                INSERT INTO AgentRuns (RunId, SessionId, RunRevision, Epoch, Status, ProfileId, UserMessage,
+                    StartedAtUtc, UpdatedAtUtc, FinishedAtUtc, UserTurnId, ExecutionStartedAtUtc)
+                    VALUES ($run, $id, 7, 3, 'Completed', 'old.profile', 'Keep my message', $now, $now, $now, $turn, $now);
+                INSERT INTO AgentTurns (TurnId, SessionId, Role, Kind, CreatedAtUtc, UpdatedAtUtc, RunId, RunRevision, TurnSequence)
+                    VALUES ($turn, $id, 'User', 'Message', $now, $now, $run, 7, 1);
+                INSERT INTO AgentTurnItems (ItemId, TurnId, SequenceNumber, Kind, TextContent)
+                    VALUES ($item, $turn, 0, 'Text', 'Keep my message');
+                INSERT INTO AgentRunCheckpoints VALUES ($checkpoint, $id, 7, 'Completed', 'Already done', $now);
+                """;
+            command.Parameters.AddWithValue("$name", AgentLocalStore.BaselineName);
+            command.Parameters.AddWithValue("$checksum", AgentLocalStore.BaselineChecksum);
+            command.Parameters.AddWithValue("$id", sessionId.ToString());
+            command.Parameters.AddWithValue("$run", runId.ToString());
+            command.Parameters.AddWithValue("$turn", userTurnId.ToString());
+            command.Parameters.AddWithValue("$item", Guid.NewGuid().ToString());
+            command.Parameters.AddWithValue("$checkpoint", Guid.NewGuid().ToString());
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        }
+        using var store = new AgentLocalStore(scope.Context);
+        Assert.Equal("Existing conversation", store.GetSession(sessionId)?.Title);
+        Assert.Equal(userTurnId, store.GetRun(runId)?.UserTurnId);
+        Assert.Equal("Keep my message", Assert.Single(store.GetTurn(userTurnId)!.Items).TextContent);
+        Assert.Equal(7, store.GetLatestCheckpoint(sessionId)?.RunRevision);
+        using var migrated = OpenDatabase(path);
+        Assert.Equal("previous-install", ExecuteString(migrated, "SELECT AppliedAtUtc FROM SchemaMigrations WHERE Version = 3;"));
+        Assert.Equal(0, ExecuteInt64(migrated, "SELECT COUNT(*) FROM AgentSessionInputs;"));
+        Assert.True(ColumnExists(migrated, "AgentRuns", "ClosedToSteering"));
+    }
+
+    [Fact]
+    public void ChangedInboxLedgerIsRejectedWithoutRepair()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using (var store = new AgentLocalStore(scope.Context)) { }
+        using var connection = OpenDatabase(GetDatabasePath(scope));
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE SchemaMigrations SET Checksum = 'changed' WHERE Version = 4;";
+        Assert.Equal(1, command.ExecuteNonQuery());
+        var error = Assert.Throws<InvalidOperationException>(() => new AgentLocalStore(scope.Context));
+        Assert.Contains("ledger validation failed", error.Message);
+        Assert.Equal("changed", ExecuteString(connection, "SELECT Checksum FROM SchemaMigrations WHERE Version = 4;"));
+    }
+
+    [Fact]
+    public void ConcurrentFreshStores_ApplyEachMigrationOnce()
     {
         using var scope = RegressionTestPackageScope.Create();
 
         Parallel.For(0, 12, _ => new AgentLocalStore(scope.Context));
 
         using var connection = OpenDatabase(GetDatabasePath(scope));
-        Assert.Equal(1L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
+        Assert.Equal(2L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
     }
 
     [Fact]
@@ -60,7 +123,7 @@ public sealed class AgentLocalStoreMigrationTests
         _ = new AgentLocalStore(scope.Context);
 
         using var connection = OpenDatabase(databasePath);
-        Assert.Equal(1L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
+        Assert.Equal(2L, ExecuteInt64(connection, "SELECT COUNT(*) FROM SchemaMigrations;"));
     }
 
     [Theory]
@@ -125,6 +188,13 @@ public sealed class AgentLocalStoreMigrationTests
 
     private static string GetDatabasePath(RegressionTestPackageScope scope)
         => scope.Context.Storage.RoleLocalWorkspace.GetLocalPath("agent/agent.db");
+
+    private static string SchemaSql(string field)
+        => (string)typeof(AgentLocalStore).GetField(field,
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+
+    private static string Checksum(string sql) => Convert.ToHexStringLower(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sql)));
 
     private static SqliteConnection OpenDatabase(string databasePath)
     {

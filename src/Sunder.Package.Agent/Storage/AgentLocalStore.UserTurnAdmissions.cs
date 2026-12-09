@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
+using Sunder.Package.Agent.Services;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -24,6 +25,30 @@ public sealed partial class AgentLocalStore
         }
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
+        using var input = connection.CreateCommand();
+        input.Transaction = transaction;
+        input.CommandText = "SELECT 1 FROM AgentSessionInputs WHERE TurnId = $turn;";
+        input.Parameters.AddWithValue("$turn", request.UserTurnId.ToString());
+        if (input.ExecuteScalar() is not null)
+            throw new AgentUserTurnConflictException(request.UserTurnId);
+        if (GetRunByUserTurnId(connection, transaction, request.UserTurnId) is null)
+        {
+            if (request.RequireIdleSession)
+            {
+                input.Parameters.AddWithValue("$session", request.SessionId.ToString());
+                input.Parameters.AddWithValue("$background", BackgroundResultCaller);
+                input.CommandText = $"""
+                    SELECT EXISTS (SELECT 1 FROM AgentRuns WHERE SessionId = $session AND FinishedAtUtc IS NULL)
+                        OR EXISTS (SELECT 1 FROM AgentSessionInputs i WHERE SessionId = $session AND State = 'Pending' AND {ReadyInputPredicate});
+                    """;
+                if ((long)input.ExecuteScalar()! != 0)
+                    throw new AgentUserTurnAdmissionException("This session already has work. Use Steer, Queue, or Replace.");
+            }
+            if (request.ReplacingRevision is { } expected && !IsActiveRevision(connection, transaction, request.SessionId, expected))
+                throw new AgentUserTurnAdmissionException("The run changed before it could be replaced.");
+            if (!request.RequireIdleSession)
+                CancelPendingInputs(connection, transaction, request.SessionId);
+        }
         var result = AdmitUserTurn(connection, transaction, request, activeCleaners,
             request.IsCallerOwned ? AgentDurableRunStatus.PreparingInline : AgentDurableRunStatus.Preparing);
         transaction.Commit();
@@ -138,7 +163,7 @@ public sealed partial class AgentLocalStore
             barrierCommand.ExecuteNonQuery();
         }
 
-        EnqueueRunLifecycleEvent(
+        if (request.CallerPackageId is null) EnqueueRunLifecycleEvent(
             connection,
             transaction,
             AgentLifecycleEventKind.UserTurnAdded,

@@ -264,6 +264,7 @@ public sealed partial class AgentLocalStore
         }
 
         var endedChildren = EndJoinedChildren(connection, transaction, stopping, AgentRunStatus.Stopped);
+        CancelPendingInputs(connection, transaction, key.SessionId);
         TerminalizeParentContinuationWork(connection, transaction, key, summary, now);
         var toolResultTurns = TerminalizeOpenToolExecutions(
             connection,

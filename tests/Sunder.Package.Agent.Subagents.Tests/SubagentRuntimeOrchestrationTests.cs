@@ -44,6 +44,19 @@ public sealed class SubagentRuntimeOrchestrationTests
     }
 
     [Fact]
+    public void RequestParser_BackgroundRequiresAnExplicitBoolean()
+    {
+        const string task = "\"tasks\":[{\"prompt\":\"Inspect the map\",\"subagent_type\":\"scout\"}]";
+        var parser = new SubagentRequestParser();
+        Assert.True(parser.TryParseBatch("{" + task + "}", out var joined, out _));
+        Assert.False(joined.Background);
+        Assert.True(parser.TryParseBatch("{\"background\":true," + task + "}", out var background, out _));
+        Assert.True(background.Background);
+        Assert.False(parser.TryParseBatch("{\"background\":\"true\"," + task + "}", out _, out var error));
+        Assert.Contains("boolean", error);
+    }
+
+    [Fact]
     public void BatchRenderer_PreservesMixedTerminalAndWaitingStates()
     {
         using var scope = RegressionTestPackageScope.Create();

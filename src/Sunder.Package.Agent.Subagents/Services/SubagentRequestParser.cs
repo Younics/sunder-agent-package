@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
 
 namespace Sunder.Package.Agent.Subagents.Services;
@@ -69,7 +70,17 @@ internal sealed class SubagentRequestParser
             }
         }
 
-        request = new SubagentBatchRequest(tasks);
+        var background = false;
+        if (arguments.TryGetProperty("background", out var mode))
+        {
+            if (mode.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                error = "Invalid delegate_tasks arguments: background must be a boolean.";
+                return false;
+            }
+            background = mode.GetBoolean();
+        }
+        request = new SubagentBatchRequest(tasks, background);
         error = null;
         return true;
     }
@@ -116,4 +127,4 @@ internal sealed record SubagentTaskRequest(
     string? TaskId = null,
     string? Command = null);
 
-internal sealed record SubagentBatchRequest(IReadOnlyList<SubagentTaskRequest> Tasks);
+internal sealed record SubagentBatchRequest(IReadOnlyList<SubagentTaskRequest> Tasks, bool Background = false);

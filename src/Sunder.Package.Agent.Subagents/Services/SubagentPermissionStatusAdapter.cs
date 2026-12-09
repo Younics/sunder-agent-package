@@ -138,16 +138,21 @@ internal sealed partial class SubagentPermissionStatusAdapter(IServiceProviders<
     {
         var context = new AgentToolSourceContext { SessionId = null, Profile = null, Workspace = null, ExecutionBinding = null,
             ExecutionTarget = null, ExecutionTargetConfigurationGeneration = null };
+        AgentToolDescriptor? match = null;
         foreach (var provider in (await tools.ListAsync(cancellationToken).ConfigureAwait(false)).Providers.Where(item => item.State == ServiceProviderState.Active))
         {
             var result = await SubagentCatalogSelection.InvokeOptionalAsync(provider, cancellationToken,
                 (service, token) => service.ListToolsAsync(context, token)).ConfigureAwait(false);
             if (!result.IsAvailable) continue;
             foreach (var descriptor in result.Value)
-                if (IsToolAssignmentMatch(assignment, descriptor)) return descriptor;
+            {
+                if (!IsToolAssignmentMatch(assignment, descriptor)) continue;
+                if (match is not null || !descriptor.IsReadOnly) return null;
+                match = descriptor;
+            }
         }
 
-        return null;
+        return match;
     }
 
     private static AgentToolResult Result(string toolId, string summary, string? content, string? payload, string? backendId,

@@ -641,11 +641,13 @@ public sealed partial class AgentChatViewModel
         OnPropertyChanged(nameof(ShowSendAction));
         OnPropertyChanged(nameof(ShowStopAction));
         SendMessageCommand.NotifyCanExecuteChanged();
+        NotifyBusyInputCommandsChanged();
         UpdateActivityRowForCurrentState();
     }
 
     private void NotifyDisplayedSessionStateChanged()
     {
+        OnPropertyChanged(nameof(SessionInputStatus));
         OnPropertyChanged(nameof(IsDisplayedSessionRunActive));
         OnPropertyChanged(nameof(ShowTranscriptSurface));
         OnPropertyChanged(nameof(ShowCollapsedComposer));
@@ -655,6 +657,7 @@ public sealed partial class AgentChatViewModel
         OnPropertyChanged(nameof(CanLoadOlderTranscriptRows));
         OnPropertyChanged(nameof(CanLoadNewerTranscriptRows));
         SendMessageCommand.NotifyCanExecuteChanged();
+        NotifyBusyInputCommandsChanged();
         UpdateActivityRowForCurrentState();
     }
 

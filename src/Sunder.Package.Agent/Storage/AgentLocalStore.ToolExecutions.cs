@@ -330,6 +330,8 @@ public sealed partial class AgentLocalStore
             return null;
         }
 
+        if (status == AgentToolExecutionStatus.Completed && result.ErrorCode == AgentToolResultErrorCodes.BackgroundChildAdmitted)
+            ActivateBackgroundChildren(connection, transaction, execution);
         CloseUnjoinedChildren(connection, transaction, execution);
         var boundedCode = Bound(outcomeCode, MaxToolExecutionOutcomeCodeLength);
         var boundedSummary = Bound(result.Summary, MaxToolExecutionOutcomeSummaryLength);

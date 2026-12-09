@@ -205,7 +205,7 @@ public sealed partial class AgentRunCoordinator(
         AgentAttachmentTransferService transferService,
         Guid userTurnId,
         Guid? rollbackAnchorTurnId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, long? replacingRevision = null)
         => _userMessageRunCoordinator.AdmitTransferredAsync(
             sessionId,
             profileId,
@@ -215,7 +215,10 @@ public sealed partial class AgentRunCoordinator(
             transferService,
             userTurnId,
             rollbackAnchorTurnId,
-            cancellationToken);
+            cancellationToken, replacingRevision);
+
+    internal Task<AgentInputReceipt> SubmitInputAsync(AgentRunCommand request, CancellationToken token)
+        => _userMessageRunCoordinator.SubmitInputAsync(request, token);
 
     internal AgentRunCommandStatus GetCommandStatus(Guid sessionId, Guid userTurnId)
         => _userMessageRunCoordinator.GetCommandStatus(sessionId, userTurnId);

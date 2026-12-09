@@ -158,6 +158,7 @@ public sealed partial class AgentLocalStore
         }
 
         DeleteAffectedPendingPermissionRequests(connection, transaction, sessionId, anchorTurn);
+        CancelPendingInputs(connection, transaction, sessionId);
         DeleteAffectedRunCheckpoints(connection, transaction, sessionId, anchorTurn);
         DeleteSessionContinuityState(connection, transaction, sessionId);
         DeleteRollbackTurns(connection, transaction, sessionId, anchorTurn);
