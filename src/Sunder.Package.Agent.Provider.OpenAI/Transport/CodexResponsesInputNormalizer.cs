@@ -202,7 +202,7 @@ internal static class CodexResponsesInputNormalizer
             IEnumerable<AIContent> parts => parts.Select(part => part switch
             {
                 TextContent text => (object)new CodexTextPart("input_text", text.Text),
-                DataContent image when image.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) => new CodexImagePart(image.Uri),
+                DataContent data when TryBuildAttachmentPart(data, out var attachment) => attachment,
                 _ => throw new NotSupportedException("Unsupported tool result content."),
             }).ToArray(),
             null => string.Empty,

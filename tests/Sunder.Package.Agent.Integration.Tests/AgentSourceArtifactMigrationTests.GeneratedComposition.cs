@@ -136,7 +136,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal("docker", description.GetProperty("targetId").GetString());
         var facets = description.GetProperty("facets").EnumerateArray().Select(item => item.GetString()).ToArray();
         Assert.Equal(liveCommands, facets.Contains("live-commands"));
-        Assert.Equal(liveCommands ? 9 : 8, facets.Length);
+        Assert.Equal(liveCommands ? 10 : 9, facets.Length);
+        Assert.Contains("media-file-read", facets);
         await lifetime.DisposeAsync();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => (Task)lifecycle.GetType().GetMethod("AcquireOperationAsync")!
             .Invoke(lifecycle, ["disposed", CancellationToken.None])!);

@@ -28,7 +28,7 @@ public sealed class DockerFilesAcceptanceTests
     {
         using var scope = TestScope.Create();
         using var lifecycle = new DockerContainerLifecycleService();
-        var runner = new OwnedContainerRunner(scope.Context);
+        var runner = new OwnedContainerRunner(scope.Context, Path.Combine(scope.RootPath, "container.cid"));
         var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
         var inspected = await runner.RunAsync(["image", "inspect", "--format", "{{.Id}}", image], 30, CancellationToken.None);
         Assert.True(inspected.ExitCode == 0 && !inspected.TimedOut,
@@ -64,6 +64,18 @@ public sealed class DockerFilesAcceptanceTests
             var readiness = await target.ReadinessAsync(executionContext);
             Assert.True(readiness.Status.ToString() == nameof(AgentExecutionTargetReadinessStatus.Ready), readiness.Message);
             Assert.NotNull(runner.CreatedContainerId);
+            foreach (var (type, bytes) in new[]
+            {
+                ("application/pdf", "%PDF-1.4\nbody\n%%EOF\n"u8.ToArray()),
+                ("image/png", Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGO4I2fzHwAFRgI258Nk7wAAAABJRU5ErkJggg==")),
+            })
+            {
+                await File.WriteAllBytesAsync(Path.Combine(hostRoot, "media.bin"), bytes);
+                var result = await Execute("read", new { path = "media.bin" });
+                using var envelope = JsonDocument.Parse(result.StructuredPayloadJson!);
+                Assert.Equal(type, envelope.RootElement.GetProperty("mediaType").GetString());
+                Assert.Equal(bytes, envelope.RootElement.GetProperty("bytes").GetBytesFromBase64());
+            }
             await Execute("write", new { path = "nested/file.txt", content = "one\nneedle\nthree" });
             var hostFile = Path.Combine(hostRoot, "nested", "file.txt");
             using var before = DockerWorker::Sunder.Agent.Execution.Common.HostSecurePathEngine.Capture([hostRoot], hostFile);
@@ -146,24 +158,34 @@ public sealed class DockerFilesAcceptanceTests
         }
     }
 
-    private sealed class OwnedContainerRunner(IPackageContext context) : DockerCliRunner(context)
+    private sealed class OwnedContainerRunner(IPackageContext context, string idFile) : DockerCliRunner(context)
     {
-        internal string? CreatedContainerId { get; private set; }
-
-        protected override async Task<DockerCliRunResult> RunCoreAsync(IReadOnlyList<string> args, int timeoutSeconds,
-            CancellationToken cancellationToken, string? standardInput = null, IProgress<string>? progress = null)
+        internal string? CreatedContainerId
         {
-            var result = await base.RunCoreAsync(args, timeoutSeconds, cancellationToken, standardInput, progress);
-            var logical = args.Count >= 2 && args[0] == "--host" ? args.Skip(2).ToArray() : args.ToArray();
-            if (logical.Length > 0 && logical[0] == "run" && result.ExitCode == 0 && !result.TimedOut)
+            get
             {
-                var id = result.Output.Trim();
+                if (!File.Exists(idFile)) return null;
+                var id = File.ReadAllText(idFile).Trim();
+                if (id.Length == 0) return null;
                 Assert.Equal(64, id.Length);
                 Assert.All(id, value => Assert.True(char.IsAsciiHexDigit(value)));
-                Assert.Null(CreatedContainerId);
-                CreatedContainerId = id;
+                return id;
             }
-            return result;
+        }
+
+        protected override Task<DockerCliRunResult> RunCoreAsync(IReadOnlyList<string> args, int timeoutSeconds,
+            CancellationToken cancellationToken, string? standardInput = null, IProgress<string>? progress = null)
+        {
+            var command = args.Count >= 2 && args[0] == "--host" ? 2 : 0;
+            if (args.Count > command && args[command] == "run")
+            {
+                // The CLI can print diagnostics alongside the ID. Keep the ID in
+                // this fixture's private directory, outside the container mount.
+                var run = args.ToList();
+                run.InsertRange(command + 1, ["--cidfile", idFile]);
+                args = run;
+            }
+            return base.RunCoreAsync(args, timeoutSeconds, cancellationToken, standardInput, progress);
         }
     }
 }

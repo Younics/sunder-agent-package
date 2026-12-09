@@ -11,6 +11,7 @@ public static class AgentExecutionFacetIds
     public const string PathMapping = "path-mapping";
     public const string PathEnvironment = "path-environment";
     public const string RangedFileRead = "ranged-file-read";
+    public const string MediaFileRead = "media-file-read";
     public const string StructuredFileSearch = "structured-file-search";
     public const string ScopedInstructionDiscovery = "scoped-instruction-discovery";
 }

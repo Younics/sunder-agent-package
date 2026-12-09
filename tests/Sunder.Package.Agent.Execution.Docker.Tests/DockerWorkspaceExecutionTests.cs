@@ -1,6 +1,7 @@
 extern alias DockerWorker;
 
 using System.Runtime.Versioning;
+using System.Text.Json;
 using DockerWorker::Sunder.Package.Agent.Execution.Docker;
 using Sunder.Package.Agent.Contracts.Models;
 using Xunit;
@@ -179,6 +180,35 @@ public sealed class DockerWorkspaceExecutionTests
         Assert.True(result.IsError);
         Assert.Equal(AgentFileReadErrorCodes.BinaryFile, result.ErrorCode);
         Assert.Empty(result.Content);
+    }
+
+    [Fact]
+    public async Task DockerReadReturnsOriginalPdfFromTheApprovedMount()
+    {
+        using var scope = TestScope.Create();
+        using var lifecycle = new DockerContainerLifecycleService();
+        var config = new DockerExecutionWorkspaceConfigService(scope.Context);
+        var verifier = new PassThroughDockerMountIdentityVerifier();
+        var target = new DockerExecutionTarget(scope.Context, config, lifecycle, null, CreateReadyDockerCliRunner(scope.Context), verifier);
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        await config.SaveConfigAsync(binding.BindingId, new DockerExecutionWorkspaceConfig("test-image:1.0", "sunder-agent-test", "/bin/sh"));
+        var bytes = "%PDF-1.4\nbody\n%%EOF\n"u8.ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(root, "report.bin"), bytes);
+        var (_, approved) = await ApproveDockerResourceAsync(target, new(null, null, workspace, binding), "report.bin", "files.read");
+        var read = await ReadDockerFileAsync(target, approved, new("report.bin", Limit: 2000));
+        Assert.Equal(AgentFileReadErrorCodes.MediaAvailable, read.ErrorCode);
+        Assert.True(verifier.VerifyCount > 0);
+        using var envelope = JsonDocument.Parse(read.Content);
+        Assert.Equal("application/pdf", envelope.RootElement.GetProperty("mediaType").GetString());
+        Assert.Equal(bytes, envelope.RootElement.GetProperty("bytes").GetBytesFromBase64());
+
+        var (_, beforeReplacement) = await ApproveDockerResourceAsync(target, new(null, null, workspace, binding), "report.bin", "files.read");
+        File.Move(Path.Combine(root, "report.bin"), Path.Combine(root, "original.bin"));
+        await File.WriteAllBytesAsync(Path.Combine(root, "report.bin"), "%PDF-1.7\nreplacement"u8.ToArray());
+        var changed = await ReadDockerFileAsync(target, beforeReplacement, new("report.bin", Limit: 2000));
+        Assert.Equal(AgentToolResultErrorCodes.PermissionReapprovalRequired, changed.ErrorCode);
+        Assert.Empty(changed.Content);
     }
 
     [Fact]

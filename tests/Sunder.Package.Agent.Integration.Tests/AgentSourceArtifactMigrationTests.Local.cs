@@ -61,7 +61,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await active.Activate();
             var descriptor = await active.Invoke("local.execution.target", "execution-target", "describe", new { });
             Assert.Equal("local", descriptor.GetProperty("targetId").GetString());
-            Assert.Equal(10, descriptor.GetProperty("facets").GetArrayLength());
+            var facets = descriptor.GetProperty("facets").EnumerateArray().Select(item => item.GetString()).ToArray();
+            Assert.Equal(11, facets.Length);
+            Assert.Contains("live-commands", facets);
+            Assert.Contains("media-file-read", facets);
             Assert.Equal("younics.ai.agent.execution.local.workspace-editor", (await active.Invoke("local.workspace.editor", "workspace-editor", "describe", new { })).GetProperty("id").GetString());
             await active.Shutdown();
         }

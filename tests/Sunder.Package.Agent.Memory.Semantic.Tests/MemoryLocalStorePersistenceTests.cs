@@ -335,10 +335,15 @@ public sealed class MemoryLocalStorePersistenceTests
     }
 
     [Fact]
-    public void SessionDeletion_SecurelyErasesContentAndTruncatesWal()
+    public async Task SessionDeletion_SecurelyErasesContentAndTruncatesWal()
     {
         using var storage = new TemporaryMemoryStorage();
         var store = storage.OpenStore();
+        // Wait for the startup checkpoint to close its handle before reading raw bytes.
+        using (var startup = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            await store.WaitForWalCheckpointIdleAsync(startup.Token);
+        }
         var sessionId = Guid.NewGuid();
         var secret = "physical-erasure-sentinel-" + Guid.NewGuid().ToString("N");
         AddMemory(store, sessionId, secret);

@@ -289,9 +289,9 @@ public sealed partial class McpToolSource(
                 canonicalToolId,
                 result.IsError == true
                     ? McpToolCardPresentation.ToolErrorSummary(displayLabel)
-                    : McpToolCardPresentation.CompletedSummary(displayLabel, wasTruncated: false),
+                    : McpToolCardPresentation.CompletedSummary(displayLabel, serializedResult.WasTruncated),
                 serializedResult.Content, result.IsError == true ? "mcp-tool-error" : null, backendId) with
-            { StructuredPayloadJson = serializedResult.StructuredPayloadJson };
+            { StructuredPayloadJson = serializedResult.StructuredPayloadJson, WasTruncated = serializedResult.WasTruncated };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -529,22 +529,6 @@ public sealed partial class McpToolSource(
             _ => "the effective local limit",
         };
 
-    private static SerializedMcpResult SerializeResult(JsonElement? structuredContent, IList<ContentBlock>? content)
-    {
-        if (structuredContent is { ValueKind: not JsonValueKind.Undefined } structured)
-        {
-            var structuredJson = JsonSerializer.Serialize(structured);
-            return new SerializedMcpResult(structuredJson, structuredJson);
-        }
-
-        if (content is not { Count: > 0 })
-        {
-            return new SerializedMcpResult(null, null);
-        }
-
-        return new SerializedMcpResult(JsonSerializer.Serialize(content.ToArray()), null);
-    }
-
     private sealed class TimeoutScope(
         CancellationToken token,
         CancellationTokenSource? timeoutSource,
@@ -626,5 +610,4 @@ public sealed partial class McpToolSource(
     private sealed record McpServerSummary(string ServerId, string DisplayName, string? Description, string StatusText);
     private sealed record ResolvedMcpTool(ConfiguredMcpServerRecord Server, string ToolName);
 
-    private sealed record SerializedMcpResult(string? Content, string? StructuredPayloadJson);
 }

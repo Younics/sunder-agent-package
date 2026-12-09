@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/Extensions/">
+    <Project Path="extensions/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj" />
+  </Folder>
   <Folder Name="/Packages/">
     <Project Path="src/Sunder.Agent.Execution.Common/Sunder.Agent.Execution.Common.csproj" />
     <Project Path="src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" />
@@ -18,6 +21,7 @@
     <Project Path="src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj" />
   </Folder>
   <Folder Name="/Tests/">
+    <Project Path="tests/Sunder.Package.Agent.Tools.Browser.Tests/Sunder.Package.Agent.Tools.Browser.Tests.csproj" />
     <Project Path="tests/Sunder.Package.Agent.View.Tests/Sunder.Package.Agent.View.Tests.csproj" />
     <Project Path="tests/Sunder.Package.Agent.Runtime.Tests/Sunder.Package.Agent.Runtime.Tests.csproj" />
     <Project Path="tests/Sunder.Package.Agent.Archive.Tests/Sunder.Package.Agent.Archive.Tests.csproj" />

@@ -55,8 +55,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await active.Prepare(); await active.Activate();
             Assert.True(active.StateReads >= 2);
             var descriptor = await active.Invoke("docker.execution.target", "execution-target", "describe", new { });
-            Assert.Equal(9, descriptor.GetProperty("facets").GetArrayLength());
-            Assert.DoesNotContain(descriptor.GetProperty("facets").EnumerateArray(), item => item.GetString() == "resource-resolution");
+            var facets = descriptor.GetProperty("facets").EnumerateArray().Select(item => item.GetString()).ToArray();
+            Assert.Equal(10, facets.Length);
+            Assert.Contains("live-commands", facets);
+            Assert.Contains("media-file-read", facets);
+            Assert.DoesNotContain("resource-resolution", facets);
             Assert.True((await active.Invoke("docker.stack", "stack-contributor", "metadata", new { })).GetProperty("supportsImport").GetBoolean());
             await active.Shutdown();
         }
