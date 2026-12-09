@@ -78,7 +78,13 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
+        return ReadChildResponse(connection, null, sessionId, revision);
+    }
+
+    private static string? ReadChildResponse(SqliteConnection connection, SqliteTransaction? transaction, Guid sessionId, long revision)
+    {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             SELECT substr(i.TextContent, 1, 8000) FROM AgentTurns t JOIN AgentTurnItems i ON i.TurnId = t.TurnId
             WHERE t.SessionId = $session AND t.RunRevision = $revision AND t.Role = 'Assistant' AND t.Kind = 'Message'
@@ -145,10 +151,10 @@ public sealed partial class AgentLocalStore
         return parents;
     }
 
-    // A receipt is not execution authority: only the subsequent transaction
-    // that commits the parent join may make these admissions dispatchable.
+    // A staged child becomes dispatchable only when the parent commits its join
+    // or acknowledges a complete background batch.
     internal (AgentSessionRecord Session, AgentUserTurnAdmissionResult Admission) StageChildAdmission(
-        AgentChildRunRequest request, int slot)
+        AgentChildRunRequest request, int slot, bool background = false)
     {
         using var connection = CreateConnection();
         connection.Open();
@@ -165,6 +171,9 @@ public sealed partial class AgentLocalStore
             || slot < 0 || slot >= ExpectedChildCount(connection, transaction, execution))
             throw new InvalidOperationException("The delegating tool is no longer active.");
 
+        if (background != HasBackgroundOptIn(connection, transaction, execution))
+            throw new InvalidOperationException("The child admission mode does not match the recorded delegation.");
+        var agentKind = background ? AgentDelegationProtocol.BackgroundChild : "subagent";
         var turnId = ChildAdmissionTurnId(execution.ExecutionId, slot);
         var previous = GetRunByUserTurnId(connection, transaction, turnId);
         var taskId = string.IsNullOrWhiteSpace(request.TaskId) ? null : request.TaskId.Trim();
@@ -181,21 +190,22 @@ public sealed partial class AgentLocalStore
                 child = CreateSession(connection, transaction,
                     string.IsNullOrWhiteSpace(request.Title) ? profile.DisplayName : request.Title.Trim(),
                     request.WorkspaceId, parentSession.SessionId, parentSession.RootSessionId, parent.Key.RunId,
-                    parent.Key.RunRevision, request.ParentToolCallId, taskId, profile.ProfileId, profile.BehaviorLoopId, "subagent");
+                    parent.Key.RunRevision, request.ParentToolCallId, taskId, profile.ProfileId, profile.BehaviorLoopId, agentKind);
             else
             {
                 child = child with { ParentRunId = parent.Key.RunId, ParentRunRevision = parent.Key.RunRevision,
                     ParentToolCallId = request.ParentToolCallId, WorkspaceId = parentSession.WorkspaceId,
-                    BehaviorLoopId = profile.BehaviorLoopId, UpdatedAtUtc = DateTimeOffset.UtcNow };
+                    BehaviorLoopId = profile.BehaviorLoopId, AgentKind = agentKind, UpdatedAtUtc = DateTimeOffset.UtcNow };
                 UpdateSession(connection, transaction, child);
             }
         }
-        if (child is null || !string.Equals(child.TaskId, taskId, StringComparison.OrdinalIgnoreCase))
+        if (child is null || child.AgentKind != agentKind || !string.Equals(child.TaskId, taskId, StringComparison.OrdinalIgnoreCase))
             throw new AgentUserTurnConflictException(turnId);
         var fingerprint = AgentUserTurnRequestFingerprint.Compute(child.SessionId, request.ChildProfile.ProfileId,
             request.WorkspaceId, request.UserMessage, AgentRunAdmissionKind.Normal, null, []);
         var admission = AdmitUserTurn(connection, transaction, new(turnId, child.SessionId, request.ChildProfile.ProfileId,
-            request.WorkspaceId, request.UserMessage, AgentRunAdmissionKind.Normal, null, fingerprint, []), [],
+            request.WorkspaceId, request.UserMessage, AgentRunAdmissionKind.Normal, null, fingerprint, [])
+            { CallerPackageId = background ? AgentDelegationProtocol.SubagentsPackage : null }, [],
             AgentDurableRunStatus.AwaitingParent);
         transaction.Commit();
         return (child, admission);
@@ -252,18 +262,24 @@ public sealed partial class AgentLocalStore
             || execution.SessionId != parent.SessionId) return null;
         var count = ExpectedChildCount(connection, transaction, execution);
         if (count == 0) return null;
+        var background = HasBackgroundOptIn(connection, transaction, execution);
         var receipts = new List<AgentChildJoinTask>();
         for (var slot = 0; slot < count; slot++)
         {
             var child = GetRunByUserTurnId(connection, transaction, ChildAdmissionTurnId(execution.ExecutionId, slot));
             if (child?.Status != AgentDurableRunStatus.AwaitingParent) return null;
-            receipts.Add(new(child.Key.SessionId, callId, GetSession(connection, transaction, child.Key.SessionId)?.Title, slot));
+            var session = GetSession(connection, transaction, child.Key.SessionId);
+            if (session is null || background != (session.AgentKind == AgentDelegationProtocol.BackgroundChild)) return null;
+            receipts.Add(new(child.Key.SessionId, callId, session.Title, slot));
         }
         var tasks = receipts.Select(task => new { childSessionId = task.ChildSessionId, childSessionTitle = task.Title,
             state = "queued", admissionSlot = task.AdmissionSlot }).ToArray();
         var payload = execution.ToolId == "task" ? JsonSerializer.Serialize(tasks[0]) : JsonSerializer.Serialize(new { tasks });
-        return new(execution.ToolId, "Waiting for recorded child work.", StructuredPayloadJson: payload,
-            ErrorCode: AgentToolResultErrorCodes.ChildAdmitted);
+        return background
+            ? new(execution.ToolId, "Read-only tasks accepted in the background.", StructuredPayloadJson: payload,
+                ErrorCode: AgentToolResultErrorCodes.BackgroundChildAdmitted)
+            : new(execution.ToolId, "Waiting for recorded child work.", StructuredPayloadJson: payload,
+                ErrorCode: AgentToolResultErrorCodes.ChildAdmitted);
     }
 
     private void CloseUnjoinedChildren(SqliteConnection connection, SqliteTransaction transaction, AgentToolExecutionRecord execution)
@@ -312,6 +328,7 @@ public sealed partial class AgentLocalStore
     {
         var execution = GetToolExecution(connection, transaction, executionId);
         if (execution is not { Status: AgentToolExecutionStatus.Started, OwnerPackageId: AgentDelegationProtocol.SubagentsPackage }
+            || HasBackgroundOptIn(connection, transaction, execution)
             || join.ToolId != execution.ToolId || join.CompletedTasks.Count != 0 || join.OutstandingTasks.Count == 0
             || ExpectedChildCount(connection, transaction, execution) != join.OutstandingTasks.Count)
             throw new InvalidOperationException("The delegation did not provide every child receipt.");
@@ -323,13 +340,18 @@ public sealed partial class AgentLocalStore
             var run = GetRunByUserTurnId(connection, transaction, ChildAdmissionTurnId(executionId, slot));
             if (run is not { Status: AgentDurableRunStatus.AwaitingParent } || run.Key.SessionId != task.ChildSessionId)
                 throw new InvalidOperationException("A child receipt does not belong to this delegation.");
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "UPDATE AgentRuns SET Status = 'Preparing', Epoch = Epoch + 1 WHERE RunId = $run AND Status = 'AwaitingParent';";
-            command.Parameters.AddWithValue("$run", run.Key.RunId.ToString());
-            if (command.ExecuteNonQuery() != 1) throw new AgentRunTranscriptWriteRejectedException();
+            ActivateStagedChild(connection, transaction, run);
             tasks.Add(task with { ChildRunRevision = run.Key.RunRevision });
         }
         return join with { OutstandingTasks = tasks };
+    }
+
+    private static void ActivateStagedChild(SqliteConnection connection, SqliteTransaction transaction, AgentDurableRunRecord run)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "UPDATE AgentRuns SET Status = 'Preparing', Epoch = Epoch + 1 WHERE RunId = $run AND Status = 'AwaitingParent';";
+        command.Parameters.AddWithValue("$run", run.Key.RunId.ToString());
+        if (command.ExecuteNonQuery() != 1) throw new AgentRunTranscriptWriteRejectedException();
     }
 }

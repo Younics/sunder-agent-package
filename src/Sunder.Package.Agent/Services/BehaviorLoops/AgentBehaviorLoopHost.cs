@@ -283,6 +283,9 @@ internal sealed partial class AgentBehaviorLoopHost(
         }
 
         var permissionRequest = permissionResolution.PermissionRequest;
+        if (_session.AgentKind == AgentDelegationProtocol.BackgroundChild && permissionRequest is { IsMutation: true })
+            return await RecordSecurityDenialAsync(toolCall, "A background child cannot request a workspace mutation.",
+                AgentToolSecurityErrorCodes.PermissionContextInsufficient, cancellationToken);
         _allowOutsideConfiguredScopeByCallId[toolCall.CallId] = false;
         _approvedResourceReferencesByCallId[toolCall.CallId] = [];
         _approvedResourceClaimsByCallId[toolCall.CallId] = [];

@@ -18,13 +18,16 @@ public sealed partial class AgentChildRunExecutor(
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (context.CallerPackageId == AgentDelegationProtocol.SubagentsPackage
-            && AgentDelegationProtocol.TryReadSlot(request.AgentKind, out var slot))
+            && AgentDelegationProtocol.TryReadSlot(request.AgentKind, out var slot, out var background))
         {
             // A synchronous RPC caller still owns its real deadline and all
             // nested calls. Only an Agent-owned parent may hand off dispatch.
-            if (activeRuns?.GetCurrent(request.ParentSessionId, request.ParentRunId, request.ParentRunRevision)?.IsCallerOwned == true)
+            var parent = activeRuns?.GetCurrent(request.ParentSessionId, request.ParentRunId, request.ParentRunRevision);
+            if (background && parent is not { IsCallerOwned: false })
+                throw new InvalidOperationException("Background delegation needs an active Agent-owned parent.");
+            if (parent?.IsCallerOwned == true)
                 return RunInlineAsync(request with { AgentKind = "subagent" }, cancellationToken);
-            return ValueTask.FromResult(childRunSessionService.AdmitChild(request, slot));
+            return ValueTask.FromResult(childRunSessionService.AdmitChild(request, slot, background));
         }
         return RunInlineAsync(request, cancellationToken);
     }
