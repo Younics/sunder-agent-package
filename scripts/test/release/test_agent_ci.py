@@ -610,6 +610,7 @@ class AgentCiTests(unittest.TestCase):
              patch.object(test_lanes, "project_results", return_value=[{"outcome": "passed"}]):
             self.assertEqual(1, test_lanes.run_project("state", self.source, "Fixture.Tests.csproj", common, "Lane=Test", output))
             self.assertIn("--blame-hang", run.call_args.args[1])
+            self.assertIn("15m", run.call_args.args[1])
             self.assertNotIn("console;verbosity=normal", run.call_args.args[1])
             self.assertIn("--diag", run.call_args.args[1])
             record = json.loads((output / "Fixture.Tests.discovery.json").read_text())
@@ -625,6 +626,13 @@ class AgentCiTests(unittest.TestCase):
             self.assertIn("--blame", run.call_args.args[1])
             self.assertIn("console;verbosity=normal", run.call_args.args[1])
             self.assertNotIn("--blame-hang", run.call_args.args[1])
+            cases[:] = [
+                "Sunder.Package.Agent.Tests.AgentOwnerSourceMigrationTests.OwnerSource_MatchesCurrentContractsWithRoleHandoff"
+            ]
+            test_lanes.run_project("state", self.source, "Fixture.Tests.csproj", common, "Lane=Source", output)
+            command = run.call_args.args[1]
+            self.assertIn("--blame-hang", command)
+            self.assertEqual("30m", command[command.index("--blame-hang-timeout") + 1])
         with self.assertRaisesRegex(ValueError, "no discovery header"):
             test_lanes.discovered_tests("adapter crashed")
 
