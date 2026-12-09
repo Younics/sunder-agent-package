@@ -137,6 +137,7 @@ public sealed class AgentLocalStoreMigrationTests
         Assert.Empty(migrated.GetSubmissionGrants(session));
         Assert.Equal(run, migrated.GetInputReceipt("", delivered)!.RunId);
         using var verify = OpenDatabase(path);
+        Assert.Equal(0L, ExecuteInt64(verify, "SELECT COUNT(*) FROM AgentSessionInputGrants;"));
         Assert.Equal("9:first|14:second|19:Scout", ExecuteString(verify,
             "SELECT group_concat(Sequence || ':' || Body, '|' ORDER BY Sequence) FROM AgentSessionInputs WHERE State = 'Pending';"));
         Assert.Equal("Cancelled", ExecuteString(verify, "SELECT State FROM AgentSessionInputs WHERE Caller = 'example.package' AND Body IS NULL;"));

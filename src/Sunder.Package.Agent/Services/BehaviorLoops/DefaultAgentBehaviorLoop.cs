@@ -54,7 +54,8 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
         LoopId,
         "Default",
         "Framework-backed provider/tool loop used by the base Agent runtime.",
-        SourceId: BuiltInSourceId, FeatureKinds: [AgentDelegationProtocol.DurableAdmission, AgentDelegationProtocol.BackgroundAdmission]);
+        SourceId: BuiltInSourceId, FeatureKinds: [AgentDelegationProtocol.DurableAdmission,
+            AgentDelegationProtocol.BackgroundAdmission, AgentDelegationProtocol.ChildSteering]);
 
     public ValueTask<AgentBehaviorLoopDescriptor> DescribeAsync(CancellationToken cancellationToken = default)
     {

@@ -1098,12 +1098,16 @@ public sealed partial class AgentRunCoordinatorTests
             params IAgentTool[] tools
         ) => CreateCore(provider, useContinuityRefinement: true, tools: tools);
 
+        public static AgentTestRuntime CreateWithChildExecutor(object provider)
+            => CreateCore(provider, registerChildExecutor: true);
+
         public static AgentTestRuntime CreateWithoutChatProvider(params IAgentTool[] tools) =>
             CreateCore(provider: null, tools: tools);
 
         private static AgentTestRuntime CreateCore(
             object? provider,
             bool useContinuityRefinement = false,
+            bool registerChildExecutor = false,
             params IAgentTool[] tools
         )
         {
@@ -1275,10 +1279,13 @@ public sealed partial class AgentRunCoordinatorTests
                 admissionService: admissionService,
                 dispatcher: dispatcher
             );
+            var childExecutor = new AgentChildRunExecutor(userMessageRunCoordinator, childRunSessionService, activeRunRegistry);
+            if (registerChildExecutor)
+                extensionCatalog.AddChildRunExecutor(childExecutor);
             var runCoordinator = new AgentRunCoordinator(
                 userMessageRunCoordinator,
                 stopCoordinator,
-                new AgentChildRunExecutor(userMessageRunCoordinator, childRunSessionService),
+                childExecutor,
                 permissionResumeCoordinator
             );
 

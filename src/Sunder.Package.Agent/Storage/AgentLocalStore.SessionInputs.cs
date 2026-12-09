@@ -13,18 +13,29 @@ public sealed partial class AgentLocalStore
     internal AgentInputReceipt SubmitSessionInput(string caller, Guid requestId, Guid sessionId, string profileId,
         string workspaceId, AgentInputMode mode, long expectedRevision, string message)
     {
-        if (requestId == Guid.Empty || string.IsNullOrWhiteSpace(message) || message.Length > 65_536 || !Enum.IsDefined(mode))
-            throw new AgentUserTurnAdmissionException("A session input needs a request ID and 1–65,536 characters of text.");
-        if (expectedRevision < 0 || sessionId == Guid.Empty || string.IsNullOrWhiteSpace(profileId) || string.IsNullOrWhiteSpace(workspaceId))
-            throw new AgentUserTurnAdmissionException("A session, workspace, profile, and valid run revision are required.");
+        // SteerChild writes the reserved parent-task sender only after validating the active delegation.
         if (caller != HumanCaller && !IsSubmissionPackageId(caller))
             throw new AgentSubmissionAccessException();
-        var fingerprint = AgentUserTurnRequestFingerprint.Compute(sessionId, profileId, workspaceId, message,
-            AgentRunAdmissionKind.Normal, null, []);
         using var connection = CreateConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
+        var receipt = WriteSessionInput(connection, transaction, caller, requestId, sessionId, profileId,
+            workspaceId, mode, expectedRevision, message);
+        transaction.Commit();
+        return receipt;
+    }
+
+    private AgentInputReceipt WriteSessionInput(SqliteConnection connection, SqliteTransaction transaction,
+        string caller, Guid requestId, Guid sessionId, string profileId, string workspaceId, AgentInputMode mode,
+        long expectedRevision, string message)
+    {
+        if (requestId == Guid.Empty || string.IsNullOrWhiteSpace(message) || message.Length > 65_536 || !Enum.IsDefined(mode))
+            throw new AgentUserTurnAdmissionException("A session input needs a request ID and 1–65,536 characters of text.");
+        if (expectedRevision < 0 || sessionId == Guid.Empty || string.IsNullOrWhiteSpace(profileId) || string.IsNullOrWhiteSpace(workspaceId))
+            throw new AgentUserTurnAdmissionException("A session, workspace, profile, and valid run revision are required.");
+        var fingerprint = AgentUserTurnRequestFingerprint.Compute(sessionId, profileId, workspaceId, message,
+            AgentRunAdmissionKind.Normal, null, []);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.Parameters.AddWithValue("$caller", caller);
@@ -43,7 +54,7 @@ public sealed partial class AgentLocalStore
                     reader.IsDBNull(5) ? null : Guid.Parse(reader.GetString(5)));
             }
         }
-        if (caller != HumanCaller)
+        if (caller != HumanCaller && caller != ChildSteerCaller)
             RequireSubmissionGrant(connection, transaction, sessionId, profileId, workspaceId, caller, mode);
         if (!string.Equals(GetSession(connection, transaction, sessionId)?.WorkspaceId, workspaceId, StringComparison.OrdinalIgnoreCase))
             throw new AgentUserTurnAdmissionException("The selected session is unavailable in this workspace.");
@@ -85,7 +96,6 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$fingerprint", fingerprint);
         command.Parameters.AddWithValue("$body", message);
         command.ExecuteNonQuery();
-        transaction.Commit();
         return new(requestId, sessionId, mode, AgentInputState.Pending, null);
     }
 
@@ -93,7 +103,13 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
+        return GetInputReceipt(connection, null, caller, requestId);
+    }
+
+    private static AgentInputReceipt? GetInputReceipt(SqliteConnection connection, SqliteTransaction? transaction, string caller, Guid requestId)
+    {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             SELECT SessionId, Mode, State, DeliveredRunId FROM AgentSessionInputs WHERE Caller = $caller AND RequestId = $id;
             """;

@@ -18,7 +18,16 @@ public sealed class AgentChildRunSessionService(
             _profileService.NotifyProfileImported(admission.Run.ProfileId);
             _sessionService.PublishCommittedSessionChanged(child.SessionId);
         }
-        return new(child.SessionId, AgentRunStatus.Idle, "Child work recorded.", null, child.Title);
+        var summary = background ? $"Background child recorded. steer_run_id: {admission.Run.Key.RunId:D}" : "Child work recorded.";
+        return new(child.SessionId, AgentRunStatus.Idle, summary, null, child.Title);
+    }
+
+    internal AgentChildRunResult SteerChild(AgentChildRunRequest request)
+    {
+        var result = _sessionService.Store.SteerChild(request);
+        if (result.Status == AgentRunStatus.Running)
+            _sessionService.PublishCommittedSessionChanged(result.SessionId);
+        return result;
     }
 
     internal AgentChildRunSessionContext PrepareChildSession(AgentChildRunRequest request)
