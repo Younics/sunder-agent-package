@@ -23,7 +23,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using (var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(CanonicalPackageRoles.Analysis(worker), "authoring-receipt.v1.json"))))
         {
             var uses = receipt.RootElement.GetProperty("uses").EnumerateArray().ToArray();
-            Assert.Equal(CurrentPublicRpcDescriptors.ContractIds.Order(StringComparer.Ordinal),
+            using var selection = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(worker, "sunder-contracts.lock.json")));
+            var agent = selection.RootElement.GetProperty("packageArtifacts").GetProperty(CurrentContractInventory.AgentId);
+            Assert.Equal(CurrentContractInventory.SelectedPublicContracts(agent).Order(StringComparer.Ordinal),
                 uses.Select(use => use.GetProperty("contractKey").GetString()).Order(StringComparer.Ordinal));
             Assert.All(uses, use =>
             {

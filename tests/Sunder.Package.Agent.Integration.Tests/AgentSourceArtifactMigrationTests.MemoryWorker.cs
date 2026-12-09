@@ -58,9 +58,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(extracted, "manifest/sunder-package.json")));
         var value = manifest.RootElement;
         Assert.Equal("younics.ai.agent.memory.semantic", value.GetProperty("id").GetString());
-        Assert.Equal(19, value.GetProperty("contractBundles").GetArrayLength());
+        Assert.Equal(20, value.GetProperty("contractBundles").GetArrayLength());
         Assert.Equal(5, value.GetProperty("provides").GetArrayLength());
-        Assert.Equal(19, value.GetProperty("usesContracts").GetArrayLength());
+        Assert.Equal(20, value.GetProperty("usesContracts").GetArrayLength());
         Assert.Equal(4, value.GetProperty("providerImports").GetArrayLength());
         var dependency = Assert.Single(value.GetProperty("dependsOn").EnumerateArray());
         Assert.Equal("younics.ai.agent", dependency.GetProperty("packageId").GetString());

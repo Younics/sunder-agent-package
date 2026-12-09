@@ -26,7 +26,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
         var options = runtime.Options;
         var services = runtime;
         var providers = options.Providers;
-        Assert.Equal(13, providers.Count);
+        Assert.Equal(14, providers.Count);
         Assert.Empty(Directory.EnumerateFiles(scope.RootPath, "*.db", SearchOption.AllDirectories));
         foreach (var registration in providers)
         {

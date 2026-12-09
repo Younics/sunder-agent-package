@@ -188,12 +188,15 @@ public sealed class AgentActiveRunRegistry
 
     internal AgentActiveRunHandle? GetCurrent(Guid sessionId, Guid runId, long runRevision)
     {
+        var current = GetCurrent(sessionId);
+        return current is not null && Matches(current, runId, runRevision) ? current : null;
+    }
+
+    internal AgentActiveRunHandle? GetCurrent(Guid sessionId)
+    {
         lock (_syncRoot)
         {
-            return _activeRuns.TryGetValue(sessionId, out var activeRun)
-                   && Matches(activeRun, runId, runRevision)
-                ? activeRun
-                : null;
+            return _activeRuns.GetValueOrDefault(sessionId);
         }
     }
 

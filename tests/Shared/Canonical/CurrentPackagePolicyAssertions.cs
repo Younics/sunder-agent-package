@@ -7,13 +7,24 @@ namespace Sunder.Package.Agent.Tests;
 
 internal static class CurrentPackagePolicyAssertions
 {
-    internal static void AssertManifest(JsonElement manifest, Func<string, byte[]> readDescriptor, JsonElement inventory)
+    internal static void AssertManifest(JsonElement manifest, Func<string, byte[]> readDescriptor, JsonElement inventory,
+        bool useCheckedInSelection = false)
     {
         CurrentContractInventory.AssertPackageInventory(inventory);
         var package = CurrentContractInventory.Owner(Text(manifest, "id"));
         Assert.Equal(CurrentContractInventory.PackageVersionFor(package.PackageId), Text(manifest, "version"));
-        var uses = CurrentContractInventory.Uses(package);
         var publicIds = CurrentPublicRpcDescriptors.ContractIds;
+        if (useCheckedInSelection && package.PackageId != CurrentContractInventory.AgentId)
+        {
+            var path = Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.SourceDirectory, "sunder-contracts.lock.json");
+            using var declared = JsonDocument.Parse(File.ReadAllBytes(path));
+            var pinned = declared.RootElement.GetProperty("packageArtifacts").GetProperty(CurrentContractInventory.AgentId);
+            var imported = Assert.Single(manifest.GetProperty("packageArtifactImports").EnumerateArray());
+            foreach (var field in new[] { "packageId", "selectedPackageVersion", "selectedPackageContentIdentity", "publicInventorySha256" })
+                Assert.Equal(field == "packageId" ? CurrentContractInventory.AgentId : Text(pinned, field), Text(imported, field));
+            publicIds = CurrentContractInventory.SelectedPublicContracts(pinned);
+        }
+        var uses = CurrentContractInventory.Uses(package, publicIds);
         var owned = CurrentContractInventory.Contracts.Where(value => value.PackageId == package.PackageId).Select(value => value.ContractId);
         var expectedBundles = owned.Concat(package.Providers.Values).Concat(uses.Select(value => value.ContractId))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);

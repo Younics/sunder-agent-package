@@ -6,7 +6,7 @@
       "key": "agent",
       "packageId": "younics.ai.agent",
       "projectPath": "src/Sunder.Package.Agent/Sunder.Package.Agent.csproj",
-      "providerIds": ["agent.attachment.cleaner", "agent.behavior.loop", "agent.child.runs", "agent.history.cleaner", "agent.owner.runtime", "agent.questions", "agent.run.control", "agent.runtime.catalog", "agent.stack.profiles", "agent.stack.workspaces", "agent.workspace.documentation", "agent.workspace.execution.resolver", "younics.ai.agent.agent.profile.provider"],
+      "providerIds": ["agent.attachment.cleaner", "agent.behavior.loop", "agent.child.runs", "agent.history.cleaner", "agent.owner.runtime", "agent.questions", "agent.run.control", "agent.runtime.catalog", "agent.session.submissions", "agent.stack.profiles", "agent.stack.workspaces", "agent.workspace.documentation", "agent.workspace.execution.resolver", "younics.ai.agent.agent.profile.provider"],
       "releaseTitle": "AI Agent",
       "artifactName": "sunder-agent-package",
       "artifactType": "sunderpkg"

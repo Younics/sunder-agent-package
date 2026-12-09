@@ -51,6 +51,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     IAgentTranscriptToolDetailGateway,
     IAgentChatSessionCommandGateway,
     IAgentChatPermissionCommandGateway,
+    IAgentPackageAccessGateway,
     IAgentChatRunGateway,
     IAgentCorrelatedRunGateway,
     IAgentBusyInputGateway,
@@ -109,6 +110,14 @@ internal sealed partial class AgentAppRuntimeGateway :
 
     public AgentRuntimeConnectionState ConnectionState => _connectionState;
     public bool IsRuntimeAvailable => _connectionState == AgentRuntimeConnectionState.Connected;
+
+    public async Task<AgentPackageAccessSnapshot> ManagePackageAccessAsync(AgentPackageAccessRequest request, CancellationToken cancellationToken)
+    {
+        var response = await InvokeAsync(_owner.ManagePackageAccessAsync, request, cancellationToken).ConfigureAwait(false);
+        if (response.SessionId != request.SessionId || response.WorkspaceId != request.WorkspaceId || response.ProfileId != request.ProfileId)
+            throw new InvalidDataException("Runtime returned package access for a different session scope.");
+        return response;
+    }
 
     public bool IsRetryableRuntimeFailure(
         Exception exception,

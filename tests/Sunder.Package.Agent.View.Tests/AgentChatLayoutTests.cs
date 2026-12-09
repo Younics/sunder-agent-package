@@ -21,6 +21,8 @@ using Sunder.Sdk.Notifications;
 using Xunit;
 using AgentChatSelectionStateService = AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentToolPresentationService = AgentApp::Sunder.Package.Agent.Services.AgentToolPresentationService;
+using AppRuntime = AgentApp::Sunder.Package.Agent.Runtime;
+using AppOwner = AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services.IAgentRuntimeService;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedChatFixture;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedTranscriptGeometry;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedViewComposition;
@@ -30,6 +32,55 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class AgentChatLayoutTests
 {
+    [AvaloniaFact]
+    public async Task SessionPackageAccessEditorGrantsAndRevokesThroughTheOwnerForTheDisplayedSession()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var catalog = new RegressionTestExtensionCatalog();
+        await using var runtime = RegressionTestRuntime.Create(scope.Context, catalog);
+        var owner = (AgentOwnerRuntimeProvider)runtime.GetService(typeof(AgentOwnerRuntimeProvider))!;
+        catalog.AddGeneratedProvider("younics.ai.agent", owner, owner.CreateSunderRpcProviderRegistration());
+        var rpc = catalog.RpcForCaller("younics.ai.agent");
+        await using var receiver = new GeneratedServiceTestScope(rpc);
+        var owners = receiver.Providers<AppOwner>();
+        await using var gateway = new AppRuntime.AgentAppRuntimeGateway(Assert.Single((await owners.ListAsync()).Providers).Service,
+            new AppRuntime.AgentOwnerResources(owners, rpc));
+        using var view = RegressionTestAppViews.ChatView(gateway, gateway, gateway, gateway, gateway,
+            new AgentChatSelectionStateService(scope.Context), new AgentToolPresentationService(), gateway, null!, gateway,
+            NullPackageNotificationService.Instance);
+        var window = new Window { Width = 700, Height = 750, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
+            var item = Assert.IsType<AgentSessionListItemViewModel>(model.SelectedSession);
+            Assert.False(model.OpenPackageAccessCommand.CanExecute(new AgentSessionListItemViewModel(
+                item.Session with { ParentSessionId = Guid.NewGuid() })));
+            Assert.True(model.OpenPackageAccessCommand.CanExecute(item));
+            await model.OpenPackageAccessCommand.ExecuteAsync(item);
+            Assert.True(model.IsPackageAccessVisible);
+            Assert.Equal("No packages have access.", model.PackageAccessSummary);
+            const string package = "example.automation";
+            var input = Assert.Single(view.GetVisualDescendants().OfType<TextBox>(), box => Equals(box.PlaceholderText, "Package ID"));
+            input.Text = package;
+            var sessions = (AgentSessionService)runtime.GetService(typeof(AgentSessionService))!;
+            foreach (var (label, summary) in new[] { ("Allow queue", "queue only"), ("Allow queue and steer", "queue and steer"), ("Revoke", "") })
+            {
+                var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                    button => button.IsEffectivelyVisible && Equals(button.Content, label));
+                button.Command!.Execute(button.CommandParameter);
+                await WaitUntilAsync(() => model.PackageAccessSummary == (summary.Length == 0 ? "No packages have access." : $"{package} — {summary}"));
+                var grants = sessions.Store.GetSubmissionGrants(item.SessionId);
+                if (label == "Revoke") Assert.Empty(grants);
+                else Assert.Equal(new AgentSessionInputGrant(package, label == "Allow queue and steer"), Assert.Single(grants));
+            }
+            model.ClosePackageAccessCommand.Execute(null);
+            Assert.False(model.IsPackageAccessVisible);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]

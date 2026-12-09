@@ -5,8 +5,8 @@ contract records are independent expectations for the emitted APIs, not release
 pins. Keep them separate from generated run receipts.
 
 `agent-current-inventory.json` is the independently reviewed expectation for the
-current product: **15 package/project pairs, 12 App / 15 Worker roles, 18 public
-APIs, 13 package-private APIs and 65 providers**. Runtime identities use Younics,
+current product: **15 package/project pairs, 12 App / 15 Worker roles, 19 public
+APIs, 13 package-private APIs and 66 providers**. Runtime identities use Younics,
 including `younics.sunder.package.maker`; authored C# names remain stable.
 `packages.json` owns the reviewed release titles, artifact names and capability sets.
 
@@ -21,7 +21,7 @@ Workspace path migration is absent from the current API and provider inventory.
 
 `agent-current-contracts.json` is the separately reviewed current input. The initial
 record was qualified from current source, normal Core public Accept/Freeze,
-dependency selection and exact-RID artifacts. It contains all 18 public and 13
+dependency selection and exact-RID artifacts. It contains all 19 public and 13
 private descriptors, bound to the independent inventory. Public owned history started
 empty and now retains the two evolved APIs' frozen `1.0.0` records; private-only
 packages have no owned baseline file. The local record does not

@@ -81,6 +81,43 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.Empty(reopened.ListSessionPermissionApprovals(child.SessionId));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedPackageSubmissionReportsAndCancelsADurableQuestion(bool answerAccepted)
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var session = Assert.Single(store.ListSessions());
+        const string caller = "example.automation";
+        var requestId = Guid.NewGuid();
+        store.SetSubmissionGrant(session.SessionId, session.WorkspaceId!, session.ProfileId!, caller, false);
+        store.SubmitSessionInput(caller, requestId, session.SessionId, session.ProfileId!, session.WorkspaceId!,
+            AgentInputMode.Queue, 0, "Choose a colour.");
+        var admitted = store.AdmitNextQueuedInput()!.Run;
+        var key = admitted.Key;
+        var running = store.TryBeginAdmittedRunExecution(key, admitted.Epoch, "Started.")!.Run;
+        var question = Assert.Single(store.TryPrepareToolExecutions(key, running.Epoch, [
+            Prepare("ask-colour", "question", """{"question":"Which colour?"}""", true, "younics.ai.agent")])!).Execution;
+        Assert.NotNull(store.WaitForQuestion(key, running.Epoch, question.ExecutionId));
+
+        var waiting = store.GetPackageSubmissionStatus(caller, requestId)!;
+        Assert.Equal(AgentSubmissionState.WaitingForApproval, waiting.State);
+        Assert.Equal(key.RunId, waiting.RunId);
+        Assert.Equal(key.RunRevision, waiting.RunRevision);
+        Assert.Null(waiting.ResponsePreview);
+        if (answerAccepted)
+        {
+            Assert.NotNull(store.AnswerQuestion(session.SessionId, key.RunRevision, question.ExecutionId, "Teal").NewResult);
+            Assert.Equal(waiting with { State = AgentSubmissionState.Preparing }, store.GetPackageSubmissionStatus(caller, requestId));
+        }
+
+        var stop = new AgentRunStopCoordinator(new AgentSessionService(store), null!, null!, new AgentActiveRunRegistry(), null!);
+        var cancelled = await stop.CancelPackageSubmissionAsync(caller, requestId, default);
+        Assert.Equal(waiting with { State = AgentSubmissionState.Cancelled }, cancelled);
+        Assert.Null(store.GetPendingQuestion(session.SessionId));
+    }
+
     [Fact]
     public void PrepareBatch_PersistsEveryCallAndTranscriptItemAtomically()
     {

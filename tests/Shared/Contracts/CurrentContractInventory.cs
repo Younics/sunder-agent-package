@@ -56,12 +56,21 @@ internal static class CurrentContractInventory
         }
     }
 
-    internal static IReadOnlyList<Use> Uses(Package package)
+    internal static IReadOnlySet<string> SelectedPublicContracts(JsonElement artifact)
+    {
+        var contracts = artifact.GetProperty("contracts").EnumerateObject().ToArray();
+        Assert.Equal(artifact.GetProperty("publicContractCount").GetInt32(), contracts.Length);
+        return contracts.Where(entry => entry.Value.GetProperty("authorityId").GetString() == AgentId)
+            .Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+    }
+
+    internal static IReadOnlyList<Use> Uses(Package package, IReadOnlySet<string>? selectedPublicIds = null)
     {
         var result = Contracts.Where(value => value.PackageId == package.PackageId && value.App)
             .Select(value => new Use(value.ContractId, "app", value.Exposure == "package", value.Actions)).ToList();
         foreach (var contract in Contracts.Where(value => value.Exposure == "public" &&
-                     (package.PackageApi || package.PackageId == AgentId && value.Runtime)))
+                     (package.PackageApi && (selectedPublicIds is null || selectedPublicIds.Contains(value.ContractId))
+                      || package.PackageId == AgentId && value.Runtime)))
             result.Add(new(contract.ContractId, "runtime", package.RequiredRuntime.Contains(contract.ContractId, StringComparer.Ordinal), contract.Actions));
         if (package.Key == "agent-tools-web")
             result.Add(new("younics.ai.agent.execution.target", "runtime", false, ["discover"]));
@@ -98,7 +107,8 @@ internal static class CurrentContractInventory
     }
 
     internal sealed record Contract(string ContractId, string PackageId, string Exposure, string Source,
-        string Service, string[] Methods, string[] Streams, bool Runtime, bool App, string? ContractVersion = null)
+        string Service, string[] Methods, string[] Streams, bool Runtime, bool App, string? ContractVersion = null,
+        string? FrozenPackageVersion = null)
     {
         internal string ReviewedVersion => ContractVersion ?? (Exposure == "public" ? PublicVersion : PackageVersion);
         internal string Version => Exposure == "package" ? PackageVersionFor(PackageId) : ReviewedVersion;

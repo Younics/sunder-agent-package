@@ -169,7 +169,8 @@ public sealed partial class AgentLocalStore
     internal AgentRunStopPersistenceResult? TryStopRunAndActivePermissions(
         AgentDurableRunKey key,
         long expectedEpoch,
-        string summary)
+        string summary,
+        bool cancelSessionInputs = true)
     {
         using var connection = CreateConnection();
         connection.Open();
@@ -264,7 +265,8 @@ public sealed partial class AgentLocalStore
         }
 
         var endedChildren = EndJoinedChildren(connection, transaction, stopping, AgentRunStatus.Stopped);
-        CancelPendingInputs(connection, transaction, key.SessionId);
+        if (cancelSessionInputs)
+            CancelPendingInputs(connection, transaction, key.SessionId);
         TerminalizeParentContinuationWork(connection, transaction, key, summary, now);
         var toolResultTurns = TerminalizeOpenToolExecutions(
             connection,

@@ -28,8 +28,8 @@ public sealed class AgentCanonicalSourceMigrationTests
         Assert.True(plan.RootElement.GetProperty("hasApp").GetBoolean());
         Assert.NotEmpty(plan.RootElement.GetProperty("workerCompile").EnumerateArray());
         Assert.NotEmpty(plan.RootElement.GetProperty("appCompile").EnumerateArray());
-        Assert.Equal(21, receipt.RootElement.GetProperty("bundles").GetArrayLength());
-        Assert.Equal(13, receipt.RootElement.GetProperty("providers").GetArrayLength());
+        Assert.Equal(22, receipt.RootElement.GetProperty("bundles").GetArrayLength());
+        Assert.Equal(14, receipt.RootElement.GetProperty("providers").GetArrayLength());
         AgentRuntimeUsePolicyAssertions.AssertWorkerReceipt(repository, receipt.RootElement);
         var baselinePath = Path.Combine(CanonicalAgentRoles.SourceRoot, "sunder-contracts.owned.json");
         var baseline = File.ReadAllBytes(baselinePath);
@@ -71,7 +71,7 @@ public sealed class AgentCanonicalSourceMigrationTests
         Assert.Null(assembly.GetType("Sunder.Package.Agent.PackageModule"));
         var (options, _, _) = AgentSourceArtifactMigrationTests.CreateGeneratedWorker(assembly, scope.Context, rpc);
         await using var composition = options.Composition!;
-        Assert.Equal(13, options.Providers.Count);
+        Assert.Equal(14, options.Providers.Count);
         Assert.Empty(Directory.GetFiles(scope.RootPath, "*", SearchOption.AllDirectories));
         var lifecycleType = assembly.GetType("Sunder.Package.Agent.Runtime.AgentWorkerLifecycle", true)!;
         var lifecycle = composition.Services.GetService(lifecycleType)!;

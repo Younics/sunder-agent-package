@@ -10,10 +10,10 @@ const projects = () => expected.packages.map((value) => ({ projectPath: value.pr
 const check = (overrides = {}) => checkPackageBoundaries({ inventoryText: JSON.stringify(inventory),
   expectedText: JSON.stringify(expected), retirementSurfaceTexts: {}, collectProjectEvaluations: async () => projects(), ...overrides });
 
-test("current inventory has reviewed 15 pairs, 12 App / 15 Worker, 18 public / 13 private and exact providers", async () => {
+test("current inventory has reviewed 15 pairs, 12 App / 15 Worker, 19 public / 13 private and exact providers", async () => {
   assert.equal(expected.packages.length, 15);
   assert.equal(expected.packages.filter((value) => value.hasApp).length, 12);
-  assert.equal(expected.contracts.filter((value) => value.exposure === "public").length, 18);
+  assert.equal(expected.contracts.filter((value) => value.exposure === "public").length, 19);
   assert.equal(expected.contracts.filter((value) => value.exposure === "package").length, 13);
   for (const value of inventory.packages) {
     const reviewed = expected.packages.find((item) => item.key === value.key);

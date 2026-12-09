@@ -33,9 +33,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var manifest = JsonDocument.Parse(stream);
         var value = manifest.RootElement;
         Assert.Equal("younics.ai.agent.tools.files", value.GetProperty("id").GetString());
-        Assert.Equal(18, value.GetProperty("contractBundles").GetArrayLength()); Assert.Equal(4, value.GetProperty("provides").GetArrayLength());
+        Assert.Equal(19, value.GetProperty("contractBundles").GetArrayLength()); Assert.Equal(4, value.GetProperty("provides").GetArrayLength());
         var uses = value.GetProperty("usesContracts").EnumerateArray().ToArray();
-        Assert.Equal(18, uses.Length);
+        Assert.Equal(19, uses.Length);
         Assert.All(uses, use => { Assert.Equal("runtime", use.GetProperty("role").GetString()); Assert.False(use.GetProperty("required").GetBoolean()); });
         Assert.Single(uses, use => use.GetProperty("contractId").GetString() == "younics.ai.agent.execution.target");
         Assert.Equal(4, value.GetProperty("providerImports").GetArrayLength());

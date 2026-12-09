@@ -211,7 +211,7 @@ this refactor.
 ## Current expectations and inert history
 
 Current role tests use generated implementations checked against the independent
-15-package, 18-public/13-private inventory and separately reviewed contract-byte
+15-package, 19-public/13-private inventory and separately reviewed contract-byte
 records. See [current test baseline](current-test-baseline.md) for required inputs
 and the invariant transfer from removed historical readers.
 
