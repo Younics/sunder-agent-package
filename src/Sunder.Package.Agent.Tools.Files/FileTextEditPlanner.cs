@@ -70,9 +70,12 @@ internal static class FileTextEditPlanner
         var search = endingsOnly ? oldText : Normalize(oldText);
         var replacement = endingsOnly ? newText : Normalize(newText);
         var matches = Find(view.Text, search, wholeLines, startAt, endOfFile, nonOverlapping: replaceAll);
-        if (matches.Count == 0) throw new InvalidOperationException("The expected text was not found. Read the current file and include exact surrounding context.");
+        if (matches.Count == 0)
+            throw new InvalidOperationException("The expected text was not found. Use read with nearText set to a short fragment of the expected text, then copy the exact context from the current file.");
         if (!replaceAll && matches.Count != 1)
-            throw new InvalidOperationException($"The expected text matches {matches.Count} locations (lines {string.Join(", ", matches.Take(5).Select(index => LineAt(view.Text, index)))}). Include more context, or use replaceAll only when every occurrence should change.");
+            throw new InvalidOperationException(wholeLines
+                ? $"The expected text matches {matches.Count} locations. Use read with nearText to find exact surrounding context."
+                : $"The expected text matches {matches.Count} locations. Use read with nearText to find exact surrounding context, or use replaceAll only when every occurrence should change.");
         var changes = new List<FileTextReplacement>(matches.Count);
         var result = new StringBuilder(source.Length);
         var previousEnd = 0;

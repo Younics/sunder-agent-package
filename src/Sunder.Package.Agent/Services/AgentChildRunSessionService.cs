@@ -10,9 +10,9 @@ public sealed class AgentChildRunSessionService(
     private readonly AgentSessionService _sessionService = sessionService;
     private readonly AgentProfileService _profileService = profileService;
 
-    internal AgentChildRunResult AdmitChild(AgentChildRunRequest request, int slot)
+    internal AgentChildRunResult AdmitChild(AgentChildRunRequest request, int slot, bool background = false)
     {
-        var (child, admission) = _sessionService.Store.StageChildAdmission(request, slot);
+        var (child, admission) = _sessionService.Store.StageChildAdmission(request, slot, background);
         if (!admission.IsExisting)
         {
             _profileService.NotifyProfileImported(admission.Run.ProfileId);

@@ -126,6 +126,63 @@ public sealed class WebFetchSecurityTests
     }
 
     [Fact]
+    public async Task MarkdownKeepsLinkDestinationAndPreformattedCodeAfterRedirect()
+    {
+        var factory = new FakeWebFetchHttpClientFactory(number => number == 1 ? Redirect("/guides/page") :
+            HtmlResponse("""
+            <title>Setup</title><p>See <a href="install(a)">the <b>guide</b></a>.</p>
+            <pre><code>  if (x &lt; 3) {
+                text = "```";
+              }</code></pre><script>hidden()</script>
+            """));
+        var result = await CreateService(PublicResolver(), factory)
+            .FetchAsync("https://public.example/start", "markdown", null, CancellationToken.None);
+        Assert.Contains("[the guide](https://public.example/guides/install%28a%29)", result.Content);
+        Assert.Contains("````\n  if (x < 3) {\n    text = \"```\";\n  }\n````", result.Content);
+        Assert.DoesNotContain("hidden()", result.Content);
+        Assert.Equal(2, factory.RequestCount);
+    }
+
+    [Theory]
+    [InlineData("application/pdf")]
+    [InlineData("image/png")]
+    [InlineData("application/octet-stream")]
+    public async Task RejectsBinaryResponseBeforeReadingBody(string mediaType)
+    {
+        var content = new StreamContent(Stream.Null);
+        content.Headers.ContentType = new(mediaType);
+        var factory = new FakeWebFetchHttpClientFactory(_ => new(HttpStatusCode.OK) { Content = content });
+        var service = CreateService(PublicResolver(), factory);
+        var ex = await Assert.ThrowsAsync<UnsupportedWebContentException>(
+            () => service.FetchAsync("https://public.example/file", "html", null, CancellationToken.None));
+        Assert.Contains(mediaType, ex.Message);
+    }
+
+    [Fact]
+    public async Task TextHeaderDoesNotMakeADocumentAReadableTextPage()
+    {
+        var factory = new FakeWebFetchHttpClientFactory(_ => HtmlResponse("%PDF-1.7\n"));
+        await Assert.ThrowsAsync<UnsupportedWebContentException>(() => CreateService(PublicResolver(), factory)
+            .FetchAsync("https://public.example/document", "markdown", null, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task UndeclaredContentAcceptsUtf8TextAndRejectsBinary()
+    {
+        const string text = "Field notes:\n\tcafé 🌱";
+        static WebFetchService WithoutContentType(byte[] bytes) => CreateService(PublicResolver(),
+            new FakeWebFetchHttpClientFactory(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }));
+
+        var result = await WithoutContentType(System.Text.Encoding.UTF8.GetBytes(text))
+            .FetchAsync("https://public.example/notes", "text", null, CancellationToken.None);
+        Assert.Equal(text, result.Content);
+        Assert.Equal("text/plain", result.ContentType);
+        foreach (byte[] body in new byte[][] { [0x61, 0xff], [0x61, 0x01], [0xf0, 0x9f] })
+            await Assert.ThrowsAsync<UnsupportedWebContentException>(() => WithoutContentType(body)
+                .FetchAsync("https://public.example/binary", "text", null, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task FetchAsync_BlocksRedirectWhenHostRebindsToPrivateAddress()
     {
         var resolution = 0;

@@ -50,7 +50,8 @@ internal sealed partial class SubagentDescriptorSchema(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var enabledSubagents = ListEnabledSubagents(context.Profile, requireUsable: true);
-        if (!await SupportsSubagentFeatureAsync(context.Profile, cancellationToken).ConfigureAwait(false) || enabledSubagents.Count == 0)
+        var support = await GetDelegationSupportAsync(context.Profile, cancellationToken).ConfigureAwait(false);
+        if (!support.SupportsSubagents || enabledSubagents.Count == 0)
         {
             return [];
         }
@@ -72,7 +73,7 @@ internal sealed partial class SubagentDescriptorSchema(
         if (readOnlySubagents.Count > 0)
         {
             descriptors.Add(TaskDescriptor(SubagentConstants.DelegateTasksToolId, "Delegate Tasks", BuildDelegateTasksToolDescription(readOnlySubagents),
-                true, BuildDelegateTasksArgumentsSchema(readOnlySubagents)));
+                true, BuildDelegateTasksArgumentsSchema(readOnlySubagents, support.BackgroundAdmission)));
         }
 
         return descriptors;
@@ -149,7 +150,7 @@ internal sealed partial class SubagentDescriptorSchema(
     public async ValueTask<bool> SupportsSubagentFeatureAsync(AgentProfileRecord? profile, CancellationToken token)
         => (await GetDelegationSupportAsync(profile, token).ConfigureAwait(false)).SupportsSubagents;
 
-    internal async ValueTask<(bool SupportsSubagents, bool DurableAdmission)> GetDelegationSupportAsync(
+    internal async ValueTask<(bool SupportsSubagents, bool DurableAdmission, bool BackgroundAdmission)> GetDelegationSupportAsync(
         AgentProfileRecord? profile, CancellationToken token)
     {
         if (profile is null)
@@ -171,12 +172,13 @@ internal sealed partial class SubagentDescriptorSchema(
                                    || string.Equals(entry.Metadata.SourceId, requestedSourceId, StringComparison.OrdinalIgnoreCase)))
                            ?? entries.FirstOrDefault(entry =>
                                string.Equals(entry.Metadata.LoopId, AgentBehaviorLoopIds.Default, StringComparison.OrdinalIgnoreCase));
+        var owner = entries.SingleOrDefault(entry => entry.PackageId == "younics.ai.agent" && entry.Provider.ProviderId == "agent.behavior.loop");
         var durable = selected?.PackageId == SubagentConstants.PackageId
             && selected.Provider.ProviderId == "subagents.behavior.loop"
             && selected.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.OwnerDefaultLoop) == true
-            && entries.Any(entry => entry.PackageId == "younics.ai.agent" && entry.Provider.ProviderId == "agent.behavior.loop"
-                && entry.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.DurableAdmission) == true);
-        return (selected?.Metadata.FeatureKinds?.Contains(SubagentConstants.FeatureKind, StringComparer.OrdinalIgnoreCase) == true, durable);
+            && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.DurableAdmission) == true;
+        return (selected?.Metadata.FeatureKinds?.Contains(SubagentConstants.FeatureKind, StringComparer.OrdinalIgnoreCase) == true,
+            durable, durable && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.BackgroundAdmission) == true);
     }
 
     private async ValueTask<AgentProfileRecord?> ResolveProfileAsync(string profileId, CancellationToken token)
@@ -248,29 +250,22 @@ internal sealed partial class SubagentDescriptorSchema(
             ["additionalProperties"] = false,
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
-    private static string BuildDelegateTasksArgumentsSchema(IReadOnlyList<SubagentRecord> agents)
-        => JsonSerializer.Serialize(new Dictionary<string, object?>
+    private static string BuildDelegateTasksArgumentsSchema(IReadOnlyList<SubagentRecord> agents, bool supportsBackground)
+    {
+        var properties = new Dictionary<string, object?>
         {
-            ["type"] = "object",
-            ["properties"] = new Dictionary<string, object?>
+            ["tasks"] = new
             {
-                ["tasks"] = new Dictionary<string, object?>
-                {
-                    ["type"] = "array",
-                    ["minItems"] = 1,
-                    ["maxItems"] = SubagentConstants.MaxBatchDelegationCount,
-                    ["items"] = new Dictionary<string, object?>
-                    {
-                        ["type"] = "object",
-                        ["properties"] = TaskProperties(agents),
-                        ["required"] = new[] { "description", "prompt", "subagent_type" },
-                        ["additionalProperties"] = false,
-                    },
-                },
+                type = "array", minItems = 1, maxItems = SubagentConstants.MaxBatchDelegationCount,
+                items = new { type = "object", properties = TaskProperties(agents), required = new[] { "description", "prompt", "subagent_type" }, additionalProperties = false },
             },
-            ["required"] = new[] { "tasks" },
-            ["additionalProperties"] = false,
-        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        };
+        if (supportsBackground)
+        {
+            properties["background"] = new { type = "boolean", description = "Default false: wait for the results. Set true to continue independent work and receive each read-only child's result in this session." };
+        }
+        return JsonSerializer.Serialize(new { type = "object", properties, required = new[] { "tasks" }, additionalProperties = false });
+    }
 
     private static Dictionary<string, object?> TaskProperties(IReadOnlyList<SubagentRecord> agents)
         => new()

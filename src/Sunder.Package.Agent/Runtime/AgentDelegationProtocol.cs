@@ -8,17 +8,23 @@ namespace Sunder.Package.Agent.Contracts.Models;
 internal static class AgentDelegationProtocol
 {
     internal const string DurableAdmission = "durable-child-admission.v1";
+    internal const string BackgroundAdmission = "background-child-admission.v1";
+    internal const string BackgroundChild = "background-subagent";
     internal const string OwnerDefaultLoop = "agent-owned-default-loop.v1";
     internal const string SubagentsPackage = "younics.ai.agent.subagents";
     internal const int MaxBatchSize = 3;
     private const string AdmissionKindPrefix = "subagent.admission.v1/";
+    private const string BackgroundKindPrefix = "subagent.background.v1/";
 
-    internal static string AdmissionKind(int slot) => AdmissionKindPrefix + slot.ToString(CultureInfo.InvariantCulture);
+    internal static string AdmissionKind(int slot, bool background = false)
+        => (background ? BackgroundKindPrefix : AdmissionKindPrefix) + slot.ToString(CultureInfo.InvariantCulture);
 
-    internal static bool TryReadSlot(string? kind, out int slot)
+    internal static bool TryReadSlot(string? kind, out int slot, out bool background)
     {
         slot = -1;
-        return kind is not null && kind.StartsWith(AdmissionKindPrefix, StringComparison.Ordinal)
-            && int.TryParse(kind.AsSpan(AdmissionKindPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out slot);
+        background = kind?.StartsWith(BackgroundKindPrefix, StringComparison.Ordinal) == true;
+        var prefix = background ? BackgroundKindPrefix : AdmissionKindPrefix;
+        return kind is not null && kind.StartsWith(prefix, StringComparison.Ordinal)
+            && int.TryParse(kind.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out slot);
     }
 }
