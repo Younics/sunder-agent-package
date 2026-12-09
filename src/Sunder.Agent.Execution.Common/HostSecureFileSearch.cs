@@ -203,14 +203,16 @@ internal static class HostSecureFileSearch
             throwOnInvalidBytes: true,
             (lineNumber, line) =>
             {
-                if (!state.Regex!.IsMatch(line))
+                var found = state.Regex!.Match(line);
+                if (!found.Success)
                 {
                     return;
                 }
+                var preview = MatchPreview(line, found);
 #if SUNDER_AGENT_PACKAGE_MODELS
-                var match = new AgentFileSearchMatch { Path = reportedPath, LineNumber = lineNumber, Text = line };
+                var match = new AgentFileSearchMatch { Path = reportedPath, LineNumber = lineNumber, Text = preview };
 #else
-                var match = new AgentFileSearchMatch(reportedPath, lineNumber, line);
+                var match = new AgentFileSearchMatch(reportedPath, lineNumber, preview);
 #endif
                 var characters = SearchState.CountCharacters(match);
                 if (fileMatches.Count >= state.ResultLimit + 1
@@ -240,6 +242,22 @@ internal static class HostSecureFileSearch
         {
             state.MarkTruncated(scan.ExceededLineLimit ? "line-limit" : fileWasTruncated ? "output-limit" : "scan-limit");
         }
+    }
+
+    private static string MatchPreview(string line, Match match)
+    {
+        const int maxCharacters = 240;
+        if (line.Length <= maxCharacters) return line;
+
+        // Reserve room for omission marks. For a match longer than the window,
+        // show its beginning; otherwise distribute the context on either side.
+        const int window = maxCharacters - 2;
+        var contextBefore = Math.Max(0, window - match.Length) / 2;
+        var start = Math.Clamp(match.Index - contextBefore, 0, line.Length - window);
+        var end = start + window;
+        if (char.IsLowSurrogate(line[start])) start++;
+        if (char.IsHighSurrogate(line[end - 1])) end--;
+        return (start > 0 ? "…" : "") + line[start..end] + (end < line.Length ? "…" : "");
     }
 
     private static async Task<bool> IsBinaryAsync(FileStream stream, CancellationToken cancellationToken)

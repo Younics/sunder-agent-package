@@ -1550,8 +1550,12 @@ public sealed partial class AgentRunCoordinatorTests
         }
     }
 
-    [Fact]
-    public async Task SubagentDelegateTasksTool_RejectsMutatingSubagents()
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public async Task SubagentDelegateTasksTool_RejectsMutatingSubagents(bool background, bool toolInstalled, bool supportsBackground)
     {
         const string toolId = "write_file";
         var now = DateTimeOffset.UtcNow;
@@ -1612,19 +1616,25 @@ public sealed partial class AgentRunCoordinatorTests
             var workspace = new AgentWorkspaceRecord("workspace", "Workspace", null, now, now);
             var childExecutor = new CapturingChildRunExecutor();
             using var extensionCatalog = new TestExtensionCatalog();
-            AddSubagentBehaviorLoop(extensionCatalog);
+            extensionCatalog.AddBehaviorLoop(new OrchestratedAgentBehaviorLoop(), SubagentConstants.PackageId);
+            if (supportsBackground)
+            {
+                extensionCatalog.AddBehaviorLoop(new DefaultAgentBehaviorLoop(
+                    new AgentSystemPromptComposer(extensionCatalog.SystemPromptContributors)), "younics.ai.agent");
+            }
             extensionCatalog.AddRuntimeCatalog(
                 new TestRuntimeCatalog([profile], [session], [workspace])
             );
-            extensionCatalog.AddChildRunExecutor(childExecutor);
-            extensionCatalog.AddTool(new TestMutableTool(toolId)
-            );
+            extensionCatalog.AddProvider(RegressionTestBindings.ChildRunExecutor, childExecutor, "younics.ai.agent",
+                providerId: "agent.child.runs");
+            if (toolInstalled) extensionCatalog.AddTool(new TestMutableTool(toolId));
             var feature = extensionCatalog.CreateSubagentFeature(service);
             using var featureProbe = new GeneratedToolSourceProbe(
                 extensionCatalog, feature, SubagentConstants.PackageId);
             var argumentsJson = JsonSerializer.Serialize(
                 new
                 {
+                    background,
                     tasks = new[]
                     {
                         new
@@ -1651,7 +1661,7 @@ public sealed partial class AgentRunCoordinatorTests
             );
 
             Assert.True(result.IsError);
-            Assert.Equal("subagent-batch-not-read-only", result.ErrorCode);
+            Assert.Equal(supportsBackground ? "subagent-batch-not-read-only" : "subagent-background-unavailable", result.ErrorCode);
             Assert.Empty(childExecutor.Requests);
         }
         finally

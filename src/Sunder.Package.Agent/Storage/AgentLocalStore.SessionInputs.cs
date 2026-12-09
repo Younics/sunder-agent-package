@@ -145,29 +145,33 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
-        const string query = """
-            SELECT TurnId, SessionId, ProfileId, WorkspaceId, Body, Fingerprint, Caller FROM AgentSessionInputs i
+        const string query = $"""
+            SELECT TurnId, SessionId, ProfileId, WorkspaceId, Body, Fingerprint, Caller, RequestId FROM AgentSessionInputs i
             WHERE State = 'Pending' AND Mode = 'Queue'
+              AND {ReadyInputPredicate}
               AND NOT EXISTS (SELECT 1 FROM AgentRuns r WHERE r.SessionId = i.SessionId AND r.FinishedAtUtc IS NULL)
             ORDER BY Sequence LIMIT 1;
             """;
         using var command = connection.CreateCommand();
         command.CommandText = query;
+        command.Parameters.AddWithValue("$background", BackgroundResultCaller);
         // Most dispatcher scans are idle. Do not acquire the database writer on that path.
         if (command.ExecuteScalar() is null) return null;
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
         command.Transaction = transaction;
         AgentUserTurnAdmissionRequest request;
+        Guid requestId;
         using (var reader = command.ExecuteReader())
         {
             if (!reader.Read()) return null;
             request = new(Guid.Parse(reader.GetString(0)), Guid.Parse(reader.GetString(1)), reader.GetString(2),
                 reader.GetString(3), reader.GetString(4), AgentRunAdmissionKind.Normal, null, reader.GetString(5), [])
             { CallerPackageId = reader.GetString(6) is { Length: > 0 } caller ? caller : null };
+            requestId = Guid.Parse(reader.GetString(7));
         }
         if (request.CallerPackageId is { } package)
-            request = request with { UserMessage = $"Request from package {package}:\n\n{request.UserMessage}" };
+            request = request with { UserMessage = RenderInput(connection, transaction, package, requestId, request.UserMessage) };
         var admission = AdmitUserTurn(connection, transaction, request, [], AgentDurableRunStatus.Preparing);
         MarkDelivered(connection, transaction, request.UserTurnId, admission.Run.Key.RunId);
         transaction.Commit();
@@ -179,12 +183,14 @@ public sealed partial class AgentLocalStore
         using var connection = CreateConnection();
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT TurnId, Body FROM AgentSessionInputs WHERE SessionId = $session AND Mode = 'Steer'
+        command.CommandText = $"""
+            SELECT TurnId, Body, Caller, RequestId FROM AgentSessionInputs i WHERE SessionId = $session
+                AND (Mode = 'Steer' OR Caller = $background) AND {ReadyInputPredicate}
                 AND ExpectedRunRevision = $revision AND State = 'Pending' ORDER BY Sequence;
             """;
         command.Parameters.AddWithValue("$session", key.SessionId.ToString());
         command.Parameters.AddWithValue("$revision", key.RunRevision);
+        command.Parameters.AddWithValue("$background", BackgroundResultCaller);
         if (!completing && command.ExecuteScalar() is null) return [];
         using var transaction = connection.BeginTransaction(deferred: false);
         command.Transaction = transaction;
@@ -193,19 +199,20 @@ public sealed partial class AgentLocalStore
         if (run?.Key != key || run.Epoch != epoch || run.Status != AgentDurableRunStatus.Running ||
             HasNewerRun(connection, transaction, key.SessionId, key.RunRevision) || HasOpenToolExecutions(connection, transaction, key))
             throw new AgentRunTranscriptWriteRejectedException();
-        var inputs = new List<(Guid Id, string Body)>();
+        var inputs = new List<(Guid Id, string Body, string Caller, Guid RequestId)>();
         using (var reader = command.ExecuteReader())
         {
-            while (reader.Read()) inputs.Add((Guid.Parse(reader.GetString(0)), reader.GetString(1)));
+            while (reader.Read()) inputs.Add((Guid.Parse(reader.GetString(0)), reader.GetString(1), reader.GetString(2), Guid.Parse(reader.GetString(3))));
         }
         var turns = new List<AgentTurnRecord>(inputs.Count);
-        foreach (var (id, message) in inputs)
+        foreach (var (id, message, caller, requestId) in inputs)
         {
             var now = DateTimeOffset.UtcNow;
             var turn = InsertTurn(connection, transaction, CreateTextTurn(id, key.SessionId, AgentMessageRole.User,
-                AgentTurnKind.Message, message, now, now), runKey: key);
-            EnqueueRunLifecycleEvent(connection, transaction, AgentLifecycleEventKind.UserTurnAdded,
-                $"user-turn:{id:N}", key, triggerTurn: turn);
+                AgentTurnKind.Message, RenderInput(connection, transaction, caller, requestId, message), now, now), runKey: key);
+            if (caller == HumanCaller)
+                EnqueueRunLifecycleEvent(connection, transaction, AgentLifecycleEventKind.UserTurnAdded,
+                    $"user-turn:{id:N}", key, triggerTurn: turn);
             MarkDelivered(connection, transaction, id, key.RunId);
             turns.Add(turn);
         }

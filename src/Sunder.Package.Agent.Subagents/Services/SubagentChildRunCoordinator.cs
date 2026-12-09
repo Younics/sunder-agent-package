@@ -67,9 +67,9 @@ internal sealed partial class SubagentChildRunCoordinator(
         }
 
         await childRunExecutorReference.EnsureCurrentAsync(token).ConfigureAwait(false);
+        var owner = childRunExecutorReference.PackageId == "younics.ai.agent" && childRunExecutorReference.ProviderId == "agent.child.runs";
         return (new SubagentChildRunEnvironment(context, parentProfile, childRunExecutorReference,
-            support.DurableAdmission && childRunExecutorReference.PackageId == "younics.ai.agent"
-            && childRunExecutorReference.ProviderId == "agent.child.runs"), null);
+            support.DurableAdmission && owner, support.BackgroundAdmission && owner), null);
     }
 
     public async ValueTask<SubagentTaskResult> RunAsync(
@@ -77,7 +77,7 @@ internal sealed partial class SubagentChildRunCoordinator(
         string resultToolId,
         SubagentTaskRequest request,
         SubagentRecord subagent,
-        CancellationToken cancellationToken, int slot = 0)
+        CancellationToken cancellationToken, int slot = 0, bool background = false)
     {
         var childProfile = BuildChildProfile(environment.ParentProfile, subagent);
         var childSessionTitle = string.IsNullOrWhiteSpace(request.Description)
@@ -106,7 +106,7 @@ internal sealed partial class SubagentChildRunCoordinator(
                     ParentSessionId = context.SessionId!.Value, ParentRunId = context.RunId!.Value, ParentRunRevision = context.RunRevision!.Value,
                     ParentToolCallId = context.ToolCallId!, WorkspaceId = context.Workspace!.WorkspaceId, TaskId = request.TaskId,
                     ChildProfile = childProfile, UserMessage = request.Prompt!, Title = childSessionTitle,
-                    AgentKind = environment.DurableAdmission ? AgentDelegationProtocol.AdmissionKind(slot) : "subagent",
+                    AgentKind = environment.DurableAdmission ? AgentDelegationProtocol.AdmissionKind(slot, background) : "subagent",
                 }, invocation.Token);
                 await executor.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
                 if (retirementToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -198,4 +198,5 @@ internal sealed partial record SubagentChildRunEnvironment(
     AgentToolExecutionContext Context,
     AgentProfileRecord ParentProfile,
     ServiceProvider<IChildRunExecutorService> ChildRunExecutorReference,
-    bool DurableAdmission);
+    bool DurableAdmission,
+    bool BackgroundAdmission = false);
