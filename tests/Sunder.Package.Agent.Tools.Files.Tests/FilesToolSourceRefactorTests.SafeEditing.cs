@@ -147,6 +147,33 @@ public sealed partial class FilesToolSourceRefactorTests
     }
 
     [Fact]
+    public async Task EditMissReturnsNoExcerptsAndFollowUpReadUsesItsOwnResourcePermission()
+    {
+        var target = new MemoryExecutionTarget(new Dictionary<string, string>
+        {
+            ["file.txt"] = "Outside this page: switch light on\nordinary line\nSwitch   LIGHT on  // room A\nSwitch light OFF\n",
+        });
+        var (source, _, context) = CreateSource(target);
+        var edit = new AgentToolRequest("edit", """{"path":"file.txt","oldString":"switch light On","newString":"off"}""");
+        var miss = await source.ExecuteAsync(context, edit);
+        Assert.True(miss.IsError);
+        Assert.Contains("nearText", miss.Content);
+        Assert.DoesNotContain("room A", miss.Content);
+        Assert.Equal(0, target.MutationCallCount);
+
+        var read = new AgentToolRequest("read", """{"path":"file.txt","offset":2,"limit":3,"nearText":"switch light on"}""");
+        var permission = Assert.IsType<AgentPermissionRequest>(await source.BuildPermissionRequestAsync(context, read));
+        Assert.Equal("files.read", permission.ActionId);
+        Assert.Equal("file.txt", permission.Path);
+        var result = await source.ExecuteAsync(context, read);
+        Assert.False(result.IsError, result.Content);
+        Assert.Contains("3: Switch   LIGHT on  // room A", result.Content);
+        Assert.DoesNotContain("Outside this page", result.Content);
+        Assert.DoesNotContain("ordinary line", result.Content);
+        Assert.Equal(0, target.MutationCallCount);
+    }
+
+    [Fact]
     public async Task AmbiguousEdit_PerformsNoMutations()
     {
         var target = new MemoryExecutionTarget(new Dictionary<string, string> { ["file.txt"] = "old\nold" });
@@ -154,6 +181,7 @@ public sealed partial class FilesToolSourceRefactorTests
         var edit = await source.ExecuteAsync(context, new("edit", "{\"path\":\"file.txt\",\"oldString\":\"old\",\"newString\":\"new\"}"));
         Assert.True(edit.IsError);
         Assert.Contains("matches 2", edit.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("lines 1, 2", edit.Content);
         Assert.Equal(0, target.MutationCallCount);
         Assert.Equal("old\nold", target.Files["file.txt"]);
     }

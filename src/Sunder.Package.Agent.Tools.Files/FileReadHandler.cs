@@ -9,6 +9,7 @@ internal static class FileReadHandler
 {
     private const int MaximumPageBytes = 50 * 1024;
     private const int MaximumLineCharacters = 2000;
+    private const int MaximumCandidates = 5;
     public static async Task<FileReadToolResult> ExecuteAsync(
         FileExecutionTarget target,
         AgentExecutionTargetContext context,
@@ -40,6 +41,8 @@ internal static class FileReadHandler
         {
             return new FileReadToolResult(FileToolResult.ReadError(request.ToolId, result), IsDirectory: false);
         }
+        if (args.NearText is not null && result.IsDirectory)
+            return new(FileToolResult.Error(request.ToolId, "`nearText` requires a regular text file.", "read-text-file-required"), true);
 
         var supportsRangedRead = FilesExecutionFacets.SupportsFacet(
             target,
@@ -84,6 +87,10 @@ internal static class FileReadHandler
                 return (string.Empty, false, true);
         }
         var content = new StringBuilder();
+        var fragment = args.NearText;
+        var words = fragment?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+        var candidates = new List<(int Score, string Line)>();
         var count = 0;
         var bytes = 0;
         var shortened = false;
@@ -108,26 +115,49 @@ internal static class FileReadHandler
             var rendered = result.IsDirectory ? line : $"{(long)args.EffectiveOffset + count}: {line}";
             var lineBytes = Encoding.UTF8.GetByteCount(rendered) + Environment.NewLine.Length;
             if (bytes + lineBytes > MaximumPageBytes - 512) { bounded = true; break; }
-            if (count > 0) content.AppendLine();
-            content.Append(rendered);
+            if (fragment is null)
+            {
+                if (count > 0) content.AppendLine();
+                content.Append(rendered);
+            }
+            else
+            {
+                var score = line.Contains(fragment, StringComparison.OrdinalIgnoreCase)
+                    ? words.Length + 1
+                    : words.Count(word => line.Contains(word, StringComparison.OrdinalIgnoreCase));
+                if (score * 2 >= words.Length) candidates.Add((score, rendered));
+            }
             bytes += lineBytes;
             count++;
         }
         var more = bounded || reader.Peek() >= 0;
         var end = (long)args.EffectiveOffset + count - 1;
         var incomplete = result.WasTruncated || more || shortened;
+        if (fragment is not null) AppendCandidateLines(content, candidates);
         if (incomplete)
         {
             if (content.Length > 0) content.AppendLine();
             var noun = result.IsDirectory ? "entries" : "lines";
-            content.Append($"[Read incomplete; shown {count} {noun} starting at {args.EffectiveOffset}");
+            var verb = args.NearText is null ? "shown" : "searched";
+            content.Append($"[Read incomplete; {verb} {count} {noun} starting at {args.EffectiveOffset}");
             if (result.TotalLines is { } total) content.Append($" of {total}");
             content.Append(". ");
             if (count > 0 && (more || result.TotalLines > end || result.TotalLines is null && count >= args.EffectiveLimit))
                 content.Append($"Continue with offset={end + 1} and limit={args.EffectiveLimit}. ");
             content.Append("Output is bounded to 50 KiB; shortened lines are not complete text. Narrow the range or use grep; do not infer omitted content.]");
         }
-        return (content.ToString(), incomplete, false);
+        return (content.ToString(), incomplete || candidates.Count > MaximumCandidates, false);
+    }
+
+    // Rank only the numbered lines already returned by this governed read.
+    // An edit's mutation snapshot is never used for model-visible suggestions.
+    private static void AppendCandidateLines(StringBuilder page, List<(int Score, string Line)> candidates)
+    {
+        page.Append(candidates.Count == 0
+            ? "No candidate lines in this read page. Read without nearText to inspect the page."
+            : $"Candidate lines in this read page ({Math.Min(MaximumCandidates, candidates.Count)} of {candidates.Count}):");
+        foreach (var candidate in candidates.OrderByDescending(candidate => candidate.Score).Take(MaximumCandidates))
+            page.AppendLine().Append(candidate.Line);
     }
 }
 
