@@ -352,7 +352,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
 
     internal AgentRunTransitionResult? TryStopRun(
         AgentDurableRunLease lease,
-        string summary)
+        string summary,
+        bool cancelSessionInputs = true)
     {
         AgentRunStopPersistenceResult? transition;
         lock (lease.SyncRoot)
@@ -360,7 +361,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
             transition = _store.TryStopRunAndActivePermissions(
                 lease.Key,
                 lease.Epoch,
-                summary);
+                summary,
+                cancelSessionInputs);
             if (transition is null)
             {
                 return null;

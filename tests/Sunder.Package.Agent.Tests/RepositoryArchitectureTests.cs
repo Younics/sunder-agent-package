@@ -71,12 +71,12 @@ public sealed partial class RepositoryArchitectureTests
         var slots = owned.RootElement.GetProperty("contracts").EnumerateObject().ToDictionary(
             slot => slot.Value.GetProperty("contractId").GetString()!, slot => slot.Name, StringComparer.Ordinal);
 
-        Assert.Equal(18, checkedIn.Length);
+        Assert.Equal(19, checkedIn.Length);
         Assert.False(
             Directory.Exists(authoredGeneratedRoot)
             && Directory.EnumerateFiles(authoredGeneratedRoot, "*.g.cs", SearchOption.TopDirectoryOnly).Any(),
             "Generated RPC bindings must remain build outputs rather than checked-in sources.");
-        Assert.Equal(18, checkedIn.Count(descriptor => File.Exists(Path.Combine(generatedRoot, slots[descriptor.ContractId] + ".g.cs"))));
+        Assert.Equal(19, checkedIn.Count(descriptor => File.Exists(Path.Combine(generatedRoot, slots[descriptor.ContractId] + ".g.cs"))));
         Assert.Equal(checkedIn.Select(static descriptor => descriptor.ContractId), embedded.Select(static descriptor => descriptor.ContractId));
         Assert.Equal(checkedIn.Select(static descriptor => descriptor.Sha256), embedded.Select(static descriptor => descriptor.Sha256));
         foreach (var descriptor in checkedIn)
@@ -103,8 +103,8 @@ public sealed partial class RepositoryArchitectureTests
     public void AllRpcBindings_AreGeneratedFromTheirExactDescriptors()
     {
         var bindings = CanonicalDescriptorInventory.Read();
-        Assert.Equal(31, bindings.Count);
-        Assert.Equal(18, bindings.Count(static binding => binding.Exposure == "public"));
+        Assert.Equal(32, bindings.Count);
+        Assert.Equal(19, bindings.Count(static binding => binding.Exposure == "public"));
         Assert.Equal(13, bindings.Count(static binding => binding.Exposure == "package"));
         foreach (var binding in bindings)
         {
@@ -172,12 +172,13 @@ public sealed partial class RepositoryArchitectureTests
 
         var emitted = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories).Where(AgentPackageRepositoryInventory.IsSourceFile)
             .Where(path => !path.EndsWith(".Legacy.cs", StringComparison.Ordinal))
-            .SelectMany(path => DomainErrorPattern().Matches(File.ReadAllText(path)).Select(static match =>
-                match.Groups["code"].Value))
+            .SelectMany(path => ImplementedDomainErrorCodes(File.ReadAllText(path)))
             .Concat(Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories).Where(AgentPackageRepositoryInventory.IsSourceFile)
                 .SelectMany(path => DomainErrorDeclarationPattern().Matches(File.ReadAllText(path)).Select(static match =>
                     match.Groups["code"].Value)))
-            .Where(code => code.StartsWith("agent.execution.", StringComparison.Ordinal) || code.StartsWith("agent.run-control.", StringComparison.Ordinal))
+            .Where(code => code.StartsWith("agent.execution.", StringComparison.Ordinal)
+                || code.StartsWith("agent.run-control.", StringComparison.Ordinal)
+                || code.StartsWith("agent.submissions.", StringComparison.Ordinal))
             .ToHashSet(StringComparer.Ordinal);
 
         Assert.Equal(
@@ -186,10 +187,28 @@ public sealed partial class RepositoryArchitectureTests
                 "agent.run-control.capability-unavailable",
                 "agent.run-control.default-loop-unavailable",
                 "agent.run-control.prompt-context-acknowledgment-unavailable",
+                "agent.submissions.access-denied",
+                "agent.submissions.invalid-input",
+                "agent.submissions.request-conflict",
             ],
             declared.Order(StringComparer.Ordinal));
         Assert.True(declared.SetEquals(assigned), "Every declared domain error must be assigned to at least one RPC method.");
         Assert.True(declared.SetEquals(emitted), "Handwritten Agent RPC domain failures must exactly match descriptor declarations.");
+    }
+
+    private static IEnumerable<string> ImplementedDomainErrorCodes(string source)
+    {
+        foreach (Match match in DomainErrorPattern().Matches(source))
+            yield return match.Groups["code"].Value;
+
+        // A constant shared by the descriptor and a throw counts only if the
+        // implementation actually passes it to a domain error.
+        foreach (Match constant in DomainErrorConstantPattern().Matches(source))
+        {
+            var name = constant.Groups["name"].Value;
+            if (Regex.IsMatch(source, $@"\bSunderRpcErrorKind\.Domain,\s*{name}\s*,", RegexOptions.CultureInvariant))
+                yield return constant.Groups["code"].Value;
+        }
     }
 
     [Fact]
@@ -208,7 +227,7 @@ public sealed partial class RepositoryArchitectureTests
             .Where(item => item.GetProperty("source").GetString() == "owned" && item.GetProperty("exposure").GetString() == "public")
             .OrderBy(static item => item.GetProperty("contractId").GetString(), StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal(18, descriptors.Length);
+        Assert.Equal(19, descriptors.Length);
         Assert.Equal(
             descriptors.Select(static descriptor => descriptor.ContractId),
             buildAssets.Select(static item => item.GetProperty("contractId").GetString()));
@@ -969,6 +988,10 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.cs::SteerAsync",
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.cs::QueueAsync",
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.cs::ReplaceAsync",
+            // Both package-access commands use ManagePackageAccessAsync's observed
+            // owner operation; the editor test exercises the read, grants and revoke.
+            "Sunder.Package.Agent/PackageViews/AgentChatViewModel.PackageAccess.cs::OpenPackageAccessAsync",
+            "Sunder.Package.Agent/PackageViews/AgentChatViewModel.PackageAccess.cs::SetPackageAccessAsync",
             // These reserve/dismiss synchronously, then share ResolvePermissionAsync's
             // observed operation and reconciliation; decision/affinity tests cover all three.
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::ApprovePermissionAsync",
@@ -1063,6 +1086,9 @@ public sealed partial class RepositoryArchitectureTests
 
     [GeneratedRegex("SunderRpcErrorKind\\.Domain,\\s*\"(?<code>[a-z0-9.-]+)\"", RegexOptions.CultureInvariant)]
     private static partial Regex DomainErrorPattern();
+
+    [GeneratedRegex("\\bconst\\s+string\\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*\"(?<code>agent\\.[a-z0-9.-]+)\"", RegexOptions.CultureInvariant)]
+    private static partial Regex DomainErrorConstantPattern();
 
     [GeneratedRegex("SunderServiceError\\(\"(?<code>[a-z0-9.-]+)\"", RegexOptions.CultureInvariant)]
     private static partial Regex DomainErrorDeclarationPattern();

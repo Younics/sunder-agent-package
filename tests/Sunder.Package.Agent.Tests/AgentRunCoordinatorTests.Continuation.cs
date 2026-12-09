@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
 using Sunder.Package.Agent.Contracts.Models;
 using Xunit;
@@ -158,5 +159,49 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(AgentRunStatus.Stopped, stopped?.Status);
         Assert.Equal(AgentRunStatus.Stopped, runtime.SessionService.GetLatestCheckpoint(session)?.Status);
         Assert.Single(provider.Requests);
+    }
+
+    [Fact]
+    public async Task FailedStopWritePreservesTheActiveOwnerForRetry()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new ScriptedProvider((_, _) => Complete("Done"), beforeExecutionHandler: async token =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        });
+        using var runtime = AgentTestRuntime.Create(provider);
+        var session = await runtime.CreateSessionAsync("noop");
+        var execution = runtime.RunCoordinator.QueueUserMessageAsync(session, runtime.CurrentProfileId,
+            "Wait for Stop.", runtime.CurrentWorkspaceId);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var key = runtime.SessionService.GetLatestRun(session)!.Key;
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = runtime.Store.DatabasePath, Pooling = false }.ToString());
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TRIGGER FailStop BEFORE UPDATE OF Status ON AgentRuns
+                WHEN NEW.Status = 'Stopped' BEGIN SELECT RAISE(ABORT, 'injected stop failure'); END;
+                """;
+            command.ExecuteNonQuery();
+            var error = await Assert.ThrowsAsync<SqliteException>(() => runtime.RunCoordinator.StopAsync(session));
+            Assert.Contains("injected stop failure", error.Message, StringComparison.Ordinal);
+            Assert.Equal(AgentRunStatus.Running, runtime.SessionService.GetLatestCheckpoint(session)?.Status);
+            Assert.True(runtime.ActiveRunRegistry.IsCurrent(session, key.RunId, key.RunRevision));
+
+            command.CommandText = "DROP TRIGGER FailStop;";
+            command.ExecuteNonQuery();
+            Assert.Equal(AgentRunStatus.Stopped, (await runtime.RunCoordinator.StopAsync(session))?.Status);
+            Assert.Equal(AgentRunStatus.Stopped, (await execution.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await execution.WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 }
