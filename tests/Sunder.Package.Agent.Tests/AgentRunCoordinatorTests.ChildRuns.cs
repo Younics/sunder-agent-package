@@ -137,6 +137,85 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Empty(runtime.Store.ListPreparingAdmissions(10));
     }
 
+    [Fact]
+    public async Task TaskSteersTheRunningBackgroundChildAtItsNextProviderBoundary()
+    {
+        using var directory = TemporaryDirectory.Create("sunder-task-steering");
+        var subagents = new SubagentService(new SubagentStore(new TestPackageContext(directory.Path)));
+        var scout = subagents.CreateSubagent("Scout");
+        SaveSubagent(subagents, scout.SubagentId, scout.DisplayName, "Reads the project map.", scout.Instructions, null, null, []);
+
+        const string followup = "Review the upper route.";
+        var childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseChild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executing = 0;
+        var steerRunId = Guid.Empty;
+        var provider = new ScriptedProvider((_, cycle) => cycle switch
+        {
+            1 => ToolRequest("launch", "delegate_tasks", JsonSerializer.Serialize(new
+            {
+                background = true, tasks = new[] { new { subagent_type = scout.SubagentId, prompt = "Read the map." } },
+            })),
+            2 => Complete("Scout is working."),
+            3 => Complete("Initial map read."),
+            4 => ToolRequest("follow-up", "task", JsonSerializer.Serialize(new { subagent_type = scout.SubagentId, prompt = followup, steer_run_id = steerRunId })),
+            5 => Complete("Follow-up accepted."),
+            6 => Complete("Upper route reviewed."),
+            _ => throw new InvalidOperationException("Unexpected additional provider cycle."),
+        }, beforeExecutionHandler: async token =>
+        {
+            if (Interlocked.Increment(ref executing) == 3)
+            {
+                childStarted.SetResult();
+                await releaseChild.Task.WaitAsync(token);
+            }
+        });
+        using var runtime = AgentTestRuntime.CreateWithChildExecutor(provider);
+        runtime.ExtensionCatalog.AddBehaviorLoop(new OrchestratedAgentBehaviorLoop(), SubagentConstants.PackageId);
+        var feature = runtime.ExtensionCatalog.CreateSubagentFeature(subagents);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, feature, SubagentConstants.PackageId);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.SelectableCapabilityProviders, feature, SubagentConstants.PackageId);
+        var parent = await runtime.CreateSessionAsync();
+        var profile = runtime.CurrentProfile;
+        runtime.ProfileService.SaveProfile(profile.ProfileId, profile.DisplayName, profile.Description, profile.Instructions,
+            profile.ChatProviderId, profile.ChatModelId, profile.EmbeddingProviderId, profile.EmbeddingModelId,
+            selectableCapabilityAssignments: [new(AgentProfileSelectableCapabilityKinds.Subagent, scout.SubagentId, SubagentConstants.PackageId)],
+            behaviorLoopId: SubagentConstants.OrchestratedBehaviorLoopId);
+        runtime.PermissionService.SetSessionUnrestrictedMode(parent, true);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var launch = await runtime.RunCoordinator.QueueUserMessageAsync(parent, profile.ProfileId, "Ask Scout to read the map.", runtime.CurrentWorkspaceId, timeout.Token);
+        Assert.Equal(AgentRunStatus.Completed, launch.Status);
+        var launchResult = Assert.Single(provider.Requests[1].Turns.SelectMany(turn => turn.Items),
+            item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "launch");
+        Assert.False(launchResult.IsError, launchResult.TextContent);
+        var match = System.Text.RegularExpressions.Regex.Match(launchResult.TextContent!, @"steer_run_id: ([\da-f-]{36})");
+        Assert.True(Guid.TryParseExact(match.Groups[1].Value, "D", out steerRunId), launchResult.TextContent);
+        var childRun = Assert.Single(runtime.Store.ListPreparingAdmissions(4));
+        Assert.Equal(childRun.Key.RunId, steerRunId);
+        var childExecution = runtime.Dispatcher.DispatchAndWaitAsync(steerRunId, timeout.Token);
+        try
+        {
+            await childStarted.Task.WaitAsync(timeout.Token);
+            var update = await runtime.RunCoordinator.QueueUserMessageAsync(parent, profile.ProfileId, "Update Scout.", runtime.CurrentWorkspaceId, timeout.Token);
+            Assert.Equal(AgentRunStatus.Completed, update.Status);
+            var steering = Assert.Single(runtime.Store.ListToolExecutions(parent), tool => tool.ToolId == "task");
+            Assert.Equal(AgentToolExecutionStatus.Completed, steering.Status);
+            Assert.Equal(AgentInputState.Pending, runtime.Store.GetInputReceipt(AgentLocalStore.ChildSteerCaller, steering.ExecutionId)!.State);
+        }
+        finally
+        {
+            releaseChild.TrySetResult();
+            await childExecution;
+        }
+        Assert.Equal(6, provider.Requests.Count);
+        Assert.Single(provider.Requests[5].Turns, turn => RenderTurnText(turn).Contains(followup, StringComparison.Ordinal));
+        var child = Assert.Single(runtime.SessionService.ListSessions(), session => session.ParentSessionId == parent);
+        Assert.Equal(childRun.Key, runtime.Store.GetLatestRun(child.SessionId)!.Key);
+        Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetRun(steerRunId)!.Status);
+        Assert.Single(runtime.SessionService.ListTurns(child.SessionId), turn => RenderTurnText(turn).Contains(followup, StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("task", 1, true)]
     [InlineData("task", 0, false)]

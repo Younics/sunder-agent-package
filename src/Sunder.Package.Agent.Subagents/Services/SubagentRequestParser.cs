@@ -56,6 +56,11 @@ internal sealed class SubagentRequestParser
                 error = $"Invalid delegate_tasks arguments: {error ?? "task arguments were empty or invalid."}";
                 return false;
             }
+            if (task.SteerRunId.HasValue)
+            {
+                error = "Use the single task tool to steer an existing child run.";
+                return false;
+            }
 
             tasks.Add(task);
         }
@@ -100,7 +105,17 @@ internal sealed class SubagentRequestParser
             return false;
         }
 
-        request = new SubagentTaskRequest(description, prompt, subagentType, taskId, command);
+        Guid? steerRunId = null;
+        if (arguments.TryGetProperty(AgentDelegationProtocol.SteerRunArgument, out var target))
+        {
+            if (target.ValueKind != JsonValueKind.String || !Guid.TryParseExact(target.GetString(), "D", out var id) || id == Guid.Empty)
+            {
+                error = "steer_run_id must be the run ID returned for a delegated task.";
+                return false;
+            }
+            steerRunId = id;
+        }
+        request = new SubagentTaskRequest(description, prompt, subagentType, taskId, command, steerRunId);
         return true;
     }
 
@@ -125,6 +140,7 @@ internal sealed record SubagentTaskRequest(
     string? Prompt = null,
     string? SubagentType = null,
     string? TaskId = null,
-    string? Command = null);
+    string? Command = null,
+    Guid? SteerRunId = null);
 
 internal sealed record SubagentBatchRequest(IReadOnlyList<SubagentTaskRequest> Tasks, bool Background = false);

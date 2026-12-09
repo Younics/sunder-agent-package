@@ -533,6 +533,65 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.Single(delivery.ListLifecycleOutboxEvents(), e => e.Kind == AgentLifecycleEventKind.UserTurnAdded);
     }
 
+    [Fact]
+    public void ParentTaskSteersOnlyTheAddressedBusyChildOnce()
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var workspace = new AgentWorkspaceService(store).CreateWorkspace("Shared workspace").WorkspaceId;
+        var parentSession = store.CreateSession("Director", profileId: "director", workspaceId: workspace);
+        var admitted = store.AdmitUserTurn(new(Guid.NewGuid(), parentSession.SessionId, "director", workspace,
+            "Delegate the map", AgentRunAdmissionKind.Normal, null, new string('a', 64), []));
+        var parent = store.TryBeginAdmittedRunExecution(admitted.Run.Key, admitted.Run.Epoch, "Working")!.Run;
+        var now = DateTimeOffset.UtcNow;
+        var profile = new AgentProfileRecord("scout", "Scout", null, null, null, null, null, null, now, now);
+        var background = StartCall(parent, "launch", "delegate_tasks", """{"background":true,"tasks":[{"prompt":"Read","subagent_type":"scout"}]}""");
+        var request = new AgentChildRunRequest(parentSession.SessionId, parent.Key.RunId, parent.Key.RunRevision,
+            background.CallId, workspace, null, profile, "Read", "Scout");
+        var staged = store.StageChildAdmission(request, 0, background: true);
+        var accepted = store.ReadChildAdmissionReceipts(parent.Key, background.CallId)!;
+        Assert.Contains(staged.Admission.Run.Key.RunId.ToString("D"), accepted.Content);
+        Assert.NotNull(store.TryCompleteToolExecution(parent.Key, parent.Epoch, background.ExecutionId,
+            AgentToolExecutionStatus.Completed, accepted, accepted.ErrorCode!));
+        var preparing = Assert.Single(store.ListPreparingAdmissions(64));
+        var child = store.TryBeginAdmittedRunExecution(preparing.Key, preparing.Epoch, "Inspecting")!.Run;
+
+        const string message = "Trace the upper route instead.";
+        var arguments = System.Text.Json.JsonSerializer.Serialize(new { steer_run_id = child.Key.RunId, subagent_type = "scout", prompt = message });
+        var steer = StartCall(parent, "follow-up", "task", arguments);
+        var followup = request with { ParentToolCallId = steer.CallId, UserMessage = message, AgentKind = AgentDelegationProtocol.ChildSteering };
+        Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { ChildProfile = profile with { ProfileId = "builder" } }).Status);
+        Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { ParentSessionId = Guid.NewGuid() }).Status);
+        Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { UserMessage = "Different instructions" }).Status);
+        Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { WorkspaceId = "other" }).Status);
+        Assert.Throws<InvalidOperationException>(() => store.StageChildAdmission(followup, 0));
+        Assert.Null(store.ReadChildAdmissionReceipts(parent.Key, steer.CallId));
+        Assert.Equal(child.Key.SessionId, store.SteerChild(followup).SessionId);
+        using var reopened = new AgentLocalStore(scope.Context);
+        Assert.Equal(AgentRunStatus.Running, reopened.SteerChild(followup).Status);
+        Assert.False(reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
+        var turn = Assert.Single(reopened.DeliverSteers(child.Key, child.Epoch, completing: false));
+        Assert.Equal(child.Key.RunId, turn.RunId);
+        Assert.Contains(message, Assert.Single(turn.Items).TextContent);
+        Assert.Empty(reopened.DeliverSteers(child.Key, child.Epoch, completing: true));
+        Assert.Single(reopened.ListLifecycleOutboxEvents(), row => row.Kind == AgentLifecycleEventKind.UserTurnAdded);
+        Assert.Equal(child.Key, reopened.GetLatestRun(child.Key.SessionId)!.Key);
+        Assert.NotNull(reopened.TryTransitionRun(child.Key, child.Epoch, AgentRunStatus.Completed, "Finished"));
+        var next = reopened.AdmitUserTurn(new(Guid.NewGuid(), child.Key.SessionId, profile.ProfileId, workspace,
+            "Later task", AgentRunAdmissionKind.Normal, null, new string('b', 64), []));
+        var stale = StartCall(parent, "stale", "task", arguments);
+        Assert.Equal(AgentRunStatus.Failed, reopened.SteerChild(followup with { ParentToolCallId = stale.CallId }).Status);
+        Assert.Equal(next.Run.Key, reopened.GetLatestRun(child.Key.SessionId)!.Key);
+        Assert.Null(reopened.ReadChildAdmissionReceipts(parent.Key, stale.CallId));
+
+        AgentToolExecutionRecord StartCall(AgentDurableRunRecord run, string callId, string toolId, string json)
+        {
+            var preparation = Prepare(callId, toolId, json, toolId == "delegate_tasks", AgentDelegationProtocol.SubagentsPackage);
+            var execution = Assert.Single(store.TryPrepareToolExecutions(run.Key, run.Epoch, [preparation])!).Execution;
+            return store.TryStartToolExecution(run.Key, run.Epoch, execution.ExecutionId, execution.InvocationFingerprint)!.Execution;
+        }
+    }
+
     private static void VerifyCommittedJoin(AgentLocalStore restarted, AgentDurableRunRecord run,
         AgentUserTurnAdmissionResult first, AgentUserTurnAdmissionResult second)
     {
