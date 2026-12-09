@@ -97,6 +97,8 @@ public sealed class AgentLocalStoreDurableRunTests
         var first = store.AdmitNextQueuedInput()!.Run;
         var running = store.TryTransitionRun(first.Key, first.Epoch, AgentRunStatus.Running, "running")!.Run;
         Assert.Throws<AgentSubmissionAccessException>(() => Submit(b, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision));
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(
+            AgentLocalStore.ChildSteerCaller, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision));
         store.SetSubmissionGrant(sessionId, workspace, profile, b, true);
         var steer = Submit(b, Guid.NewGuid(), AgentInputMode.Steer, first.Key.RunRevision);
         Assert.Single(store.DeliverSteers(running.Key, running.Epoch, completing: false));

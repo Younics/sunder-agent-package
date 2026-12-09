@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
+using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 
 namespace Sunder.Package.Agent.Storage;
@@ -241,7 +242,12 @@ public sealed partial class AgentLocalStore
 
     private static int ExpectedChildCount(SqliteConnection connection, SqliteTransaction transaction, AgentToolExecutionRecord execution)
     {
-        if (execution.ToolId == "task") return 1;
+        if (execution.ToolId == "task")
+        {
+            var recorded = GetToolArgumentsJson(connection, transaction, execution.ExecutionId);
+            return AgentToolArgumentObject.TryParse(recorded, out var task, out _)
+                && !task!.TryGetProperty(AgentDelegationProtocol.SteerRunArgument, out _) ? 1 : 0;
+        }
         if (execution.ToolId != "delegate_tasks") return 0;
         var json = GetToolArgumentsJson(connection, transaction, execution.ExecutionId);
         return json is not null && AgentToolArgumentObject.TryParse(json, out var arguments, out _)
@@ -260,10 +266,17 @@ public sealed partial class AgentLocalStore
         var execution = GetToolExecutionByCallId(connection, transaction, parent.RunId, parent.RunRevision, callId);
         if (execution is not { Status: AgentToolExecutionStatus.Started, OwnerPackageId: AgentDelegationProtocol.SubagentsPackage }
             || execution.SessionId != parent.SessionId) return null;
+        if (execution.ToolId == "task" && GetInputReceipt(connection, transaction, ChildSteerCaller, execution.ExecutionId) is { } steer)
+        {
+            return steer.State == AgentInputState.Cancelled
+                ? new("task", "The child run ended before delivery.", IsError: true, ErrorCode: "subagent-steering-rejected")
+                : new("task", "Steering recorded for the child run.", BackendId: steer.SessionId.ToString("N"));
+        }
         var count = ExpectedChildCount(connection, transaction, execution);
         if (count == 0) return null;
         var background = HasBackgroundOptIn(connection, transaction, execution);
         var receipts = new List<AgentChildJoinTask>();
+        var handles = new List<string>();
         for (var slot = 0; slot < count; slot++)
         {
             var child = GetRunByUserTurnId(connection, transaction, ChildAdmissionTurnId(execution.ExecutionId, slot));
@@ -271,12 +284,13 @@ public sealed partial class AgentLocalStore
             var session = GetSession(connection, transaction, child.Key.SessionId);
             if (session is null || background != (session.AgentKind == AgentDelegationProtocol.BackgroundChild)) return null;
             receipts.Add(new(child.Key.SessionId, callId, session.Title, slot));
+            if (background) handles.Add($"{session.Title}: steer_run_id: {child.Key.RunId:D}");
         }
         var tasks = receipts.Select(task => new { childSessionId = task.ChildSessionId, childSessionTitle = task.Title,
             state = "queued", admissionSlot = task.AdmissionSlot }).ToArray();
         var payload = execution.ToolId == "task" ? JsonSerializer.Serialize(tasks[0]) : JsonSerializer.Serialize(new { tasks });
         return background
-            ? new(execution.ToolId, "Read-only tasks accepted in the background.", StructuredPayloadJson: payload,
+            ? new(execution.ToolId, "Read-only tasks accepted in the background.", Content: string.Join("\n", handles), StructuredPayloadJson: payload,
                 ErrorCode: AgentToolResultErrorCodes.BackgroundChildAdmitted)
             : new(execution.ToolId, "Waiting for recorded child work.", StructuredPayloadJson: payload,
                 ErrorCode: AgentToolResultErrorCodes.ChildAdmitted);

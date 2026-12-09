@@ -77,6 +77,7 @@ public sealed partial class AgentLocalStore
     private static string RenderInput(SqliteConnection connection, SqliteTransaction transaction, string caller, Guid requestId, string body)
     {
         if (caller == HumanCaller) return body;
+        if (caller == ChildSteerCaller) return $"Follow-up from the parent task:\n\n{body}";
         if (caller != BackgroundResultCaller) return $"Request from package {caller}:\n\n{body}";
 
         var child = GetRun(connection, transaction, requestId);
