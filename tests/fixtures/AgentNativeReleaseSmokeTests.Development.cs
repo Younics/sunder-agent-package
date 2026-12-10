@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
@@ -61,7 +62,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
                 archives.Keys.Select(id => id + ": " + diagnostics.DescribeStandardError(id))));
             Assert.Empty(await installed.GetInstalledAsync());
             AssertSamePackageIds(archives.Keys, GetWorkers(owner).Keys);
-            VerifyActiveFamily(services, rid);
+            VerifyActiveFamily(services, rid, archives[AgentPackageId]);
             Assert.All(owner.State.ActiveSession.LoadedPackageMap.Values, package =>
             {
                 Assert.Equal(PackageSourceKind.Dev, package.Source.Kind);
@@ -100,7 +101,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             var reload = await sessions.CommitStageAsync(stage.StageId!);
             CaptureWorkers(owner, observed, temporary);
             Assert.True(reload.Success, string.Join(Environment.NewLine, reload.Errors));
-            VerifyActiveFamily(services, rid);
+            VerifyActiveFamily(services, rid, archives[AgentPackageId]);
             Assert.All(staged, pair => Assert.Same(pair.Value, GetWorkers(owner)[pair.Key]));
             await AssertWorkersStoppedAsync(initial);
             await RecordWorkerMetricsAsync(GetWorkers(owner), projections, archives, rid, measurements, metrics, observed, temporary);
@@ -112,6 +113,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
                 await VerifyOwnerUnaryAndStreamAsync(services, owner, rid, appConnection, root);
             }
             if (TestsPackage(BuilderPackageId)) await VerifyMakerToolsWithAgentAsync(services, owner, root);
+            if (TestsPackage(BrowserPackageId)) await VerifyBrowserPanelAsync(services, appConnection, rid, root);
             if (TestsPackage(McpPackageId)) await VerifyMcpCallbackAsync(services, owner);
             if (TestsPackage(OpenAiPackageId)) await VerifyOpenAiAuthAsync(services);
             ExecutionRuntimeProcessObservation? crashed = TestsPackage(ShellPackageId) ? await VerifyCrashIsolationAsync(owner, observed, temporary) : null;
@@ -124,7 +126,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             CaptureWorkers(owner, observed, temporary);
             Assert.True(recovered.Success, string.Join(Environment.NewLine, recovered.Errors));
             AssertSamePackageIds(archives.Keys, GetWorkers(owner).Keys);
-            VerifyActiveFamily(services, rid);
+            VerifyActiveFamily(services, rid, archives[AgentPackageId]);
             if (crashed is { } retired) AssertReplacementProcess(retired, GetWorkers(owner)[ShellPackageId]);
             Assert.Empty(await installed.GetInstalledAsync());
             VerifyDatabases();
@@ -157,20 +159,48 @@ public sealed partial class AgentNativeReleaseSmokeTests
         });
     }
 
-    private static void VerifyActiveFamily(IServiceProvider services, string rid)
+    private static void VerifyActiveFamily(IServiceProvider services, string rid, string agentArchive)
     {
-        using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(
-            RequiredMakerPath("SUNDER_AGENT_REPOSITORY_ROOT", directory: true), "compatibility/agent-current-inventory.json")));
+        var repository = RequiredMakerPath("SUNDER_AGENT_REPOSITORY_ROOT", directory: true);
+        using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repository, "compatibility/agent-current-inventory.json")));
         var packages = inventory.RootElement.GetProperty("packages").EnumerateArray()
             .Where(row => row.GetProperty("packageId").GetString() is { } id && (TestsPackage(id) || id == AgentPackageId)).ToArray();
         AssertSamePackageIds(packages.Where(row => row.GetProperty("hasApp").GetBoolean()).Select(row => row.GetProperty("packageId").GetString()!),
             services.GetRequiredService<RuntimePackageUiService>().GetActiveSnapshots(rid).Select(item => item.PackageId));
-        var expected = packages.SelectMany(row => row.GetProperty("providers").EnumerateObject().Select(provider =>
-            (PackageId: row.GetProperty("packageId").GetString()!, ProviderId: provider.Name, ContractId: provider.Value.GetString()!)));
+        var expected = packages.SelectMany(AuthoredProviders).ToList();
+        if (!TestsPackage(AgentPackageId))
+        {
+            // The extension uses a verified published owner. Check its exact
+            // provider set before comparing the extension to current source.
+            using var archive = ZipFile.OpenRead(agentArchive);
+            using var stream = archive.GetEntry("manifest/sunder-package.json")!.Open();
+            using var manifest = JsonDocument.Parse(stream);
+            expected.AddRange(manifest.RootElement.GetProperty("provides").EnumerateArray().Select(provider =>
+                (AgentPackageId, provider.GetProperty("providerId").GetString()!, provider.GetProperty("contractId").GetString()!)));
+        }
         var active = services.GetRequiredService<RuntimeRpcCatalog>().GetSnapshot().Providers;
         Assert.All(active, item => Assert.Equal(SunderRpcProviderState.Active, item.State));
         Assert.Equal(expected.Order(),
             active.Select(item => (item.PackageId, item.ProviderId, item.ContractId)).Order());
+
+        IEnumerable<(string PackageId, string ProviderId, string ContractId)> AuthoredProviders(JsonElement row)
+        {
+            var id = row.GetProperty("packageId").GetString()!;
+            if (!TestsPackage(id)) yield break;
+            var hasCommands = true;
+            if (ReleasePackage is not null && id is ("younics.ai.agent.execution.local" or "younics.ai.agent.execution.docker"))
+            {
+                var directory = Path.GetDirectoryName(row.GetProperty("projectPath").GetString())!;
+                using var selection = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repository, directory, "sunder-contracts.lock.json")));
+                hasCommands = selection.RootElement.GetProperty("providerImports").TryGetProperty("executionCommands", out _);
+            }
+            foreach (var provider in row.GetProperty("providers").EnumerateObject())
+            {
+                var contract = provider.Value.GetString()!;
+                if (hasCommands || contract != "younics.ai.agent.execution.commands")
+                    yield return (id, provider.Name, contract);
+            }
+        }
     }
 
     private static async Task VerifySupervisedSnapshotAsync(IServiceProvider services, RuntimePackagePaths paths,

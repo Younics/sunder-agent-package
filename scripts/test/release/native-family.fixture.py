@@ -57,6 +57,7 @@ def create_producer(root):
              "projectPath": "src/P" + str(i) + "/P" + str(i) + ".csproj"}
             for i, package_id in enumerate(family.FAMILY_PACKAGE_IDS)]
     write(repository / "packages.json", {"packages": rows})
+    write(repository / "compatibility/agent-current-inventory.json", {"schemaVersion": 1, "packages": rows})
     write(repository / "eng/ci/native-release.json", {"installedProjectionGate": {
         "phase0BaselineBytes": 1000000, "requiredReductionPercent": 75, "maximumBytes": 250000}})
     for row in rows:
@@ -255,7 +256,7 @@ class NativeFamilyFixture(unittest.TestCase):
         before = {path.relative_to(self.handoff): inputs.digest(path.read_bytes()) for path in self.handoff.rglob("*") if path.is_file()}
         self.assemble()
         self.verify()
-        self.assertEqual(len(self.log.read_text().splitlines()), 15)
+        self.assertEqual(len(self.log.read_text().splitlines()), 16)
         # Exercise the real CLI/item boundary that the transport mock cannot model.
         # Percent-escaped semicolons look correct as text but evaluate as one RID.
         command = json.loads(self.log.read_text().splitlines()[0])
@@ -270,7 +271,7 @@ class NativeFamilyFixture(unittest.TestCase):
         self.assertEqual(list(inputs.RIDS), [item["Identity"] for item in json.loads(result.stdout)["Items"]["Rid"]])
         document = json.loads((self.output / "native-test-evidence.json").read_bytes())
         self.assertEqual(document["schemaVersion"], 3)
-        self.assertEqual(len(document["finalArtifacts"]), 15)
+        self.assertEqual(len(document["finalArtifacts"]), 16)
         for run in document["nativeRuns"]:
             for package in run["packages"]:
                 lock = self.repository / Path(package["workerProject"]).parent / "sunder-contracts.lock.json"
@@ -287,7 +288,7 @@ class NativeFamilyFixture(unittest.TestCase):
         report = json.loads(audit.read_bytes())
         self.assertEqual(set(family.FAMILY_PACKAGE_IDS), {row["packageId"] for row in report["packages"]})
         self.assertTrue(all({row["rid"] for row in package["rids"]} == set(inputs.RIDS) for package in report["packages"]))
-        self.assertTrue(all(row["installedProjection"]["bytes"] == 150000 and row["meetsInstalledProjectionGate"]
+        self.assertTrue(all(row["installedProjection"]["bytes"] == 160000 and row["meetsInstalledProjectionGate"]
             for row in report["family"]["rids"]))
 
     @patch.object(published_app, "release_provenance", fixture_app_release)
@@ -336,7 +337,7 @@ class NativeFamilyFixture(unittest.TestCase):
         self.assertEqual(set(inputs.RIDS), {run["rid"] for run in final["nativeRuns"]})
         self.assertEqual(1, len(self.log.read_text().splitlines()), "The owner must compose exactly once")
 
-    def test_selective_mixed_version_fanin_packs_two_but_tests_and_retains_all_fifteen(self):
+    def test_selective_mixed_version_fanin_packs_two_but_tests_and_retains_the_family(self):
         self.assemble()
         old_evidence = self.output / "native-test-evidence.json"
         old_bytes = {path.name: path.read_bytes() for path in self.output.glob("*.sunderpkg")}
@@ -419,8 +420,8 @@ class NativeFamilyFixture(unittest.TestCase):
         self.assertEqual(2, len(self.log.read_text().splitlines()))
         evidence = json.loads((output / "native-test-evidence.json").read_bytes())
         self.assertEqual(4, evidence["schemaVersion"])
-        self.assertEqual(15, len(evidence["finalArtifacts"]))
-        self.assertTrue(all(len(run["packages"]) == 2 and len(run["familyTests"]) == 15 for run in evidence["nativeRuns"]))
+        self.assertEqual(16, len(evidence["finalArtifacts"]))
+        self.assertTrue(all(len(run["packages"]) == 2 and len(run["familyTests"]) == 16 for run in evidence["nativeRuns"]))
         for row in plan_rows:
             if not row["selected"]:
                 name = selection.archive_name(row)
@@ -431,12 +432,12 @@ class NativeFamilyFixture(unittest.TestCase):
             expected = family.identity(str(plan_path), *VERSIONS[1:])
         bad = copy.deepcopy(evidence)
         bad["nativeRuns"][0]["familyTests"].pop()
-        with self.assertRaisesRegex(ValueError, "all fifteen Worker tests"):
+        with self.assertRaisesRegex(ValueError, "all scoped Worker tests"):
             family.verify_document(bad, output, family.release_rows(self.repository, str(plan_path)), expected)
 
         # The new producer retains one package/RID without a provisional archive.
         # Compose each selected package once, then bind all six smoke runs to those
-        # exact final bytes and the fourteen/thirteen unchanged family members.
+        # exact final bytes and the unchanged family members.
         leaves, candidates, final, smoke = (self.work / name for name in ("component-leaves", "component-candidates", "component-final", "component-smoke"))
         with patch.dict(os.environ, env):
             for row in plan_rows:

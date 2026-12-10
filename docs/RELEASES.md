@@ -1,6 +1,6 @@
 # Agent package releases
 
-**The unit of release is one package.** Each of the 15 projects in
+**The unit of release is one package.** Each of the 16 projects in
 `packages.json` owns its literal `<Version>`. A protected `main` push starts
 [Release](../.github/workflows/sunder-package-release.yml). It compares each
 project against published releases in its own major. An unchanged version
@@ -52,6 +52,9 @@ published owner can still ship.
 When selected, the owner completes all five steps before the extension wave
 resolves its locked dependencies. Otherwise the extension wave starts directly.
 
+Browser requires its Chromium-backed view and tool tests on each RID before
+retaining the tested leaf. The development and installed archive checks exercise
+its owner-only panel RPC through the shipped App and bundled Host.
 MCP tests its projected native library; OpenAI tests its auth flow; Memory
 tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds

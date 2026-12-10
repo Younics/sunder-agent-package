@@ -391,6 +391,7 @@ public sealed class SolutionPackageInventoryTests
     {
         var expectedFamilies = new HashSet<string>(StringComparer.Ordinal)
         {
+            "younics.ai.agent.tools.browser",
             "younics.ai.agent.tools.files",
             "younics.ai.agent.tools.shell",
             "younics.ai.agent.tools.web",
@@ -428,7 +429,7 @@ public sealed class SolutionPackageInventoryTests
                 ((string?)item.Attribute("Include"))?.Contains(".Legacy.cs", StringComparison.Ordinal) == true);
         }
 
-        Assert.Equal(13, workers.Count(static worker => worker.HasAppRole));
+        Assert.Equal(14, workers.Count(static worker => worker.HasAppRole));
         Assert.Equal(
             [
                 "younics.ai.agent.tools.files",

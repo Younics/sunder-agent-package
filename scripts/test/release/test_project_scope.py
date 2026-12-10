@@ -43,7 +43,7 @@ class ProjectScopeTests(unittest.TestCase):
         self.assertEqual(3, len(commands))
         self.assertFalse(any(unrelated["projectPath"] in command[2] for command in commands))
         with patch.object(project_scope.subprocess, "run", side_effect=AssertionError("no evaluation for explicit full graph")):
-            self.assertEqual(15, len(project_scope.packages(self.source, ["Sunder.AgentPackage.slnx"], {}, {})))
+            self.assertEqual(16, len(project_scope.packages(self.source, ["Sunder.AgentPackage.slnx"], {}, {})))
 
     def test_discovery_covers_owned_test_dependencies_in_the_scoped_handoff(self):
         owner, component = self.rows[:2]

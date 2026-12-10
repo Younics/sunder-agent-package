@@ -55,10 +55,10 @@ export async function checkPackageBoundaries({ inventoryText, expectedText, reti
     const expected = JSON.parse(expectedText ?? await readFile(resolve(root, "compatibility/agent-current-inventory.json"), "utf8"));
     const inventory = JSON.parse(inventoryText ?? await readFile(resolve(root, "packages.json"), "utf8"));
     const coordinates = (entries) => entries.map(({ key, packageId, projectPath }) => [key, packageId, projectPath]).sort();
-    if (expected.packages.length !== 15 || !Array.isArray(inventory.packages)
+    if (expected.packages.length !== 16 || !Array.isArray(inventory.packages)
       || JSON.stringify(coordinates(inventory.packages)) !== JSON.stringify(coordinates(expected.packages))
       || inventory.packages.some((value) => value.artifactType !== "sunderpkg")) {
-      return { mode: "invalid", failures: ["Inventory must contain the exact 15 current project/package pairs and only sunderpkg artifacts."] };
+      return { mode: "invalid", failures: ["Inventory must contain the exact 16 current project/package pairs and only sunderpkg artifacts."] };
     }
     if (typeof inventory.releaseVersion !== "string"
       || !/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$/u.test(inventory.releaseVersion))
@@ -96,5 +96,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (result.failures.length) {
     for (const failure of result.failures) process.stderr.write(failure + "\n");
     process.exitCode = 1;
-  } else process.stdout.write("Current 15-package dependency/artifact boundary passed.\n");
+  } else process.stdout.write("Current 16-package dependency/artifact boundary passed.\n");
 }

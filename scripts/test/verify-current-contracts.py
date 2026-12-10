@@ -2,7 +2,7 @@
 """Verify CURRENT contracts against independently authored expectations.
 
 --source-only audits current declarations/topology without build outputs.
---evidence consumes a complete current 15-family qualified-artifact input index.
+--evidence consumes a complete current qualified-artifact input index.
 --propose prints a candidate byte record for separate review; it never writes an
 expectation, baseline, lock, qualification, or source file. Default evidence mode
 compares the qualified proposal to the separately reviewed byte records.
@@ -38,10 +38,10 @@ def expected_inventory(root):
     expected = release.load(root / INVENTORY)
     require(expected["schemaVersion"] == 1, "Unsupported current inventory")
     packages, contracts = index(expected["packages"], "packageId"), index(expected["contracts"], "contractId")
-    require(len(packages) == 15 and len({p["projectPath"] for p in packages.values()}) == 15
-            and sum(p["hasApp"] for p in packages.values()) == 13, "Expected 15 project/package pairs and 13 App roles")
-    require(len(contracts) == 34 and sum(c["exposure"] == "public" for c in contracts.values()) == 20
-            and sum(c["exposure"] == "package" for c in contracts.values()) == 14, "Expected 20 public / 14 private contracts")
+    require(len(packages) == 16 and len({p["projectPath"] for p in packages.values()}) == 16
+            and sum(p["hasApp"] for p in packages.values()) == 14, "Expected 16 project/package pairs and 14 App roles")
+    require(len(contracts) == 35 and sum(c["exposure"] == "public" for c in contracts.values()) == 20
+            and sum(c["exposure"] == "package" for c in contracts.values()) == 15, "Expected 20 public / 15 private contracts")
     release.closed(expected["platform"], "contractId authorityKind authorityId version")
     require({key: expected["platform"][key] for key in ("contractId", "authorityKind", "authorityId")}
             == dict(contractId=STACK, authorityKind="platform", authorityId="sunder.core"), "Platform authority differs")
@@ -83,7 +83,7 @@ def verify_source(root, expected):
         if package:
             providers.setdefault(package["packageId"], []).extend(re.findall(r'\[SunderServiceProvider\([^\]]*ProviderId\s*=\s*"([^"]+)"', text))
     require(sorted(public) == sorted(c["contractId"] for c in expected["contracts"] if c["exposure"] == "public"),
-            "Authored public declarations differ from the approved 19-API inventory")
+             "Authored public declarations differ from the reviewed API inventory")
     # This private service intentionally uses the ordinary-service default identity.
     profile = release.source_file(root, "src/Sunder.Package.Agent/Services/AgentProfileService.cs").read_text(encoding="utf-8-sig")
     require("[SunderService]" in profile and "class AgentProfileService" in profile, "Default private profile service differs")
@@ -299,7 +299,7 @@ def propose(root, evidence_path, expected, inventory):
     require(evidence["inventorySha256"] == release.file_sha(root / INVENTORY), "Qualified input inventory differs")
     packages = index(expected["packages"], "packageId")
     rows = index(evidence["packages"], "packageId")
-    require(rows.keys() == packages.keys(), "All 15 qualified family inputs are required")
+    require(rows.keys() == packages.keys(), "All 16 qualified family inputs are required")
     records, inputs = [], {}
 
     def pin(path, sha=None):
@@ -418,7 +418,7 @@ def main():
         expected, inventory = expected_inventory(root)
         verify_source(root, expected)
         if args.source_only:
-            print("Current source inventory: 15 packages, 13 App / 15 Worker, 20 public / 14 private.")
+            print("Current source inventory: 16 packages, 14 App / 16 Worker, 20 public / 15 private.")
             return 0
         proposed = propose(root, args.evidence, expected, inventory)
         if args.propose: print(json.dumps(proposed, ensure_ascii=False, indent=2))

@@ -149,7 +149,7 @@ class AgentPipelineTests(unittest.TestCase):
         store.api.side_effect = [dict(object=dict(type="commit", sha="c" * 40))]
         with self.assertRaises(ValueError): pipeline.remote_tag(store, "a" * 40)
 
-    def test_public_postchecks_require_all_fifteen_exact_identities_and_current_rid_roles(self):
+    def test_public_postchecks_require_all_exact_identities_and_current_rid_roles(self):
         provenance = self.provenance()
         rids = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")
         manifest = dict(version="2.0.0", targets=[dict(role=role, rid=rid, kind="worker" if role == "runtime" else "avalonia",
@@ -161,7 +161,7 @@ class AgentPipelineTests(unittest.TestCase):
         def http(registry, route, payload):
             request = json.loads(payload); calls.append(request)
             self.assertEqual("/api/v1/packages/resolve-package-changes", route)
-            self.assertEqual(15, len(request["packages"]))
+            self.assertEqual(16, len(request["packages"]))
             rid = request["compatibility"]["rid"]
             self.assertEqual({"profiles", "rid"}, set(request["compatibility"]))
             app, worker = request["compatibility"]["profiles"]

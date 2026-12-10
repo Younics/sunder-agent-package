@@ -1,7 +1,4 @@
 <Solution>
-  <Folder Name="/Extensions/">
-    <Project Path="extensions/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj" />
-  </Folder>
   <Folder Name="/Packages/">
     <Project Path="src/Sunder.Agent.Execution.Common/Sunder.Agent.Execution.Common.csproj" />
     <Project Path="src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" />
@@ -16,6 +13,7 @@
     <Project Path="src/Sunder.Package.Agent.Provider.OpenAI/Sunder.Package.Agent.Provider.OpenAI.csproj" />
     <Project Path="src/Sunder.Package.Agent.Skills/Sunder.Package.Agent.Skills.csproj" />
     <Project Path="src/Sunder.Package.Agent.Subagents/Sunder.Package.Agent.Subagents.csproj" />
+    <Project Path="src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj" />
     <Project Path="src/Sunder.Package.Agent.Tools.Files/Sunder.Package.Agent.Tools.Files.csproj" />
     <Project Path="src/Sunder.Package.Agent.Tools.Shell/Sunder.Package.Agent.Tools.Shell.csproj" />
     <Project Path="src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj" />

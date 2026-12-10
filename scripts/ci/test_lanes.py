@@ -80,7 +80,7 @@ def run_project(state_path, source, project, common, filter_value, output):
     if not cases:
         return 0
     # The all-family case owns bounded child builds and the existing CI job budget;
-    # one ordinary-case watchdog must not truncate its fifteen-family production.
+    # one ordinary-case watchdog must not truncate production of the full family.
     # The owner handoff also runs several individually bounded source builds
     # sequentially. Its inactivity budget must cover the whole recovery probe.
     hang_timeout = "30m" if OWNER_ROLE_HANDOFF in cases else "15m"

@@ -15,7 +15,7 @@ import zlib
 import native_runtime_evidence as runtime_evidence
 
 from agent_release import (
-    FAMILY_PACKAGE_IDS, FAMILY_PROJECTS, owned_contracts, has_public_evidence, source_role_use_evidence,
+    FAMILY_PACKAGE_IDS, require_reviewed_family, owned_contracts, has_public_evidence, source_role_use_evidence,
     validate_role_uses, version as semantic_version,
 )
 from native_release_inputs import (
@@ -30,10 +30,8 @@ MAX_PROVENANCE = 256 * 1024 * 1024
 
 def inventory(repository):
     rows = json_file(repository / "packages.json")["packages"]
-    require(len(rows) == len(FAMILY_PROJECTS) and all(row["artifactType"] == "sunderpkg" for row in rows)
-            and len({row["packageId"].lower() for row in rows}) == len(rows)
-            and len({row["projectPath"].lower() for row in rows}) == len(rows), "Expected the complete unique runtime family")
-    require({row["packageId"] for row in rows} == set(FAMILY_PACKAGE_IDS), "Expected the exact AI Agent runtime family")
+    require_reviewed_family(repository, rows)
+    require(len({row["projectPath"].lower() for row in rows}) == len(rows), "Expected unique runtime family project paths")
     for row in rows:
         require(re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", row["packageId"]), "Invalid package ID")
         relative(row["projectPath"], 1024, 32)
@@ -203,7 +201,7 @@ def validate_run(run, expected, rows):
     if expected["schemaVersion"] in (4, 5, 6):
         tests = run["familyTests"]
         require(type(tests) is list and len(tests) == len(expected["familyVersions"]) and {test["packageId"] for test in tests} == set(expected["familyVersions"]),
-                "Selective native builds still require all fifteen Worker tests")
+                 "Selective native builds still require all scoped Worker tests")
         for test in tests:
             keys(test, "packageId testedArchive metricsSha256 metricsSize metrics")
             record_shape(test["testedArchive"], test["packageId"] + "." + expected["familyVersions"][test["packageId"]] + ".sunderpkg")

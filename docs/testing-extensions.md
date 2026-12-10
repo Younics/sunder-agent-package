@@ -83,7 +83,7 @@ test directory. Framework-neutral helpers compile in the existing support librar
 No executable suite links C# source from another executable suite.
 Main's cross-family inventory and App-contribution assertions load read-only
 canonical roles explicitly; they do not depend on old App copies in its test output.
-Its remaining Worker references still build all fifteen canonical families.
+Its Worker references build all sixteen canonical families.
 
 Large component suites use behavior owners such as `WorkspacePersistenceTests`,
 `WorkspaceEditingTests`, `ChatSnapshotHandlerTests`, `RuntimeGatewayReplayTests`,
@@ -97,7 +97,7 @@ boundaries; rendered tests retain their existing assembly-wide serialization.
 The ten public-service behavior probes in Integration's
 `AgentPublicSourceMigrationTests.BehaviorCases.cs` have separate test results and
 can be selected independently; the contract/shape check no longer runs them all
-behind one failure. The fresh fifteen-family artifact case remains unchanged.
+behind one failure.
 Source CI runs ordinary solution tests first with that case excluded, then runs
 the required case in Integration. Both steps feed the same complete TRX audit;
 artifact production must not overlap tests reading canonical role outputs.
@@ -154,7 +154,7 @@ dotnet test tests/Sunder.Package.Agent.Integration.Tests/Sunder.Package.Agent.In
   --filter FullyQualifiedName~AgentSourceArtifactMigrationTests.CompleteOwnerArtifact_DerivesConsumerAndProviderLocksFromFreshSourcePayload
 ```
 
-This deliberately expensive case builds and packs all fifteen canonical roots,
+This deliberately expensive case builds and packs all sixteen canonical roots,
 uses fresh owner archives for dependent selections, checks generated App/Worker
 composition and policy, exercises process/lifecycle behavior, and proves unchanged
 authored evidence and deterministic repacking. Missing required inputs must fail the
@@ -211,7 +211,7 @@ this refactor.
 ## Current expectations and inert history
 
 Current role tests use generated implementations checked against the independent
-15-package, 20-public/14-private inventory and separately reviewed contract-byte
+16-package, 20-public/15-private inventory and separately reviewed contract-byte
 records. See [current test baseline](current-test-baseline.md) for required inputs
 and the invariant transfer from removed historical readers.
 

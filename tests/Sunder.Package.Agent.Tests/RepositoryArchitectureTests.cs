@@ -103,9 +103,9 @@ public sealed partial class RepositoryArchitectureTests
     public void AllRpcBindings_AreGeneratedFromTheirExactDescriptors()
     {
         var bindings = CanonicalDescriptorInventory.Read();
-        Assert.Equal(34, bindings.Count);
+        Assert.Equal(35, bindings.Count);
         Assert.Equal(20, bindings.Count(static binding => binding.Exposure == "public"));
-        Assert.Equal(14, bindings.Count(static binding => binding.Exposure == "package"));
+        Assert.Equal(15, bindings.Count(static binding => binding.Exposure == "package"));
         foreach (var binding in bindings)
         {
             var generatedPath = Path.Combine(CanonicalPackageRoles.Analysis(binding.ProjectDirectory), "bindings", binding.Slot + ".g.cs");

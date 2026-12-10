@@ -27,6 +27,7 @@ namespace Sunder.Runtime.Host.Tests;
 public sealed partial class AgentNativeReleaseSmokeTests
 {
     private const string AgentPackageId = "younics.ai.agent";
+    private const string BrowserPackageId = "younics.ai.agent.tools.browser";
     private const string BuilderPackageId = "younics.sunder.package.maker";
     private const string McpPackageId = "younics.ai.agent.mcp";
     private const string OpenAiPackageId = "younics.ai.agent.provider.openai";
@@ -181,6 +182,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             sessionOwner.MarkReady();
             if (TestsPackage(AgentPackageId))
                 await VerifyOwnerUnaryAndStreamAsync(provider, sessionOwner, rid, appConnection, root);
+            if (TestsPackage(BrowserPackageId)) await VerifyBrowserPanelAsync(provider, appConnection, rid, root);
             if (TestsPackage(McpPackageId)) await VerifyMcpCallbackAsync(provider, sessionOwner);
             if (TestsPackage(OpenAiPackageId)) await VerifyOpenAiAuthAsync(provider);
             ExecutionRuntimeProcessObservation? crashedShellProcess = TestsPackage(ShellPackageId)
@@ -877,6 +879,14 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Assert.False(string.IsNullOrWhiteSpace(mutation.GetProperty("profile").GetProperty("profileId").GetString()));
             Assert.Equal("Native release smoke", mutation.GetProperty("profile").GetProperty("displayName").GetString());
         }
+    }
+
+    private static async Task VerifyBrowserPanelAsync(IServiceProvider services, RuntimeConnectionInfo connection, string rid, string root)
+    {
+        await using var app = await NativeAppRpcProxy.CreateAsync(services, BrowserPackageId, rid, connection, Path.Combine(root, "browser-app"));
+        var tabs = await app.InvokeAsync("younics.ai.agent.tools.browser.surface", "browser-surface", "list-tabs",
+            JsonSerializer.SerializeToElement(new { }), content: false);
+        Assert.Empty(tabs.EnumerateArray());
     }
 
     private static SunderRpcContentReference ReadContentReference(JsonElement value)

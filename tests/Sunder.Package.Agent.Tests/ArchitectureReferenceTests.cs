@@ -326,6 +326,11 @@ public sealed class ArchitectureReferenceTests
                 Assert.Equal(new[] { "AgentToolPresentationMarkdown.cs", "PresentationStyles.axaml" },
                     directSharedItems.Select(include => Path.GetFileName(include!.Replace('\\', '/'))).Order(StringComparer.Ordinal));
             }
+            else if (projectName == "Sunder.Package.Agent.Tools.Browser")
+            {
+                Assert.Empty(sharedImports);
+                Assert.Empty(directSharedItems);
+            }
             else
             {
                 Assert.Single(sharedImports);

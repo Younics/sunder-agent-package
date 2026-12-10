@@ -24,9 +24,7 @@ internal static class CurrentPackagePolicyAssertions
             foreach (var field in new[] { "packageId", "selectedPackageVersion", "selectedPackageContentIdentity", "publicInventorySha256" })
                 Assert.Equal(field == "packageId" ? CurrentContractInventory.AgentId : Text(pinned, field), Text(imported, field));
             publicIds = CurrentContractInventory.SelectedPublicContracts(pinned);
-            if (!declared.RootElement.GetProperty("providerImports").TryGetProperty("executionCommands", out _))
-                expectedProviders = package.Providers.Where(entry => entry.Value != "younics.ai.agent.execution.commands")
-                    .ToDictionary(StringComparer.Ordinal);
+            expectedProviders = CurrentContractInventory.SelectedProviders(package, declared.RootElement);
         }
         var uses = CurrentContractInventory.Uses(package, publicIds);
         var owned = CurrentContractInventory.Contracts.Where(value => value.PackageId == package.PackageId).Select(value => value.ContractId);

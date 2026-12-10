@@ -14,7 +14,7 @@ This repository contains the public first-party Sunder Agent package family.
 - `src/Sunder.Package.Agent` -- main Agent package.
 - `src/Sunder.Package.Agent.Builder` -- package project creation, prerequisite, build, and publish package.
 - `tests/Sunder.Package.Agent.Tests/Fixtures/PreCanonicalProjects` -- inert protected history for removed projects and wrappers; never compile, reconstruct, or consume it in current tests/build/release. Preserve frozen evidence and genuine domain interfaces byte-for-byte.
-- `compatibility/agent-current-inventory.json` -- independently reviewed current test expectations: 15 package/project pairs, 13 App / 15 Worker roles, 20 public / 14 private contracts. See `docs/current-test-baseline.md` for qualification and byte-record review.
+- `compatibility/agent-current-inventory.json` -- independently reviewed current test expectations: 16 package/project pairs, 14 App / 16 Worker roles, 20 public / 15 private contracts. See `docs/current-test-baseline.md` for qualification and byte-record review.
 - `src/Sunder.Agent.Execution.Common` -- retained execution support boundary; it is not part of the 26-project retirement set.
 - `src/Sunder.Package.Agent.Execution.*` -- execution backends.
 - `src/Sunder.Package.Agent.Provider.*` -- model/provider integrations.
@@ -43,7 +43,7 @@ acceptance assertions intact. Product projects must not reference `Sunder.App` o
 - `Sunder.Package.Build` generates manifests, composes `sunder-dev` on build, and emits `.sunderpkg` through direct `PackSunderPackage` on the canonical project.
 - Every family has one root, unsuffixed authored Library package project. Core generates isolated exact-RID framework-dependent Worker V2 and optional App roles from that source. Current validation has no pre-V1 migration prerequisite; native/prebuilt, performance and production-release gates remain separate.
 - Local unpublished-family development selects validated `.sunderpkg` candidates and a local Core catalog without a Registry; local selections omit `registryOrigin`. Published dependency selection uses an explicit pinned Registry. Publication evidence is separate.
-- `packages.json` contains exactly 15 canonical archive entries. Native fan-in must preserve tested/prebuilt role bytes through Core's qualified role-input evidence and explicit selection; it must not restore, compile or rebuild those inputs. See `docs/native-release-inputs.md` and `docs/cold-release-inputs.md`.
+- `packages.json` contains exactly 16 canonical archive entries. Native fan-in must preserve tested/prebuilt role bytes through Core's qualified role-input evidence and explicit selection; it must not restore, compile or rebuild those inputs. See `docs/native-release-inputs.md` and `docs/cold-release-inputs.md`.
 
 ## Build And Test
 
@@ -56,6 +56,6 @@ dotnet test tests/Sunder.Package.Agent.Provider.OpenAI.Tests/Sunder.Package.Agen
 These are full-project checks, not the default inner loop. During iteration, filter
 the changed class/method in its owning test project and add only relevant consumer/
 security regressions. Run the full affected project at a coherent integration point.
-The required all-family source-artifact lane builds fifteen families and
+The required all-family source-artifact lane builds sixteen families and
 belongs at integration checkpoints or shared generator/contract changes; do not repeat
 it after every local edit. Keep its required-input and final acceptance gates intact.

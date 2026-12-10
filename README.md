@@ -44,6 +44,7 @@ folders. Local API selection uses exact candidates and a Core catalog without a 
 | LM Studio | `younics.ai.agent.provider.lmstudio` | Local chat and embeddings |
 | Local Execution | `younics.ai.agent.execution.local` | Host-user execution |
 | Docker Execution | `younics.ai.agent.execution.docker` | Docker-backed execution |
+| Browser | `younics.ai.agent.tools.browser` | Shared Browser tabs and offline workspace previews; requires Chrome or Chromium |
 | Files | `younics.ai.agent.tools.files` | Structured filesystem tools and permission surface |
 | Shell | `younics.ai.agent.tools.shell` | Shell tools and permission surface |
 | Web | `younics.ai.agent.tools.web` | Fetch and search |
@@ -53,8 +54,8 @@ folders. Local API selection uses exact candidates and a Core catalog without a 
 | Subagents | `younics.ai.agent.subagents` | Child sessions and orchestration |
 | Sunder Package Maker | `younics.sunder.package.maker` | Local package creation, SDKs, builds, live reload and archives |
 
-`packages.json` owns the 15-archive inventory. `Sunder.Agent.Execution.Common` is a
-retained implementation library, not a sixteenth runtime package.
+`packages.json` owns the 16-archive inventory. `Sunder.Agent.Execution.Common` is a
+retained implementation library.
 
 ## Recommended Starting Sets
 
@@ -97,11 +98,10 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 
 ## 2.x Compatibility Policy
 
-The 15 runtime packages share the 2.x family line. Public APIs owned by
-`younics.ai.agent` started their new identity families at `1.0.0`; `chat-provider`
-and `execution-target` now use locally reviewed `2.0.0` successors, retaining frozen
-`1.0.0` history. The other sixteen remain at `1.0.0`; private contracts follow package
-version `2.0.0`. The platform-owned `sunder.stack.contributor` stays
+Each package has its own version. Browser joins the Agent 2.x family at `0.1.0`.
+Public APIs owned by `younics.ai.agent` retain their independent reviewed versions
+and frozen history; private contracts follow their owning package's version.
+The platform-owned `sunder.stack.contributor` stays
 at `2.0.0`. Runtime IDs and current test expectations follow the
 [current inventory](compatibility/agent-current-inventory.json); C# project, assembly
 and authored namespace names remain stable. No Protocol package

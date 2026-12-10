@@ -1,8 +1,8 @@
 # Agent Service Contracts
 
 Agent exposes five owned concrete public services—RuntimeCatalog, RunControl,
-WorkspaceExecutionResolver, ChildRunExecutor and SessionSubmissions—and 14 declaration-only extension
-contracts. Providers implement the imported generated interfaces. All 15 package
+WorkspaceExecutionResolver, ChildRunExecutor and SessionSubmissions—and 15 declaration-only extension
+contracts. Providers implement the imported generated interfaces. All 16 package
 families use one authored project with generated Worker/App roles.
 
 ## Current Source
@@ -80,7 +80,7 @@ evidence and separate review against source intent.
 
 ## Current Compatibility
 
-All 20 public APIs start at `1.0.0`, independently of the package version; the 14 private
+All 20 public APIs start at `1.0.0`, independently of the package version; the 15 private
 APIs follow package SemVer. Qualified current receipts propose byte records, while
 the independent test inventory and functional suites constrain expected methods,
 values, errors, deadlines, authority and role grants. Historical captures remain

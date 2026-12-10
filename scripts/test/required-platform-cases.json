@@ -2,6 +2,38 @@
   "schemaVersion": 1,
   "requirements": [
     {
+      "owner": "younics.ai.agent.tools.browser",
+      "mode": "source",
+      "rids": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
+      "className": "Sunder.Package.Agent.Tests.BrowserToolTests",
+      "methodName": "DesktopTabStaysVisibleAddressableAndSessionOwned",
+      "expectedCount": 1
+    },
+    {
+      "owner": "younics.ai.agent.tools.browser",
+      "mode": "source",
+      "rids": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
+      "className": "Sunder.Package.Agent.Tests.BrowserToolTests",
+      "methodName": "CancellingNavigationClosesOnlyItsOwnTab",
+      "expectedCount": 1
+    },
+    {
+      "owner": "younics.ai.agent.tools.browser",
+      "mode": "source",
+      "rids": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
+      "className": "Sunder.Package.Agent.Tests.BrowserPackageViewTests",
+      "methodName": "PanelRejectsInputFromThePreviousViewportOrDocument",
+      "expectedCount": 1
+    },
+    {
+      "owner": "younics.ai.agent.tools.browser",
+      "mode": "source",
+      "rids": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
+      "className": "Sunder.Package.Agent.Tests.BrowserPackageViewTests",
+      "methodName": "PackagePanelDisplaysAndInteractsWithTheExactAgentTab",
+      "expectedCount": 1
+    },
+    {
       "owner": "younics.sunder.package.maker",
       "mode": "source",
       "rids": ["win-x64", "win-arm64"],

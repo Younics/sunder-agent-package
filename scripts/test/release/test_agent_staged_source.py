@@ -172,6 +172,7 @@ class StagedSourceTests(unittest.TestCase):
         with patch.object(package_release, "ROOT", source):
             package_release.prepare_retained_contract_records(plan, self.directory)
             self.assertEqual(original, (self.directory / f"contract-records-{locator['sha256']}.json").read_bytes())
+            self.assertEqual(inventory.read_bytes(), (self.directory / f"contract-inventory-{locator['sha256']}.json").read_bytes())
             row["retainedArchive"] = dict(archive, sha256="b" * 64)
             with self.assertRaisesRegex(r.Invalid, "original producer"):
                 package_release.prepare_retained_contract_records(plan, self.directory)

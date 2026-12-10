@@ -48,13 +48,14 @@ No new invocation authority or permission to replay mutations is introduced.
 
 | Boundary | Expected |
 | --- | --- |
-| Canonical project/package pairs | 15, including C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
-| Roles | 15 exact-RID framework-dependent Worker V2; 13 App (Files and Web have no App) |
+| Canonical project/package pairs | 16, including Browser and C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
+| Roles | 16 exact-RID framework-dependent Worker V2; 14 App (Files and Web have no App) |
 | Public APIs | 20: `runtime-catalog` at `5.0.0`; `prompt-context-contributor` / `run-control` at `4.0.0`; `chat-provider` / `durable-lifecycle-observer` / `system-prompt-contributor` / `tool-source` at `3.0.0`; `execution-target` / `selectable-capability-provider` at `2.0.0`; eleven at `1.0.0`, including `execution-commands` and `session-submissions`; five concrete owner services, fifteen declaration-only contracts |
-| Private APIs | 14 at the authored package versions: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Shell Commands; Skills; Subagents |
-| Providers | 69 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
+| Private APIs | 15 at the authored package versions: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Browser panel; Shell Commands; Skills; Subagents |
+| Providers | 73 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
 | Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
-| Package-wide API consumers | MCP, Memory, Skills, Subagents, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
+| Package-wide API consumers | MCP, Memory, Skills, Subagents, Browser, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
+| Browser | Owner-only App surface for listing tabs, receiving panel requests, reading frames, and sending input. The Worker preserves the pinned Agent selection and provides tools, permissions and session cleanup. |
 | Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
@@ -83,7 +84,7 @@ and model projection alongside both additive APIs.
 
 The initial `agent-current-contracts.json` is now populated from qualified current
 artifacts and separate source/intent review. Only Agent owns a public baseline file;
-the fourteen private/provider-only families use qualified baseline absence. No
+the fifteen private/provider-only families use qualified baseline absence. No
 pre-V1 history or publication record is inherited. Docker's current capability set
 omits `role-local-workspace.v1`, confirmed by its generated role closure after the
 storage-validation cleanup. SDK freeze and native/release acceptance remain separate.
@@ -189,7 +190,7 @@ are ignored by the current typed projection and remain covered by content erasur
 
 | Unique invariant previously coupled to history | Current owner |
 | --- | --- |
-| Fifteen exact canonical projects; Library authoring; six RID defaults; no authored split roles, bootstrap targets or nested build overrides | `CurrentCompatibilityTests.CurrentTopology_*` |
+| Sixteen exact canonical projects; Library authoring; six RID defaults; no authored split roles, bootstrap targets or nested build overrides | `CurrentCompatibilityTests.CurrentTopology_*` |
 | Explicit `GetSunderPackageRoleReference` Worker/App selection; real solution/reference targets; captures excluded from compilation | `CurrentCompatibilityTests`, existing `ArchitectureReferenceTests` |
 | Full provider/consumer/contract closure, required/action grants, audience, authority, dependencies, package/provider/platform imports and capabilities | `CurrentPackagePolicyAssertions`, used by both current outputs and `AgentSourceArtifactMigrationTests.Policy` |
 | Independent exact descriptor/ABI bytes; public owned baseline and generated receipt agreement | `CurrentContractRecords`, `CanonicalDescriptorInventory`, `RepositoryArchitectureTests`, `PackageFamilyArchiveContractTests` |
@@ -197,7 +198,7 @@ are ignored by the current typed projection and remain covered by content erasur
 | Current source-backed secrets, cancellation, failed activation, App/Worker isolation and stack behavior | `CredentialSourceMigrationTests`, `OpenAiManagementSourceTests`, `AgentOwnerSourceMigrationTests` (only historical reads removed) |
 | Workspace-path persistence, atomic aggregate rollback/concurrency and explicit current config | `WorkspacePersistenceTests.AgentWorkspaceService_SaveWorkspacePathsAndDocuments_PersistsHydratedWorkspace`, aggregate-stage/concurrency cases, Local/Docker config and editor suites |
 | Full exact-activation stale-identity matrix, post-invoke invalidation, pre-cancel no-dispatch, receiver retirement/drain and scope disposal | Existing `VerifyAgentExecutionConsumer` and `VerifyAgentWorkspaceEditorConsumer`; migrator-only duplicates removed |
-| Real all-family build/pack/import/activation and behavioral/security probes | `CompleteOwnerArtifact_DerivesConsumerAndProviderLocksFromFreshSourcePayload`; all fifteen family calls and required-input flag retained |
+| Real all-family build/pack/import/activation and behavioral/security probes | `CompleteOwnerArtifact_DerivesConsumerAndProviderLocksFromFreshSourcePayload`; every family and the required-input flag |
 | Exact skip owner/reason/platform/capability and actual test identities | `generate-test-duration-report.py`; current owners only, no reverse mapping or alternate hash acceptance |
 | No Protocol package dependency, build/release path or artifact | Offline boundary fixtures, evaluated project checks and existing archive/deps checks; no remote absence audit |
 
@@ -231,7 +232,7 @@ These intentional changes require a fresh all-family qualified-artifact proposal
 and semantic review before replacing current byte records. Earlier toolchain and
 detail-refresh results do not qualify this refactor.
 
-The verifier consumes a complete index with this shape (all fifteen rows required):
+The verifier consumes a complete index with this shape (all sixteen rows required):
 
 ```json
 {
@@ -264,7 +265,7 @@ content identity and public inventory. It checks the `execution-commands` and
 package version must reproduce the original projection byte-for-byte. Only Local and
 Docker add the corresponding provider import.
 
-`--propose` prints `schemaVersion`, `inventorySha256`, all 34 canonical descriptor
+`--propose` prints `schemaVersion`, `inventorySha256`, all 35 canonical descriptor
 records and qualified-input hashes. Review this output against the authored
 inventory, current source and semantic tests; only then add
 `compatibility/agent-current-contracts.json`. Default mode compares qualified
@@ -275,12 +276,12 @@ future history/projection reviews; no identity-fork receipt is needed by Agent.
 ## Qualification prerequisites
 
 1. Finish clean-slate source and private value-shape adjustments.
-   The expected 14 private identities and methods come from current service source;
+   The expected 15 private identities and methods come from current service source;
    any intentional change requires a separate inventory review.
 2. Qualify owning public Accept/Freeze and all family selections through Core tools
    after source completion. Refresh active owned/lock JSON only through owning
    tools. The previous 19-public receipts/archives cannot seed current expectations.
-3. Produce fresh role qualifications and all fifteen
+3. Produce fresh role qualifications and all sixteen
    archives; prepare the explicit input index above and review the proposal.
 4. After build inputs are ready, run focused current inventory/architecture
    checks, functional PublicSource/Owner/Catalog/Credential suites, the full affected

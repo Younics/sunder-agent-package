@@ -5,7 +5,8 @@ import re
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
-REVIEWED = json.loads((ROOT / "compatibility/agent-current-inventory.json").read_text())["packages"]
+REVIEWED_INVENTORY = "compatibility/agent-current-inventory.json"
+REVIEWED = json.loads((ROOT / REVIEWED_INVENTORY).read_text())["packages"]
 FAMILY_PROJECTS = {row["packageId"]: row["projectPath"] for row in REVIEWED}
 if not FAMILY_PROJECTS or len(FAMILY_PROJECTS) != len(REVIEWED) or len(set(FAMILY_PROJECTS.values())) != len(REVIEWED):
     raise ValueError("Reviewed package/project inventory must be nonempty and unique")

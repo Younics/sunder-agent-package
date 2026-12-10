@@ -28,10 +28,10 @@ class CurrentContractsTests(unittest.TestCase):
                     canonicalDescriptor=raw, descriptorBytes=len(raw.encode()), descriptorSha256=verifier.release.sha(raw.encode()), abiSha256="a" * 64)
 
     def test_complete_source_review_inventory_is_separate_from_observed_records(self):
-        self.assertEqual(69, sum(len(p["providers"]) for p in self.expected["packages"]))
+        self.assertEqual(73, sum(len(p["providers"]) for p in self.expected["packages"]))
         self.assertFalse(any("path.migrator" in c["contractId"] for c in self.expected["contracts"]))
         self.assertFalse(any("descriptorSha256" in c for c in self.expected["contracts"]))
-        self.assertEqual(34, len(self.expected["contracts"]))
+        self.assertEqual(35, len(self.expected["contracts"]))
         load = verifier.release.load
         changed = copy.deepcopy(self.expected)
         changed["contracts"][0]["source"] = "src/Another.Package/Contract.cs"

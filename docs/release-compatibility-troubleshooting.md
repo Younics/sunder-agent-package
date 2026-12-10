@@ -60,7 +60,7 @@ Do not publish different bytes for an existing package id/version. Sunder packag
 Canonical packages retain a reviewed import lock. Owned public APIs use explicit
 Accept/Freeze and immutable history; private-only source needs no independent baseline.
 Pack checks current source and reviewed evidence. Historical central Protocol
-ledgers remain inert. Current tests use the independent 19-public/13-private
+ledgers remain inert. Current tests use the independent 20-public/15-private
 inventory and separately reviewed qualified-artifact records; there is no remote
 Protocol absence or predecessor-parity prerequisite.
 
@@ -89,8 +89,8 @@ Binary compatibility is not the only requirement. Descriptor ids, permission bou
 10. Publish immutable bytes, then move a Registry dist tag only after verification.
 
 The first-party release selector publishes only never-published or version-increased
-projects and tests the full fifteen-package family, including retained unchanged
-archives. Mixed versions must satisfy the actual dependency/contract constraints;
+projects and qualifies each selected package with its exact retained dependencies.
+Mixed versions must satisfy the actual dependency/contract constraints;
 there is no forced family-wide bump or Protocol NuGet. Agent CI restores the
 declared public dependencies and qualifies against the published App and bundled
 Host. Recovery reuses the same tested bytes.

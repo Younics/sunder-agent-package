@@ -52,7 +52,7 @@ def main(source, cli):
                               "workerFiles": [t["entryPoint"] for t in runtime], "appFiles": [t["entryPoint"] for t in app],
                               "sdkVersions": sorted({t["sdkVersion"] for t in runtime})})
         release.require(release.locks(source) == before, "Read-only metadata inspection changed a lock")
-        print(release.encoded({"familyArchives": 15, "coreInspections": inspected, "lockSetUnchanged": before}).decode())
+        print(release.encoded({"familyArchives": len(family["packages"]), "coreInspections": inspected, "lockSetUnchanged": before}).decode())
 
 
 def local_handoff(source, handoff_path):
@@ -70,8 +70,8 @@ def local_handoff(source, handoff_path):
                     and release.file_sha(source / "packages.json") == validation["packageInventorySha256"], "Current inventory changed after handoff")
     reviewed = {row["key"]: row for row in expected["packages"]}
     rows = {row["packageId"]: row for row in validation["packages"]}
-    release.require(len(rows) == len(validation["packages"]) == len(reviewed) == 15
-                    and set(rows) == {row["packageId"] for row in family["packages"]}, "Handoff must contain the exact current 15-package family")
+    release.require(len(rows) == len(validation["packages"]) == len(reviewed) == 16
+                    and set(rows) == {row["packageId"] for row in family["packages"]}, "Handoff must contain the exact current 16-package family")
     archives = Path(handoff["archiveRoot"])
     release.require({path.name for path in archives.glob("*.sunderpkg")} == {
         row["packageId"] + "." + row["version"] + ".sunderpkg" for row in family["packages"]}, "Unexpected local archive inventory")

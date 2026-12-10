@@ -2,6 +2,7 @@
 import copy
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,9 @@ class SelectionTests(unittest.TestCase):
         self.source = Path(scope.name)
         self.rows = [dict(row, version="2.0.0") for row in r.inventory(Path(__file__).resolve().parents[3])["packages"]]
         (self.source / "packages.json").write_bytes(r.canonical(dict(releaseVersion="2.0.0", packages=self.rows)))
+        reviewed = self.source / r.REVIEWED_INVENTORY
+        reviewed.parent.mkdir()
+        reviewed.write_bytes(r.canonical(dict(schemaVersion=1, packages=self.rows)))
         for row in self.rows:
             path = self.source / row["projectPath"]
             path.parent.mkdir(parents=True)
@@ -51,7 +55,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_first_release_selects_all_but_noop_selects_none(self):
         first = self.plan()
-        self.assertEqual(15, len(selection.selected(first)))
+        self.assertEqual(16, len(selection.selected(first)))
         self.assertEqual(2, first["schemaVersion"])
         self.assertNotIn("ownerPrincipalId", first)
         with self.assertRaises(r.Invalid):
@@ -63,7 +67,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_independent_release_ignores_broken_sibling_and_binds_only_its_published_owner(self):
         owner = next(row for row in self.rows if row["packageId"] == selection.OWNER)
-        target = next(row for row in self.rows if row["key"] == "agent-tools-web")
+        target = next(row for row in self.rows if row["key"] == "agent-tools-browser")
         sibling = next(row for row in self.rows if row["key"] == "agent-provider-openai")
         for row, deps in ((owner, {}), (target, {selection.OWNER: {"selectedPackageVersion": "2.0.0"}})):
             (self.source / row["projectPath"]).with_name("sunder-contracts.lock.json").write_bytes(r.canonical(dict(packageArtifacts=deps)))
@@ -76,7 +80,7 @@ class SelectionTests(unittest.TestCase):
                 selection.package_plan(self.source, "a"*40, "https://registry.test", target["packageId"], remote)
             remote.append(self.release(owner))
             self.registry[selection.OWNER] = dict(isYanked=False, canonicalArtifact=dict(sha256="c"*64))
-            for version in ("2.0.1", "2.3.0", "3.0.0", "3.0.0-rc.2"):
+            for version in ("0.1.0", "2.0.1", "2.3.0", "3.0.0", "3.0.0-rc.2"):
                 (self.source / target["projectPath"]).write_text(f"<Project><PropertyGroup><Version>{version}</Version></PropertyGroup></Project>")
                 plan, resume = selection.package_plan(self.source, "a"*40, "https://registry.test", target["packageId"], remote)
                 self.assertFalse(resume)
@@ -101,9 +105,9 @@ class SelectionTests(unittest.TestCase):
                      patch.object(selection, "releases", return_value=self.remote), \
                      patch.object(selection, "registry_version", side_effect=lambda _, row: self.registry.get(row["packageId"])):
                     selection.main()
-                self.assertEqual(0 if published else 15, len(selection.selected(r.load(destination))))
+                self.assertEqual(0 if published else 16, len(selection.selected(r.load(destination))))
                 self.assertNotIn("ownerPrincipalId", r.load(destination))
-                self.assertIn(f"selected_count={0 if published else 15}\n", output.read_text())
+                self.assertIn(f"selected_count={0 if published else 16}\n", output.read_text())
 
     def test_patch_minor_and_major_select_only_the_changed_package(self):
         row = next(item for item in self.rows if item["packageId"] == "younics.ai.agent.tools.web")
@@ -132,7 +136,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_missing_release_is_not_inferred_from_a_tag_or_registry_upload(self):
         self.registry = {row["packageId"]: dict(isYanked=True) for row in self.rows}
-        self.assertEqual(15, len(selection.selected(self.plan())))
+        self.assertEqual(16, len(selection.selected(self.plan())))
         self.registry[self.rows[0]["packageId"]] = dict(isYanked=False)
         with self.assertRaisesRegex(r.Invalid, "already Listed"):
             self.plan()
@@ -141,18 +145,18 @@ class SelectionTests(unittest.TestCase):
         row = self.rows[0]
         (self.source / row["projectPath"]).write_text('<Project><PropertyGroup><Version>2.0.0-rc.10</Version></PropertyGroup></Project>')
         self.remote = [self.release(row, "2.0.0-rc.2"), self.release(row, "2.0.0-rc.9", id=1000)]
-        self.assertEqual(15, len(selection.selected(self.plan())))
+        self.assertEqual(16, len(selection.selected(self.plan())))
         self.remote.append(self.release(row, "2.0.0", id=1001))
         self.registry[row["packageId"]] = dict(isYanked=False, canonicalArtifact=dict(sha256="c" * 64))
         result = self.plan()
-        self.assertEqual(14, len(selection.selected(result)))
+        self.assertEqual(15, len(selection.selected(result)))
         retained = next(p for p in result["packages"] if p["packageId"] == row["packageId"])
         self.assertFalse(retained["selected"])
         self.assertEqual("2.0.0", retained["version"])
         # An exact older publication can be reused, but can never be republished.
         self.remote.append(self.release(row, "2.0.0-rc.10", id=1002))
         result = self.plan()
-        self.assertEqual(14, len(selection.selected(result)))
+        self.assertEqual(15, len(selection.selected(result)))
         self.assertEqual("2.0.0-rc.10", next(p for p in result["packages"] if not p["selected"])["version"])
 
     def test_published_registry_mismatch_and_incomplete_assets_block_selection(self):
@@ -193,6 +197,19 @@ class SelectionTests(unittest.TestCase):
             assets=[dict(id=999, name=selection.PLAN, size=len(r.canonical(original)), digest="sha256:" + r.sha(r.canonical(original)))])]
         with patch.object(selection.inputs, "download", side_effect=lambda _, destination: destination.write_bytes(r.canonical(original))):
             self.assertEqual(original, self.plan())
+
+    def test_a_draft_before_browser_uses_its_producer_inventory_and_lock_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            producer = Path(temporary) / "producer"
+            shutil.copytree(self.source, producer)
+            rows = [row for row in self.rows if row["key"] != "agent-tools-browser"]
+            (producer / "packages.json").write_bytes(r.canonical(dict(releaseVersion="2.0.0", packages=rows)))
+            (producer / r.REVIEWED_INVENTORY).write_bytes(r.canonical(dict(schemaVersion=1, packages=rows)))
+            with patch.object(selection, "registry_version", return_value=None):
+                original = selection.plan(producer, "a" * 40, "https://registry.test", published=[])
+            self.assertEqual(original, selection.validate(original, producer, "a" * 40))
+            with self.assertRaisesRegex(r.Invalid, "source/locks differ"):
+                selection.validate(original, self.source, "a" * 40)
 
     def test_completed_same_source_batch_is_a_successful_noop_not_an_endless_resume(self):
         original = self.plan()
@@ -243,7 +260,7 @@ class SelectionTests(unittest.TestCase):
         with patch.dict(os.environ, {"SUNDER_REGISTRY_API_KEY": "must-not-reach-msbuild",
                                      "SUNDER_REGISTRY_PUBLISH_TOKEN": "must-not-reach-msbuild"}), \
                 patch.object(selection.subprocess, "check_output", side_effect=evaluate):
-            self.assertEqual(15, len(selection.evaluated_packages(self.source)))
+            self.assertEqual(16, len(selection.evaluated_packages(self.source)))
             self.assertEqual([self.rows[0]], selection.evaluated_packages(self.source, [self.rows[0]["packageId"]]))
         with patch.object(selection.subprocess, "check_output") as evaluate:
             self.assertEqual([], selection.evaluated_packages(self.source, []))
