@@ -133,18 +133,17 @@ internal static class CurrentPackagePolicyAssertions
         Assert.Equal(package.HasApp ? new[] { "app", "runtime" } : ["runtime"], targets.Select(value => Text(value, "role")).Order(StringComparer.Ordinal));
         Assert.All(targets, target =>
         {
+            var role = Text(target, "role");
             Assert.Equal(System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, Text(target, "rid"));
-            Assert.Equal(Text(target, "role") == "app" ? "avalonia" : "worker", Text(target, "kind"));
+            Assert.Equal(role == "app" ? "avalonia" : "worker", Text(target, "kind"));
+            if (role == "runtime")
+                Assert.DoesNotContain("worker-execution-observations.v1",
+                    target.GetProperty("requiredHostCapabilities").EnumerateArray().Select(value => value.GetString()));
         });
         if (package.PackageId is "younics.ai.agent" or "younics.ai.agent.subagents")
         {
             var runtime = Assert.Single(targets, target => Text(target, "role") == "runtime");
             Assert.Contains("rpc.call-ownership.v1", runtime.GetProperty("requiredHostCapabilities").EnumerateArray().Select(value => value.GetString()));
-        }
-        if (package.PackageId == "younics.ai.agent")
-        {
-            Assert.All(targets, target => Assert.Equal(Text(target, "role") == "runtime",
-                target.GetProperty("requiredHostCapabilities").EnumerateArray().Any(value => value.GetString() == "worker-execution-observations.v1")));
         }
         if (package.PackageId == "younics.ai.agent.tools.shell")
         {

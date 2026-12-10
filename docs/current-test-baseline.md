@@ -67,9 +67,10 @@ every existing contract pin and adding the commands provider import only on thos
 two targets. Builds with the checked-in locks still use unary execution. Shell's
 owner-only `shell.commands` provider supplies list and detail reads to the Commands
 view in both builds; live tickets add bounded output reads before process exit.
-The Agent Worker uses `worker-execution-observations.v1` to distinguish a trusted
-pre-dispatch rejection from a lost Start reply. The Shell App uses `theming.v1`
-for the shared panel styles and command-output font.
+The Agent Worker checks the issuing provider's exact persisted command ticket
+after an uncertain Start reply. A still-reserved ticket is cleaned up; recovery
+never sends another Start. The Shell App uses `theming.v1` for the shared panel
+styles and command-output font.
 
 `session-submissions` binds `submit`, `get-status` and `cancel` to the authenticated
 caller and its request ID. The owner App grants access to one session, workspace

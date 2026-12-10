@@ -75,13 +75,12 @@ public sealed partial class AgentRunShellCommands(
                 }
             }
             catch (SunderRpcException error) when (!token.IsCancellationRequested
-                && error.Error.Kind is not (SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded)
-                && !SunderRpcException.HasTrustedNoDispatchEvidence(error))
+                && error.Error.Kind is not (SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded))
             {
-                // A lost Start reply can be resolved by the same issuer. An unknown or
-                // still-reserved ticket is never permission to send another Start.
+                // Resolve an uncertain Start only through the exact issuer and ticket.
+                // A reservation alone is not evidence that the command started.
                 var observed = await issuer.Service.ReadCommandAsync(ticket, 0, 2, 0, token).ConfigureAwait(false);
-                if (observed.State == "reserved") throw;
+                if (observed.State != "running" && !IsTerminal(observed.State)) throw;
             }
             var started = Stopwatch.GetTimestamp();
             long offset = 0;
