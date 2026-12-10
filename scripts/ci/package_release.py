@@ -92,6 +92,8 @@ def main(args):
             if row["retainedArchive"]:
                 locator = row["retainedArchive"]
                 inputs.require(inputs.file_sha(deps / locator["name"]) == locator["sha256"], "Build and smoke dependencies differ")
+        # Both archive inspection and the installed-size test use this shared context.
+        prepare_retained_contract_records(plan, context / "retained")
         return
     if args.action in ("leaf", "compose"):
         inputs.require(inputs.file_sha(deps / inputs.MANIFEST) == args.inputs_sha256, "Locked input digest differs")
@@ -113,7 +115,6 @@ def main(args):
                 os.link(deps / name, context / "retained" / name)
         run([*native, "gather", candidate, family, plan_path, commit, ROOT])
         run([*helper, "prepare-verifier"])
-        prepare_retained_contract_records(plan, context / "retained")
         env = dict(os.environ, SUNDER_REQUIRE_TEST_PREREQUISITES="1", SUNDER_AGENT_REPOSITORY_ROOT=str(ROOT),
                    SUNDER_AGENT_PACKAGE_ARCHIVE_DIR=str(family))
         run(["dotnet", "vstest", "artifacts/package-test-binaries/Sunder.Package.Agent.Archive.Tests.dll",

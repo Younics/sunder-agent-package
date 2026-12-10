@@ -144,7 +144,7 @@ class StagedSourceTests(unittest.TestCase):
         self.assertEqual(self.plan["registryOrigin"], run.call_args.kwargs["env"]["SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN"])
         export.assert_called_once()
 
-    def test_retained_contract_records_come_from_the_archive_producer(self):
+    def test_prepared_release_context_contains_retained_producers_contract_records(self):
         source = self.directory / "source"
         reviewed = source / "compatibility"
         reviewed.mkdir(parents=True)
@@ -160,25 +160,43 @@ class StagedSourceTests(unittest.TestCase):
         producer = package_release.ci.head(source)
         records.write_bytes(b"different controller records")
 
+        context = self.directory / "context"
+        retained = context / "retained"
+        retained.mkdir(parents=True)
+        deps = context / "inputs"
+        deps.mkdir()
+        (deps / package_release.inputs.MANIFEST).write_bytes(b"{}")
         package, version = "example.dependency", "2.1.0"
-        archive = dict(name="example.dependency.2.1.0.sunderpkg", size=7, sha256="a" * 64)
+        archive_bytes = b"archive"
+        archive = dict(name="example.dependency.2.1.0.sunderpkg", size=len(archive_bytes), sha256=r.sha(archive_bytes))
+        (deps / archive["name"]).write_bytes(archive_bytes)
         evidence = r.canonical(dict(agentCommit=producer, packageVersions={package: version},
             finalArtifacts=[dict(path=archive["name"], size=archive["size"], sha256=archive["sha256"])]))
         locator = dict(size=len(evidence), sha256=r.sha(evidence))
-        path = self.directory / staged.selection.evidence_name(locator)
+        path = retained / staged.selection.evidence_name(locator)
         path.write_bytes(evidence)
         row = dict(packageId=package, selected=False, version=version, retainedArchive=archive, retainedEvidence=locator)
-        plan = dict(packages=[dict(selected=True), row])
+        selected, = self.plan["packages"]
+        plan = dict(self.plan, artifactSourceCommit=producer,
+                    packages=[dict(selected, retainedArchive=None, retainedEvidence=None), row])
+        plan_path = context / staged.selection.PLAN
+        plan_path.write_bytes(r.canonical(plan))
+        args = SimpleNamespace(action="inputs", context=context, package=plan["releasePackage"],
+                               plan_sha256=r.file_sha(plan_path), rid=None)
+        with patch.dict(os.environ), patch.object(package_release, "ROOT", source), \
+             patch.object(package_release, "output"), patch.object(package_release.ci, "test_dependency_scope"), \
+             patch.object(package_release.inputs, "fetch"), patch.object(staged.selection, "validate"), \
+             patch.object(staged.selection, "evaluated_packages"), patch.object(staged.selection, "retain"):
+            package_release.main(args)
+        self.assertEqual(original, (retained / f"contract-records-{locator['sha256']}.json").read_bytes())
+        self.assertEqual(inventory.read_bytes(), (retained / f"contract-inventory-{locator['sha256']}.json").read_bytes())
         with patch.object(package_release, "ROOT", source):
-            package_release.prepare_retained_contract_records(plan, self.directory)
-            self.assertEqual(original, (self.directory / f"contract-records-{locator['sha256']}.json").read_bytes())
-            self.assertEqual(inventory.read_bytes(), (self.directory / f"contract-inventory-{locator['sha256']}.json").read_bytes())
             row["retainedArchive"] = dict(archive, sha256="b" * 64)
             with self.assertRaisesRegex(r.Invalid, "original producer"):
-                package_release.prepare_retained_contract_records(plan, self.directory)
+                package_release.prepare_retained_contract_records(plan, retained)
             path.write_bytes(evidence + b"\n")
             with self.assertRaisesRegex(r.Invalid, "Retained native evidence changed"):
-                package_release.prepare_retained_contract_records(plan, self.directory)
+                package_release.prepare_retained_contract_records(plan, retained)
 
     def test_publication_credential_check_never_prints_a_value_or_contacts_hub(self):
         script=ROOT/"scripts/release/publish-registry-package.sh"

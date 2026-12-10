@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import bash_runtime as bash
@@ -59,6 +60,24 @@ class BashRuntimeTests(unittest.TestCase):
                                 env={**os.environ, bash.VARIABLE: executable}, capture_output=True, text=True)
         self.assertEqual(23, result.returncode, result.stdout + result.stderr)
         self.assertEqual("<argument with spaces>\n", result.stdout)
+
+    def test_windows_audit_reads_original_zip_member_bytes_without_unzip(self):
+        executable = bash.executable()
+        script = self.root / "producer audit.sh"
+        script.write_bytes(b'set -euo pipefail\ncommand -v unzip >/dev/null\nunzip -p "$@"\n')
+        archive = self.root / "original archive.sunderpkg"
+        member = "payload/runtime/win-arm64/lib/module.runtimeconfig.json"
+        content = b'{\r\n  "runtimeOptions": {}\n}\r\n'
+        with ZipFile(archive, "w") as zipped:
+            zipped.writestr(member, content)
+        empty_path = self.root / "empty PATH"
+        empty_path.mkdir()
+        with patch.object(sys, "platform", "win32"), patch.object(bash, "executable", return_value=executable):
+            command = bash.audit_command(script, archive, member)
+        result = subprocess.run(command, env={**os.environ, "PATH": str(empty_path)},
+                                capture_output=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(content, result.stdout)
 
 
 if __name__ == "__main__": unittest.main()

@@ -52,9 +52,27 @@ def command(*arguments):
 
 def audit_command(script, *arguments):
     # Native Windows jq writes CRLF even inside Git Bash command substitutions.
-    # Set binary stdout for this script only; never normalize existing audit bytes.
+    # Older producer scripts also expect unzip, which Windows ARM64 may lack.
     if sys.platform == "win32":
-        return command("-c", 'jq() { command jq --binary "$@"; }; source "$@"', "sunder-output-audit", script, *arguments)
+        wrapper = """\
+audit_python="$1"
+shift
+jq() { command jq --binary "$@"; }
+if ! command -v unzip >/dev/null 2>&1; then
+    unzip() {
+        [[ $# == 3 && $1 == -p ]] || return 2
+        "$audit_python" -B - "$2" "$3" <<'PY'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    sys.stdout.buffer.write(archive.read(sys.argv[2]))
+PY
+    }
+fi
+source "$@"
+"""
+        return command("-c", wrapper, "sunder-output-audit", Path(sys.executable), script, *arguments)
     return command(script, *arguments)
 
 
