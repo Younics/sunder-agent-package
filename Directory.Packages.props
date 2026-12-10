@@ -12,6 +12,8 @@
     <PackageVersion Include="Sunder.Sdk.Worker" Version="1.1.2" />
     <PackageVersion Include="Sunder.Package.Build" Version="1.2.2" />
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+    <!-- Patched transitive dependency of IdentityModel (GHSA-jhxf-6qff-p2jg). -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.13"
                     Condition="'$(MSBuildProjectName)' == 'Sunder.Runtime.Host.Tests'" />
     <!-- UI -->
