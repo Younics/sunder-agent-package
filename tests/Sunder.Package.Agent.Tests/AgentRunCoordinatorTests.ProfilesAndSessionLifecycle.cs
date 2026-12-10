@@ -1368,35 +1368,39 @@ public sealed partial class AgentRunCoordinatorTests
                 connectionManager
             );
             var viewModel = viewModelScope.ViewModel;
-            viewModel.IsCompactLayout = true;
-
+            await viewModel.RunOnUiAsync(() => viewModel.IsCompactLayout = true);
             await viewModel.InitializeAsync();
-            Assert.True(viewModel.Servers.Count == 1, viewModel.StatusText);
 
-            Assert.Null(viewModel.SelectedServer);
-            Assert.False(viewModel.IsEditorActive);
-            Assert.True(viewModel.ShowCompactList);
+            await viewModelScope.RunUiOperationAsync(() =>
+            {
+                Assert.True(viewModel.Servers.Count == 1, viewModel.StatusText);
+                Assert.Null(viewModel.SelectedServer);
+                Assert.False(viewModel.IsEditorActive);
+                Assert.True(viewModel.ShowCompactList);
 
-            viewModel.ActivateServer(
-                viewModel.Servers.Single(server => server.ServerId == "local-mcp")
-            );
-            await WaitUntilAsync(() => viewModel.Name == "local_mcp");
+                viewModel.ActivateServer(viewModel.Servers.Single(server => server.ServerId == "local-mcp"));
+                return viewModel.CurrentDocumentLoad.WaitAsync(TimeSpan.FromSeconds(30));
+            });
+            await viewModel.RunOnUiAsync(() =>
+            {
+                Assert.True(viewModel.IsDocumentReady, viewModel.StatusText);
+                Assert.Equal("local_mcp", viewModel.Name);
+                Assert.True(viewModel.IsEditorActive);
+                Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
+                Assert.True(viewModel.ShowCompactEditor);
 
-            Assert.True(viewModel.IsEditorActive);
-            Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
-            Assert.True(viewModel.ShowCompactEditor);
+                viewModel.BackToServerListCommand.Execute(null);
 
-            viewModel.BackToServerListCommand.Execute(null);
+                Assert.False(viewModel.IsEditorActive);
+                Assert.Null(viewModel.SelectedServer);
+                Assert.True(viewModel.ShowCompactList);
 
-            Assert.False(viewModel.IsEditorActive);
-            Assert.Null(viewModel.SelectedServer);
-            Assert.True(viewModel.ShowCompactList);
+                viewModel.IsCompactLayout = false;
 
-            viewModel.IsCompactLayout = false;
-
-            Assert.Null(viewModel.SelectedServer);
-            Assert.True(viewModel.ShowListPane);
-            Assert.False(viewModel.ShowEditorPane);
+                Assert.Null(viewModel.SelectedServer);
+                Assert.True(viewModel.ShowListPane);
+                Assert.False(viewModel.ShowEditorPane);
+            });
         }
         finally
         {
@@ -1430,20 +1434,24 @@ public sealed partial class AgentRunCoordinatorTests
                 connectionManager
             );
             var viewModel = viewModelScope.ViewModel;
-            viewModel.IsCompactLayout = true;
+            await viewModel.RunOnUiAsync(() => viewModel.IsCompactLayout = true);
             await viewModel.InitializeAsync();
-            Assert.True(viewModel.Servers.Count == 1, viewModel.StatusText);
-            viewModel.ActivateServer(
-                viewModel.Servers.Single(server => server.ServerId == "local-mcp")
-            );
-            await viewModel.CurrentDocumentLoad;
+            await viewModelScope.RunUiOperationAsync(() =>
+            {
+                Assert.True(viewModel.Servers.Count == 1, viewModel.StatusText);
+                viewModel.ActivateServer(viewModel.Servers.Single(server => server.ServerId == "local-mcp"));
+                return viewModel.CurrentDocumentLoad;
+            });
 
-            await viewModel.SaveCommand.ExecuteAsync(null);
+            await viewModelScope.RunUiOperationAsync(() => viewModel.SaveCommand.ExecuteAsync(null));
 
-            Assert.True(viewModel.ShowCompactEditor);
-            Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
+            await viewModel.RunOnUiAsync(() =>
+            {
+                Assert.True(viewModel.ShowCompactEditor);
+                Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
+                Assert.True(viewModel.ShowConnect);
+            });
             Assert.Equal(Sunder.Sdk.Abstractions.BackgroundTaskState.Completed, Assert.Single(viewModelScope.Queue.ListTasks()).State);
-            Assert.True(viewModel.ShowConnect);
             Assert.Contains(
                 await serverCatalogService.ListServersAsync(),
                 server => server.ServerId == "local-mcp"
@@ -1483,19 +1491,25 @@ public sealed partial class AgentRunCoordinatorTests
             var viewModel = viewModelScope.ViewModel;
 
             await viewModel.InitializeAsync();
-            viewModel.ActivateServer(Assert.Single(viewModel.Servers));
-            await viewModel.CurrentDocumentLoad;
+            await viewModelScope.RunUiOperationAsync(() =>
+            {
+                viewModel.ActivateServer(Assert.Single(viewModel.Servers));
+                return viewModel.CurrentDocumentLoad;
+            });
 
-            await viewModel.SaveCommand.ExecuteAsync(null);
+            await viewModelScope.RunUiOperationAsync(() => viewModel.SaveCommand.ExecuteAsync(null));
 
-            Assert.True(viewModel.IsEditorActive);
-            Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
-            Assert.Equal("local_mcp", viewModel.Name);
+            await viewModel.RunOnUiAsync(() =>
+            {
+                Assert.True(viewModel.IsEditorActive);
+                Assert.Equal("local-mcp", viewModel.SelectedServer?.ServerId);
+                Assert.Equal("local_mcp", viewModel.Name);
+                Assert.Empty(viewModel.StatusText);
+                Assert.Equal(McpStatusKind.None, viewModel.StatusKind);
+            });
             var job = Assert.Single(viewModelScope.Queue.ListTasks());
             Assert.Equal(Sunder.Sdk.Abstractions.BackgroundTaskIndicator.Settings, job.Indicator);
             Assert.Equal(Sunder.Sdk.Abstractions.BackgroundTaskState.Completed, job.State);
-            Assert.Empty(viewModel.StatusText);
-            Assert.Equal(McpStatusKind.None, viewModel.StatusKind);
         }
         finally
         {

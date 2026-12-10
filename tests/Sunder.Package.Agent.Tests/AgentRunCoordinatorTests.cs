@@ -356,6 +356,21 @@ public sealed partial class AgentRunCoordinatorTests
         var steer = Command(AgentRunCommandKind.Steer, "steer this response", revision);
         var first = Command(AgentRunCommandKind.Queue, "next one", revision);
         var second = Command(AgentRunCommandKind.Queue, "next two", revision);
+        var secondTurnId = second.UserTurnId!.Value;
+        var secondRunFinished = new TaskCompletionSource<AgentDurableRunRecord>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        void ObserveSecondRun(Guid changedSessionId)
+        {
+            if (changedSessionId == session
+                && runtime.Store.GetRunByUserTurnId(secondTurnId) is { FinishedAtUtc: not null } run)
+            {
+                secondRunFinished.TrySetResult(run);
+            }
+        }
+
+        // Observe the committed terminal state after the provider is released.
+        runtime.SessionService.SessionChanged += ObserveSecondRun;
+        AgentDurableRunRecord secondRun;
         try
         {
             await handler.HandleAsync(first);
@@ -369,16 +384,23 @@ public sealed partial class AgentRunCoordinatorTests
                 new AgentRunCommandStatusRequest(Guid.NewGuid(), steer.UserTurnId.Value))).Status);
             await Assert.ThrowsAsync<AgentOwnerOperationException>(() => handler.HandleAsync(Command(AgentRunCommandKind.Start, "stale Send")).AsTask());
             Assert.Equal(original.RunId, runtime.SessionService.GetLatestRun(session)?.Key.RunId);
+            finishResponse.TrySetResult();
+            secondRun = await secondRunFinished.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
-        finally { finishResponse.TrySetResult(); }
-        await WaitUntilAsync(() => runtime.Store.GetRunByUserTurnId(second.UserTurnId!.Value)?.Status == AgentDurableRunStatus.Completed);
+        finally
+        {
+            runtime.SessionService.SessionChanged -= ObserveSecondRun;
+            finishResponse.TrySetResult();
+        }
+
+        Assert.Equal(AgentDurableRunStatus.Completed, secondRun.Status);
         Assert.Equal(4, provider.Requests.Count);
         var lastUsers = provider.Requests.Select(request => request.Turns.Last(turn => turn.Role == AgentMessageRole.User)
             .Items.Last(item => item.Kind == AgentTurnItemKind.Text).TextContent).ToArray();
         Assert.Equal(new[] { "original", "steer this response", "next one", "next two" }, lastUsers);
         Assert.Equal(original.RunId, runtime.Store.GetTurn(steer.UserTurnId!.Value)?.RunId);
         Assert.Equal(revision + 1, runtime.Store.GetRunByUserTurnId(first.UserTurnId!.Value)?.Key.RunRevision);
-        Assert.Equal(revision + 2, runtime.Store.GetRunByUserTurnId(second.UserTurnId!.Value)?.Key.RunRevision);
+        Assert.Equal(revision + 2, secondRun.Key.RunRevision);
     }
 
     [Fact]

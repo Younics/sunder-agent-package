@@ -137,9 +137,11 @@ public sealed partial class AgentNativeReleaseSmokeTests
             void VerifyDatabases()
             {
                 if (TestsPackage(AgentPackageId))
-                    VerifySqliteDatabase(Path.Combine(paths.PackageDataRootPath, AgentPackageId, "workspace", "agent", "agent.db"), "SchemaMigrations", projections[AgentPackageId]);
+                    VerifyAgentSqliteDatabase(Path.Combine(paths.PackageDataRootPath, AgentPackageId, "workspace", "agent", "agent.db"),
+                        projections[AgentPackageId], archives[AgentPackageId]);
                 if (TestsPackage(SemanticMemoryPackageId))
-                    VerifySqliteDatabase(Path.Combine(paths.PackageDataRootPath, SemanticMemoryPackageId, "workspace", "memory", "agent-memory.db"), "MemorySchemaMigrations", projections[SemanticMemoryPackageId]);
+                    VerifySqliteDatabase(Path.Combine(paths.PackageDataRootPath, SemanticMemoryPackageId, "workspace", "memory", "agent-memory.db"),
+                        "MemorySchemaMigrations", projections[SemanticMemoryPackageId], 1);
             }
         }, async () =>
         {

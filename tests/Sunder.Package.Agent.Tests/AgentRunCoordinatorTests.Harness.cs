@@ -542,15 +542,24 @@ public sealed partial class AgentRunCoordinatorTests
         var selected = Assert.Single((await receiver.Providers<McpAppManagementService>().ListAsync()).Providers);
         var gateway = new McpAppRuntimeGateway(selected.Service, NullPackageCallbackClient.Instance);
         var queue = new SettingsTaskQueueFixture();
-        return new(new AgentMcpSettingsViewModel(gateway, new(queue)), gateway, receiver, configuration, extensions, queue);
+        // Serialize test gestures with catalog refreshes, as the App does.
+        var viewModel = new AgentMcpSettingsViewModel(gateway, new(queue), InlineAgentPresentationDispatcher.Instance);
+        return new(viewModel, gateway, receiver, configuration, extensions, queue);
     }
 
     private sealed record McpSettingsTestScope(AgentMcpSettingsViewModel ViewModel, McpAppRuntimeGateway Gateway,
         GeneratedServiceTestScope Receiver, McpConfigurationCoordinator Configuration, RegressionTestExtensionCatalog Extensions, SettingsTaskQueueFixture Queue) : IAsyncDisposable
     {
+        public async Task RunUiOperationAsync(Func<Task> startOperation)
+        {
+            Task operation = Task.CompletedTask;
+            await ViewModel.RunOnUiAsync(() => operation = startOperation());
+            await operation;
+        }
+
         public async ValueTask DisposeAsync()
         {
-            ViewModel.Dispose();
+            await ViewModel.RunOnUiAsync(ViewModel.Dispose);
             await Gateway.DisposeAsync();
             await Receiver.DisposeAsync();
             await Configuration.DisposeAsync();
@@ -609,7 +618,8 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     private sealed class InlineAgentPresentationDispatcher : AgentPresentationDispatcher,
-        SubagentsApp::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher
+        SubagentsApp::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher,
+        McpApp::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher
     {
         private readonly object _gate = new();
 

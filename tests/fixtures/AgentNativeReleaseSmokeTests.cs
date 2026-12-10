@@ -222,11 +222,11 @@ public sealed partial class AgentNativeReleaseSmokeTests
             void VerifyDatabases()
             {
                 if (TestsPackage(AgentPackageId))
-                    VerifySqliteDatabase(Path.Combine(paths.PackageDataRootPath, AgentPackageId, "workspace", "agent", "agent.db"),
-                        "SchemaMigrations", GetInstalledPackagePath(paths, installed, AgentPackageId));
+                    VerifyAgentSqliteDatabase(Path.Combine(paths.PackageDataRootPath, AgentPackageId, "workspace", "agent", "agent.db"),
+                        GetInstalledPackagePath(paths, installed, AgentPackageId), archives[AgentPackageId]);
                 if (TestsPackage(SemanticMemoryPackageId))
                     VerifySqliteDatabase(Path.Combine(paths.PackageDataRootPath, SemanticMemoryPackageId, "workspace", "memory", "agent-memory.db"),
-                        "MemorySchemaMigrations", GetInstalledPackagePath(paths, installed, SemanticMemoryPackageId));
+                        "MemorySchemaMigrations", GetInstalledPackagePath(paths, installed, SemanticMemoryPackageId), 1);
             }
 
             await installedLifecycle.ShutdownAsync(sessionLifecycle);
@@ -822,18 +822,32 @@ public sealed partial class AgentNativeReleaseSmokeTests
         return paths.GetInstalledPackagePath(packageId, package.Version);
     }
 
+    private static void VerifyAgentSqliteDatabase(
+        string databasePath,
+        string installedPackagePath,
+        string archivePath)
+    {
+        using var archive = ZipFile.OpenRead(archivePath);
+        using var stream = archive.GetEntry("manifest/sunder-package.json")!.Open();
+        using var manifest = JsonDocument.Parse(stream);
+        var version = Version.Parse(manifest.RootElement.GetProperty("version").GetString()!.Split('-', '+')[0]);
+        // Agent 2.2 adds the session inbox and package-submission migrations.
+        int[] expectedVersions = version >= new Version(2, 2) ? [3, 4, 5] : [3];
+        VerifySqliteDatabase(databasePath, "SchemaMigrations", installedPackagePath, expectedVersions);
+    }
+
     private static void VerifySqliteDatabase(
         string databasePath,
         string ledgerTable,
-        string installedPackagePath)
+        string installedPackagePath,
+        params int[] expectedVersions)
     {
         Assert.True(File.Exists(databasePath), $"Native worker did not create SQLite database: {databasePath}");
         using var database = NativeSqliteDatabase.Open(installedPackagePath, databasePath);
-        Assert.Equal(1L, database.ExecuteInt64($"SELECT COUNT(*) FROM {ledgerTable};"));
-        Assert.Equal(
-            0L,
-            database.ExecuteInt64(
-                $"SELECT COUNT(*) FROM {ledgerTable} WHERE Checksum IS NULL OR length(Checksum) != 64;"));
+        Assert.Equal(expectedVersions.LongLength, database.ExecuteInt64($"SELECT COUNT(*) FROM {ledgerTable};"));
+        Assert.Equal(expectedVersions.LongLength, database.ExecuteInt64(
+            $"SELECT COUNT(DISTINCT Version) FROM {ledgerTable} "
+            + $"WHERE Version IN ({string.Join(", ", expectedVersions)}) AND length(Checksum) = 64;"));
     }
 
     private static async Task VerifyOwnerUnaryAndStreamAsync(
