@@ -328,16 +328,20 @@ public sealed class SemanticMemoryIndexingReliabilityTests
     public async Task BackgroundService_ProviderSpaceIdentityChange_InvalidatesDurableGeneration()
     {
         await using var harness = new IndexingHarness();
-        harness.AddMemory("Provider endpoint identity participates in the vector-space fingerprint.");
+        var memory = harness.AddMemory("Provider endpoint identity participates in the vector-space fingerprint.");
         await harness.StartWorkerAsync();
-        await WaitUntilAsync(() => harness.ActiveEmbeddings.Count == 1
-                                   && harness.Worker.GetStatus().PendingItemCount == 0);
+        await harness.WaitForSuccessfulIndexingAsync(previousBatchCallCount: 0);
+        Assert.Equal(memory.MemoryId, Assert.Single(harness.ActiveEmbeddings).Key);
+        var previousGeneration = Assert.Single(harness.Store.ListActiveEmbeddingGenerations(harness.Session.SessionId));
         var previousCallCount = harness.Provider.BatchCallCount;
 
         harness.Provider.SpaceIdentity = "test-space-v2";
 
-        await WaitUntilAsync(() => harness.Provider.BatchCallCount > previousCallCount
-                                   && harness.Worker.GetStatus().PendingItemCount == 0);
+        await harness.WaitForSuccessfulIndexingAsync(previousCallCount);
+        Assert.Equal(memory.MemoryId, Assert.Single(harness.ActiveEmbeddings).Key);
+        var generation = Assert.Single(harness.Store.ListActiveEmbeddingGenerations(harness.Session.SessionId));
+        Assert.NotEqual(previousGeneration.GenerationId, generation.GenerationId);
+        Assert.NotEqual(previousGeneration.ConfigurationFingerprint, generation.ConfigurationFingerprint);
         var currentCallCount = harness.Provider.BatchCallCount;
         await harness.WaitForMonitorTicksAsync(3);
         Assert.Equal(currentCallCount, harness.Provider.BatchCallCount);
@@ -820,6 +824,37 @@ public sealed class SemanticMemoryIndexingReliabilityTests
         public MemoryLocalStore ReopenStore() => new(_context);
 
         public Task SetSettingAsync(string key, string value) => _context.MutableSettings.SetValueAsync(key, value);
+
+        public async Task WaitForSuccessfulIndexingAsync(int previousBatchCallCount)
+        {
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveStatus()
+            {
+                if (Provider.BatchCallCount > previousBatchCallCount
+                    && Worker.GetStatus() is { PendingItemCount: 0, LastSuccessfulRunAtUtc: not null, LastFailureAtUtc: null })
+                {
+                    completed.TrySetResult();
+                }
+            }
+
+            Worker.StatusChanged += ObserveStatus;
+            try
+            {
+                ObserveStatus();
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            catch (TimeoutException error)
+            {
+                throw new TimeoutException(
+                    $"Indexing did not finish after {previousBatchCallCount} provider batches. "
+                    + $"Observed {Provider.BatchCallCount} batches; worker status: {Worker.GetStatus()}.",
+                    error);
+            }
+            finally
+            {
+                Worker.StatusChanged -= ObserveStatus;
+            }
+        }
 
         public Task WaitForMonitorTicksAsync(int count)
             => Task.Delay(TimeSpan.FromMilliseconds(_monitorInterval.TotalMilliseconds * count + 50));
