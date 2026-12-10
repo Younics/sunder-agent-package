@@ -54,7 +54,15 @@ public sealed class GeneratedPackageManifestTests
             Assert.Equal(package.Version, root.GetProperty("version").GetString());
             Assert.Equal(releaseTitles[packageId], root.GetProperty("name").GetString());
             Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("summary").GetString()));
-            Assert.Equal("assets/icon.png", root.GetProperty("icon").GetString());
+            if (packageId == "younics.ai.agent.tools.browser")
+            {
+                // Browser's hotbar icon belongs to its App view.
+                Assert.False(root.TryGetProperty("icon", out _));
+            }
+            else
+            {
+                Assert.Equal("assets/icon.png", root.GetProperty("icon").GetString());
+            }
             if (packageId is "younics.ai.agent" or "younics.ai.agent.mcp")
             {
                 var observedDescriptor = CurrentPublicRpcDescriptors.Get("younics.ai.agent.tool.execution.observed");
