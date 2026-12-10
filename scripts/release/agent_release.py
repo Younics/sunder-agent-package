@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-from family_policy import FAMILY_PACKAGE_IDS, FAMILY_PROJECTS
+from family_policy import FAMILY_PACKAGE_IDS, FAMILY_PROJECTS, REVIEWED_INVENTORY
 
 PUBLICATIONS = "registry-publications.json"
 
@@ -169,13 +169,23 @@ def satisfies(selected, constraint):
     return all(comparisons)
 
 
+def require_reviewed_family(source, packages):
+    # Draft recovery reads the authenticated producer checkout. New family
+    # members must not change that producer's lock set or expected archive set.
+    reviewed = load(source_file(source, REVIEWED_INVENTORY))
+    expected = {row["packageId"]: row["projectPath"] for row in reviewed["packages"]}
+    require(reviewed["schemaVersion"] == 1 and expected and len(reviewed["packages"]) == len(expected)
+            and len(set(expected.values())) == len(expected), "Invalid reviewed package/project inventory")
+    require(len(packages) == len(expected) and all(row["artifactType"] == "sunderpkg" for row in packages)
+            and {row["packageId"]: row["projectPath"] for row in packages} == expected,
+            "Expected the exact AI Agent runtime family and reviewed project paths")
+
+
 def inventory(source):
     value = load(source_file(source, "packages.json"))
     version(value["releaseVersion"])
     packages = value["packages"]
-    require(len(packages) == len(FAMILY_PROJECTS) and all(p["artifactType"] == "sunderpkg" for p in packages), "Expected the complete reviewed family")
-    require(len({p["packageId"] for p in packages}) == len(packages), "Duplicate family identity")
-    require({p["packageId"] for p in packages} == set(FAMILY_PACKAGE_IDS), "Expected the exact AI Agent runtime family")
+    require_reviewed_family(source, packages)
     for package in packages:
         require(re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", package["packageId"]), "Invalid package ID")
         safe_relative(package["projectPath"])
@@ -195,10 +205,11 @@ def inventory(source):
 
 def locks(source):
     records = []
-    for package in inventory(source)["packages"]:
+    packages = inventory(source)["packages"]
+    for package in packages:
         relative = str(PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json")
         records.append({"path": relative, "sha256": file_sha(source_file(source, relative))})
-    require(len({r["path"] for r in records}) == len(FAMILY_PROJECTS), "Each production project must own one lock")
+    require(len({r["path"] for r in records}) == len(packages), "Each production project must own one lock")
     records.sort(key=lambda r: r["path"])
     # Canonical UTF-8, sorted object keys, no BOM or final newline (Workstream H).
     return sha(canonical(records))
@@ -703,7 +714,7 @@ def validate_provenance(source, assets):
     digest(value["publication"]["ownerPrincipalId"], 32)
     require(value["publication"]["ownerPrincipalId"] != "0" * 32, "Missing historical publication owner")
     require(value["lockSetSha256"] == locks(source), "Aggregate production lock set differs")
-    require(type(value["artifacts"]) is list and len(value["artifacts"]) == len(FAMILY_PROJECTS), "Expected the complete reviewed primary artifacts")
+    require(type(value["artifacts"]) is list, "Expected the complete reviewed primary artifacts")
     for record in value["artifacts"]:
         closed(record, "path packageId version size sha256 packageContentIdentity publicInventorySha256")
         positive(record["size"])

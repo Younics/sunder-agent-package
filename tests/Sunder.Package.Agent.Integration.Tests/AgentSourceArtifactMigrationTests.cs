@@ -33,7 +33,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await PrepareOwnerImports(root, core, driver, archive, cache);
             await VerifySelectedPackageArtifacts(root, core, driver, archive, cache,
                 CurrentContractInventory.Packages.Select(package => package.PackageId).ToHashSet(StringComparer.Ordinal));
-            // Full acceptance requires all fifteen archives before cross-package
+            // Full acceptance requires every family archive before cross-package
             // probes run. Component selections cannot stand in for this gate.
             VerifyFamilyPolicies(root, repository);
             await VerifyCombinedImports(root, core, driver, archive, cache);
@@ -114,7 +114,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
                 bundles = package.GetProperty("contractBundles").Clone(), targets = package.GetProperty("targets").Clone() });
         }
-        Assert.Equal(15, records.Count);
+        Assert.Equal(CurrentContractInventory.Packages.Count, records.Count);
         File.WriteAllText(Path.Combine(destination, "source-artifact-evidence.json"),
             JsonSerializer.Serialize(new { schemaVersion = 1, packages = records }, new JsonSerializerOptions { WriteIndented = true }));
     }

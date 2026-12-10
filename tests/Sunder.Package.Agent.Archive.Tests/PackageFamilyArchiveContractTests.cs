@@ -965,18 +965,21 @@ public sealed class PackageFamilyArchiveContractTests
                 var projectFramework = XDocument.Load(Path.Combine(source, projectPath)).Root!
                     .Elements("PropertyGroup").Elements("TargetFramework").SingleOrDefault()?.Value ?? framework;
                 var selected = planRows is null || planRows[id].GetProperty("selected").GetBoolean();
+                var retainedEvidence = selected ? null : RequiredString(planRows![id].GetProperty("retainedEvidence"), "sha256");
+                var policy = retainedEvidence is null ? CurrentContractInventory.Owner(id) : ReadRetainedPackage(id, retainedEvidence);
+                using var selection = selected ? JsonDocument.Parse(File.ReadAllBytes(
+                    Path.Combine(source, Path.GetDirectoryName(projectPath)!, "sunder-contracts.lock.json"))) : null;
+                var providers = selection is null ? policy.Providers.Keys
+                    : CurrentContractInventory.SelectedProviders(policy, selection.RootElement).Keys;
                 return new PackageExpectation(
                     id,
                     planRows is null ? CurrentContractInventory.PackageVersionFor(id) : RequiredString(planRows[id], "version"),
                     Path.GetFileNameWithoutExtension(projectPath),
-                    CurrentContractInventory.Packages.Single(value => value.ProjectPath == projectPath).HasApp,
+                    policy.HasApp,
                     projectFramework,
-                    selected ? ReadDependencyRanges(Path.Combine(source, Path.GetDirectoryName(projectPath)!, "sunder-contracts.lock.json")) : null,
-                    package.GetProperty("providerIds").EnumerateArray()
-                        .Select(static providerId => providerId.GetString()!)
-                        .Order(StringComparer.Ordinal)
-                        .ToArray(),
-                    selected ? null : RequiredString(planRows![id].GetProperty("retainedEvidence"), "sha256"));
+                    selection is null ? null : ReadDependencyRanges(selection.RootElement),
+                    providers.Order(StringComparer.Ordinal).ToArray(),
+                    retainedEvidence);
             })
             .OrderBy(static package => package.PackageId, StringComparer.Ordinal)
             .ToArray();
@@ -984,17 +987,32 @@ public sealed class PackageFamilyArchiveContractTests
             packages.ToDictionary(package => package.PackageId, package => package.Version, StringComparer.Ordinal));
     }
 
+    private static CurrentContractInventory.Package ReadRetainedPackage(string packageId, string evidenceSha256)
+    {
+        using var records = JsonDocument.Parse(ReadRetainedReview("contract-records", evidenceSha256));
+        var inventory = ReadRetainedReview("contract-inventory", evidenceSha256);
+        Assert.Equal(RequiredString(records.RootElement, "inventorySha256"), Convert.ToHexStringLower(SHA256.HashData(inventory)));
+        using var document = JsonDocument.Parse(inventory);
+        var package = Assert.Single(document.RootElement.GetProperty("packages").EnumerateArray(),
+            row => RequiredString(row, "packageId") == packageId);
+        return package.Deserialize<CurrentContractInventory.Package>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+    }
+
     private static IEnumerable<SunderRpcContractDescriptor> ReadRetainedPrivateRecords(PackageExpectation package)
     {
-        var directory = Environment.GetEnvironmentVariable("SUNDER_AGENT_RETAINED_ARCHIVE_DIR")
-            ?? throw new InvalidDataException("Missing retained contract records directory.");
-        AssertSha256(package.RetainedEvidenceSha256!);
-        using var records = JsonDocument.Parse(File.ReadAllBytes(
-            Path.Combine(directory, $"contract-records-{package.RetainedEvidenceSha256}.json")));
+        using var records = JsonDocument.Parse(ReadRetainedReview("contract-records", package.RetainedEvidenceSha256!));
         return records.RootElement.GetProperty("contracts").EnumerateArray()
             .Where(entry => RequiredString(entry, "packageId") == package.PackageId && RequiredString(entry, "exposure") == "package")
             .Select(entry => CurrentContractRecords.ReadPrivateRecord(entry, package.Version))
             .ToArray();
+    }
+
+    private static byte[] ReadRetainedReview(string name, string evidenceSha256)
+    {
+        var directory = Environment.GetEnvironmentVariable("SUNDER_AGENT_RETAINED_ARCHIVE_DIR")
+            ?? throw new InvalidDataException("Missing retained contract review directory.");
+        AssertSha256(evidenceSha256);
+        return File.ReadAllBytes(Path.Combine(directory, $"{name}-{evidenceSha256}.json"));
     }
 
     private static IReadOnlyDictionary<string, ContractIdentity> ReadContractIdentities(PackageExpectation package)
@@ -1028,12 +1046,9 @@ public sealed class PackageFamilyArchiveContractTests
         IReadOnlyList<PackageExpectation> Packages,
         IReadOnlyDictionary<string, string> Versions);
 
-    private static IReadOnlyDictionary<string, string> ReadDependencyRanges(string path)
-    {
-        using var lockFile = JsonDocument.Parse(File.ReadAllBytes(path));
-        return lockFile.RootElement.GetProperty("packageArtifacts").EnumerateObject()
+    private static IReadOnlyDictionary<string, string> ReadDependencyRanges(JsonElement selection)
+        => selection.GetProperty("packageArtifacts").EnumerateObject()
             .ToDictionary(artifact => artifact.Name, artifact => RequiredString(artifact.Value, "requestedVersionRange"), StringComparer.Ordinal);
-    }
 
     private sealed record PackageExpectation(
         string PackageId,

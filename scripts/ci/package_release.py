@@ -23,7 +23,7 @@ def output(name, value):
 
 
 def prepare_retained_contract_records(plan, directory):
-    """Inspect a retained dependency against the reviewed records from its producer."""
+    """Inspect a retained dependency against the reviewed policy from its producer."""
     for row in plan["packages"]:
         if row["selected"]:
             continue
@@ -45,12 +45,13 @@ def prepare_retained_contract_records(plan, directory):
         document = release.decode(records)
         inputs.require(document["schemaVersion"] == 1 and document["inventorySha256"] == release.sha(inventory),
                        "Retained producer's contract records do not match its reviewed inventory")
-        path = directory / f"contract-records-{locator['sha256']}.json"
-        if path.exists():
-            inputs.require(inputs.regular(path).read_bytes() == records, "Retained producer's contract records changed")
-        else:
-            with path.open("xb") as output:
-                output.write(records)
+        for name, data in (("contract-inventory", inventory), ("contract-records", records)):
+            path = directory / f"{name}-{locator['sha256']}.json"
+            if path.exists():
+                inputs.require(inputs.regular(path).read_bytes() == data, "Retained producer's contract review changed")
+            else:
+                with path.open("xb") as output:
+                    output.write(data)
 
 
 def main(args):

@@ -10,11 +10,11 @@ const projects = () => expected.packages.map((value) => ({ projectPath: value.pr
 const check = (overrides = {}) => checkPackageBoundaries({ inventoryText: JSON.stringify(inventory),
   expectedText: JSON.stringify(expected), retirementSurfaceTexts: {}, collectProjectEvaluations: async () => projects(), ...overrides });
 
-test("current inventory has reviewed 15 pairs, 13 App / 15 Worker, 20 public / 14 private and exact providers", async () => {
-  assert.equal(expected.packages.length, 15);
-  assert.equal(expected.packages.filter((value) => value.hasApp).length, 13);
+test("current inventory has reviewed 16 pairs, 14 App / 16 Worker, 20 public / 15 private and exact providers", async () => {
+  assert.equal(expected.packages.length, 16);
+  assert.equal(expected.packages.filter((value) => value.hasApp).length, 14);
   assert.equal(expected.contracts.filter((value) => value.exposure === "public").length, 20);
-  assert.equal(expected.contracts.filter((value) => value.exposure === "package").length, 14);
+  assert.equal(expected.contracts.filter((value) => value.exposure === "package").length, 15);
   for (const value of inventory.packages) {
     const reviewed = expected.packages.find((item) => item.key === value.key);
     assert.deepEqual(value.providerIds, Object.keys(reviewed.providers).sort());

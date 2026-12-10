@@ -2,7 +2,7 @@
   <PropertyGroup>
     <SunderSdkReference>true</SunderSdkReference>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
-    <SunderTestOwner>agent-family</SunderTestOwner>
+    <SunderTestOwner>younics.ai.agent.tools.browser</SunderTestOwner>
     <SunderTestCategory>Conformance</SunderTestCategory>
     <SunderTestCapabilities>AvaloniaHeadless;Filesystem;Process;Worker</SunderTestCapabilities>
     <SunderTestOS>Any</SunderTestOS>
@@ -15,9 +15,9 @@
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
     <ProjectReference Include="../../src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj"
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="LocalWorker" />
-    <ProjectReference Include="../../extensions/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
+    <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="BrowserWorker" />
-    <ProjectReference Include="../../extensions/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
+    <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=app" Aliases="BrowserApp" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport/Sunder.Package.Agent.TestSupport.csproj" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport.Avalonia/Sunder.Package.Agent.TestSupport.Avalonia.csproj" />
@@ -33,7 +33,7 @@
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="../../extensions/Sunder.Package.Agent.Tools.Browser/bin/$(Configuration)/$(TargetFramework)/sunder-dev/payload/shared/contracts/browser-surface.rpc.json"
+    <None Include="../../src/Sunder.Package.Agent.Tools.Browser/bin/$(Configuration)/$(TargetFramework)/sunder-dev/payload/shared/contracts/browser-surface.rpc.json"
           Link="browser-surface.rpc.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="../RegressionTestHarness.props" />

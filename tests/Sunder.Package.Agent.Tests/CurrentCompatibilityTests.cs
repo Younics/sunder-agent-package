@@ -29,7 +29,7 @@ public sealed class CurrentCompatibilityTests
     }
 
     [Fact]
-    public void CurrentTopology_HasFifteenCanonicalProjectsAndExplicitGeneratedRoleReferences()
+    public void CurrentTopology_HasCanonicalProjectsAndExplicitGeneratedRoleReferences()
     {
         var root = RegressionTestRpcDescriptors.RepositoryRoot;
         using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "packages.json")));
@@ -103,7 +103,7 @@ public sealed class CurrentCompatibilityTests
     public void CurrentOutputs_MatchReviewedContractsProvidersPoliciesAuthoritiesAndCapabilities()
     {
         var root = RegressionTestRpcDescriptors.RepositoryRoot;
-        Assert.Equal(34, CanonicalDescriptorInventory.Read().Count);
+        Assert.Equal(35, CanonicalDescriptorInventory.Read().Count);
         using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "packages.json")));
         foreach (var package in AgentPackageRepositoryInventory.GetRuntimePackageProjects())
         {

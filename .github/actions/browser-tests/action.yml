@@ -1,0 +1,23 @@
+name: Desktop browser tests
+description: Enable the owned Chromium-backed Browser suite.
+runs:
+  using: composite
+  steps:
+    - name: Provision Chrome on Linux ARM64
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ ! -x /opt/google/chrome/chrome ]]; then
+          installer="$RUNNER_TEMP/google-chrome-stable-arm64.deb"
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 180 \
+            --output "$installer" https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb
+          test "$(dpkg-deb --field "$installer" Package)" = google-chrome-stable
+          test "$(dpkg-deb --field "$installer" Architecture)" = arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "$installer"
+        fi
+        /opt/google/chrome/chrome --version
+    - name: Require desktop cases
+      shell: bash
+      run: printf 'SUNDER_BROWSER_DESKTOP_TESTS=1\n' >> "$GITHUB_ENV"

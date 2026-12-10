@@ -64,6 +64,11 @@ internal static class CurrentContractInventory
             .Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
     }
 
+    internal static IReadOnlyDictionary<string, string> SelectedProviders(Package package, JsonElement selection)
+        => selection.GetProperty("providerImports").TryGetProperty("executionCommands", out _)
+            ? package.Providers
+            : package.Providers.Where(entry => entry.Value != "younics.ai.agent.execution.commands").ToDictionary(StringComparer.Ordinal);
+
     internal static IReadOnlyList<Use> Uses(Package package, IReadOnlySet<string>? selectedPublicIds = null)
     {
         var result = Contracts.Where(value => value.PackageId == package.PackageId && value.App)

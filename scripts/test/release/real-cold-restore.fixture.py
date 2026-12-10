@@ -68,7 +68,7 @@ def main(source, tasks, catalog):
         release.require(repeated.returncode == 0, repeated.stdout + repeated.stderr)
         release.require(state == {p.relative_to(cache).as_posix(): (release.file_sha(p), p.stat().st_mtime_ns) for p in cache.rglob("*") if p.is_file()}, "Warm exact replay changed cache evidence")
         release.require(inputs.source_snapshot(source) == before, "Owning cold integration changed real source inputs")
-        print("Actual Core task passed: isolated missing-cache diagnostic, 15 exact offline hydrations, unchanged locks/baselines, byte/mtime-preserving replay.")
+        print("Actual Core task passed: isolated missing-cache diagnostic, exact offline family hydration, unchanged locks/baselines, byte/mtime-preserving replay.")
 
 
 if __name__ == "__main__":

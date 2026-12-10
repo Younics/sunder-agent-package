@@ -163,7 +163,7 @@ fixtures run .NET; the two `real-*.fixture.py` commands require explicit
 already-built inputs as described in [cold inputs](../docs/cold-release-inputs.md).
 They are not implicit fast-loop checks or substitutes for native acceptance.
 
-For fresh current local archives, verify all fifteen with the Python release reader
+For fresh current local archives, verify the complete family with the Python release reader
 and the handoff's existing Core inspections/source qualifications:
 
 ```sh

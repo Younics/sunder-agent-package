@@ -36,6 +36,7 @@ class ColdInputsTests(unittest.TestCase):
                  "artifactType": "sunderpkg", "projectPath": f"src/P{i}/P{i}.csproj"}
                 for i, package_id in enumerate(release.FAMILY_PACKAGE_IDS)]
         write(self.source / "packages.json", {"releaseVersion": "2.0.0", "packages": rows})
+        write(self.source / release.REVIEWED_INVENTORY, {"schemaVersion": 1, "packages": rows})
         self.rows = rows
         descriptor = release.canonical({"contractId": "sunder.fixture.api", "version": "1.0.0"})
         platform_descriptor = release.canonical({"contractId": "sunder.stack.contributor", "version": "2.0.0"})
@@ -199,11 +200,11 @@ class ColdInputsTests(unittest.TestCase):
         before = inputs.source_snapshot(self.source)
         self.prepare()
         self.assertEqual(before, inputs.source_snapshot(self.source))
-        self.assertEqual(15, sum(c[0][:2] == ["dotnet", "restore"] for c in self.calls))
+        self.assertEqual(16, sum(c[0][:2] == ["dotnet", "restore"] for c in self.calls))
         restores = [c for c, _ in self.calls if "-t:RestoreSunderContracts" in c]
-        self.assertEqual(16, len(restores))  # one missing diagnostic, then fifteen exact hydrations
+        self.assertEqual(17, len(restores))  # one missing diagnostic, then sixteen exact hydrations
         self.assertTrue(all(c[0] == "deny-network" for c in restores))
-        self.assertEqual(14, sum(any(a.startswith("-p:SunderPackageCandidatePath=") for a in c) for c in restores))
+        self.assertEqual(15, sum(any(a.startswith("-p:SunderPackageCandidatePath=") for a in c) for c in restores))
         self.assertTrue((self.work / "cold-state.json").is_file())
 
     def test_wrong_missing_diagnostic_fails_without_online_fallback(self):

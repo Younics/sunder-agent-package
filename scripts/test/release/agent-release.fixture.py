@@ -28,8 +28,9 @@ def write(path, value):
 def seed_source(source, ids):
     source.mkdir(parents=True, exist_ok=True)
     packages = [{"packageId": package_id, "artifactType": "sunderpkg",
-                 "projectPath": f"src/Fixture{i}/Fixture{i}.csproj"} for i, package_id in enumerate(ids)]
+                  "projectPath": f"src/Fixture{i}/Fixture{i}.csproj"} for i, package_id in enumerate(ids)]
     write(source / "packages.json", {"schemaVersion": 1, "releaseVersion": "2.0.0", "packages": packages})
+    write(source / release.REVIEWED_INVENTORY, {"schemaVersion": 1, "packages": packages})
     for package in packages:
         root = source / Path(package["projectPath"]).parent
         write(root / "sunder-contracts.lock.json", {"lockVersion": 1, "packageArtifacts": {}, "packageImports": {},
@@ -214,7 +215,7 @@ class ReleaseTests(unittest.TestCase):
             lockSetSha256=release.locks(self.source), registryOrigin="https://registry.test", packages=rows)
         path = self.assets / selection.PLAN
         write(path, plan)
-        self.assertEqual(15, len(release.artifact_records(self.source, self.assets)))
+        self.assertEqual(16, len(release.artifact_records(self.source, self.assets)))
         for mutate in (lambda value: value.update(lockSetSha256="f" * 64),
                        lambda value: value["packages"][0].update(unknown=True),
                        lambda value: next(item for item in value["packages"] if not item["selected"]).update(retainedArchive=None)):
@@ -487,7 +488,7 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(release.Invalid, "Noncanonical"):
             release.validate_provenance(self.source, self.assets)
 
-    def test_selective_provenance_binds_the_original_main_plan_and_all_fifteen_archive_records(self):
+    def test_selective_provenance_binds_the_original_main_plan_and_all_archive_records(self):
         import agent_selection as selection
         legacy = self.provenance()
         inventory = release.load(self.source / "packages.json")

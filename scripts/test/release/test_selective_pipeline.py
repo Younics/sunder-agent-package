@@ -190,7 +190,7 @@ class SelectivePipelineTests(unittest.TestCase):
             with patch.object(pipeline.r, "verify_family", return_value=dict(order=[item["packageId"] for item in self.records])), \
                  patch.object(pipeline.subprocess, "run", side_effect=self.publisher(calls)):
                 pipeline.publish_versions(self.core, self.directory, self.plan)
-            self.assertEqual(15, len(calls))
+            self.assertEqual(16, len(calls))
             writes = [call for call in calls if "--verify-only" not in call]
             self.assertEqual(2, len(writes))
             self.assertEqual({row["packageId"] for row in selection.selected(self.plan)}, {call[-2] for call in writes})

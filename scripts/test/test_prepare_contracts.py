@@ -29,9 +29,9 @@ class LocalContractPreparationTests(unittest.TestCase):
         commands = self.prepare(cache_root=cache)
         hydration = [command for command in commands if "-t:RestoreSunderContracts" in command]
         checks = [command for command in commands if "-t:CheckSunderContractCache" in command]
-        self.assertEqual(15, len(hydration))
-        self.assertEqual(15, len(checks))
-        self.assertEqual(14, sum(any(arg.startswith("-p:SunderPackageCandidatePath=") for arg in command) for command in hydration))
+        self.assertEqual(16, len(hydration))
+        self.assertEqual(16, len(checks))
+        self.assertEqual(15, sum(any(arg.startswith("-p:SunderPackageCandidatePath=") for arg in command) for command in hydration))
         self.assertEqual(commands, hydration + checks)
         self.assertTrue(all("-p:SunderContractCacheRoot=" + str(cache.resolve()) in command for command in commands))
         self.assertTrue(all(command[:2] == ["dotnet", "msbuild"] for command in commands))
@@ -48,7 +48,7 @@ class LocalContractPreparationTests(unittest.TestCase):
         with patch.object(local.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
                 patch("sys.stdout", new_callable=io.StringIO):
             local.prepare(self.source, check=True)
-        self.assertEqual(15, run.call_count)
+        self.assertEqual(16, run.call_count)
         self.assertTrue(all("-t:CheckSunderContractCache" in call.args[0] for call in run.call_args_list))
         self.assertTrue(all(not any(arg.startswith("-p:SunderContractCacheRoot=") for arg in call.args[0]) for call in run.call_args_list))
 

@@ -5,8 +5,8 @@ contract records are independent expectations for the emitted APIs, not release
 pins. Keep them separate from generated run receipts.
 
 `agent-current-inventory.json` is the independently reviewed expectation for the
-current product: **15 package/project pairs, 13 App / 15 Worker roles, 20 public
-APIs, 14 package-private APIs and 69 providers**. Runtime identities use Younics,
+current product: **16 package/project pairs, 14 App / 16 Worker roles, 20 public
+APIs, 15 package-private APIs and 73 providers**. Runtime identities use Younics,
 including `younics.sunder.package.maker`; authored C# names remain stable.
 `packages.json` owns the reviewed release titles, artifact names and capability sets.
 

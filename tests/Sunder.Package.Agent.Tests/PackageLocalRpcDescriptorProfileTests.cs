@@ -82,7 +82,7 @@ public sealed class PackageLocalRpcDescriptorProfileTests
         var descriptors = CanonicalDescriptorInventory.Read();
         var retainedMaximums = new List<string>();
 
-        Assert.Equal(34, descriptors.Count);
+        Assert.Equal(35, descriptors.Count);
         foreach (var entry in descriptors)
         {
             var descriptor = entry.Descriptor;
@@ -136,6 +136,8 @@ public sealed class PackageLocalRpcDescriptorProfileTests
                 "younics.ai.agent.tool.execution.observed:#/$defs/CYounics_Ai_Agent_Execution_Target_ExecutionTarget_ServiceReference/properties/sessionGeneration=9007199254740991",
                 "younics.ai.agent.tool.source:#/$defs/CYounics_Ai_Agent_Execution_Target_ExecutionTarget_ServiceReference/properties/activationEpoch=9007199254740991",
                 "younics.ai.agent.tool.source:#/$defs/CYounics_Ai_Agent_Execution_Target_ExecutionTarget_ServiceReference/properties/sessionGeneration=9007199254740991",
+                "younics.ai.agent.tools.browser.surface:#/$defs/BrowserViewTarget/properties/height=2048",
+                "younics.ai.agent.tools.browser.surface:#/$defs/BrowserViewTarget/properties/width=2048",
                 "younics.ai.agent.workspace.execution.resolver:#/$defs/CYounics_Ai_Agent_Execution_Target_ExecutionTarget_ServiceReference/properties/activationEpoch=9007199254740991",
                 "younics.ai.agent.workspace.execution.resolver:#/$defs/CYounics_Ai_Agent_Execution_Target_ExecutionTarget_ServiceReference/properties/sessionGeneration=9007199254740991",
                 "younics.ai.agent.subagents.owner:#/$defs/Imported_9f4995b4605e57b98b9f7161dee20b198d95eb47c2127fec7024762fcb173cd0/properties/limit=200",

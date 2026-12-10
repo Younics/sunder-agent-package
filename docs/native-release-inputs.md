@@ -127,9 +127,9 @@ execution-target discovery does not grant invocation, subscription or App use.
 Older schema-3 captures without this projection are usable only when their qualified
 receipts contain no separately authored role uses.
 
-Schemas 4, 5 and 6 bind `planSha256`, selected `packageVersions`, all fifteen `familyVersions`,
+Schemas 4, 5 and 6 bind `planSha256`, selected `packageVersions`, all scoped `familyVersions`,
 exact `retainedArtifacts` and their previously authenticated `retainedSourceRoleUses`.
-Every RID run includes `familyTests` for all fifteen archive/measurement identities,
+Every RID run includes `familyTests` for every scoped archive/measurement identity,
 including unchanged packages. Selected leaves still require Core qualifications on
 all six RIDs. Missing unchanged-worker tests, mismatched versions, substituted
 retained bytes or lost source-backed use evidence reject fan-in. Schema 5 additionally
@@ -149,6 +149,9 @@ not Maker view/UI, a desktop install/update or published-installed acceptance.
 The development smoke separately projects MCP's exact App target and tokenizes JSON
 in a fresh App process using the normal package load context. Highlighting must use
 the projected native library; a host or cache fallback is not acceptance. The
+Browser release also invokes the exact Worker panel service from a supervised App
+process in development and installed acceptance. The six leaf jobs run the owned
+desktop-browser suite against the role bytes retained for composition. The
 Worker runtime under test and the installed-size ceiling are pinned in
 [`eng/ci/native-release.json`](../eng/ci/native-release.json), independently of
 package versions and the build SDK.
@@ -234,7 +237,7 @@ not Pack again. `verify` rechecks those archives before publication. The retaine
 
 ### Transport and publication behavior
 
-- Exact six-RID selected-leaf inventory plus complete fifteen-package smoke/final
+- Exact six-RID selected-leaf inventory plus complete scoped smoke/final
   archive inventory; no extra native input artifacts or selection
   entries. Optional standalone metric copies must be complete and byte-identical.
 - Portable ASCII paths, depth/length limits, no rooted/parent/device/backslash paths,
