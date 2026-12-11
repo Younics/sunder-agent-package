@@ -112,7 +112,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             _fixtureLockPath = Path.Combine(selection, "sunder-contracts.lock.json");
             var fixtureSelection = JsonNode.Parse(evidence["sunder-contracts.lock.json"]!)!.AsObject();
             fixtureSelection["packageArtifacts"]!["younics.ai.agent"]!.AsObject().Remove("registryOrigin");
-            File.WriteAllText(_fixtureLockPath, fixtureSelection.ToJsonString());
+            File.WriteAllText(_fixtureLockPath,
+                fixtureSelection.ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n");
             await Run("msbuild", denyNetwork: true, arguments:
                 ["-t:UpdateSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderPackageCandidatePath=" + archive,
                     "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
