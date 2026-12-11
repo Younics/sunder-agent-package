@@ -247,8 +247,6 @@ def qualified_contract_lock(root, frame, package, owner, projection, additions):
     require(release.file_sha(path) == frame["contractLockSha256"], "Qualified contract lock bytes differ")
     selected = release.load(path)
     reviewed = release.load(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
-    if package["packageId"] in ("younics.ai.agent.execution.local", "younics.ai.agent.execution.docker"):
-        reviewed["providerImports"]["executionCommands"] = dict(packageId=AGENT, contractId=COMMANDS)
     for package_id, artifact in reviewed["packageArtifacts"].items():
         version = owner["selectedPackageVersion"]
         require(package_id == AGENT and artifact["publicContractCount"] == len(artifact["contracts"])
@@ -285,6 +283,7 @@ def qualified_contract_lock(root, frame, package, owner, projection, additions):
                                     field + release.encoded(artifact["selectedPackageVersion"]) + b",", 1)
         require(len(original) == artifact["modelProjectionBytes"] and release.sha(original) == artifact["modelProjectionSha256"],
                 "Owner model projection differs from the reviewed body")
+        artifact.pop("registryOrigin", None)  # The fixture deliberately selects a local candidate.
         artifact.update(owner, modelProjectionBytes=len(projection), modelProjectionSha256=release.sha(projection))
         for contract in artifact["contracts"].values():
             if contract["authorityKind"] == "package" and contract["authorityId"] == package_id:

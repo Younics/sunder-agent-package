@@ -177,12 +177,10 @@ public sealed class LocalPackageActivationUnloadTests
                 "Sunder.Package.Agent.Execution.Local.LocalExecutionTarget",
                 StringComparison.Ordinal));
         var implementation = provider.GetRequiredService(targetType);
-        var registration = (SunderWorkerProviderRegistration)(implementation.GetType()
-            .GetMethod("CreateSunderRpcProviderRegistration", BindingFlags.Instance | BindingFlags.Public)!
-            .Invoke(implementation, null)
-            ?? throw new InvalidOperationException("The Local execution target did not create its generated provider registration."));
         var catalog = new RegressionTestExtensionCatalog();
-        catalog.AddGeneratedProvider("younics.ai.agent.execution.local", implementation, registration);
+        const string packageId = "younics.ai.agent.execution.local";
+        var registration = catalog.Receiver(packageId).Register(implementation, RegressionTestBindings.ExecutionTargets);
+        catalog.AddGeneratedProvider(packageId, implementation, registration);
         var target = catalog.GetRequiredProviderAsync(
             catalog.Receiver("younics.ai.agent").Providers<AgentServices.IExecutionTargetService>())
             .AsTask().GetAwaiter().GetResult().Service;

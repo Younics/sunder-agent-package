@@ -84,8 +84,13 @@ def selected_files(args, source, packages=None):
 
 
 def scoped_candidates(source, candidates, packages):
-    required = {key for _, lock in inputs.lock_documents(source, packages) for key in lock["packageArtifacts"]}
-    return [path for path in candidates if inputs.archive_metadata(path)[0]["id"] in required]
+    required = inputs.candidate_entries(inputs.lock_documents(source, packages))
+    result = []
+    for path in candidates:
+        manifest, *_ = inputs.archive_metadata(path)
+        if (manifest["id"], manifest["version"]) in required:
+            result.append(path)
+    return result
 
 
 def test_dependency_scope(source, selected):
@@ -130,6 +135,7 @@ def prepare(args):
     scope = project_scope.packages(source, projects, props, env)
     candidates, catalog = selected_files(args, source, scope) if scope else ([], None)
     selected = inputs.verify_selected_files(source, candidates, catalog, scope) if scope else {}
+    mixed_versions = len(selected) != len({package_id for package_id, _ in selected})
     restore_inputs = {}
     if scope:
         paths = [str(selected[key]) for key in sorted(selected)]
@@ -137,15 +143,32 @@ def prepare(args):
         # Core hydrates missing contracts during ordinary NuGet restore. Bind its
         # verified byte sources before that first restore, not just the later
         # explicit hydration. Do not leak these restore-only inputs into tests.
-        restore_inputs = dict(SunderPlatformCatalogPath=str(catalog))
-        if paths:
-            restore_inputs["SunderPackageCandidatePath"] = "%3B".join(paths)
+        if mixed_versions:
+            # A project lock can select only one version of each dependency.
+            # Restore the NuGet graph first, then hydrate each authored lock with
+            # its own exact archive instead of passing both versions to Core.
+            restore_inputs = dict(SunderRestoreContracts="false")
+        else:
+            restore_inputs = dict(SunderPlatformCatalogPath=str(catalog))
+            if paths:
+                restore_inputs["SunderPackageCandidatePath"] = "%3B".join(paths)
     root = new_directory(args.work)
     home.mkdir()
     try:
         build_project = project_scope.write_build_graph(source, projects, root)
         subprocess.run(["dotnet", "restore", str(build_project), "--configfile", str(source / "NuGet.Config"),
                         "--locked-mode", *arguments(props), *arguments(restore_inputs)], cwd=source, env=env, check=True)
+        if mixed_versions:
+            for row, lock in inputs.lock_documents(source, scope):
+                exact = {}
+                paths = inputs.lock_candidate_paths(lock, selected)
+                if paths:
+                    exact["SunderPackageCandidatePath"] = "%3B".join(paths)
+                if inputs.catalog_requirements(lock):
+                    exact["SunderPlatformCatalogPath"] = str(catalog)
+                if exact:
+                    subprocess.run(["dotnet", "msbuild", str(source / row["projectPath"]), "-t:RestoreSunderContracts",
+                                    *arguments(props), *arguments(exact)], cwd=source, env=env, check=True)
         state = dict(schemaVersion=4, source=str(source), sourceCommit=head(source),
                       home=str(home), cache=str(cache), properties=props, sourceInputs=before,
                       candidates=[str(path) for path in candidates], catalog=str(catalog) if catalog else None,

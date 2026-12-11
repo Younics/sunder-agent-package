@@ -369,7 +369,7 @@ class AgentCiTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_wrong_or_missing_candidates_fail_before_any_restore_or_state_creation(self):
-        self.assertEqual({"younics.ai.agent"}, set(ci.inputs.verify_selected_files(self.source, [self.archive], self.catalog_path)))
+        self.assertEqual({("younics.ai.agent", "2.0.0")}, set(ci.inputs.verify_selected_files(self.source, [self.archive], self.catalog_path)))
         for paths in ([], [self.archive, self.archive]):
             with self.assertRaises(ValueError): ci.inputs.verify_selected_files(self.source, paths, self.catalog_path)
         self.catalog_path.write_bytes(self.catalog_path.read_bytes() + b" ")

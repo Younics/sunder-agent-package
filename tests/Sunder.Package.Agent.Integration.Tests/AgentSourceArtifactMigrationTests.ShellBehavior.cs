@@ -122,11 +122,16 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("ready", (await Ready()).GetProperty("status").GetString());
             Assert.Equal("ready", (await Ready(toolId: "bash")).GetProperty("status").GetString());
             Assert.Equal(JsonValueKind.Null, (await Ready(toolId: "unknown")).ValueKind);
-            var tools = await toolSource.ListToolsAsync(new(sessionId, null, workspace, binding)
-                { ExecutionTarget = targetReference, ExecutionTargetConfigurationGeneration = generation });
+            var discovery = new AgentToolSourceContext(sessionId, null, workspace, binding)
+                { ExecutionTarget = targetReference, ExecutionTargetConfigurationGeneration = generation };
+            var tools = await toolSource.ListToolsAsync(discovery);
             var tool = Assert.Single(tools);
             Assert.Equal("shell", tool.ToolId); Assert.False(tool.IsReadOnly);
             Assert.Contains("bash", tool.Aliases ?? []);
+            Assert.Equal(liveCommands, AdvertisesForegroundWait(tool));
+            var descriptorDiscovery = discovery with { ExecutionTarget = null };
+            Assert.Equal(liveCommands, AdvertisesForegroundWait(Assert.Single(await toolSource.ListToolsAsync(descriptorDiscovery))));
+            Assert.False(AdvertisesForegroundWait(Assert.Single(await toolSource.ListToolsAsync(new(null, null)))));
             var permissionClient = Assert.Single((await toolReceiver.Providers<AgentServices.IPermissionSurfaceService>().ListAsync()).Providers).Service;
             var promptClient = Assert.Single((await toolReceiver.Providers<AgentServices.IPromptContextContributorService>().ListAsync()).Providers).Service;
             var action = Assert.Single((await permissionClient.DescribeAsync()).Actions);
@@ -143,13 +148,20 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 await VerifyLiveShellCommand(workspaceRoot, execution, context, state, commandTarget, target, Execute);
                 await VerifyRunOwnedShell(workspaceRoot, workspace, binding, state, commandTarget);
             }
-            else
+            target.EmptyFacets = true;
+            try
             {
+                var legacyTool = Assert.Single(await toolSource.ListToolsAsync(descriptorDiscovery));
+                Assert.False(AdvertisesForegroundWait(legacyTool));
+                Assert.DoesNotContain("foregroundWaitSeconds", legacyTool.RuntimeInstructions!);
                 var unary = ShellRunContext(execution, "unary-call", context.PackageId);
                 Assert.False((await Execute("shell", new { command = echo }, unary)).IsError);
+                var callCount = target.Calls.Count(call => call.Method == "execute-shell");
                 Assert.Equal("shell-live-unavailable", (await Execute("shell", new { command = echo, foregroundWaitSeconds = 0 },
                     ShellRunContext(execution, "live-not-selected", context.PackageId))).ErrorCode);
+                Assert.Equal(callCount, target.Calls.Count(call => call.Method == "execute-shell"));
             }
+            finally { target.EmptyFacets = false; }
             var session = new AgentSessionContextRecord(sessionId, "profile.shell", "Shell", "Shell", AgentSessionState.Active);
             var run = new AgentRunContextRecord(runId, 1, AgentRunStatus.Running, false, now);
             var prompt = await promptClient.ContributeAsync(new AgentPromptContextRequest(
@@ -237,6 +249,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 new(sessionId, null, workspace, binding) { ExecutionTarget = targetReference, ExecutionTargetConfigurationGeneration = generation }), MemoryProviderJson);
             async Task<AgentToolResult> Execute(string toolId, object args, AgentToolExecutionContext? supplied = null, CancellationToken token = default)
                 => await toolSource.ExecuteAsync(supplied ?? execution, new(toolId, JsonSerializer.Serialize(args)), token);
+            static bool AdvertisesForegroundWait(AgentToolDescriptor descriptor)
+            {
+                using var schema = JsonDocument.Parse(descriptor.ArgumentsJsonSchema!);
+                return schema.RootElement.GetProperty("properties").TryGetProperty("foregroundWaitSeconds", out _);
+            }
         }
         finally { load.Unload(); }
     }

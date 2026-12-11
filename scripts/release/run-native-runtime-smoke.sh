@@ -119,6 +119,7 @@ done <<< "$expected"
 SUNDER_AGENT_NATIVE_ARCHIVE_DIR="$(native_path "$archive_directory")" \
 SUNDER_AGENT_REPOSITORY_ROOT="$(native_path "$script_dir/../..")" \
 SUNDER_AGENT_NATIVE_METRICS_DIR="$(native_path "$metrics_directory")" \
+SUNDER_AGENT_NATIVE_PYTHON="$(python3 -B -c 'import sys; print(sys.executable, end="")')" \
 SUNDER_AGENT_NATIVE_PLATFORM_CATALOG="$(native_path "$metrics_directory/maker-inputs/sunder-platform-contracts.v1.json")" \
 SUNDER_AGENT_TEST_WORKER_DOTNET_VERSION="$dotnet_runtime_version" \
 SUNDER_AGENT_BUILDER_SDK_VERSION="$builder_sdk_version" \

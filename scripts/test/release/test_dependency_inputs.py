@@ -67,6 +67,36 @@ class DependencyInputTests(unittest.TestCase):
         self.assertEqual(value, d.inputs.verify(self.source, self.output, d.r.file_sha(self.output / d.inputs.MANIFEST), self.source_sha))
         self.assertFalse((self.output / "ci-inputs.json").exists())
 
+    def test_different_consumers_can_select_two_exact_versions_of_one_dependency(self):
+        version, owner_id = "2.1.0", "younics.ai.agent"
+        newer = self.bundle / f"{owner_id}.{version}.sunderpkg"
+        with zipfile.ZipFile(self.archive) as original, zipfile.ZipFile(newer, "w") as candidate:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == "manifest/sunder-package.json":
+                    manifest = d.r.decode(data)
+                    manifest["version"] = version
+                    data = d.r.encoded(manifest)
+                candidate.writestr(name, data)
+        _, public, inventory_sha = d.inputs.archive_metadata(newer)
+        path = self.source / Path(self.rows[-1]["projectPath"]).with_name("sunder-contracts.lock.json")
+        lock = d.r.load(path)
+        artifact = lock["packageArtifacts"][owner_id]
+        artifact.update(selectedPackageVersion=version, selectedPackageContentIdentity=public["packageContentIdentity"],
+                        publicInventorySha256=inventory_sha)
+        artifact["contracts"]["sunder.fixture.api"].update(
+            selectedAuthorityRelease=version, selectedAuthorityContentIdentity=public["packageContentIdentity"])
+        path.write_bytes(d.r.canonical(lock))
+        self.publications[d.AGENT].append(self.publication(newer, 4))
+
+        prepared = self.resolve()
+        paths = [self.output / row["name"] for row in prepared["candidates"]]
+        verified = d.inputs.verify_selected_files(self.source, paths, self.catalog_path)
+        self.assertEqual({(owner_id, "2.0.0"), (owner_id, version)}, set(verified))
+        self.assertEqual([str((self.output / newer.name).resolve())], d.inputs.lock_candidate_paths(lock, verified))
+        with self.assertRaisesRegex(d.r.Invalid, "exact committed package selection"):
+            d.inputs.verify_selected_files(self.source, paths[:1], self.catalog_path)
+
     def test_published_same_version_with_another_content_identity_is_never_rebuilt_or_reselected(self):
         with zipfile.ZipFile(self.archive) as archive:
             entries = {name: archive.read(name) for name in archive.namelist()}
