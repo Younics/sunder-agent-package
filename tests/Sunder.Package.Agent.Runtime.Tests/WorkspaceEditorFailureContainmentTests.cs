@@ -200,22 +200,24 @@ public sealed class WorkspaceEditorFailureContainmentTests
     {
         var retiring = new BlockingRetirementWorkspaceEditorContributor("local");
         var healthy = new ScriptedWorkspaceEditorContributor("local", "healthy-settings", "Healthy settings");
-        using var host = await EditorTestHost.CreateWithoutWaitingAsync(
+        using var host = await EditorTestHost.CreateWithPausedCatalogAsync(
+            waitForEditor: false,
             (retiring, "local.package"),
             (healthy, "healthy.package"));
-        await retiring.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        var retirement = host.Catalog.RetireProviderAsync(
-            retiring);
+        // Retire after the observer has its cursor, but hold event delivery
+        // until the in-flight discovery has handled the retirement.
+        await Task.WhenAll(host.EditorCatalogWatching, retiring.Started.Task).WaitAsync(TimeSpan.FromSeconds(2));
+        var initialRefresh = host.ViewModel.CurrentEditorSectionRefresh;
+        var retirement = host.Catalog.RetireProviderAsync(retiring);
+        await Task.WhenAll(initialRefresh, retirement).WaitAsync(TimeSpan.FromSeconds(2));
+        var healthySection = Assert.Single(host.ViewModel.EditorSections, section => !section.IsError);
+        Assert.Equal("Healthy settings", healthySection.Title);
+
+        host.ResumeCatalogNotifications();
+        await WaitUntilAsync(() => !ReferenceEquals(initialRefresh, host.ViewModel.CurrentEditorSectionRefresh));
         await host.ViewModel.CurrentEditorSectionRefresh.WaitAsync(TimeSpan.FromSeconds(2));
-        await retirement.WaitAsync(TimeSpan.FromSeconds(2));
-
-        AgentEditorSectionViewModel[] sections = [];
-        await WaitUntilAsync(() =>
-            TrySnapshot(host.ViewModel.EditorSections, out sections)
-            && sections is [{ IsError: false }]);
-
-        Assert.Equal("Healthy settings", Assert.Single(sections).Title);
+        Assert.Same(healthySection, Assert.Single(host.ViewModel.EditorSections));
     }
 
     [Fact]
@@ -249,6 +251,7 @@ public sealed class WorkspaceEditorFailureContainmentTests
         // Observe the failed discovery before its fault event starts a second UI
         // refresh. Retirement and exact-endpoint isolation still happen immediately.
         using var host = await EditorTestHost.CreateWithPausedCatalogAsync(
+            waitForEditor: true,
             (malformed, "malformed.package"),
             (healthy, "healthy.package"));
 
@@ -475,16 +478,13 @@ public sealed class WorkspaceEditorFailureContainmentTests
             => CreateAsync(waitForEditor: true, createSecondWorkspace: false, pauseCatalogNotifications: false, contributors);
 
         public static Task<EditorTestHost> CreateWithPausedCatalogAsync(
+            bool waitForEditor,
             params (IAgentWorkspaceEditorContributor Contributor, string PackageId)[] contributors)
-            => CreateAsync(waitForEditor: true, createSecondWorkspace: false, pauseCatalogNotifications: true, contributors);
+            => CreateAsync(waitForEditor, createSecondWorkspace: false, pauseCatalogNotifications: true, contributors);
 
         public static Task<EditorTestHost> CreateWithSecondWorkspaceAsync(
             params (IAgentWorkspaceEditorContributor Contributor, string PackageId)[] contributors)
             => CreateAsync(waitForEditor: true, createSecondWorkspace: true, pauseCatalogNotifications: false, contributors);
-
-        public static Task<EditorTestHost> CreateWithoutWaitingAsync(
-            params (IAgentWorkspaceEditorContributor Contributor, string PackageId)[] contributors)
-            => CreateAsync(waitForEditor: false, createSecondWorkspace: false, pauseCatalogNotifications: false, contributors);
 
         private static async Task<EditorTestHost> CreateAsync(
             bool waitForEditor,
