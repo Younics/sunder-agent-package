@@ -1,6 +1,7 @@
 using System.Text.Json;
 using PuppeteerSharp;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
+using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 using IPermissionSurfaceService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Permission_Surface.IPermissionSurfaceService;
 using ISessionCleanerService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Session_Cleaner.ISessionCleanerService;
@@ -81,26 +82,43 @@ public sealed partial class BrowserToolSource(BrowserTabs tabs) : IToolSourceSer
     public async ValueTask<AgentPermissionRequest?> PermissionAsync(CYounics_Ai_Agent_Tool_Source_ToolSourcePermissionRequest request, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var command = Parse(request.Request);
+        BrowserCommand command;
+        try { command = Parse(request.Request); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        { return DenyPermission(request.Context, error.Message); }
         var preview = command.Action == "preview";
         var summary = preview
             ? $"Preview {command.Path}" + (command.Assets is { Length: > 0 } ? $" with {string.Join(", ", command.Assets)}" : "")
             : command.Url is { } url ? $"{command.Action} {new Uri(url).GetLeftPart(UriPartial.Authority)}"
             : $"{command.Action} {command.TabId:D} {command.Selector}".Trim();
-        var permission = new AgentPermissionRequest
+        var permission = CreatePermission(request.Context, preview ? "workspace-preview" : "session-tabs", summary, command.Path,
+            command.Action is not ("tabs" or "read" or "logs" or "screenshot"));
+        if (preview)
         {
-            ToolId = Tool.ToolId, ActionId = "browser.use", BoundaryId = preview ? "workspace-preview" : "session-tabs",
-            WorkspaceId = request.Context.Workspace?.WorkspaceId, BindingId = request.Context.ExecutionBinding?.BindingId,
-            Summary = summary, Command = null, Path = command.Path, ResourceDisplayName = null, ResourceReference = null,
-            ResourceClaims = [], ResourceCapabilities = [], ResourceReferences = [],
-            ScopeClassificationBasis = AgentPermissionScopeClassificationBasis.Unspecified,
-            IsMutation = command.Action is not ("tabs" or "read" or "logs" or "screenshot"),
-        };
-        if (preview) return await BrowserPreview.PlanAsync(command, request.Context, permission, token);
+            try { return await BrowserPreview.PlanAsync(command, request.Context, permission, token); }
+            catch (Exception error) when (IsPreviewTargetFailure(error, request.Context, token))
+            { return DenyPermission(request.Context, "The selected workspace execution target could not verify the preview files."); }
+        }
         if (command.TabId is not { } id) return permission;
-        var document = await tabs.GetDocumentReferenceAsync(request.Context.SessionId ?? Guid.Empty, id, token);
-        return permission with { ResourceReference = document, ResourceReferences = [document] };
+        var document = await tabs.TryGetDocumentReferenceAsync(request.Context.SessionId ?? Guid.Empty, id, token);
+        return document is null ? DenyPermission(request.Context, "That browser tab is not open in this session.")
+            : permission with { ResourceReference = document, ResourceReferences = [document] };
     }
+
+    // A blank action ID makes Agent deny without policy overrides or a prompt.
+    // A null response would let a mutating tool fall back to generic approval.
+    internal static AgentPermissionRequest DenyPermission(AgentToolExecutionContext context, string summary)
+        => CreatePermission(context, "unknown", summary, path: null, isMutation: true) with { ActionId = "" };
+
+    private static AgentPermissionRequest CreatePermission(AgentToolExecutionContext context, string boundaryId, string summary,
+        string? path, bool isMutation) => new()
+        {
+            ToolId = Tool.ToolId, ActionId = "browser.use", BoundaryId = boundaryId,
+            WorkspaceId = context.Workspace?.WorkspaceId, BindingId = context.ExecutionBinding?.BindingId,
+            Summary = summary, Command = null, Path = path, ResourceDisplayName = null, ResourceReference = null,
+            ResourceClaims = [], ResourceCapabilities = [], ResourceReferences = [],
+            ScopeClassificationBasis = AgentPermissionScopeClassificationBasis.Unspecified, IsMutation = isMutation,
+        };
 
     public async ValueTask<AgentToolResult> ExecuteAsync(CYounics_Ai_Agent_Tool_Source_ToolSourceExecuteRequest request, CancellationToken token = default)
     {
@@ -117,6 +135,8 @@ public sealed partial class BrowserToolSource(BrowserTabs tabs) : IToolSourceSer
         }
         catch (Exception error) when (error is ArgumentException or JsonException or InvalidOperationException)
         { return Failure("browser-action-rejected", error.Message); }
+        catch (Exception error) when (IsPreviewTargetFailure(error, request.Context, token))
+        { return Failure("browser-preview-target-failed", "The selected workspace execution target could not read the preview files."); }
         catch (Exception error) when (error is PuppeteerException or TimeoutException)
         {
             token.ThrowIfCancellationRequested();
@@ -130,6 +150,10 @@ public sealed partial class BrowserToolSource(BrowserTabs tabs) : IToolSourceSer
 
     private static BrowserCommand Parse(AgentToolRequest request) => request.ToolId == Tool.ToolId
         ? BrowserCommand.Parse(request.ArgumentsJson) : throw new ArgumentException("Unknown browser tool.");
+
+    private static bool IsPreviewTargetFailure(Exception error, AgentToolExecutionContext context, CancellationToken token)
+        => !token.IsCancellationRequested && (error is SunderRpcException
+            || error is OperationCanceledException && context.ExecutionTarget?.RetirementToken.IsCancellationRequested == true);
 
     private static AgentToolResult Failure(string code, string message) => Result(message, message, error: code);
 

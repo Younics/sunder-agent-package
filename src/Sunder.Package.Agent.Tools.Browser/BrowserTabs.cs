@@ -22,16 +22,18 @@ public sealed partial class BrowserTabs : IAsyncDisposable
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    internal async Task<string> GetDocumentReferenceAsync(Guid session, Guid id, CancellationToken token)
+    internal async Task<string?> TryGetDocumentReferenceAsync(Guid session, Guid id, CancellationToken token)
     {
         await _registry.WaitAsync(token);
-        try { return Find(session, id).DocumentReference; }
+        try { return FindOpenTab(session, id)?.DocumentReference; }
         finally { _registry.Release(); }
     }
 
     private BrowserTab Find(Guid session, Guid id)
-        => _tabs.TryGetValue(id, out var tab) && tab.SessionId == session && !tab.Page.IsClosed
-            ? tab : throw new ArgumentException("That browser tab is not open in this session.");
+        => FindOpenTab(session, id) ?? throw new ArgumentException("That browser tab is not open in this session.");
+
+    private BrowserTab? FindOpenTab(Guid session, Guid id)
+        => _tabs.TryGetValue(id, out var tab) && tab.SessionId == session && !tab.Page.IsClosed ? tab : null;
 
     internal async Task<BrowserOutput> ExecuteAsync(Guid session, BrowserCommand command, BrowserPreview? preview,
         IReadOnlyList<string> approvedReferences, CancellationToken token)

@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Tools_Browser_Services;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Packaging;
@@ -13,13 +14,15 @@ using Sunder.Sdk.Rpc;
 namespace Sunder.Package.Agent.Tools.Browser;
 
 [SunderPackageView(ViewId, "Browser", IconPath = "Assets/browser-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
-public sealed partial class BrowserView : UserControl, IPackageViewNavigationTarget, IDisposable
+public sealed partial class BrowserView : UserControl, IPackageViewNavigationTarget, IAsyncDisposable
 {
     public const string ViewId = "younics.ai.agent.tools.browser";
     private readonly IBrowserSurfaceService? _surface;
     private readonly SemaphoreSlim _inputGate = new(1);
     private readonly ObservableCollection<BrowserTabHeader> _headers = [];
+    private readonly List<Task> _operations = [];
     private CancellationTokenSource? _visible;
+    private Task? _retirement;
     private IReadOnlyList<BrowserViewTab> _tabs = [];
     private (Guid SessionId, Guid TabId)? _selection;
     private BrowserViewTarget? _frame;
@@ -40,7 +43,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     public ValueTask OnNavigatedToAsync(PackageViewNavigationContext context, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (Guid.TryParse(context.Parameters.GetValueOrDefault("sessionId"), out var session)
+        if (!_disposed && Guid.TryParse(context.Parameters.GetValueOrDefault("sessionId"), out var session)
             && Guid.TryParse(context.Parameters.GetValueOrDefault("tabId"), out var tab))
             Choose((session, tab));
         return ValueTask.CompletedTask;
@@ -51,12 +54,12 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         base.OnAttachedToVisualTree(e);
         if (_disposed || _visible is not null || _surface is null) return;
         _visible = new();
-        _ = DisplayAsync(_visible);
+        Track(DisplayAsync(_visible.Token));
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        StopDisplaying();
+        if (!_disposed) StopDisplaying();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -64,13 +67,30 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     {
         var previous = _visible;
         _visible = null;
-        previous?.Cancel();
+        if (previous is not null)
+        {
+            previous.Cancel();
+            Track(DisposeVisibilityAsync(previous, Task.WhenAll(_operations)));
+        }
         ClearFrame();
     }
 
-    private async Task DisplayAsync(CancellationTokenSource visible)
+    private void Track(Task operation)
     {
-        var token = visible.Token;
+        _operations.RemoveAll(static pending => pending.IsCompletedSuccessfully);
+        _operations.Add(operation);
+    }
+
+    private static async Task DisposeVisibilityAsync(CancellationTokenSource visible, Task operations)
+    {
+        try { await operations.ConfigureAwait(false); }
+        finally { visible.Dispose(); }
+    }
+
+    private async Task DisplayAsync(CancellationToken token)
+    {
+        // Register the loop before it can update controls and trigger detachment.
+        await Task.Yield();
         try
         {
             while (!token.IsCancellationRequested)
@@ -89,8 +109,9 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
                             delay = 120;
                         }
                     }
-                    catch (Exception error) when (!token.IsCancellationRequested && IsSurfaceFailure(error))
+                    catch (Exception error) when (IsSurfaceFailure(error))
                     {
+                        if (token.IsCancellationRequested) return;
                         ClearFrame();
                         EmptyMessage.Text = "Waiting for the browser tab…";
                     }
@@ -99,8 +120,6 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (SunderRpcException) when (token.IsCancellationRequested) { }
-        finally { visible.Dispose(); }
     }
 
     private async Task DisplayFrameAsync(BrowserViewTarget target, CancellationToken token)
@@ -207,7 +226,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
 
     private void OnTabChanged(object? sender, SelectionChangedEventArgs args)
     {
-        if (!_updatingTabStrip && TabStrip.SelectedItem is BrowserTabHeader header)
+        if (!_disposed && !_updatingTabStrip && TabStrip.SelectedItem is BrowserTabHeader header)
             Choose(header.Key);
     }
 
@@ -284,16 +303,18 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         if (_visible is not { } visible || target is null || _surface is null) return;
         if (_queuedInputs >= 32) { Status.Text = "Browser input is busy."; return; }
         _queuedInputs++;
-        _ = SendAsync(new(target, action, x, y, dx, dy, value), visible.Token);
+        Track(SendAsync(new(target, action, x, y, dx, dy, value), visible.Token));
     }
 
     private async Task SendAsync(BrowserViewInput input, CancellationToken token)
     {
+        await Task.Yield();
         try
         {
             await _inputGate.WaitAsync(token);
             try
             {
+                token.ThrowIfCancellationRequested();
                 if (!CanSend(input)) return;
                 await _surface!.SendInputAsync(input, token);
                 if (!token.IsCancellationRequested && CanSend(input)) Status.Text = null;
@@ -315,9 +336,20 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     private static bool IsSurfaceFailure(Exception error) =>
         error is SunderRpcException or IOException or InvalidOperationException or ArgumentException or TimeoutException or InvalidDataException;
 
-    public void Dispose()
+    public ValueTask DisposeAsync()
+        => new(Dispatcher.UIThread.CheckAccess() ? BeginRetirement() : Dispatcher.UIThread.InvokeAsync(BeginRetirement));
+
+    private Task BeginRetirement() => _retirement ??= RetireAsync();
+
+    private async Task RetireAsync()
     {
         _disposed = true;
         StopDisplaying();
+        try { await Task.WhenAll(_operations); }
+        finally
+        {
+            _operations.Clear();
+            _inputGate.Dispose();
+        }
     }
 }

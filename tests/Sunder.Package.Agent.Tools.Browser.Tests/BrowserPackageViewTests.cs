@@ -88,7 +88,8 @@ public sealed class BrowserPackageViewTests
         await ui.Dispatch(async () =>
         {
             await using var fixture = await BrowserFixture.CreateAsync();
-            var context = new TestPackageContext(BrowserView.ViewId, fixture.Root, version: "0.1.0");
+            var context = new TestPackageContext(BrowserView.ViewId, fixture.Root,
+                version: CurrentContractInventory.PackageVersionFor(BrowserView.ViewId));
             var shell = new CapturingHistoryShellViewService();
             var services = new ServiceCollection();
             services.AddSingleton<IPackageContext>(context);
@@ -190,6 +191,17 @@ public sealed class BrowserPackageViewTests
 
                 await fixture.Cleaner.DeleteSessionAsync(fixture.SessionId, deadline.Token);
                 await UntilAsync(() => image.Source is null && tabStrip.ItemCount == 0, deadline.Token);
+
+                var reopened = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "two.html" }));
+                await view.OnNavigatedToAsync(new(BrowserView.ViewId, new Dictionary<string, string?>
+                {
+                    ["sessionId"] = fixture.SessionId.ToString("D"), ["tabId"] = reopened.ToString("D"),
+                }), deadline.Token);
+                await UntilAsync(() => image.Source is Bitmap, deadline.Token);
+                // Package retirement disposes its service provider from a background thread.
+                await Task.Run(() => app.DisposeAsync().AsTask(), deadline.Token).WaitAsync(deadline.Token);
+                Assert.Null(image.Source);
+                await view.DisposeAsync();
             }
             finally { window.Close(); }
             return true;

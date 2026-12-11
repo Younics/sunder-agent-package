@@ -15,55 +15,74 @@ internal sealed class BrowserPreview
     internal string EntryUrl { get; private set; } = "";
     internal bool ContainsDocument(Uri uri) => _files.TryGetValue(uri.GetLeftPart(UriPartial.Query), out var file) && file.Type == "text/html";
 
-    internal static void ValidatePaths(string entry, IReadOnlyList<string> assets)
+    internal static IReadOnlyList<(string Name, string Path)> NormalizeFiles(string entry, IReadOnlyList<string> assets, string? assetPathBase)
     {
         if (!IsRelativePath(entry) || ContentType(entry) != "text/html")
             throw new ArgumentException("Preview needs a workspace-relative .html or .htm file.");
-        if (assets.Count > 24 || assets.Any(path => !IsRelativePath(path) || ContentType(path) is null)
-            || assets.Append(entry.Split('/')[^1]).Distinct(StringComparer.Ordinal).Count() != assets.Count + 1)
+        if (assetPathBase is not (null or "entry" or "workspace"))
+            throw new ArgumentException("Preview assetPathBase must be 'entry' or 'workspace'.");
+        if (assets.Count > 24)
             throw new ArgumentException("List up to 24 distinct relative HTML, CSS, JS or JSON asset paths beside the entry file.");
+
+        var directory = entry[..(entry.LastIndexOf('/') + 1)];
+        var entryName = entry[directory.Length..];
+        var names = new HashSet<string>(StringComparer.Ordinal) { entryName };
+        var files = new List<(string Name, string Path)> { (entryName, entry) };
+        foreach (var asset in assets)
+        {
+            if (!IsRelativePath(asset) || ContentType(asset) is null)
+                throw new ArgumentException("Preview assets must be relative HTML, CSS, JS or JSON paths.");
+            var name = asset;
+            if (assetPathBase == "workspace")
+            {
+                if (!asset.StartsWith(directory, StringComparison.Ordinal))
+                    throw new ArgumentException("Workspace-relative preview assets must be inside the HTML file's directory.");
+                name = asset[directory.Length..];
+            }
+            if (!names.Add(name))
+                throw new ArgumentException("Preview assets must be distinct and must not duplicate the HTML entry file.");
+            files.Add((name, directory + name));
+        }
+        return files;
     }
 
+    private static bool HasFileContext(AgentToolExecutionContext invocation)
+        => invocation.Workspace is { } workspace && invocation.ExecutionBinding is { IsEnabled: true } binding
+            && binding.WorkspaceId == workspace.WorkspaceId && invocation.ResourceOperation is not null;
+
     private static AgentExecutionTargetContext FileContext(AgentToolExecutionContext invocation, int index)
-    {
-        if (invocation.Workspace is null || invocation.ExecutionBinding is not { IsEnabled: true } binding
-            || binding.WorkspaceId != invocation.Workspace.WorkspaceId || invocation.ResourceOperation is not { } operation)
-            throw new InvalidOperationException("Preview requires the current workspace's enabled execution binding.");
-        return new AgentExecutionTargetContext
+        => new()
         {
-            SessionId = invocation.SessionId, ProfileId = invocation.ProfileId, Workspace = invocation.Workspace, Binding = binding,
+            SessionId = invocation.SessionId, ProfileId = invocation.ProfileId, Workspace = invocation.Workspace!, Binding = invocation.ExecutionBinding!,
             ExpectedConfigurationGeneration = invocation.ExecutionTargetConfigurationGeneration,
             AllowOutsideConfiguredScope = false, ApprovedResourceReferences = invocation.ApprovedResourceReferences,
             ApprovedResourceClaims = invocation.ApprovedResourceClaims.Where(claim => claim.ResourceIndex == index).ToArray(),
             ApprovedResourceCapabilities = [], CapturePostMutationResource = false,
-            ResourceOperation = operation with { ActionId = "browser.use", ResourceIndex = index, CanIssueOutsideAuthority = false, AuthorityUseCount = 1 },
+            ResourceOperation = invocation.ResourceOperation! with { ActionId = "browser.use", ResourceIndex = index, CanIssueOutsideAuthority = false, AuthorityUseCount = 1 },
         };
-    }
-
-    private static IEnumerable<(string Name, string Path)> Files(BrowserCommand command)
-    {
-        var entry = command.Path!;
-        var directory = entry[..(entry.LastIndexOf('/') + 1)];
-        yield return (entry[directory.Length..], entry);
-        foreach (var name in command.Assets ?? []) yield return (name, directory + name);
-    }
 
     internal static async Task<AgentPermissionRequest> PlanAsync(BrowserCommand command, AgentToolExecutionContext invocation,
         AgentPermissionRequest permission, CancellationToken token)
     {
-        var target = invocation.ExecutionTarget ?? throw new InvalidOperationException("Preview requires a selected execution target.");
+        if (!HasFileContext(invocation) || invocation.ExecutionTarget is not { } target)
+            return BrowserToolSource.DenyPermission(invocation, "Preview requires the current workspace's enabled execution target.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, target.RetirementToken);
         await target.EnsureCurrentAsync(linked.Token);
         var claims = new List<AgentResourceClaim>();
         var references = new List<string>();
         var bases = new HashSet<AgentPermissionScopeClassificationBasis>();
-        foreach (var (_, path) in Files(command))
+        foreach (var (_, path) in command.PreviewFiles)
         {
             var index = claims.Count;
             var resource = await target.Service.ResolveFileAsync(new() { Context = FileContext(invocation, index), Path = path }, linked.Token);
             if (!resource.Exists || resource.ResourceKind != "file" || resource.PermissionBoundaryId != "configured-scope"
-                || resource.ResourceClaim is not { ConfiguredRoot: not null } claim || claim.ResourceIndex != index)
-                throw new InvalidOperationException($"'{path}' is not a verified workspace file.");
+                || resource.ResourceClaim is not { ConfiguredRoot: not null, TargetExists: true } claim || claim.ResourceIndex != index)
+            {
+                var message = $"Preview could not verify '{path}' as a file in the selected workspace.";
+                if (index != 0 && command.AssetPathBase != "workspace")
+                    message += " Give asset paths relative to the HTML file, or set assetPathBase to 'workspace'.";
+                return BrowserToolSource.DenyPermission(invocation, message);
+            }
             claims.Add(claim);
             references.Add(resource.CanonicalReference);
             bases.Add(resource.ScopeClassificationBasis);
@@ -78,14 +97,15 @@ internal sealed class BrowserPreview
 
     internal static async Task<BrowserPreview> ReadAsync(BrowserCommand command, AgentToolExecutionContext invocation, CancellationToken token)
     {
-        var target = invocation.ExecutionTarget ?? throw new InvalidOperationException("Preview requires a selected execution target.");
-        if (invocation.ApprovedResourceClaims.Count != 1 + (command.Assets?.Length ?? 0))
+        if (!HasFileContext(invocation) || invocation.ExecutionTarget is not { } target)
+            throw new InvalidOperationException("Preview requires the current workspace's enabled execution target.");
+        if (invocation.ApprovedResourceClaims.Count != command.PreviewFiles.Count)
             throw new InvalidOperationException("Preview requires approval for each file.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, target.RetirementToken);
         await target.EnsureCurrentAsync(linked.Token);
         var preview = new BrowserPreview();
         var size = 0L;
-        foreach (var (name, path) in Files(command))
+        foreach (var (name, path) in command.PreviewFiles)
         {
             var context = FileContext(invocation, preview._files.Count);
             if (context.ApprovedResourceClaims is not [{ ConfiguredRoot: not null, TargetExists: true }])
