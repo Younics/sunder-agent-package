@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
@@ -112,8 +113,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
             _fixtureLockPath = Path.Combine(selection, "sunder-contracts.lock.json");
             var fixtureSelection = JsonNode.Parse(evidence["sunder-contracts.lock.json"]!)!.AsObject();
             fixtureSelection["packageArtifacts"]!["younics.ai.agent"]!.AsObject().Remove("registryOrigin");
-            File.WriteAllText(_fixtureLockPath,
-                fixtureSelection.ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n");
+            // Match the lock format's literal version ranges and \"-escaped ETags.
+            var json = new JsonSerializerOptions
+            {
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                WriteIndented = true,
+                NewLine = "\n",
+            };
+            File.WriteAllText(_fixtureLockPath, fixtureSelection.ToJsonString(json) + "\n");
             await Run("msbuild", denyNetwork: true, arguments:
                 ["-t:UpdateSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderPackageCandidatePath=" + archive,
                     "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
