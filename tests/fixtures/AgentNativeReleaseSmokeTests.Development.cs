@@ -189,19 +189,8 @@ public sealed partial class AgentNativeReleaseSmokeTests
         {
             var id = row.GetProperty("packageId").GetString()!;
             if (!TestsPackage(id)) yield break;
-            var hasCommands = true;
-            if (ReleasePackage is not null && id is ("younics.ai.agent.execution.local" or "younics.ai.agent.execution.docker"))
-            {
-                var directory = Path.GetDirectoryName(row.GetProperty("projectPath").GetString())!;
-                using var selection = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repository, directory, "sunder-contracts.lock.json")));
-                hasCommands = selection.RootElement.GetProperty("providerImports").TryGetProperty("executionCommands", out _);
-            }
             foreach (var provider in row.GetProperty("providers").EnumerateObject())
-            {
-                var contract = provider.Value.GetString()!;
-                if (hasCommands || contract != "younics.ai.agent.execution.commands")
-                    yield return (id, provider.Name, contract);
-            }
+                yield return (id, provider.Name, provider.Value.GetString()!);
         }
     }
 
@@ -317,14 +306,17 @@ public sealed partial class AgentNativeReleaseSmokeTests
     {
         var folder = Path.Combine(metrics, "scope");
         Directory.CreateDirectory(folder);
-        var inputs = archives.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new
-        {
-            packageId = pair.Key, archive = Path.GetFileName(pair.Value), size = new FileInfo(pair.Value).Length,
-            sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(pair.Value))),
-        }).ToArray();
         await File.WriteAllTextAsync(Path.Combine(folder, "qualification.json"), JsonSerializer.Serialize(new
         {
-            schemaVersion = 1, rid, profile, installedAcceptance = profile == "published-installed", registryOrigin, archives = inputs,
+            schemaVersion = 1, rid, profile, installedAcceptance = profile == "published-installed", registryOrigin, archives = NativeArchiveInputs(archives),
         }));
     }
+
+    private static object NativeArchiveInputs(IReadOnlyDictionary<string, string> archives)
+        => archives.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
+        {
+            using var stream = File.OpenRead(pair.Value);
+            return new { packageId = pair.Key, archive = Path.GetFileName(pair.Value), size = stream.Length,
+                sha256 = Convert.ToHexStringLower(SHA256.HashData(stream)) };
+        }).ToArray();
 }

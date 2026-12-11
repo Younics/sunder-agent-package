@@ -54,6 +54,32 @@ def prepare_retained_contract_records(plan, directory):
                     output.write(data)
 
 
+def prepare_live_shell_inputs(plan, directory):
+    from native_runtime_evidence import LIVE_SHELL_COMPANIONS, requires_live_shell
+    shell, = selection.selected(plan)
+    if not requires_live_shell(shell["packageId"], shell["version"]):
+        return
+
+    # Local may still be staged in this approved release wave. The published
+    # model fixture and the staged Local install must both match their GitHub
+    # canonical assets before the anonymous Hub journey uses them.
+    approved = selection.approved_scope(ROOT)
+    releases = {row["tag_name"]: row for row in selection.releases()}
+    directory.mkdir()
+    for package_id, (key, version) in LIVE_SHELL_COMPANIONS.items():
+        row = dict(packageId=package_id, version=version)
+        companion = releases.get(f"{key}/v{version}")
+        inputs.require(companion is not None, "Missing Live Shell acceptance archive: " + package_id)
+        if companion["draft"]:
+            inputs.require(approved["packages"].get(package_id) == dict(version=version, source=companion["target_commitish"]),
+                           "Live Shell acceptance cannot consume an unapproved companion draft")
+        asset = selection.archive_locator(companion, row)
+        registry = selection.registry_version(plan["registryOrigin"], row)
+        inputs.require(registry and registry.get("isYanked") is False and registry["canonicalArtifact"]["sha256"] == asset["sha256"],
+                       "Live Shell acceptance companion is not Listed at its exact archive digest")
+        inputs.download(asset, directory / asset["name"])
+
+
 def main(args):
     context = args.context.resolve()
     plan_path = context / selection.PLAN
@@ -62,7 +88,7 @@ def main(args):
     plan = release.load(plan_path)
     if commit != plan["artifactSourceCommit"]:
         import agent_pipeline
-        inputs.require(args.action == "installed", "Earlier drafts permit installed testing only; never build a tagged version")
+        inputs.require(args.action in ("installed", "live-shell-inputs"), "Earlier drafts permit installed testing only; never build a tagged version")
         # Recovery verifies original qualification with the producer. Installed
         # acceptance below is a new observation made by this controller.
         agent_pipeline.source_guard(None, plan)
@@ -80,6 +106,11 @@ def main(args):
     def run(command, **kwargs):
         subprocess.run(list(map(str, command)), cwd=kwargs.pop("cwd", ROOT), check=True, **kwargs)
 
+    if args.action == "live-shell-inputs":
+        from native_runtime_evidence import INSTALLED
+        if not (family / INSTALLED).exists():
+            prepare_live_shell_inputs(plan, context / "live-shell")
+        return
     if args.action == "inputs":
         selection.evaluated_packages(ROOT, [package])
         scope = ci.test_dependency_scope(ROOT, [package])
@@ -154,14 +185,18 @@ def main(args):
         else:
             import bash_runtime
             metrics = ROOT / "artifacts/installed-metrics" / rid
+            shell, = selection.selected(plan)
+            env = dict(os.environ, SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN=plan["registryOrigin"])
+            if evidence.requires_live_shell(package, shell["version"]):
+                env["SUNDER_AGENT_NATIVE_LIVE_SHELL_INPUTS"] = str(inputs.directory(context / "live-shell"))
             run(bash_runtime.command(ROOT / "scripts/release/run-native-runtime-smoke.sh", family, metrics, "published", package),
-                env=dict(os.environ, SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN=plan["registryOrigin"]))
+                env=env)
             evidence.export_installed(metrics, destination / f"native-installed-{rid}.tar.gz")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("inputs", "leaf", "compose", "development", "assemble", "installed"))
+    parser.add_argument("action", choices=("inputs", "leaf", "compose", "development", "assemble", "live-shell-inputs", "installed"))
     parser.add_argument("--context", type=Path, default=Path(os.environ.get("RUNNER_TEMP", ".")) / "context")
     parser.add_argument("--plan-sha256", default=os.environ.get("PLAN_SHA"))
     parser.add_argument("--package", default=os.environ.get("PACKAGE"))

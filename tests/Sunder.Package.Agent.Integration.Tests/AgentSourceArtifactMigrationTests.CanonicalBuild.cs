@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Sunder.Package.Format;
 using Xunit;
@@ -39,7 +40,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         bool hasImports;
         using (var selection = JsonDocument.Parse(evidence["sunder-contracts.lock.json"]!))
         {
-            AssertLocalSelection(selection.RootElement);
+            if (ownerArchive is null) AssertLocalSelection(selection.RootElement);
             hasImports = selection.RootElement.GetProperty("packageArtifacts").EnumerateObject().Any()
                 || selection.RootElement.GetProperty("platformImports").EnumerateObject().Any();
         }
@@ -109,17 +110,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
             // instead of weakening the source-root fence to include all of /tmp.
             var selection = System.IO.Directory.CreateDirectory(Path.Combine(source, "obj", "source-artifact-selections", candidateSha)).FullName;
             _fixtureLockPath = Path.Combine(selection, "sunder-contracts.lock.json");
-            File.WriteAllBytes(_fixtureLockPath, evidence["sunder-contracts.lock.json"]!);
+            var fixtureSelection = JsonNode.Parse(evidence["sunder-contracts.lock.json"]!)!.AsObject();
+            fixtureSelection["packageArtifacts"]!["younics.ai.agent"]!.AsObject().Remove("registryOrigin");
+            File.WriteAllText(_fixtureLockPath, fixtureSelection.ToJsonString());
             await Run("msbuild", denyNetwork: true, arguments:
                 ["-t:UpdateSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderPackageCandidatePath=" + archive,
                     "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
             const string commands = "younics.ai.agent.execution.commands";
             var implementsCommands = Path.GetFileName(source) is "Sunder.Package.Agent.Execution.Local" or "Sunder.Package.Agent.Execution.Docker";
-            if (implementsCommands)
-                await Run("msbuild", denyNetwork: true, arguments:
-                    ["-t:ImplementSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderContractId=" + commands,
-                        "-p:SunderPackageVersionRange=>=2.0.0 <3.0.0", "-p:SunderPackageApiLocalName=executionCommands",
-                        "-p:SunderPackageCandidatePath=" + archive, "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
             _fixtureLock = File.ReadAllBytes(_fixtureLockPath);
             using var before = JsonDocument.Parse(evidence["sunder-contracts.lock.json"]!);
             using var after = JsonDocument.Parse(_fixtureLock);
@@ -128,9 +126,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.True(JsonElement.DeepEquals(before.RootElement.GetProperty(property), after.RootElement.GetProperty(property)), property + " intent changed");
             var oldProviders = before.RootElement.GetProperty("providerImports");
             var providers = after.RootElement.GetProperty("providerImports");
-            Assert.Equal(oldProviders.EnumerateObject().Count() + (implementsCommands ? 1 : 0), providers.EnumerateObject().Count());
-            foreach (var entry in oldProviders.EnumerateObject())
-                Assert.True(JsonElement.DeepEquals(entry.Value, providers.GetProperty(entry.Name)), entry.Name + " provider intent changed");
+            Assert.True(JsonElement.DeepEquals(oldProviders, providers), "Provider intent changed");
             if (implementsCommands)
                 Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(new { packageId = "younics.ai.agent", contractId = commands }),
                     providers.GetProperty("executionCommands")));
@@ -141,10 +137,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
             const string submissions = "younics.ai.agent.session.submissions";
             var pinned = oldArtifact.GetProperty("contracts");
             var selected = newArtifact.GetProperty("contracts");
-            Assert.False(pinned.TryGetProperty(commands, out _));
-            Assert.False(pinned.TryGetProperty(submissions, out _));
-            Assert.Equal(oldArtifact.GetProperty("publicContractCount").GetInt32() + 2, newArtifact.GetProperty("publicContractCount").GetInt32());
-            Assert.Equal(pinned.EnumerateObject().Select(value => value.Name).Append(commands).Append(submissions).Order(StringComparer.Ordinal),
+            var added = new[] { commands, submissions }.Where(id => !pinned.TryGetProperty(id, out _)).ToArray();
+            Assert.Equal(oldArtifact.GetProperty("publicContractCount").GetInt32() + added.Length, newArtifact.GetProperty("publicContractCount").GetInt32());
+            Assert.Equal(pinned.EnumerateObject().Select(value => value.Name).Concat(added).Order(StringComparer.Ordinal),
                 selected.EnumerateObject().Select(value => value.Name).Order(StringComparer.Ordinal));
             foreach (var entry in pinned.EnumerateObject())
             {

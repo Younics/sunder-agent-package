@@ -185,6 +185,11 @@ class CurrentContractsTests(unittest.TestCase):
         package = next(p for p in self.expected["packages"] if p["key"] == "agent-execution-local")
         reviewed = verifier.release.load(ROOT / Path(package["projectPath"]).parent / "sunder-contracts.lock.json")
         original = reviewed["packageArtifacts"][verifier.AGENT]
+        # Exercise an older inventory with the same reviewed provider closure.
+        # This release now already selects both additive contracts.
+        for contract_id in (verifier.COMMANDS, verifier.SUBMISSIONS):
+            original["contracts"].pop(contract_id)
+        original["publicContractCount"] = len(original["contracts"])
         current = dict(state="release-frozen", exposure="public", contractVersion="1.0.0", descriptorBytes=3000,
                        descriptorSha256="c" * 64, abiSha256="d" * 64)
         reviews = {}
@@ -203,12 +208,12 @@ class CurrentContractsTests(unittest.TestCase):
             return json.dumps(dict(packageId=verifier.AGENT, packageVersion=version, contracts=contracts), indent=2).encode()
         old_model = projection(original["selectedPackageVersion"], [])
         original.update(modelProjectionBytes=len(old_model), modelProjectionSha256=verifier.release.sha(old_model))
-        owner = dict(selectedPackageVersion="2.1.3", selectedPackageContentIdentity="f" * 64,
+        owner = dict(selectedPackageVersion="2.2.0", selectedPackageContentIdentity="f" * 64,
                       publicInventorySha256="e" * 64, publicContractCount=original["publicContractCount"] + 2)
         model = projection(owner["selectedPackageVersion"], additions)
         selected = copy.deepcopy(reviewed)
-        selected["providerImports"]["executionCommands"] = dict(packageId=verifier.AGENT, contractId=verifier.COMMANDS)
         artifact = selected["packageArtifacts"][verifier.AGENT]
+        del artifact["registryOrigin"]
         artifact.update(owner, modelProjectionBytes=len(model), modelProjectionSha256=verifier.release.sha(model))
         for contract_id in reviews:
             artifact["contracts"][contract_id] = dict(artifactSource="owned", authorityKind="package", authorityId=verifier.AGENT,

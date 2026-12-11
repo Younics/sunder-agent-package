@@ -13,6 +13,8 @@
              Link="AgentNativeReleaseSmokeTests.Development.agent-release.cs" />
     <Compile Include="$([System.IO.Path]::GetDirectoryName('$(SunderAgentNativeReleaseTestSource)'))/AgentNativeReleaseSmokeTests.AppRpc.cs"
              Link="AgentNativeReleaseSmokeTests.AppRpc.agent-release.cs" />
+    <Compile Include="$([System.IO.Path]::GetDirectoryName('$(SunderAgentNativeReleaseTestSource)'))/AgentNativeReleaseSmokeTests.LiveShell.cs"
+             Link="AgentNativeReleaseSmokeTests.LiveShell.agent-release.cs" />
     <Reference Include="Sunder.App" HintPath="$(SunderAgentNativeAppTargetPath)" Private="false"
                Condition="'$(SunderAgentNativeAppTargetPath)' != ''" />
     <_AgentNativeAppTargetPath Include="$(SunderAgentNativeAppTargetPath)" Condition="'$(SunderAgentNativeAppTargetPath)' != ''" />

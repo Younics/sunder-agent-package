@@ -29,13 +29,23 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         ToolId = "shell", DisplayName = "Shell Command", Description = ShellDescription,
         IsReadOnly = false, RequiresNetwork = false,
         ArgumentsJsonSchema = """
-        {"type":"object","properties":{"command":{"type":"string"},"workingDirectory":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400},"foregroundWaitSeconds":{"type":"integer","minimum":0,"maximum":60}},"required":["command"],"additionalProperties":false}
+        {"type":"object","properties":{"command":{"type":"string"},"workingDirectory":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400}},"required":["command"],"additionalProperties":false}
         """,
         SourceKind = "workspace", SourceId = "shell", SourceDisplayName = "Workspace Shell",
         Aliases = ["bash"], RuntimeInstructions = ShellInstructions, Priority = AgentToolPriority.Low,
         SelectionScope = AgentToolSelectionScope.Tool, SelectionGroupId = null, SelectionGroupDisplayName = null,
         SelectionGroupDescription = null, SelectionGroupAllowsBulkSelection = true, ActivationRequirement = null, ConcurrencyMode = AgentToolConcurrencyMode.Sequential,
     };
+
+#if SUNDER_AGENT_LIVE_COMMANDS
+    private static readonly AgentToolDescriptor LiveDescriptor = Descriptor with
+    {
+        ArgumentsJsonSchema = """
+        {"type":"object","properties":{"command":{"type":"string"},"workingDirectory":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400},"foregroundWaitSeconds":{"type":"integer","minimum":0,"maximum":60}},"required":["command"],"additionalProperties":false}
+        """,
+        RuntimeInstructions = ShellInstructions + "\n- foregroundWaitSeconds controls how long to wait for a result; timeoutSeconds controls how long the command may run. Open a running command in Commands for its output. Do not launch it again.",
+    };
+#endif
 
     public string SourceId => "workspace-shell";
 
@@ -84,8 +94,42 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+#if SUNDER_AGENT_LIVE_COMMANDS
+        if (_commands is not null && context.Workspace is { } workspace
+            && context.ExecutionBinding is { IsEnabled: true } binding && binding.WorkspaceId == workspace.WorkspaceId)
+            return ListBoundToolsAsync(_commands, context.ExecutionTarget, binding, cancellationToken);
+#endif
         return ValueTask.FromResult<IReadOnlyList<AgentToolDescriptor>>([Descriptor]);
     }
+
+#if SUNDER_AGENT_LIVE_COMMANDS
+    private static async ValueTask<IReadOnlyList<AgentToolDescriptor>> ListBoundToolsAsync(
+        ShellCommandRuns commands, ServiceReference<IExecutionTargetService>? reference,
+        AgentWorkspaceBindingRecord binding, CancellationToken token)
+    {
+        var target = await AcquireTargetAsync(reference, binding, token).ConfigureAwait(false);
+        if (reference is null)
+        {
+            // Agent omits the execution reference from descriptor discovery.
+            // Resolve the same binding using Describe only; dispatch still
+            // requires the exact reference supplied by Agent during execution.
+            var catalog = await commands.ListExecutionTargetsAsync(token).ConfigureAwait(false);
+            foreach (var provider in catalog.Providers)
+            {
+                if (provider.State != ServiceProviderState.Active) continue;
+                target = await AcquireTargetAsync(provider.Reference, binding, token).ConfigureAwait(false);
+                if (target is not null) break;
+            }
+        }
+        if (target is null || !ShellCommandRuns.SupportsLiveCommands(target.Descriptor))
+            return [Descriptor];
+
+        var live = await InvokeTargetAsync(target, token,
+            async (_, _, invocationToken) => await commands.FindLiveIssuerAsync(target.Reference, invocationToken).ConfigureAwait(false) is not null,
+            static () => false).ConfigureAwait(false);
+        return [live ? LiveDescriptor : Descriptor];
+    }
+#endif
 
     public async ValueTask<AgentPromptContextContribution?> ContributeAsync(
         AgentPromptContextRequest request,
@@ -497,7 +541,6 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         - Use the workingDirectory parameter instead of changing directories inside the command when possible.
         - Quote paths that contain spaces.
         - Capture the command output and report relevant failures.
-        - On a live target, foregroundWaitSeconds controls how long to wait for a result; timeoutSeconds controls how long the command may run. A command shown as running can be opened in Commands. Do not launch it again.
         - Scoped AGENTS.md mutation preflight applies only to structured Files tools. Shell command paths cannot be inferred safely, so do not claim that shell mutations are instruction-enforced. Shell completion refreshes workspace-root and previously known scoped claims for the next provider cycle.
         """;
 }

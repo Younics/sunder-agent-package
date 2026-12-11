@@ -113,6 +113,23 @@ def catalog_requirements(lock):
     return values
 
 
+def candidate_entries(documents):
+    entries = {}
+    for _, lock in documents:
+        for package_id, artifact in lock["packageArtifacts"].items():
+            key = (package_id, artifact["selectedPackageVersion"])
+            entries.setdefault(key, []).append(artifact)
+    for key, artifacts in entries.items():
+        require(len({(item["selectedPackageContentIdentity"], item["publicInventorySha256"]) for item in artifacts}) == 1,
+                "Conflicting exact dependency selections for " + "@".join(key))
+    return entries
+
+
+def lock_candidate_paths(lock, candidates):
+    return [str(candidates[package_id, artifact["selectedPackageVersion"]])
+            for package_id, artifact in sorted(lock["packageArtifacts"].items())]
+
+
 def validate_manifest(source, value, source_sha, core_sha=None, packages=None):
     schema = value.get("schemaVersion")
     require(type(schema) is int and schema in (1, 2, 3, 4), "Unknown cold-input manifest schema")
@@ -131,14 +148,15 @@ def validate_manifest(source, value, source_sha, core_sha=None, packages=None):
     else:
         require(core_sha is None, "Public-feed inputs do not select a Core checkout")
     require(type(value["candidates"]) is list and len(value["candidates"]) <= 128, "Invalid candidate inventory")
-    selected = {}
+    documents = lock_documents(source, declared)
+    entries = candidate_entries(documents)
+    selected = {(package_id, version, items[0]["selectedPackageContentIdentity"], items[0]["publicInventorySha256"])
+                for (package_id, version), items in entries.items()}
     platforms = set()
-    for _, lock in lock_documents(source, declared):
-        for package_id, item in lock["packageArtifacts"].items():
+    for _, lock in documents:
+        for item in lock["packageArtifacts"].values():
             if "registryOrigin" in item:
                 authoring_origin(item["registryOrigin"])
-            key = (package_id, item["selectedPackageVersion"], item["selectedPackageContentIdentity"], item["publicInventorySha256"])
-            selected[key] = item
         for item in catalog_requirements(lock):
             if "registryOrigin" in item:
                 authoring_origin(item["registryOrigin"])
@@ -155,7 +173,8 @@ def validate_manifest(source, value, source_sha, core_sha=None, packages=None):
                 and item["asset"]["name"].endswith(".sunderpkg"), "Candidate must be an Agent archive")
         actual.append(tuple(item[k] for k in ("packageId", "version", "packageContentIdentity", "publicInventorySha256")))
     require(actual == sorted(selected), "Missing/extra/duplicate or differently selected cold candidates")
-    require(len({key[0] for key in actual}) == len(actual), "Initial family profile requires one exact candidate per package ID")
+    if schema < 4:
+        require(len({key[0] for key in actual}) == len(actual), "Historical family profile requires one exact candidate per package ID")
     catalog = value["platformCatalog"]
     closed(catalog, "authorityId releaseVersion catalogSha256 asset")
     require(catalog["authorityId"] == "sunder.core" and platforms == {(catalog["authorityId"], catalog["releaseVersion"], catalog["catalogSha256"])},
@@ -200,12 +219,14 @@ def verify_candidate_file(source, path, packages=None):
     require(path.stat().st_size <= 268435456, "Candidate exceeds the archive bound")
     manifest, public, public_sha = archive_metadata(path)
     key = (manifest["id"], manifest["version"], public["packageContentIdentity"], public_sha)
-    entries = [entry for _, lock in lock_documents(source, packages) for package_id, entry in lock["packageArtifacts"].items() if package_id == manifest["id"]]
-    expected_selections = sorted({(item["selectedPackageVersion"], item["selectedPackageContentIdentity"], item["publicInventorySha256"]) for item in entries})
-    require(expected_selections == [key[1:]],
-            "Candidates do not match every exact committed package selection: " + manifest["id"]
-            + "; expected (version, content identity, public inventory)=" + canonical(expected_selections).decode()
-            + "; actual=" + canonical(key[1:]).decode())
+    selections = candidate_entries(lock_documents(source, packages))
+    entries = selections.get(key[:2], [])
+    require(entries and all((item["selectedPackageContentIdentity"], item["publicInventorySha256"]) == key[2:] for item in entries),
+             "Candidates do not match every exact committed package selection: " + manifest["id"]
+             + "; expected (version, content identity, public inventory)=" + canonical(sorted(
+                 (selection[1], item[0]["selectedPackageContentIdentity"], item[0]["publicInventorySha256"])
+                 for selection, item in selections.items() if selection[0] == manifest["id"])).decode()
+             + "; actual=" + canonical(key[1:]).decode())
     expected = {c["contractId"]: {
         **{k: c[k] for k in ("artifactSource", "authorityKind", "authorityId", "selectedAuthorityRelease", "selectedAuthorityContentIdentity")},
         "resolvedContractVersion": c["contractVersion"], "descriptorBytes": c["descriptorBytes"],
@@ -223,15 +244,13 @@ def verify_selected_files(source, candidates, catalog_path, packages=None):
     bind their source, lock set and durable asset coordinates in validate_manifest.
     """
     documents = lock_documents(source, packages)
-    expected = {(package_id, item["selectedPackageVersion"], item["selectedPackageContentIdentity"], item["publicInventorySha256"])
-                for _, lock in documents for package_id, item in lock["packageArtifacts"].items()}
-    paths, actual = {}, set()
+    expected = candidate_entries(documents)
+    paths = {}
     for path in candidates:
         key, path = verify_candidate_file(source, path, packages)
-        require(key[0] not in paths, "Duplicate selected candidate")
-        actual.add(key)
-        paths[key[0]] = path
-    require(actual == expected, "Candidates do not match every exact committed package selection")
+        require(key[:2] not in paths, "Duplicate selected candidate")
+        paths[key[:2]] = path
+    require(paths.keys() == expected.keys(), "Candidates do not match every exact committed package selection")
     catalog_path = regular(catalog_path).resolve()
     catalog = load(catalog_path)
     require(catalog["schemaVersion"] == 1 and catalog["authorityKind"] == "platform" and catalog["authorityId"] == "sunder.core"
@@ -286,7 +305,7 @@ def fetch(source, destination, source_sha, core_sha=None, selected=None, *, pack
                 publicInventorySha256=public_sha, asset=asset))
         catalog = load(destination / resolved["platformCatalog"]["name"])
         value = dict(schemaVersion=4, artifactSourceCommit=source_sha, lockSetSha256=locks(source),
-            packageIds=resolved["packageIds"], candidates=sorted(candidates, key=lambda item: item["packageId"]),
+            packageIds=resolved["packageIds"], candidates=sorted(candidates, key=lambda item: (item["packageId"], item["version"])),
             platformCatalog=dict(authorityId=catalog["authorityId"], releaseVersion=catalog["releaseVersion"],
                 catalogSha256=resolved["platformCatalog"]["sha256"], asset=resolved["platformCatalog"]))
         (destination / "ci-inputs.json").unlink()  # Replace our transient CI index, not a source file.
@@ -438,7 +457,7 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
             require({key.rsplit("/", 1)[1] for key in assets["targets"] if "/" in key} == set(RIDS), "Restored assets omit/add a declared RID")
         common += ["-p:SunderContractCacheRoot=" + str(cache)]
         catalog_path = str(bundle / value["platformCatalog"]["asset"]["name"])
-        candidates = {i["packageId"]: str(bundle / i["asset"]["name"]) for i in value["candidates"]}
+        candidates = {(i["packageId"], i["version"]): bundle / i["asset"]["name"] for i in value["candidates"]}
         documents = lock_documents(source)
         probe = next((p for p, lock in documents if lock["packageArtifacts"] and catalog_requirements(lock)), None)
         require(probe is not None, "Initial Agent release needs a package/catalog cold-cache probe")
@@ -451,7 +470,7 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
                 "Cold pre-hydration did not fail with Core's missing-cache diagnostic without publishing evidence")
         for package, lock in documents:
             args = [*prefix, "dotnet", "msbuild", str(source / package["projectPath"]), "-t:RestoreSunderContracts", *common]
-            selected = [candidates[key] for key in sorted(lock["packageArtifacts"])]
+            selected = lock_candidate_paths(lock, candidates)
             require(all(not any(c in path for c in "%;\r\n") for path in [catalog_path, *selected]), "Cold input path is ambiguous to MSBuild")
             if selected:
                 args.append("-p:SunderPackageCandidatePath=" + "%3B".join(selected))

@@ -39,7 +39,7 @@ def prepare(source, candidates=(), catalog=None, cache_root=None, check=False):
         if not check:
             for package, lock in documents:
                 extra = []
-                paths = [str(selected[key]) for key in sorted(lock["packageArtifacts"])]
+                paths = inputs.lock_candidate_paths(lock, selected)
                 if paths: extra.append("-p:SunderPackageCandidatePath=" + "%3B".join(paths))
                 if inputs.catalog_requirements(lock): extra.append("-p:SunderPlatformCatalogPath=" + str(Path(catalog).resolve()))
                 if extra: run(package, "RestoreSunderContracts", extra)

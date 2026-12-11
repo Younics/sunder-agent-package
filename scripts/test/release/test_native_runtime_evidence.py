@@ -35,7 +35,7 @@ def trx(mode, package=None):
     return root
 
 
-def native_documents(records, rid, core, mode="development", registry="https://registry.example", package=None, proof_version=4):
+def native_documents(records, rid, core, mode="development", registry="https://registry.example", package=None, proof_version=4, companions=()):
     """Synthetic transport documents only, never an execution/preparation claim."""
     from native_release_inputs import digest
     encode = lambda value: json.dumps(value, separators=(",", ":")).encode()
@@ -60,34 +60,38 @@ def native_documents(records, rid, core, mode="development", registry="https://r
         documents["maker/journey.json"] = encode(journey)
         documents.update({"maker/" + operation + ".json": encode(dict(state="succeeded")) for operation in ("create", "build", "archive")})
     elif mode == "published":
+        installed = sorted([*records, *companions], key=lambda row: row["packageId"])
+        versions = {row["packageId"]: "2.0.0" for row in records}
+        versions.update({key: evidence.LIVE_SHELL_COMPANIONS[key][1] for key in (row["packageId"] for row in companions)})
         if package == evidence.OWNER:
             documents["apps/agent-uninstall/process.txt"] = (
                 b"agent-family-app: materialized-and-activated\nagent-family-app: uninstall-applied\nagent-family-app: retired\n")
         proof = dict(schemaVersion=2, registryOrigin=scope["registryOrigin"],
             archiveDownloadAuthentication="anonymous",
-            downloads=[dict(packageId=row["packageId"], version="2.0.0", archiveSha256=row["sha256"], size=row["size"]) for row in records],
-            policies=[dict(package=dict(packageId=row["packageId"], version="2.0.0", packageContentIdentity="c" * 64),
+            downloads=[dict(packageId=row["packageId"], version=versions[row["packageId"]], archiveSha256=row["sha256"], size=row["size"])
+                       for row in installed],
+            policies=[dict(package=dict(packageId=row["packageId"], version=versions[row["packageId"]], packageContentIdentity="c" * 64),
                 lease=dict(state="valid", errorCode=None, responseNonce="a" * 32, responseSha256="b" * 64,
                     watermark=dict(registryOrigin=registry, packagePolicyRevision=1, packagePolicyFingerprint="d" * 64),
-                    observedAtUtc="2026-11-14T00:00:00Z", validUntilUtc="2026-11-15T00:00:00Z", clock={})) for row in records])
+                    observedAtUtc="2026-11-14T00:00:00Z", validUntilUtc="2026-11-15T00:00:00Z", clock={})) for row in installed])
         if package:
             proof["schemaVersion"] = proof_version
             for phase, number, action in (("install", 1, "package-install"), ("reinstall", 3, "package-update")):
-                rows = [dict(packageId=key, version="2.0.0", sourcePackageContentIdentity="c" * 64, actionKind=action,
-                        provenance=dict(source="Registry", policy="ExplicitVersion", registryOrigin=registry + "/", sourcePackageId=key,
-                                        requestedVersion="2.0.0", sourceIdentity="c" * 64),
+                rows = [dict(packageId=key, version=versions[key], sourcePackageContentIdentity="c" * 64, actionKind=action,
+                         provenance=dict(source="Registry", policy="ExplicitVersion", registryOrigin=registry + "/", sourcePackageId=key,
+                                         requestedVersion=versions[key], sourceIdentity="c" * 64),
                         targets=[dict(role="runtime", rid=rid)],
                         projections=[dict(kind=kind, rid=rid if kind == "runtime" else None, sha256="b"*64, size=2,
                              manifestSha256="e"*64, projectionContentIdentity="a"*64, sourceArchiveSha256=row["sha256"])
                              for kind in ("shared", "runtime")])
-                         for row in records for key in [row["packageId"]]
+                          for row in installed for key in [row["packageId"]]
                          if phase == "install" or key == package or (proof_version == 4 and key == evidence.OWNER)]
                 proof[phase] = dict(resolutionFingerprint="d"*64, expectedResolutionFingerprint="d"*64, sourceFingerprint="e"*64,
                         rid=rid, runtimeSessionApplied=True, committedStamp=dict(runtimeInstanceId="f"*32, sessionGeneration=number),
                         consents=[], packages=rows)
                 if proof_version == 4:
-                    requested = sorted(row["packageId"] for row in records) if phase == "install" else [package]
-                    proof[phase]["requestedPackages"] = [dict(packageId=key, version="2.0.0") for key in requested]
+                    requested = sorted(versions) if phase == "install" else [package]
+                    proof[phase]["requestedPackages"] = [dict(packageId=key, version=versions[key]) for key in requested]
         documents["scope/published-registry.json"] = encode(proof)
         documents.update({package_id + "." + rid + ".json": encode(dict(syntheticTransportFixture=True)) for package_id in evidence.execution_ids(package)})
         for row in records:
@@ -106,6 +110,41 @@ def native_documents(records, rid, core, mode="development", registry="https://r
 
 @patch.object(published_app, "release_provenance", fixture_app_release)
 class NativeRuntimeEvidenceTests(unittest.TestCase):
+    def test_live_shell_release_requires_the_loopback_journey_on_top_of_the_original_install(self):
+        from native_release_inputs import digest
+        rid, package = "linux-arm64", evidence.SHELL
+        records = [
+            dict(packageId=evidence.OWNER, archive=evidence.OWNER + ".2.2.0.sunderpkg", size=1, sha256="a" * 64),
+            dict(packageId=package, archive=package + ".2.2.1.sunderpkg", size=1, sha256="b" * 64),
+        ]
+        receipt, _ = native_documents(records, rid, None, "published", package=package)
+        app = published_app.selection(rid, installed=True)
+        with self.assertRaisesRegex(ValueError, "lacks its exact original reports"):
+            evidence.validate_receipt(receipt, "published", records, app, rid, package=package)
+        companions = [dict(packageId=key, archive=f"{key}.{version}.sunderpkg", size=1, sha256="c" * 64)
+                      for key, (_, version) in sorted(evidence.LIVE_SHELL_COMPANIONS.items())]
+        receipt, documents = native_documents(records, rid, None, "published", package=package, companions=companions)
+        journey = dict(commandId="c" * 32, sessionId="d" * 32, launches=1, foregroundWaitSeconds=1, elapsedMilliseconds=1200,
+                       turnCompleted=True, loopbackReached=True, finalState="canceled")
+        report = dict(schemaVersion=1, companionArchives=companions, journey=journey)
+        data = json.dumps(report).encode()
+        documents[evidence.LIVE_SHELL_REPORT] = data
+        receipt["reports"].append(dict(path=evidence.LIVE_SHELL_REPORT, size=len(data), sha256=digest(data)))
+        receipt["reports"].sort(key=lambda row: row["path"])
+        evidence.validate_receipt(receipt, "published", records, app, rid, package=package)
+        evidence.verify_reports(receipt, documents.__getitem__)
+        companions[0]["sha256"] = "d" * 64
+        data = json.dumps(report).encode()
+        documents[evidence.LIVE_SHELL_REPORT] = data
+        next(row for row in receipt["reports"] if row["path"] == evidence.LIVE_SHELL_REPORT).update(size=len(data), sha256=digest(data))
+        with self.assertRaisesRegex(ValueError, "exact downloaded archives"):
+            evidence.verify_reports(receipt, documents.__getitem__)
+        # Receipts from before Live Commands still use the original report set.
+        records[1]["archive"] = package + ".2.2.0.sunderpkg"
+        receipt, documents = native_documents(records, rid, None, "published", package=package)
+        evidence.validate_receipt(receipt, "published", records, app, rid, package=package)
+        evidence.verify_reports(receipt, documents.__getitem__)
+
     def test_scoped_installed_receipts_cannot_be_reused_for_a_sibling_or_a_full_family(self):
         package = "younics.ai.agent.mcp"
         records = [dict(packageId=key, archive=key + ".2.0.0.sunderpkg", size=1, sha256="a" * 64)

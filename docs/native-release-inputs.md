@@ -193,6 +193,12 @@ projection identities, exact downloads and policy leases. Download-only
 historical reports cannot satisfy a scoped release. New and
 legacy credential environment names are stripped before preparation, builds and tests.
 
+Starting with Shell 2.2.1, installed acceptance also exercises one Local loopback
+server from an Agent session in the shipped App. It checks the one-second
+foreground wait, live output in Commands, and Stop on the original process.
+The report binds the exact Local archive and the published chat-provider fixture
+to the same Hub install evidence as the Shell and Agent archives.
+
 Each RID exports `native-installed-<rid>.json` and `.tar.gz`. Strict raw-tar membership,
 report hashes, policy authority, metric identities/budgets and exact source/archive/
 Registry binding are checked before all six form `installed-native-test-evidence.json`.
