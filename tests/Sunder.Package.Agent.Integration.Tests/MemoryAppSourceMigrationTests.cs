@@ -63,13 +63,16 @@ public sealed class MemoryAppSourceMigrationTests
         using var package = RegressionTestPackageScope.Create();
         using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
         var catalogResetRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inspectorDeactivationDelivery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var catalog = AgentSourceArtifactMigrationTests.AddMemoryInspectorRuntime(state, catalogResetRelease.Task);
         var rpc = new RegressionTestRpcClient(state, "younics.ai.agent.memory.semantic");
         var (options, workerLifetime, workerServices) = AgentSourceArtifactMigrationTests.CreateGeneratedWorker(worker, package.Context, rpc);
         await using var workerOwner = workerLifetime;
         await AgentSourceArtifactMigrationTests.ActivateGeneratedComposition(options);
         var registration = Assert.Single(options.Providers, value => value.ProviderId == "semantic.memory.inspector");
-        await using var container = AgentSourceArtifactMigrationTests.CreateGeneratedApp(app, package.Context, rpc);
+        var appRpc = new RegressionTestRpcClient(state, "younics.ai.agent.memory.semantic",
+            deactivationDelivery: inspectorDeactivationDelivery.Task);
+        await using var container = AgentSourceArtifactMigrationTests.CreateGeneratedApp(app, package.Context, appRpc);
         var gatewayType = app.GetType("Sunder.Package.Agent.Memory.Semantic.MemoryAppRuntimeGateway", true)!;
         var instance = container.GetRequiredService(gatewayType);
         var gateway = AgentRoleBoundary.As<MemoryAppGateway>(instance);
@@ -161,7 +164,10 @@ public sealed class MemoryAppSourceMigrationTests
                 "Sunder.Package.Agent.Memory.Semantic.Services.SemanticMemoryIndexingBackgroundService", true)!);
             Assert.True((bool)AgentRoleBoundary.Call(indexing, "QueueMemoryIndex", memory.MemoryId, "profile.app")!);
             await workerChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Let provider cancellation drain the stream before the catalog event
+            // independently retires the App's binding in the in-process transport.
             await state.RetireAsync(registration.Handler).WaitAsync(TimeSpan.FromSeconds(5));
+            inspectorDeactivationDelivery.TrySetResult();
             var unavailable = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ListSessionsAsync());
             Assert.Equal("semantic-memory.inspector-unavailable", unavailable.Error.Code);
             await unavailableTransition.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -179,6 +185,7 @@ public sealed class MemoryAppSourceMigrationTests
         }
         finally
         {
+            inspectorDeactivationDelivery.TrySetResult();
             gatewayType.GetEvent("OwnerStreamAvailabilityChanged")!.RemoveEventHandler(instance, onAvailability);
             gatewayType.GetEvent("OwnerStreamAvailabilityChanged")!.RemoveEventHandler(instance, onUnavailable);
             await ((IAsyncDisposable)gateway).DisposeAsync();
