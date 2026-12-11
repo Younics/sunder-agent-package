@@ -60,9 +60,9 @@ def prepare_live_shell_inputs(plan, directory):
     if not requires_live_shell(shell["packageId"], shell["version"]):
         return
 
-    # Local may still be staged in this approved release wave. The published
-    # model fixture and the staged Local install must both match their GitHub
-    # canonical assets before the anonymous Hub journey uses them.
+    # Local and Docker may still be staged in this approved release wave.
+    # Match both executors and the published model fixture against their
+    # GitHub canonical assets before the anonymous Hub journey uses them.
     approved = selection.approved_scope(ROOT)
     releases = {row["tag_name"]: row for row in selection.releases()}
     directory.mkdir()

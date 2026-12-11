@@ -196,8 +196,10 @@ legacy credential environment names are stripped before preparation, builds and 
 Starting with Shell 2.2.1, installed acceptance also exercises one Local loopback
 server from an Agent session in the shipped App. It checks the one-second
 foreground wait, live output in Commands, and Stop on the original process.
-The report binds the exact Local archive and the published chat-provider fixture
-to the same Hub install evidence as the Shell and Agent archives.
+The report binds the exact Local and Docker archives and the published
+chat-provider fixture to the same Hub install evidence as the Shell and Agent
+archives. It records that both installed execution targets registered their
+Live Commands providers in that session.
 
 Each RID exports `native-installed-<rid>.json` and `.tar.gz`. Strict raw-tar membership,
 report hashes, policy authority, metric identities/budgets and exact source/archive/

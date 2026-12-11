@@ -9,6 +9,7 @@ using Sunder.Package.Format;
 using Sunder.Runtime.Contracts;
 using Sunder.Runtime.Host.Services;
 using Sunder.Runtime.LocalState;
+using Sunder.Sdk.Rpc;
 using Xunit;
 
 namespace Sunder.Runtime.Host.Tests;
@@ -16,8 +17,9 @@ namespace Sunder.Runtime.Host.Tests;
 public sealed partial class AgentNativeReleaseSmokeTests
 {
     private const string LocalExecutionPackageId = "younics.ai.agent.execution.local";
+    private const string DockerExecutionPackageId = "younics.ai.agent.execution.docker";
     private const string LmStudioPackageId = "younics.ai.agent.provider.lmstudio";
-    private static readonly string[] LiveShellCompanionIds = [LocalExecutionPackageId, LmStudioPackageId];
+    private static readonly string[] LiveShellCompanionIds = [DockerExecutionPackageId, LocalExecutionPackageId, LmStudioPackageId];
 
     // A local replay uses the same scenario and installed Worker/App boundaries
     // as the Hub gate, without uploading the candidate files.
@@ -79,6 +81,12 @@ public sealed partial class AgentNativeReleaseSmokeTests
 
     private static async Task<object> VerifyLiveShellAsync(IServiceProvider services, string rid, RuntimeConnectionInfo connection, string root)
     {
+        var commandProviders = services.GetRequiredService<RuntimeRpcCatalog>().GetSnapshot().Providers
+            .Where(provider => provider.ContractId == "younics.ai.agent.execution.commands").ToArray();
+        Assert.All(commandProviders, provider => Assert.Equal(SunderRpcProviderState.Active, provider.State));
+        var commandProviderPackageIds = commandProviders.Select(provider => provider.PackageId).Order(StringComparer.Ordinal).ToArray();
+        AssertSamePackageIds([DockerExecutionPackageId, LocalExecutionPackageId], commandProviderPackageIds);
+
         const string fixtureContent = "native-live-shell-loopback";
         var workspace = Directory.CreateDirectory(Path.Combine(root, "live shell workspace")).FullName;
         Directory.CreateDirectory(Path.Combine(workspace, "spike"));
@@ -227,7 +235,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Assert.Equal(1, Volatile.Read(ref dispatchCount));
             Assert.Equal(string.Join(' ', launch), Assert.Single(await File.ReadAllLinesAsync(launchLog, token)));
             return new { commandId, sessionId, launches = 1, foregroundWaitSeconds = 1, elapsedMilliseconds = foregroundElapsed.TotalMilliseconds,
-                turnCompleted = true, loopbackReached = true, finalState = "canceled" };
+                turnCompleted = true, loopbackReached = true, finalState = "canceled", commandProviderPackageIds };
         }
         finally
         {

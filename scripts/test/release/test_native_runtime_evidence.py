@@ -125,18 +125,35 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
                       for key, (_, version) in sorted(evidence.LIVE_SHELL_COMPANIONS.items())]
         receipt, documents = native_documents(records, rid, None, "published", package=package, companions=companions)
         journey = dict(commandId="c" * 32, sessionId="d" * 32, launches=1, foregroundWaitSeconds=1, elapsedMilliseconds=1200,
-                       turnCompleted=True, loopbackReached=True, finalState="canceled")
+                       turnCompleted=True, loopbackReached=True, finalState="canceled",
+                       commandProviderPackageIds=["younics.ai.agent.execution.docker", "younics.ai.agent.execution.local"])
         report = dict(schemaVersion=1, companionArchives=companions, journey=journey)
-        data = json.dumps(report).encode()
-        documents[evidence.LIVE_SHELL_REPORT] = data
-        receipt["reports"].append(dict(path=evidence.LIVE_SHELL_REPORT, size=len(data), sha256=digest(data)))
+        report_record = dict(path=evidence.LIVE_SHELL_REPORT)
+        receipt["reports"].append(report_record)
         receipt["reports"].sort(key=lambda row: row["path"])
+
+        def write_report():
+            data = json.dumps(report).encode()
+            documents[evidence.LIVE_SHELL_REPORT] = data
+            report_record.update(size=len(data), sha256=digest(data))
+
+        write_report()
         evidence.validate_receipt(receipt, "published", records, app, rid, package=package)
         evidence.verify_reports(receipt, documents.__getitem__)
-        companions[0]["sha256"] = "d" * 64
-        data = json.dumps(report).encode()
-        documents[evidence.LIVE_SHELL_REPORT] = data
-        next(row for row in receipt["reports"] if row["path"] == evidence.LIVE_SHELL_REPORT).update(size=len(data), sha256=digest(data))
+        providers = journey["commandProviderPackageIds"]
+        journey["commandProviderPackageIds"] = ["younics.ai.agent.execution.local"]
+        write_report()
+        with self.assertRaisesRegex(ValueError, "providers must be active"):
+            evidence.verify_reports(receipt, documents.__getitem__)
+        journey["commandProviderPackageIds"] = providers
+        docker = next(row for row in companions if row["packageId"] == "younics.ai.agent.execution.docker")
+        report["companionArchives"] = [row for row in companions if row is not docker]
+        write_report()
+        with self.assertRaisesRegex(ValueError, "Wrong Live Shell companion package set"):
+            evidence.verify_reports(receipt, documents.__getitem__)
+        report["companionArchives"] = companions
+        docker["sha256"] = "d" * 64
+        write_report()
         with self.assertRaisesRegex(ValueError, "exact downloaded archives"):
             evidence.verify_reports(receipt, documents.__getitem__)
         # Receipts from before Live Commands still use the original report set.

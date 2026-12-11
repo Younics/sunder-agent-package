@@ -18,7 +18,9 @@ OWNER = "younics.ai.agent"
 MAKER_ID = "younics.sunder.package.maker"
 SHELL = "younics.ai.agent.tools.shell"
 LIVE_SHELL_REPORT = "scope/live-shell.json"
+LIVE_SHELL_COMMAND_PROVIDERS = ["younics.ai.agent.execution.docker", "younics.ai.agent.execution.local"]
 LIVE_SHELL_COMPANIONS = {
+    "younics.ai.agent.execution.docker": ("agent-execution-docker", "2.2.1"),
     "younics.ai.agent.execution.local": ("agent-execution-local", "2.2.1"),
     "younics.ai.agent.provider.lmstudio": ("agent-provider-lmstudio", "2.1.1"),
 }
@@ -157,8 +159,10 @@ def verify_reports(value, loader):
             report = parse(documents[LIVE_SHELL_REPORT])
             keys(report, "schemaVersion companionArchives journey")
             journey = report["journey"]
-            keys(journey, "commandId sessionId launches foregroundWaitSeconds elapsedMilliseconds turnCompleted loopbackReached finalState")
+            keys(journey, "commandId sessionId launches foregroundWaitSeconds elapsedMilliseconds turnCompleted loopbackReached finalState commandProviderPackageIds")
             from uuid import UUID
+            require(journey["commandProviderPackageIds"] == LIVE_SHELL_COMMAND_PROVIDERS,
+                    "Both exact Live Commands providers must be active in the installed Shell session")
             require(report["schemaVersion"] == 1 and UUID(journey["commandId"]).int and UUID(journey["sessionId"]).int
                     and journey["launches"] == journey["foregroundWaitSeconds"] == 1
                     and journey["turnCompleted"] is True and journey["loopbackReached"] is True
