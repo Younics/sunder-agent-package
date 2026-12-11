@@ -100,7 +100,9 @@ public sealed partial class BrowserTabs : IAsyncDisposable
             throw new InvalidOperationException("Close an existing browser tab before opening another.");
         if (_browser is not { IsConnected: true })
         {
-            if (_browser is not null) await _browser.DisposeAsync();
+            var disconnected = _browser;
+            _browser = null;
+            if (disconnected is not null) await disconnected.DisposeAsync();
             _browser = await Puppeteer.LaunchAsync(new LaunchOptions
             {
                 ExecutablePath = InstalledBrowser() ?? throw new InvalidOperationException("Desktop Chrome or Chromium was not found."),

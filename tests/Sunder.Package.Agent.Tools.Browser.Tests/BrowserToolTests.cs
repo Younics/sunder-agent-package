@@ -262,9 +262,17 @@ internal sealed class BrowserFixture : IAsyncDisposable
     {
         var (context, request, permission) = await PlanAsync(args, targetKind, root);
         Assert.True(permission.ActionId == "browser.use", permission.Summary);
-        var result = await Source.ExecuteAsync(context, request);
-        Assert.False(result.IsError, result.Content);
-        return result;
+        try
+        {
+            var result = await Source.ExecuteAsync(context, request);
+            Assert.False(result.IsError, $"{result.ErrorCode}: {result.Content}");
+            return result;
+        }
+        catch (SunderRpcException exception) when (_catalog.LastInvocationFailure is { } failure
+                                                  && !ReferenceEquals(failure, exception))
+        {
+            throw new AggregateException("Browser execution failed across the Worker RPC boundary.", failure, exception);
+        }
     }
 
     internal static Guid TabId(AgentToolResult result)

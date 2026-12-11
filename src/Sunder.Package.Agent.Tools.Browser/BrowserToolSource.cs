@@ -137,6 +137,11 @@ public sealed partial class BrowserToolSource(BrowserTabs tabs) : IToolSourceSer
         { return Failure("browser-action-rejected", error.Message); }
         catch (Exception error) when (IsPreviewTargetFailure(error, request.Context, token))
         { return Failure("browser-preview-target-failed", "The selected workspace execution target could not read the preview files."); }
+        catch (ProcessException)
+        {
+            token.ThrowIfCancellationRequested();
+            return Failure("browser-start-failed", "Could not start or connect to desktop Chrome or Chromium. Check the installation and try opening the tab again.");
+        }
         catch (Exception error) when (error is PuppeteerException or TimeoutException)
         {
             token.ThrowIfCancellationRequested();
