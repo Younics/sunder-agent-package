@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Contracts.Models;
 
@@ -16,6 +17,11 @@ internal sealed record AgentShellCommandReservation(
     internal const string ShellPackage = "younics.ai.agent.tools.shell";
     internal const string ReserveAction = "shell.reserve-for-run.v1";
     internal const string Reserved = "shell-command-reserved-for-run";
+
+    // A missing provider or a transport failure leaves the ticket unresolved.
+    // Only the original issuer can report that it no longer retains the ticket.
+    internal static bool IsTicketUnavailable(SunderRpcException error)
+        => error.Error is { Kind: SunderRpcErrorKind.Domain, Code: "agent.execution.command-unavailable" };
 
     // Keep the original v1 journal key. A changed payload for the same call
     // conflicts with that entry rather than creating a second command.

@@ -122,12 +122,17 @@ internal sealed partial class ShellCommandRuns
                 ExitCode = exit, TimedOut = row.Item.State == "timed-out", Output = row.Output,
                 WasTruncated = row.WasTruncated, WorkingDirectory = null,
             });
-        var error = row.Item.State is "failed" or "canceled" or "unconfirmed";
+        var errorCode = row.Item.State switch
+        {
+            "unconfirmed" or "unavailable" => AgentToolResultErrorCodes.ToolOutcomeAmbiguous,
+            "failed" or "canceled" => "shell-command-stopped",
+            _ => null,
+        };
         return new()
         {
             ToolId = toolId, Summary = $"Shell command {row.Item.State}", Content = row.Output,
             StructuredPayloadJson = JsonSerializer.Serialize(new { commandId = row.Item.CommandId, state = row.Item.State }),
-            IsError = error, ErrorCode = row.Item.State == "unconfirmed" ? AgentToolResultErrorCodes.ToolOutcomeAmbiguous : error ? "shell-command-stopped" : null,
+            IsError = errorCode is not null, ErrorCode = errorCode,
             WasTruncated = row.WasTruncated, BackendId = $"{descriptor.TargetKind}:{descriptor.TargetId}",
             PresentationPayloadJson = null, Sources = null, RequiresPromptContextRefresh = true,
         };

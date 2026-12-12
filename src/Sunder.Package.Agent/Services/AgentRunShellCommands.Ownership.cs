@@ -152,10 +152,9 @@ public sealed partial class AgentRunShellCommands
                 if (!IsTerminal(page.State)) return;
             }
         }
-        catch (SunderRpcException error) when (error.Error is
-            { Kind: SunderRpcErrorKind.Domain, Code: "agent.execution.command-unavailable" })
+        catch (SunderRpcException error) when (AgentShellCommandReservation.IsTicketUnavailable(error))
         {
-            // Only the issuing activation can confirm that it no longer retains the ticket.
+            // Settle the owner record without inventing an exit status.
         }
 
         using (await transitions.EnterAsync(command.SessionId, token).ConfigureAwait(false))

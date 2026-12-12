@@ -12,7 +12,7 @@ internal sealed record ShellCommandRecord(
     string? TargetVersion = null, Guid? TargetActivation = null, long TargetEpoch = 0, long TargetGeneration = 0,
     string Output = "", long NextOffset = 0, bool WasTruncated = false)
 {
-    internal bool IsFinal => Item.State is "completed" or "failed" or "canceled" or "timed-out";
+    internal bool IsFinal => Item.State is "completed" or "failed" or "canceled" or "timed-out" or "unavailable";
 }
 
 internal sealed class ShellCommandJournal(IPackageContext package)

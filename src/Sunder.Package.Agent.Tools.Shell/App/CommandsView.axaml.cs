@@ -88,7 +88,12 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
     // The panel observes the ticket, not the Agent's Start reply. A reservation
     // can still be waiting for dispatch or for the workspace writer.
     private static string DisplayState(ShellCommandListItem item)
-        => item.State == "starting" ? "waiting for launch" : item.State;
+        => item.State switch
+        {
+            "starting" => "waiting for launch",
+            "unavailable" => "final status unavailable",
+            _ => item.State,
+        };
 
     private void ApplyRows(ShellCommandListItem[] rows)
     {

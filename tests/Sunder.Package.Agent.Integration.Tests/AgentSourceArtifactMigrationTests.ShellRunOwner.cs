@@ -96,6 +96,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.Equal(AgentMessageRole.System, notice.Role);
                 Assert.Contains($"{commandId:D} was canceled", Assert.Single(notice.Items).TextContent);
                 Assert.Contains("no confirmed final status", Assert.Single(_store.GetTurn(uncertain.Id)!.Items).TextContent);
+                await VerifyUnavailableCommandAsync(state, uncertain.Id, uncertainTicket);
                 Assert.Empty(await owner.Storage.State.ListKeysAsync(prefix, token));
                 var stops = reopened.Services.GetRequiredService<AgentRunStopCoordinator>();
                 Assert.Equal(AgentRunStatus.Completed, (await stops.StopAsync(run.SessionId))!.Status);
@@ -110,6 +111,26 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 target.UnretainedCommand = null;
                 await StopAsync(run);
             }
+        }
+
+        private async Task VerifyUnavailableCommandAsync(RegressionTestRpcState state, Guid command, Guid ticket)
+        {
+            var panel = new RegressionTestRpcClient(state, AgentShellCommandReservation.ShellPackage);
+            var endpoint = Assert.Single(state.Discover("younics.ai.agent.tools.shell.commands").Providers).Endpoint;
+            async Task<string?> ReadStateAsync()
+            {
+                var detail = await panel.InvokeAsync(endpoint, "commands", "detail",
+                    JsonSerializer.SerializeToElement(command), cancellationToken: token);
+                return detail.GetProperty("item").GetProperty("state").GetString();
+            }
+
+            Assert.Equal("unavailable", await ReadStateAsync());
+            // Refresh must use the terminal journal row, even after the probe is removed.
+            target.UnretainedCommand = null;
+            var before = target.Calls.Count;
+            Assert.Equal("unavailable", await ReadStateAsync());
+            Assert.DoesNotContain(target.Calls.Skip(before), call => call.Method == "read-command"
+                && call.Request.GetProperty("ticket").GetProperty("ticketId").GetGuid() == ticket);
         }
 
         private async Task<(Guid CommandId, Guid Ticket, AgentInputReceipt Queue)> SteerAfterLostReplyAsync(

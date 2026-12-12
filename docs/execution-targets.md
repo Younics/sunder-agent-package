@@ -119,6 +119,8 @@ With the optional `younics.ai.agent.execution.commands` contract selected, Shell
 
 A detached receipt says `queued` when the target has accepted Start but has not confirmed launch, `running` after launch, or `unconfirmed` if the reply was lost and the ticket is still reserved. The v1 target page stays `reserved` until launch. Check **Commands** using the command ID instead of starting another copy. The originating session receives one transcript notice when the command ends. The notice contains status only; command output remains in **Commands**.
 
+If the provider disconnects, **Commands** shows `unconfirmed` and resumes checking when the original provider returns. If that provider confirms it no longer has the ticket, the panel shows `final status unavailable` and stops checking. Neither state authorizes another launch.
+
 ### Serving a static site while editing
 
 On a selected Local or Docker target advertising `loopback-server` and a live command provider, use the Shell built-in with an explicit public directory:
