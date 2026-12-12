@@ -40,7 +40,7 @@ internal sealed partial class ShellCommandRuns
             return Receipt(request.ToolId, descriptor, await RefreshAsync(previous, token).ConfigureAwait(false));
         }
 #if SUNDER_AGENT_LIVE_COMMANDS
-        if (descriptor.Facets.Contains(Protocol.AgentExecutionFacetIds.LiveCommands, StringComparer.Ordinal))
+        if (SupportsLiveCommands(descriptor))
             return await RunLiveAsync(proposed, context, request.ToolId, reference, descriptor, targetContext, command,
                 foregroundWaitSeconds ?? 10, token).ConfigureAwait(false);
 #endif

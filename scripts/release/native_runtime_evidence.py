@@ -16,6 +16,26 @@ RECEIPT = "native-runtime-qualification.json"
 INSTALLED = "installed-native-test-evidence.json"
 OWNER = "younics.ai.agent"
 MAKER_ID = "younics.sunder.package.maker"
+SHELL = "younics.ai.agent.tools.shell"
+LIVE_SHELL_REPORT = "scope/live-shell.json"
+LIVE_SHELL_COMMAND_PROVIDERS = ["younics.ai.agent.execution.docker", "younics.ai.agent.execution.local"]
+LIVE_SHELL_COMPANIONS = {
+    "younics.ai.agent.execution.docker": ("agent-execution-docker", "2.2.1"),
+    "younics.ai.agent.execution.local": ("agent-execution-local", "2.2.1"),
+    "younics.ai.agent.provider.lmstudio": ("agent-provider-lmstudio", "2.1.1"),
+}
+
+
+def requires_live_shell(package, version):
+    from agent_release import version as semver
+    return package == SHELL and semver(version) >= semver("2.2.1")
+
+
+def live_shell_receipt_required(package, records):
+    if package != SHELL:
+        return False
+    row, = (item for item in records if item["packageId"] == SHELL)
+    return requires_live_shell(package, row["archive"].removeprefix(SHELL + ".").removesuffix(".sunderpkg"))
 
 
 def execution_ids(package=None):
@@ -57,7 +77,7 @@ def validate_metrics(package, rid):
                 and math.isfinite(maximum) and 0 < actual <= maximum, "Core native metric budget failed: " + field)
 
 
-def report_names(mode, rid=None, *, published_app=False, package=None):
+def report_names(mode, rid=None, *, published_app=False, package=None, live_shell=False):
     names = ["native-family.trx", "scope/qualification.json", "maker-inputs/inputs.json", "maker-inputs/sunder-platform-contracts.v1.json"]
     if mode == "development":
         if package in (None, MAKER_ID):
@@ -66,6 +86,8 @@ def report_names(mode, rid=None, *, published_app=False, package=None):
             names.append("apps/agent-snapshot/process.txt")
     else:
         names.append("scope/published-registry.json")
+        if live_shell:
+            names.append(LIVE_SHELL_REPORT)
         if package == OWNER:
             names.append("apps/agent-uninstall/process.txt")
         names += [package_id + "." + rid + ".json" for package_id in execution_ids(package)]
@@ -88,7 +110,9 @@ def validate_receipt(value, mode, records, material, rid, *, package=None):
     require(type(value["schemaVersion"]) is int and value["schemaVersion"] == (4 if installed_lane else 3 if package else 1 if historical else 2) and value[field] == material
         and value["rid"] == rid and value["profile"] == PROFILES[mode] and value["installedAcceptance"] is (mode == "published")
         and value["archives"] == records and value["tests"] == tests(mode, package), "Native execution receipt differs from its exact source, archives or phase")
-    require(type(value["reports"]) is list and [row["path"] for row in value["reports"]] == report_names(mode, rid, published_app=not historical, package=package),
+    live_shell = mode == "published" and live_shell_receipt_required(package, records)
+    require(type(value["reports"]) is list and [row["path"] for row in value["reports"]]
+            == report_names(mode, rid, published_app=not historical, package=package, live_shell=live_shell),
             "Native execution receipt lacks its exact original reports")
     for row in value["reports"]:
         keys(row, "path size sha256")
@@ -129,6 +153,30 @@ def verify_reports(value, loader):
             for operation in ("create", "build", "archive"):
                 require(parse(documents["maker/" + operation + ".json"])["state"] == "succeeded", "Maker job did not complete")
     else:
+        records = value["archives"]
+        companions = []
+        if live_shell_receipt_required(package, records):
+            report = parse(documents[LIVE_SHELL_REPORT])
+            keys(report, "schemaVersion companionArchives journey")
+            journey = report["journey"]
+            keys(journey, "commandId sessionId launches foregroundWaitSeconds elapsedMilliseconds turnCompleted loopbackReached finalState commandProviderPackageIds")
+            from uuid import UUID
+            require(journey["commandProviderPackageIds"] == LIVE_SHELL_COMMAND_PROVIDERS,
+                    "Both exact Live Commands providers must be active in the installed Shell session")
+            require(report["schemaVersion"] == 1 and UUID(journey["commandId"]).int and UUID(journey["sessionId"]).int
+                    and journey["launches"] == journey["foregroundWaitSeconds"] == 1
+                    and journey["turnCompleted"] is True and journey["loopbackReached"] is True
+                    and 900 <= journey["elapsedMilliseconds"] <= 30000 and journey["finalState"] == "canceled",
+                    "The installed Shell did not detach, serve, and stop one command")
+            companions = report["companionArchives"]
+            require([row["packageId"] for row in companions] == sorted(LIVE_SHELL_COMPANIONS), "Wrong Live Shell companion package set")
+            for row in companions:
+                keys(row, "packageId archive size sha256")
+                _, version = LIVE_SHELL_COMPANIONS[row["packageId"]]
+                require(row["archive"] == f"{row['packageId']}.{version}.sunderpkg", "Wrong Live Shell companion release")
+                integer(row["size"], 256 * 1024**2, 1)
+                sha(row["sha256"])
+            records = [*records, *companions]
         if package == OWNER:
             log = documents["apps/agent-uninstall/process.txt"]
             require(all(b"agent-family-app: " + marker in log for marker in
@@ -141,13 +189,16 @@ def verify_reports(value, loader):
             and proof["archiveDownloadAuthentication"] == "anonymous",
             "Published native execution lacks anonymous Registry download evidence")
         require(sorted((row["packageId"], row["archiveSha256"], row["size"]) for row in proof["downloads"])
-            == sorted((row["packageId"], row["sha256"], row["size"]) for row in value["archives"]),
+            == sorted((row["packageId"], row["sha256"], row["size"]) for row in records),
             "Published native execution did not install the exact downloaded archives")
-        require(len(proof["policies"]) == len(value["archives"])
-            and {row["package"]["packageId"] for row in proof["policies"]} == {row["packageId"] for row in value["archives"]}
+        require(len(proof["policies"]) == len(records)
+            and {row["package"]["packageId"] for row in proof["policies"]} == {row["packageId"] for row in records}
             and all(row["lease"]["state"] == "valid" and row["lease"]["responseNonce"] and row["lease"]["responseSha256"] for row in proof["policies"]),
             "Published native execution lacks genuine nonce-bound policy observations")
         downloads = {row["packageId"]: row for row in proof["downloads"]}
+        for row in companions:
+            require(row["archive"] == f"{row['packageId']}.{downloads[row['packageId']]['version']}.sunderpkg",
+                    "Hub installation observed a different archive version")
         for row in proof["policies"]:
             keys(row, "package lease")
             subject, lease = row["package"], row["lease"]
@@ -278,7 +329,8 @@ def record(metrics, archives, mode, package=None):
     require(file_record(archive, maximum=384 * 1024**2) ==
             {key: app[value] for key, value in (("path", "name"), ("size", "size"), ("sha256", "sha256"))},
             "Native App distribution changed after preparation")
-    reports = report_names(mode, rid, published_app=True, package=package)
+    reports = report_names(mode, rid, published_app=True, package=package,
+                           live_shell=mode == "published" and live_shell_receipt_required(package, records))
     if mode == "development" and package in (None, MAKER_ID):
         journey = json_file(metrics / "maker/journey.json")
         validate_maker(journey, inputs, records, rid)

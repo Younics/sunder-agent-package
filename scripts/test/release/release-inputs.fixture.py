@@ -173,7 +173,7 @@ class ColdInputsTests(unittest.TestCase):
 
     def test_scoped_candidate_admission_still_checks_the_complete_selected_lock_entry(self):
         scope = [self.rows[1]["packageId"]]
-        self.assertEqual({"younics.ai.agent"}, set(inputs.verify_selected_files(self.source, [self.archive], self.catalog_path, scope)))
+        self.assertEqual({("younics.ai.agent", "2.0.0")}, set(inputs.verify_selected_files(self.source, [self.archive], self.catalog_path, scope)))
         path = self.source / Path(self.rows[1]["projectPath"]).parent / "sunder-contracts.lock.json"
         lock = release.load(path)
         lock["packageArtifacts"]["younics.ai.agent"]["contracts"]["sunder.fixture.api"]["descriptorBytes"] += 1

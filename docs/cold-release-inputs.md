@@ -35,7 +35,8 @@ Older input readers remain for retained cold fixtures;
 it is not normal CI/release configuration.
 
 Inputs must cover every committed direct and inventory-only contract selection.
-There is one exact candidate per package ID and one Core catalog. Candidate archives
+There is one exact candidate per selected package ID and version, and one Core
+catalog. Each project receives only the candidates selected by its lock. Candidate archives
 are bounded to 256 MiB, catalog bytes to 64 MiB. Actual package identity comes from
 archive inspection, not filenames. Missing, extra, conflicting or changed inputs
 fail before hydration. Published downloads verify numeric release/asset identity,

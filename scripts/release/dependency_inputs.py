@@ -51,22 +51,20 @@ def resolve(source, destination, *, packages=None, allow_missing=False):
 
 
 def resolve_dependencies(source, destination, packages=None, *, allow_missing=False):
-    identities = {(package_id, entry["selectedPackageVersion"], entry["selectedPackageContentIdentity"], entry["publicInventorySha256"])
-                  for _, lock in inputs.lock_documents(source, packages) for package_id, entry in lock["packageArtifacts"].items()}
-    r.require(len({item[0] for item in identities}) == len(identities), "Conflicting exact dependency selections for the same package")
+    identities = inputs.candidate_entries(inputs.lock_documents(source, packages))
     destination.mkdir(parents=True)
     catalog_path = public_platform_catalog.fetch(source, destination, packages)
     agent_releases = releases(AGENT) if identities else []
     paths, pending = {}, []
-    for package_id, version, _, _ in sorted(identities):
+    for package_id, version in sorted(identities):
         name = f"{package_id}.{version}.sunderpkg"
         found = locate(AGENT, agent_releases, name)
         if found:
             path = destination / name
             inputs.download(found[1], path)
             key, _ = inputs.verify_candidate_file(source, path, packages)
-            r.require(key[0] == package_id, "Downloaded dependency has another package identity")
-            paths[package_id] = path
+            r.require(key[:2] == (package_id, version), "Downloaded dependency has another package identity")
+            paths[package_id, version] = path
         else:
             pending.append((package_id, version))
     authored = {row["packageId"]: row for row in r.inventory(source)["packages"]}

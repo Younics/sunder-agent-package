@@ -56,7 +56,12 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Environment.GetEnvironmentVariable("SUNDER_AGENT_NATIVE_METRICS_DIR")
             ?? throw new InvalidOperationException("SUNDER_AGENT_NATIVE_METRICS_DIR is required."));
         var rid = PackageTargetSelection.GetCurrentRuntimeIdentifier();
-        var archives = ReadArchives(archiveDirectory, rid);
+        var releaseArchives = ReadArchives(archiveDirectory, rid);
+        var companionDirectory = Environment.GetEnvironmentVariable("SUNDER_AGENT_NATIVE_LIVE_SHELL_INPUTS");
+        var companions = companionDirectory is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : ReadArchives(companionDirectory, rid, LiveShellCompanionIds);
+        var archives = releaseArchives.Concat(companions).ToDictionary(StringComparer.Ordinal);
 
         var root = Path.Combine(
             ResolvePhysicalDirectory(Path.GetTempPath()),
@@ -169,7 +174,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
                     runtimeReceipt,
                     provider));
             await RecordWorkerMetricsAsync(
-                initialWorkers,
+                initialWorkers.Where(pair => releaseArchives.ContainsKey(pair.Key)).ToDictionary(StringComparer.Ordinal),
                 installed.ToDictionary(package => package.PackageId, package => paths.GetInstalledPackagePath(package.PackageId, package.Version)),
                 archives,
                 rid,
@@ -182,6 +187,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             sessionOwner.MarkReady();
             if (TestsPackage(AgentPackageId))
                 await VerifyOwnerUnaryAndStreamAsync(provider, sessionOwner, rid, appConnection, root);
+            var liveShell = companions.Count == 0 ? null : await VerifyLiveShellAsync(provider, rid, appConnection, root);
             if (TestsPackage(BrowserPackageId)) await VerifyBrowserPanelAsync(provider, appConnection, rid, root);
             if (TestsPackage(McpPackageId)) await VerifyMcpCallbackAsync(provider, sessionOwner);
             if (TestsPackage(OpenAiPackageId)) await VerifyOpenAiAuthAsync(provider);
@@ -231,7 +237,12 @@ public sealed partial class AgentNativeReleaseSmokeTests
 
             await installedLifecycle.ShutdownAsync(sessionLifecycle);
             initialized = false;
-            await WriteNativeScopeAsync(metricsDirectory, rid, archives, "published-installed", registryOrigin);
+            await WriteNativeScopeAsync(metricsDirectory, rid, releaseArchives, "published-installed", registryOrigin);
+            if (liveShell is not null)
+                await File.WriteAllTextAsync(Path.Combine(metricsDirectory, "scope", "live-shell.json"), JsonSerializer.Serialize(new
+                {
+                    schemaVersion = 1, companionArchives = NativeArchiveInputs(companions), journey = liveShell,
+                }));
             await File.WriteAllTextAsync(Path.Combine(metricsDirectory, "scope", "published-registry.json"), JsonSerializer.Serialize(new
             {
                 schemaVersion = 4, registryOrigin, archiveDownloadAuthentication = "anonymous",
@@ -353,7 +364,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
     private static string? ReleasePackage => Environment.GetEnvironmentVariable("SUNDER_AGENT_RELEASE_PACKAGE");
     private static bool TestsPackage(string id) => ReleasePackage is null || ReleasePackage == id;
 
-    private static Dictionary<string, string> ReadArchives(string archiveDirectory, string rid)
+    private static Dictionary<string, string> ReadArchives(string archiveDirectory, string rid, IReadOnlyList<string>? packageIds = null)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var archivePath in Directory.GetFiles(archiveDirectory, "*.sunderpkg").Order(StringComparer.Ordinal))
@@ -380,6 +391,11 @@ public sealed partial class AgentNativeReleaseSmokeTests
                 Assert.Contains(appTargets, candidate => candidate.GetProperty("rid").GetString() == rid);
             }
             Assert.True(result.TryAdd(packageId!, archivePath), $"Duplicate native archive for '{packageId}'.");
+        }
+        if (packageIds is not null)
+        {
+            AssertSamePackageIds(packageIds, result.Keys);
+            return result;
         }
         using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(
             RequiredMakerPath("SUNDER_AGENT_REPOSITORY_ROOT", directory: true), "compatibility/agent-current-inventory.json")));

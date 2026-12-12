@@ -12,21 +12,35 @@ namespace Sunder.Package.Agent.Tools.Shell;
 
 internal sealed partial class ShellCommandRuns
 {
+    internal static bool SupportsLiveCommands(AgentExecutionTargetDescriptor descriptor)
+        => descriptor.SupportsShell && descriptor.Facets.Contains(Protocol.AgentExecutionFacetIds.LiveCommands, StringComparer.Ordinal);
+
+    internal ValueTask<ServiceProviderCatalog<IExecutionTargetService>> ListExecutionTargetsAsync(CancellationToken token)
+        => _targets.ListAsync(token);
+
+    internal async Task<ServiceProvider<IExecutionCommandsService>?> FindLiveIssuerAsync(
+        ServiceReference<IExecutionTargetService> selected, CancellationToken token, string? ownerPackageId = null)
+    {
+        var targets = await ListExecutionTargetsAsync(token).ConfigureAwait(false);
+        var target = targets.Providers.SingleOrDefault(candidate => candidate.State == ServiceProviderState.Active
+            && (ownerPackageId is null || candidate.PackageId == ownerPackageId)
+            && candidate.RetirementToken == selected.RetirementToken);
+        if (target is null) return null;
+
+        var commands = await _commandTargets.ListAsync(token).ConfigureAwait(false);
+        // The Host gives sibling providers the package activation ID and session
+        // generation, but allocates an epoch per provider. Pin the issuer's own epoch.
+        return commands.Providers.SingleOrDefault(candidate =>
+            candidate.State == ServiceProviderState.Active && candidate.PackageId == target.PackageId
+            && candidate.PackageVersion == target.PackageVersion && candidate.ProviderId == target.ProviderId + ".commands"
+            && candidate.ActivationId == target.ActivationId && candidate.SessionGeneration == target.SessionGeneration);
+    }
+
     private async Task<AgentToolResult> RunLiveAsync(ShellCommandRecord proposed, AgentToolExecutionContext context,
         string toolId, ServiceReference<IExecutionTargetService> selected, AgentExecutionTargetDescriptor descriptor,
         AgentExecutionTargetContext targetContext, AgentShellCommandRequest command, int foregroundSeconds, CancellationToken token)
     {
-        var targets = await _targets.ListAsync(token).ConfigureAwait(false);
-        var target = targets.Providers.SingleOrDefault(candidate => candidate.State == ServiceProviderState.Active
-            && candidate.PackageId == context.ResourceOperation!.ExecutionTargetOwnerPackageId
-            && candidate.RetirementToken == selected.RetirementToken);
-        var commands = await _commandTargets.ListAsync(token).ConfigureAwait(false);
-        // The Host gives sibling providers the package activation ID and session
-        // generation, but allocates an epoch per provider. Pin the issuer's own epoch.
-        var issuer = target is null ? null : commands.Providers.SingleOrDefault(candidate =>
-            candidate.State == ServiceProviderState.Active && candidate.PackageId == target.PackageId
-            && candidate.PackageVersion == target.PackageVersion && candidate.ProviderId == target.ProviderId + ".commands"
-            && candidate.ActivationId == target.ActivationId && candidate.SessionGeneration == target.SessionGeneration);
+        var issuer = await FindLiveIssuerAsync(selected, token, context.ResourceOperation!.ExecutionTargetOwnerPackageId).ConfigureAwait(false);
         if (issuer is null)
             return ShellToolSource.Error(toolId, "The selected execution target has no current command service.", "shell-live-unavailable");
 

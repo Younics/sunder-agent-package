@@ -93,10 +93,10 @@ public sealed class LocalWorkspaceConfigSafetyTests
             new LocalExecutionWorkspaceConfigService(scope.Context),
             new LocalShellCatalogService(scope.Context));
         using var catalog = new RegressionTestExtensionCatalog();
-        catalog.AddGeneratedProvider(
-            "younics.ai.agent.execution.local",
+        catalog.AddProvider(
+            RegressionTestBindings.ExecutionTargets,
             restartedTarget,
-            restartedTarget.CreateSunderRpcProviderRegistration());
+            "younics.ai.agent.execution.local");
         var provider = await catalog.GetRequiredProviderAsync(
             catalog.Receiver("younics.ai.agent").Providers<AgentServices.IExecutionTargetService>());
 
