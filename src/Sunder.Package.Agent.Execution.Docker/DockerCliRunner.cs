@@ -134,6 +134,7 @@ public class DockerCliRunner(IPackageContext packageContext)
             {
                 LiveOutput = liveOutput,
                 CloseInputToTerminate = closeInputToTerminate,
+                StandardOutputStartMarker = closeInputToTerminate ? '\u001e' : null,
             },
             cancellationToken).ConfigureAwait(false);
         if (run.StartException is not null)

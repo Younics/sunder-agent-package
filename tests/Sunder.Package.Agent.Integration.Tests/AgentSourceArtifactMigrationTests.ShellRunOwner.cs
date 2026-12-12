@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Contracts.Models;
@@ -22,10 +24,6 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var generated = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(state, owner.PackageId));
         await using var lifetime = generated.Lifetime;
         var services = generated.Services;
-        var sessions = services.GetRequiredService<AgentSessionService>();
-        var active = services.GetRequiredService<AgentActiveRunRegistry>();
-        var inputs = services.GetRequiredService<AgentUserMessageRunCoordinator>();
-        var stops = services.GetRequiredService<AgentRunStopCoordinator>();
         var store = services.GetRequiredService<AgentLocalStore>();
         store.SaveWorkspaceAggregate(workspace, workspace.Paths!, [], binding);
         workspace = store.GetWorkspace(workspace.WorkspaceId)!;
@@ -33,27 +31,99 @@ public sealed partial class AgentSourceArtifactMigrationTests
         store.SaveProfile(profile);
         services.GetRequiredService<AgentPermissionService>().SaveOverride("shell.execute", "selected-execution-target", AgentPermissionDecision.Allow);
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var token = budget.Token;
-        using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var (session, run, loop) = Start("Steer a shell command", runCancellation, callerOwned: false);
+        var scenario = new ShellRunScenario(services, root, workspace, binding, profile, target, budget.Token);
+        await scenario.VerifySteeringAndStopAsync(owner, state);
+        await scenario.VerifyDetachedCompletionAsync();
+        await scenario.VerifyCallerCancellationAsync();
+        await scenario.VerifyPackageCancellationAsync();
+    }
 
-        string BlockingCommand(string marker) => OperatingSystem.IsWindows()
+    private sealed class ShellRunScenario(IServiceProvider services, string root, AgentWorkspaceRecord workspace,
+        AgentWorkspaceBindingRecord binding, AgentProfileRecord profile, FilesTargetProbe target, CancellationToken token)
+    {
+        private readonly AgentSessionService _sessions = services.GetRequiredService<AgentSessionService>();
+        private readonly AgentActiveRunRegistry _active = services.GetRequiredService<AgentActiveRunRegistry>();
+        private readonly AgentRunStopCoordinator _stops = services.GetRequiredService<AgentRunStopCoordinator>();
+        private readonly AgentLocalStore _store = services.GetRequiredService<AgentLocalStore>();
+
+        private static string BlockingCommand(string marker) => OperatingSystem.IsWindows()
             ? $"echo launch>>{marker} & powershell.exe -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\""
             : $"echo launch >> {marker}; exec sleep 60";
-        var initialStarts = target.Calls.Count(item => item.Method == "start-command");
-        var call = new AgentToolCallRequest("shell-with-steering", "shell", JsonSerializer.Serialize(new
-            { command = BlockingCommand("owned-live-launch"), foregroundWaitSeconds = 60, timeoutSeconds = 50 }));
-        var gate = target.BlockCommandStart = new FilesCallGate();
-        target.LoseCommandStartReply = true;
-        var work = loop.InvokeToolAsync(call, null, runCancellation.Token).AsTask();
-        try
+
+        private int Starts => target.Calls.Count(item => item.Method == "start-command");
+        private Guid LastReservation => target.Calls.Last(item => item.Method == "reserve-command").Response.GetProperty("ticketId").GetGuid();
+        private Guid LastStart => target.Calls.Last(item => item.Method == "start-command").Request.GetProperty("ticketId").GetGuid();
+        private void AssertCancelled(Guid ticket)
+            => Assert.Contains(target.Calls, item => item.Method == "cancel-command" && item.Request.GetProperty("ticketId").GetGuid() == ticket);
+
+        internal async Task VerifySteeringAndStopAsync(TestPackageContext owner, RegressionTestRpcState state)
         {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var (run, loop) = Start("Steer a shell command", cancel, callerOwned: false);
+            var prefix = $"run.shell-command.v1.{run.SessionId:N}.";
+            var initialStarts = Starts;
+            var gate = target.BlockCommandStart = new FilesCallGate();
+            target.LoseCommandStartReply = true;
+            try
+            {
+                var (commandId, ticket, queue) = await SteerAfterLostReplyAsync(owner, prefix, run, loop, gate, cancel.Token);
+                Assert.Equal(initialStarts + 1, Starts);
+                Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "owned-live-launch"), token));
+
+                // Both Starts wait behind the same writer. Only the second reply arrives.
+                target.BlockCommandStart = null;
+                var uncertain = await InvokeDetached(loop, "lost-while-queued", "echo uncertain", 30);
+                Assert.Equal("unconfirmed", uncertain.State);
+                var uncertainTicket = LastReservation;
+                target.LoseCommandStartReply = false;
+                var queued = await InvokeDetached(loop, "queued", "echo queued", 30);
+                Assert.Equal("queued", queued.State);
+                Assert.Equal(initialStarts + 3, Starts);
+                Assert.Equal(AgentRunStatus.Completed, loop.SaveCheckpoint(AgentRunStatus.Completed, "Finished the turn").Status);
+                _active.Complete(run.SessionId, run.RunId, run.RunRevision);
+
+                await VerifyStopAcrossCatalogGapAsync(owner, state, run.SessionId, prefix, commandId);
+                target.UnretainedCommand = uncertainTicket;
+                var reopened = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(state, owner.PackageId));
+                await using var lifetime = reopened.Lifetime;
+                // Recovery must honor the saved Stop without a second user request.
+                Assert.True(await reopened.Services.GetRequiredService<AgentRunShellCommands>().ReconcileAsync(token));
+                AssertCancelled(ticket);
+                AssertCancelled(uncertainTicket);
+                Assert.Equal(AgentInputState.Cancelled, _store.GetInputReceipt(AgentLocalStore.HumanCaller, queue.RequestId)!.State);
+                var notice = Assert.IsType<AgentTurnRecord>(_store.GetTurn(commandId));
+                Assert.Equal(run.SessionId, notice.SessionId);
+                Assert.Equal(AgentMessageRole.System, notice.Role);
+                Assert.Contains($"{commandId:D} was canceled", Assert.Single(notice.Items).TextContent);
+                Assert.Contains("no confirmed final status", Assert.Single(_store.GetTurn(uncertain.Id)!.Items).TextContent);
+                Assert.Empty(await owner.Storage.State.ListKeysAsync(prefix, token));
+                var stops = reopened.Services.GetRequiredService<AgentRunStopCoordinator>();
+                Assert.Equal(AgentRunStatus.Completed, (await stops.StopAsync(run.SessionId))!.Status);
+                Assert.Equal(3, _store.ListTurns(run.SessionId).Count(AgentToolNotice.IsNotice));
+                Assert.Equal(initialStarts + 3, Starts);
+            }
+            finally
+            {
+                gate.Release.TrySetResult();
+                target.BlockCommandStart = null;
+                target.LoseCommandStartReply = false;
+                target.UnretainedCommand = null;
+                await StopAsync(run);
+            }
+        }
+
+        private async Task<(Guid CommandId, Guid Ticket, AgentInputReceipt Queue)> SteerAfterLostReplyAsync(
+            TestPackageContext owner, string prefix, AgentDurableRunKey run,
+            AgentBehaviorLoopHost loop, FilesCallGate gate, CancellationToken runToken)
+        {
+            var inputs = services.GetRequiredService<AgentUserMessageRunCoordinator>();
+            var call = new AgentToolCallRequest("shell-with-steering", "shell", JsonSerializer.Serialize(new
+                { command = BlockingCommand("owned-live-launch"), foregroundWaitSeconds = 60, timeoutSeconds = 50 }));
+            var work = loop.InvokeToolAsync(call, null, runToken).AsTask();
             if (await Task.WhenAny(gate.Started.Task, work).WaitAsync(token) == work)
                 Assert.Fail("Shell returned before Agent dispatched Start: " + JsonSerializer.Serialize(await work));
-            var prefix = $"run.shell-command.v1.{session.SessionId:N}.";
             var key = Assert.Single(await owner.Storage.State.ListKeysAsync(prefix, token));
-            var reservation = target.Calls.Last(item => item.Method == "reserve-command").Response;
-            var ticket = reservation.GetProperty("ticketId").GetGuid();
+            var ticket = LastReservation;
             Assert.Contains(ticket.ToString(), await owner.Storage.State.GetValueAsync(key, token), StringComparison.OrdinalIgnoreCase);
             Assert.False(File.Exists(Path.Combine(root, "owned-live-launch")));
             gate.Release.TrySetResult();
@@ -62,141 +132,199 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var reads = target.Calls.Count(item => item.Method == "read-command");
             await Until(() => target.Calls.Count(item => item.Method == "read-command") >= reads + 2, work);
             Assert.False(work.IsCompleted);
-            Assert.Null(store.GetTurn(queue.RequestId));
+            Assert.Null(_store.GetTurn(queue.RequestId));
             var steer = await Input(AgentRunCommandKind.Steer, "Inspect the running command");
             var outcome = await work.WaitAsync(token);
             Assert.Equal(AgentToolCallOutcomeKind.Executed, outcome.Kind);
             Assert.False(outcome.Result!.IsError, outcome.Result.Content);
             Assert.NotNull(outcome.Result.StructuredPayloadJson);
             using var receipt = JsonDocument.Parse(outcome.Result.StructuredPayloadJson);
-            Assert.Equal(key, prefix + receipt.RootElement.GetProperty("commandId").GetGuid().ToString("N"));
-            Assert.Null(store.GetTurn(steer.RequestId));
+            var commandId = receipt.RootElement.GetProperty("commandId").GetGuid();
+            Assert.Equal("running", receipt.RootElement.GetProperty("state").GetString());
+            Assert.Equal(key, prefix + commandId.ToString("N"));
+            Assert.Null(_store.GetTurn(steer.RequestId));
             Assert.True(loop.DeliverSteers(completing: false));
-            Assert.Equal(AgentInputState.Delivered, store.GetInputReceipt(AgentLocalStore.HumanCaller, steer.RequestId)!.State);
-            Assert.Equal(ticket, target.Calls.Last(item => item.Method == "start-command").Request.GetProperty("ticketId").GetGuid());
-            Assert.DoesNotContain(ticket.ToString(), JsonSerializer.Serialize(sessions.ListTurns(session.SessionId)), StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(initialStarts + 1, target.Calls.Count(item => item.Method == "start-command"));
-            Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "owned-live-launch"), token));
+            Assert.Equal(AgentInputState.Delivered, _store.GetInputReceipt(AgentLocalStore.HumanCaller, steer.RequestId)!.State);
+            Assert.Equal(ticket, LastStart);
+            Assert.DoesNotContain(ticket.ToString(), JsonSerializer.Serialize(_sessions.ListTurns(run.SessionId)), StringComparison.OrdinalIgnoreCase);
+            return (commandId, ticket, queue);
 
-            // The tool and turn have both returned. A fresh Agent composition can
-            // still stop that ticket from the persisted owner record between turns.
-            Assert.Equal(AgentRunStatus.Completed, loop.SaveCheckpoint(AgentRunStatus.Completed, "Finished the turn").Status);
-            active.Complete(session.SessionId, run.Key.RunId, run.Key.RunRevision);
-            var reopened = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(state, owner.PackageId));
-            await using var reopenedLifetime = reopened.Lifetime;
-            Assert.Equal(AgentRunStatus.Completed, (await reopened.Services.GetRequiredService<AgentRunStopCoordinator>()
-                .StopAsync(session.SessionId))!.Status);
-            Assert.Contains(target.Calls, item => item.Method == "cancel-command" && item.Request.GetProperty("ticketId").GetGuid() == ticket);
-            Assert.Equal(AgentInputState.Cancelled, store.GetInputReceipt(AgentLocalStore.HumanCaller, queue.RequestId)!.State);
-            Assert.Null(await owner.Storage.State.GetValueAsync(key, token));
-        }
-        finally
-        {
-            gate.Release.TrySetResult();
-            target.BlockCommandStart = null;
-            target.LoseCommandStartReply = false;
-            await stops.StopAsync(session.SessionId);
-            active.Complete(session.SessionId, run.Key.RunId, run.Key.RunRevision);
+            Task<AgentInputReceipt> Input(AgentRunCommandKind kind, string message)
+                => inputs.SubmitInputAsync(new(kind, run.SessionId, profile.ProfileId, message, workspace.WorkspaceId,
+                    UserTurnId: Guid.NewGuid(), ExpectedRunRevision: run.RunRevision), token);
         }
 
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var (inline, inlineRun, inlineLoop) = Start("Caller-owned command", caller, callerOwned: true);
-        try
+        internal async Task VerifyCallerCancellationAsync()
         {
-            var starts = target.Calls.Count(item => item.Method == "start-command");
-            target.AfterReserve = () => store.SaveWorkspaceBinding(binding with { IsEnabled = false });
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var (run, loop) = Start("Caller-owned command", caller, callerOwned: true);
             try
             {
-                var changed = await inlineLoop.InvokeToolAsync(new("rebound-before-start", "shell", JsonSerializer.Serialize(new
-                    { command = BlockingCommand("must-not-launch") })), null, caller.Token);
-                Assert.Equal(AgentToolSecurityErrorCodes.PermissionContextChanged, changed.Result!.ErrorCode);
-                Assert.Equal(starts, target.Calls.Count(item => item.Method == "start-command"));
-                Assert.False(File.Exists(Path.Combine(root, "must-not-launch")));
+                var starts = Starts;
+                target.AfterReserve = () => _store.SaveWorkspaceBinding(binding with { IsEnabled = false });
+                try
+                {
+                    var changed = await loop.InvokeToolAsync(new("rebound-before-start", "shell", JsonSerializer.Serialize(new
+                        { command = BlockingCommand("must-not-launch") })), null, caller.Token);
+                    Assert.Equal(AgentToolSecurityErrorCodes.PermissionContextChanged, changed.Result!.ErrorCode);
+                    Assert.Equal(starts, Starts);
+                    Assert.False(File.Exists(Path.Combine(root, "must-not-launch")));
+                }
+                finally
+                {
+                    target.AfterReserve = null;
+                    _store.SaveWorkspaceBinding(binding);
+                }
+                var timeout = await loop.InvokeToolAsync(new("process-timeout", "shell", JsonSerializer.Serialize(new
+                    { command = BlockingCommand("timed-command"), foregroundWaitSeconds = 0, timeoutSeconds = 1 })), null, caller.Token);
+                Assert.Equal(AgentToolResultErrorCodes.ShellTimeout, timeout.Result!.ErrorCode);
+                var pending = loop.InvokeToolAsync(new("caller-deadline", "shell", JsonSerializer.Serialize(new
+                    { command = BlockingCommand("deadline-command"), foregroundWaitSeconds = 0, timeoutSeconds = 50 })), null, caller.Token).AsTask();
+                await Until(() => File.Exists(Path.Combine(root, "deadline-command")), pending);
+                var ticket = LastStart;
+                caller.CancelAfter(TimeSpan.FromMilliseconds(50));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(token));
+                AssertCancelled(ticket);
             }
-            finally
+            finally { await StopAsync(run); }
+        }
+
+        internal async Task VerifyPackageCancellationAsync()
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var request = (Caller: "example.automation", Id: Guid.NewGuid());
+            var (run, loop) = Start("Run a command for the package", cancel, callerOwned: false, submission: request);
+            try
             {
-                target.AfterReserve = null;
-                store.SaveWorkspaceBinding(binding);
+                var beforeReads = target.Calls.Count(item => item.Method == "read-command");
+                var pending = loop.InvokeToolAsync(new("package-command", "shell", JsonSerializer.Serialize(new
+                    { command = BlockingCommand("package-command-launch"), foregroundWaitSeconds = 0, timeoutSeconds = 50 })),
+                    null, cancel.Token).AsTask();
+                await Until(() => File.Exists(Path.Combine(root, "package-command-launch"))
+                    && target.Calls.Count(item => item.Method == "read-command") >= beforeReads + 2, pending);
+                Assert.False(pending.IsCompleted);
+                Assert.Equal(AgentSubmissionState.Running, _store.GetPackageSubmissionStatus(request.Caller, request.Id)!.State);
+                var ticket = LastStart;
+                var cancelled = await _stops.CancelPackageSubmissionAsync(request.Caller, request.Id, token);
+                Assert.Equal(AgentSubmissionState.Cancelled, cancelled!.State);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(token));
+                AssertCancelled(ticket);
             }
-            var timeout = await inlineLoop.InvokeToolAsync(new("process-timeout", "shell", JsonSerializer.Serialize(new
-                { command = BlockingCommand("timed-command"), foregroundWaitSeconds = 0, timeoutSeconds = 1 })), null, caller.Token);
-            Assert.Equal(AgentToolResultErrorCodes.ShellTimeout, timeout.Result!.ErrorCode);
-            var pending = inlineLoop.InvokeToolAsync(new("caller-deadline", "shell", JsonSerializer.Serialize(new
-                { command = BlockingCommand("deadline-command"), foregroundWaitSeconds = 0, timeoutSeconds = 50 })), null, caller.Token).AsTask();
-            await Until(() => File.Exists(Path.Combine(root, "deadline-command")), pending);
-            var ticket = target.Calls.Last(item => item.Method == "start-command").Request.GetProperty("ticketId").GetGuid();
-            caller.CancelAfter(TimeSpan.FromMilliseconds(50));
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(token));
-            Assert.Contains(target.Calls, item => item.Method == "cancel-command" && item.Request.GetProperty("ticketId").GetGuid() == ticket);
-        }
-        finally
-        {
-            await stops.StopAsync(inline.SessionId);
-            active.Complete(inline.SessionId, inlineRun.Key.RunId, inlineRun.Key.RunRevision);
+            finally { await StopAsync(run); }
         }
 
-        using var submissionCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var packageRequest = (Caller: "example.automation", Id: Guid.NewGuid());
-        var (submitted, submittedRun, submittedLoop) = Start("Run a command for the package", submissionCancellation,
-            callerOwned: false, submission: packageRequest);
-        try
+        private async Task VerifyStopAcrossCatalogGapAsync(TestPackageContext owner, RegressionTestRpcState state,
+            Guid sessionId, string prefix, Guid id)
         {
-            var beforeReads = target.Calls.Count(item => item.Method == "read-command");
-            var pending = submittedLoop.InvokeToolAsync(new("package-command", "shell", JsonSerializer.Serialize(new
-                { command = BlockingCommand("package-command-launch"), foregroundWaitSeconds = 0, timeoutSeconds = 50 })),
-                null, submissionCancellation.Token).AsTask();
-            await Until(() => File.Exists(Path.Combine(root, "package-command-launch"))
-                && target.Calls.Count(item => item.Method == "read-command") >= beforeReads + 2, pending);
-            Assert.False(pending.IsCompleted);
-            Assert.Equal(AgentSubmissionState.Running, store.GetPackageSubmissionStatus(packageRequest.Caller, packageRequest.Id)!.State);
-            var ticket = target.Calls.Last(item => item.Method == "start-command").Request.GetProperty("ticketId").GetGuid();
-            var cancelled = await stops.CancelPackageSubmissionAsync(packageRequest.Caller, packageRequest.Id, token);
-            Assert.Equal(AgentSubmissionState.Cancelled, cancelled!.State);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(token));
-            Assert.Contains(target.Calls, item => item.Method == "cancel-command" && item.Request.GetProperty("ticketId").GetGuid() == ticket);
-        }
-        finally
-        {
-            await stops.StopAsync(submitted.SessionId);
-            active.Complete(submitted.SessionId, submittedRun.Key.RunId, submittedRun.Key.RunRevision);
+            // Reopen with an empty catalog, then expose a provider with the
+            // same name but a different activation. Neither can settle a ticket.
+            using var gap = new RegressionTestRpcState(workerStyleProviderBoundary: true);
+            var worker = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(gap, owner.PackageId));
+            await using var workerLifetime = worker.Lifetime;
+            var stopped = await worker.Services.GetRequiredService<AgentRunStopCoordinator>().StopAsync(sessionId);
+            Assert.Equal(AgentRunStatus.Completed, stopped!.Status);
+            Assert.Equal(3, (await owner.Storage.State.ListKeysAsync(prefix, token)).Count);
+            var issuer = Assert.Single(state.Discover("younics.ai.agent.execution.commands").Providers);
+            var replacement = new FilesTargetProbe(target);
+            gap.Add(issuer.PackageId, CurrentPublicRpcDescriptors.Get(issuer.ContractId), replacement, replacement,
+                Noop.Instance, issuer.ProviderId, issuer.PackageVersion, Guid.NewGuid());
+            Assert.True(await worker.Services.GetRequiredService<AgentRunShellCommands>().ReconcileAsync(token));
+            Assert.Empty(replacement.Calls);
+            Assert.Null(_store.GetTurn(id));
+            Assert.Equal(3, (await owner.Storage.State.ListKeysAsync(prefix, token)).Count);
         }
 
-        (AgentSessionRecord, AgentDurableRunRecord, AgentBehaviorLoopHost) Start(string message, CancellationTokenSource cancel,
+        internal async Task VerifyDetachedCompletionAsync()
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var (run, host) = Start("Observe completed commands", cancel, callerOwned: false);
+            var commands = services.GetRequiredService<AgentRunShellCommands>();
+            try
+            {
+                var site = Directory.CreateDirectory(Path.Combine(root, "public")).FullName;
+                await File.WriteAllTextAsync(Path.Combine(site, "index.html"), "Live site", token);
+                using var reservation = new TcpListener(IPAddress.Loopback, 0);
+                reservation.Start();
+                var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+                reservation.Stop();
+                var server = await InvokeDetached(host, "static-site", $"sunder:serve {port}", 5, "public", 1);
+                Assert.Equal("running", server.State);
+                var command = OperatingSystem.IsWindows()
+                    ? """powershell.exe -NoProfile -NonInteractive -Command "while (!(Test-Path finish-exit)) { Start-Sleep -Milliseconds 50 }; echo untrusted-output; exit 23" """
+                    : "while [ ! -f finish-exit ]; do sleep 0.05; done; echo untrusted-output; exit 23";
+                var exit = await InvokeDetached(host, "detached-exit", command, 10);
+                host.SaveCheckpoint(AgentRunStatus.Completed, "Finished the turn");
+                _active.Complete(run.SessionId, run.RunId, run.RunRevision);
+                using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+                Assert.Equal("Live site", await client.GetStringAsync($"http://127.0.0.1:{port}/", token));
+                await File.WriteAllTextAsync(Path.Combine(root, "finish-exit"), "finish", token);
+                while (_store.GetTurn(exit.Id) is null || _store.GetTurn(server.Id) is null)
+                {
+                    await commands.ReconcileAsync(token);
+                    await Task.Delay(200, token);
+                }
+                Assert.Contains("timed out", Assert.Single(_store.GetTurn(server.Id)!.Items).TextContent);
+                var text = Assert.Single(_store.GetTurn(exit.Id)!.Items).TextContent!;
+                Assert.Contains("exited with code 23", text);
+                Assert.DoesNotContain("untrusted-output", text);
+                Assert.False(await commands.ReconcileAsync(token));
+                Assert.Equal(2, _store.ListTurns(run.SessionId).Count(AgentToolNotice.IsNotice));
+            }
+            finally { await StopAsync(run); }
+        }
+
+        private async Task<(Guid Id, string State)> InvokeDetached(AgentBehaviorLoopHost host, string id, string command,
+            int timeoutSeconds, string? workingDirectory = null, int foregroundWaitSeconds = 0)
+        {
+            var arguments = workingDirectory is null
+                ? JsonSerializer.Serialize(new { command, timeoutSeconds, foregroundWaitSeconds })
+                : JsonSerializer.Serialize(new { command, workingDirectory, timeoutSeconds, foregroundWaitSeconds });
+            var call = new AgentToolCallRequest(id, "shell", arguments);
+            var outcome = await host.InvokeToolAsync(call, null, token);
+            var result = Assert.IsType<AgentToolResult>(outcome.Result);
+            Assert.True(result.StructuredPayloadJson is not null, result.Content);
+            using var payload = JsonDocument.Parse(result.StructuredPayloadJson);
+            return (payload.RootElement.GetProperty("commandId").GetGuid(), payload.RootElement.GetProperty("state").GetString()!);
+        }
+
+        private (AgentDurableRunKey, AgentBehaviorLoopHost) Start(string message, CancellationTokenSource cancel,
             bool callerOwned, (string Caller, Guid Id)? submission = null)
         {
-            var record = sessions.CreateSession(message, profileId: profile.ProfileId, workspaceId: workspace.WorkspaceId);
+            var record = _sessions.CreateSession(message, profileId: profile.ProfileId, workspaceId: workspace.WorkspaceId);
             AgentDurableRunRecord running;
             Guid userTurnId;
             if (submission is { } request)
             {
-                store.SetSubmissionGrant(record.SessionId, workspace.WorkspaceId, profile.ProfileId, request.Caller, false);
-                store.SubmitSessionInput(request.Caller, request.Id, record.SessionId, profile.ProfileId, workspace.WorkspaceId,
+                _store.SetSubmissionGrant(record.SessionId, workspace.WorkspaceId, profile.ProfileId, request.Caller, false);
+                _store.SubmitSessionInput(request.Caller, request.Id, record.SessionId, profile.ProfileId, workspace.WorkspaceId,
                     AgentInputMode.Queue, 0, message);
-                var admitted = store.AdmitNextQueuedInput()!.Run;
+                var admitted = _store.AdmitNextQueuedInput()!.Run;
                 Assert.Equal(record.SessionId, admitted.Key.SessionId);
-                running = store.TryBeginAdmittedRunExecution(admitted.Key, admitted.Epoch, "Running")!.Run;
+                running = _store.TryBeginAdmittedRunExecution(admitted.Key, admitted.Epoch, "Running")!.Run;
                 userTurnId = running.UserTurnId!.Value;
             }
             else
             {
-                var reserved = sessions.ReserveRun(record.SessionId, profile.ProfileId, message);
-                var started = store.TryStartRun(reserved.Key, reserved.Epoch, message, [], null, "Running")!;
+                var reserved = _sessions.ReserveRun(record.SessionId, profile.ProfileId, message);
+                var started = _store.TryStartRun(reserved.Key, reserved.Epoch, message, [], null, "Running")!;
                 running = started.Transition.Run;
                 userTurnId = started.UserTurn.TurnId;
             }
-            active.Activate(record.SessionId, new(running.Key.RunId, running.Key.RunRevision, running.StartedAtUtc,
+            _active.Activate(record.SessionId, new(running.Key.RunId, running.Key.RunRevision, running.StartedAtUtc,
                 profile.ProfileId, message, cancel) { DurableLease = new(running), IsCallerOwned = callerOwned });
             var host = services.GetRequiredService<AgentBehaviorLoopHostFactory>().Create(
                 new(null, Descriptor: new("fixture", "Fixture", [], true, true)), record, profile, workspace, running.Key.RunId,
                 running.Key.RunRevision, running.StartedAtUtc, message, userTurnId, binding);
-            return (record, running, host);
+            return (running.Key, host);
         }
 
-        Task<AgentInputReceipt> Input(AgentRunCommandKind kind, string message)
-            => inputs.SubmitInputAsync(new(kind, session.SessionId, profile.ProfileId, message, workspace.WorkspaceId,
-                UserTurnId: Guid.NewGuid(), ExpectedRunRevision: run.Key.RunRevision), token);
+        private async Task StopAsync(AgentDurableRunKey key)
+        {
+            await _stops.StopAsync(key.SessionId);
+            _active.Complete(key.SessionId, key.RunId, key.RunRevision);
+        }
 
-        async Task Until(Func<bool> condition, Task<AgentToolCallOutcome> pending)
+        private async Task Until(Func<bool> condition, Task<AgentToolCallOutcome> pending)
         {
             while (!condition())
             {

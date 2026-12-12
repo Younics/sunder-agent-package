@@ -12,6 +12,22 @@ namespace Sunder.Package.Agent.Execution.Local.Tests;
 public sealed class ShellToolContractTests
 {
     [Theory]
+    [InlineData("""{"command":"sunder:serve 8080"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":"sunder:serve 80","workingDirectory":"site"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":"sunder:serve 8080; echo unsafe","workingDirectory":"site"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":"sunder:serve\t8080","workingDirectory":"site"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":"sunder:serve 8080\u0000","workingDirectory":"site"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":"sunder:serve 8080","workingDirectory":"public\nprivate"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":" sunder:serve 8080","workingDirectory":"site"}""", "shell-arguments-invalid")]
+    [InlineData("""{"command":"sunder:serve 8080","workingDirectory":"site"}""", "shell-live-unavailable")]
+    public async Task ManagedServerNeverFallsBackToShell(string arguments, string code)
+    {
+        var target = new RecordingExecutionTarget();
+        Assert.Equal(code, (await ExecuteAsync(target, arguments)).ErrorCode);
+        Assert.Equal(0, target.ExecuteCount);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(-1)]
     [InlineData(86_401)]

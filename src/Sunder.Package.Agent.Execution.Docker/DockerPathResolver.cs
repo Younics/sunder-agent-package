@@ -79,6 +79,16 @@ internal static class DockerPathResolver
         return new DockerHostPathBinding(normalizedPath, hostPath, mount with { HostPath = hostRoot });
     }
 
+    internal static DockerHostPathBinding ResolveServerDirectory(DockerExecutionRuntimeConfig config, string directory)
+    {
+        var path = ResolveHostBinding(config, directory);
+        // A nested mount would hide part of the host tree from the selected container.
+        if (config.Mounts.Any(mount => mount.ContainerPath != path.ContainerPath
+            && IsSameOrChildNormalized(mount.ContainerPath, path.ContainerPath)))
+            throw new InvalidOperationException("Choose a directory that does not contain another Docker mount.");
+        return path;
+    }
+
     public static bool IsConfiguredMountRootOrAncestor(
         DockerExecutionRuntimeConfig config,
         string normalizedContainerPath)

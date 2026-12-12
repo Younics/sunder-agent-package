@@ -129,6 +129,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("shell", tool.ToolId); Assert.False(tool.IsReadOnly);
             Assert.Contains("bash", tool.Aliases ?? []);
             Assert.Equal(liveCommands, AdvertisesForegroundWait(tool));
+            Assert.Equal(liveCommands, tool.RuntimeInstructions!.Contains("sunder:serve", StringComparison.Ordinal));
             var descriptorDiscovery = discovery with { ExecutionTarget = null };
             Assert.Equal(liveCommands, AdvertisesForegroundWait(Assert.Single(await toolSource.ListToolsAsync(descriptorDiscovery))));
             Assert.False(AdvertisesForegroundWait(Assert.Single(await toolSource.ListToolsAsync(new(null, null)))));
@@ -145,8 +146,48 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Null(await toolSource.PreflightAsync(execution, new("shell", JsonSerializer.Serialize(new { command = echo }))));
             if (commandTarget is not null)
             {
+                var serve = await toolSource.PermissionAsync(execution,
+                    new("shell", """{"command":"sunder:serve 8765","workingDirectory":"public"}"""));
+                Assert.Equal("shell.execute", serve!.ActionId);
+                Assert.True(serve.IsMutation);
+                Assert.Contains("public", serve.Summary);
+                Assert.Contains("http://127.0.0.1:8765/", serve.Summary);
                 await VerifyLiveShellCommand(workspaceRoot, execution, context, state, commandTarget, target, Execute);
                 await VerifyRunOwnedShell(workspaceRoot, workspace, binding, state, commandTarget);
+
+                var serverArgs = new { command = "sunder:serve 8765", workingDirectory = "public" };
+                var direct = ShellRunContext(execution, "server-direct", context.PackageId);
+                Assert.Equal("shell-live-unavailable", (await Execute("shell", serverArgs, direct)).ErrorCode);
+                var ownedServer = direct with
+                {
+                    ResourceOperation = direct.ResourceOperation! with { ActionId = AgentShellCommandReservation.ReserveAction },
+                };
+                // A 2.2.1 execution target supports tickets but not managed sites.
+                target.OmittedFacet = "loopback-server";
+                try
+                {
+                    var calls = commandTarget.Calls.Count;
+                    var liveOnly = Assert.Single(await toolSource.ListToolsAsync(descriptorDiscovery));
+                    Assert.True(AdvertisesForegroundWait(liveOnly));
+                    Assert.DoesNotContain("sunder:serve", liveOnly.RuntimeInstructions!);
+                    Assert.Equal("shell-live-unavailable", (await Execute("shell", serverArgs, ownedServer)).ErrorCode);
+                    Assert.Equal(calls, commandTarget.Calls.Count);
+                }
+                finally { target.OmittedFacet = null; }
+
+                await state.RetireAsync(commandTarget).WaitAsync(TimeSpan.FromSeconds(10));
+                var missingIssuer = Assert.Single(await toolSource.ListToolsAsync(descriptorDiscovery));
+                Assert.False(AdvertisesForegroundWait(missingIssuer));
+                Assert.DoesNotContain("sunder:serve", missingIssuer.RuntimeInstructions!);
+                Assert.Equal("shell-live-unavailable", (await Execute("shell", serverArgs, ownedServer)).ErrorCode);
+                var replacement = new FilesTargetProbe(commandRegistration!.Handler);
+                state.Add(localContext.PackageId, CurrentPublicRpcDescriptors.Get(commandRegistration.ContractId),
+                    replacement, replacement, Noop.Instance, commandRegistration.ProviderId, localContext.Version, Guid.NewGuid());
+                var wrongActivation = Assert.Single(await toolSource.ListToolsAsync(discovery));
+                Assert.False(AdvertisesForegroundWait(wrongActivation));
+                Assert.DoesNotContain("sunder:serve", wrongActivation.RuntimeInstructions!);
+                Assert.Equal("shell-live-unavailable", (await Execute("shell", serverArgs, ownedServer)).ErrorCode);
+                Assert.Empty(replacement.Calls);
             }
             target.EmptyFacets = true;
             try
@@ -154,11 +195,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var legacyTool = Assert.Single(await toolSource.ListToolsAsync(descriptorDiscovery));
                 Assert.False(AdvertisesForegroundWait(legacyTool));
                 Assert.DoesNotContain("foregroundWaitSeconds", legacyTool.RuntimeInstructions!);
+                Assert.DoesNotContain("sunder:serve", legacyTool.RuntimeInstructions!);
                 var unary = ShellRunContext(execution, "unary-call", context.PackageId);
                 Assert.False((await Execute("shell", new { command = echo }, unary)).IsError);
                 var callCount = target.Calls.Count(call => call.Method == "execute-shell");
                 Assert.Equal("shell-live-unavailable", (await Execute("shell", new { command = echo, foregroundWaitSeconds = 0 },
                     ShellRunContext(execution, "live-not-selected", context.PackageId))).ErrorCode);
+                Assert.Equal("shell-live-unavailable", (await Execute("shell", new { command = "sunder:serve 8765", workingDirectory = "." },
+                    ShellRunContext(execution, "server-not-selected", context.PackageId))).ErrorCode);
                 Assert.Equal(callCount, target.Calls.Count(call => call.Method == "execute-shell"));
             }
             finally { target.EmptyFacets = false; }

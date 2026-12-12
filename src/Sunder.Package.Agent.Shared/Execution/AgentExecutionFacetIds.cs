@@ -5,6 +5,7 @@ public static class AgentExecutionFacetIds
 {
     public const string ProcessExecution = "process-execution";
     public const string LiveCommands = "live-commands";
+    public const string LoopbackServer = "loopback-server";
     public const string ResourceResolution = "resource-resolution";
     public const string ResourceAuthority = "resource-authority";
     public const string ExecutionScope = "execution-scope";

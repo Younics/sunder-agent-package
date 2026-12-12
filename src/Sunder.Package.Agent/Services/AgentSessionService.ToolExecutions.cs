@@ -13,6 +13,15 @@ public sealed partial class AgentSessionService
     internal AgentToolResult? GetToolExecutionResult(Guid executionId)
         => _store.GetToolExecutionResult(executionId);
 
+    // Only a pending receipt needs a retry. An already recorded or removed
+    // invocation needs no further work from its owner.
+    internal bool TryRecordToolNotice(AgentToolNotice notice, string text)
+    {
+        var (pending, turn) = _store.AppendToolNotice(notice, text);
+        if (turn is not null) NotifyTurnAndSessionChanged(turn.SessionId, turn);
+        return !pending;
+    }
+
     internal AgentRunCheckpointRecord WaitForQuestion(AgentDurableRunLease lease, Guid questionId)
     {
         AgentRunCheckpointRecord checkpoint;

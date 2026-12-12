@@ -132,7 +132,10 @@ public sealed class AgentSessionContextProjectionService
             priorCount = 0;
         }
 
-        var newlyCoveredTurns = turns.Skip(priorCount).Take(boundary - priorCount).ToArray();
+        // Checkpoint indexes cover the exact transcript. Only the content sent
+        // for summarization and prompting excludes presentation-only turns.
+        var newlyCoveredTurns = turns.Skip(priorCount).Take(boundary - priorCount)
+            .Where(turn => !AgentToolNotice.IsNotice(turn)).ToArray();
         var priorDetails = AgentSessionContinuitySummaryBuilder.TryReadDetails(activeCheckpoint?.Record.DetailsJson);
         var deterministicDetails = AgentSessionContinuitySummaryBuilder.BuildDeterministic(
             priorDetails,
@@ -357,7 +360,7 @@ public sealed class AgentSessionContextProjectionService
             throw new AgentRunTranscriptWriteRejectedException();
         }
 
-        var rawTail = turns.Skip(omittedPrefixCount).ToArray();
+        var rawTail = turns.Skip(omittedPrefixCount).Where(turn => !AgentToolNotice.IsNotice(turn)).ToArray();
         var selectedTurns = omittedPrefixCount > activeUserTurnIndex
             ? new[] { turns[activeUserTurnIndex] }.Concat(rawTail).ToArray()
             : rawTail;
@@ -701,7 +704,7 @@ public sealed class AgentSessionContextProjectionService
         => turns.Sum(EstimateTokens);
 
     private static int EstimateTokens(AgentTurnRecord turn)
-        => AgentProviderRequestBudget.EstimateTurnTokens(turn);
+        => AgentToolNotice.IsNotice(turn) ? 0 : AgentProviderRequestBudget.EstimateTurnTokens(turn);
 
     private static AgentTurnRecord RemoveOrphanToolItems(
         AgentTurnRecord turn,

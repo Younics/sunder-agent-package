@@ -51,6 +51,49 @@ public sealed class AgentSessionContinuityTests
     }
 
     [Fact]
+    public async Task ToolNoticeIsAValidTranscriptAnchorButNeverAProviderInstruction()
+    {
+        using var fixture = ContinuityFixture.Create();
+        fixture.StartRun();
+        var store = fixture.Store;
+        var snapshot = fixture.ReadSnapshot();
+        var run = snapshot.SourceRun;
+        var epoch = snapshot.SourceRunEpoch;
+        const string owner = "younics.ai.agent.tools.shell";
+        const string target = "younics.ai.agent.execution.local";
+        var call = new AgentToolCallRequest("serve", "shell", "{}");
+        var preparation = new AgentToolExecutionPreparation(call, false, AgentToolInvocationFingerprint.Create("shell", "{}"),
+            owner, ExecutionTargetOwnerPackageId: target);
+        var execution = Assert.Single(store.TryPrepareToolExecutions(run, epoch, [preparation])!).Execution;
+        Assert.NotNull(store.TryStartToolExecution(run, epoch, execution.ExecutionId, execution.InvocationFingerprint));
+        var notice = new AgentToolNotice(Guid.NewGuid(), run, call.CallId, call.ToolId, owner, target);
+        Assert.NotNull(store.TryCompleteToolExecution(run, epoch, execution.ExecutionId, AgentToolExecutionStatus.Completed,
+            new("shell", "Running", StructuredPayloadJson: JsonSerializer.Serialize(new { commandId = notice.Id })), "completed"));
+        Assert.NotNull(store.TryTransitionRun(run, epoch, AgentRunStatus.Completed, "Done"));
+        Assert.NotNull(store.AppendToolNotice(notice, "Transcript-only update").Turn);
+
+        store.AppendTextTurn(fixture.SessionId, AgentMessageRole.User, "What changed?");
+        var instruction = store.AppendTextTurn(fixture.SessionId, AgentMessageRole.System, "Keep this instruction.");
+        fixture.StartRun();
+        var full = await fixture.BuildProjectionAsync(compactContext: false);
+        Assert.DoesNotContain(full.PromptTurns, turn => turn.TurnId == notice.Id);
+        Assert.Contains(full.PromptTurns, turn => turn.TurnId == instruction.TurnId);
+        Assert.Single(AgentToolExchangeAnalyzer.Analyze(full.PromptTurns).Pairs);
+
+        var pipeline = new AgentPromptPreparationPipeline(new AgentSystemPromptComposer(null!));
+        var current = fixture.ReadSnapshot();
+        var messages = await pipeline.BuildPromptMessagesAsync(current.Turns, current.SourceUserTurnId, true, false,
+            DefaultCapabilities, default, current.SourceRun.RunId, current.SourceRun.RunRevision);
+        Assert.Equal("Keep this instruction.", Assert.Single(messages, message => message.Role == Microsoft.Extensions.AI.ChatRole.System).Text);
+
+        var compact = await fixture.BuildProjectionAsync();
+        Assert.Equal(notice.Id, compact.ContextCheckpoint!.LastOmittedTurnId);
+        Assert.DoesNotContain("Transcript-only update", compact.ContextCheckpoint.SummaryText);
+        Assert.Equal(compact.ContextCheckpoint.ContextCheckpointId,
+            (await fixture.BuildProjectionAsync(compactContext: false)).ContextCheckpoint?.ContextCheckpointId);
+    }
+
+    [Fact]
     public async Task ExplicitCompaction_RetainsTwoRecentUserDelimitedExchanges()
     {
         using var fixture = ContinuityFixture.CreateStartedWithHistory(10);

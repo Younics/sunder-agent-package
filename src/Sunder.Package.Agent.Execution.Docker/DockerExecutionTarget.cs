@@ -88,6 +88,7 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAs
             AgentExecutionFacetIds.ProcessExecution,
 #if SUNDER_AGENT_LIVE_COMMANDS
             AgentExecutionFacetIds.LiveCommands,
+            AgentExecutionFacetIds.LoopbackServer,
 #endif
             AgentExecutionFacetIds.ResourceAuthority,
             AgentExecutionFacetIds.ExecutionScope,

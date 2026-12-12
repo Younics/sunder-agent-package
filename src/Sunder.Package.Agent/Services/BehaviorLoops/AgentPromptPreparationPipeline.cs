@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Logging;
 
@@ -213,7 +214,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         if (_sessionContextProjectionService is null)
         {
             projection = new AgentSessionPromptProjection(
-                host.ListRecentTurns(MaxPromptContextTurns),
+                AgentToolNotice.ExcludeFromPrompt(host.ListRecentTurns(MaxPromptContextTurns)),
                 SummaryUpdated: false,
                 OmittedHistoricalTurnCount: 0);
         }
@@ -307,7 +308,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         AgentProviderRunCapabilities runCapabilities,
         CancellationToken cancellationToken, Guid runId, long runRevision)
     {
-        var promptTurns = BuildPromptTurns(turns, activeUserTurnId, useBoundedHistoricalWindow);
+        var promptTurns = BuildPromptTurns(AgentToolNotice.ExcludeFromPrompt(turns), activeUserTurnId, useBoundedHistoricalWindow);
         var activeIndex = promptTurns.ToList().FindIndex(turn => turn.TurnId == activeUserTurnId);
         var newestImage = promptTurns.Skip(activeIndex < 0 ? promptTurns.Count : activeIndex).Where(turn => turn.RunId == runId && turn.RunRevision == runRevision)
             .SelectMany(turn => turn.Items.OrderBy(item => item.SequenceNumber))

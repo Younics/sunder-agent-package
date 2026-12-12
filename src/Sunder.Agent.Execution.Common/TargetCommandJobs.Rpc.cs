@@ -39,14 +39,22 @@ internal sealed partial class TargetCommandJobs
             var page = await ReadAsync(scope, ticket.TicketId, request.Offset, checked((int)request.MaximumCharacters),
                 TimeSpan.FromMilliseconds(request.WaitMilliseconds), token).ConfigureAwait(false);
             Task<AgentShellCommandResult>? work;
-            lock (_gate) work = Find(scope, ticket.TicketId).Work;
+            bool started;
+            lock (_gate)
+            {
+                var job = Find(scope, ticket.TicketId);
+                work = job.Work;
+                started = job.Output.HasStarted;
+            }
             var state = work switch
             {
                 null => "reserved",
                 { IsCanceled: true } => "canceled",
                 { IsFaulted: true } => "failed",
                 { IsCompletedSuccessfully: true } => "completed",
-                _ => "running",
+                // The v1 wire contract has no queued state. Until the target
+                // confirms launch, the ticket still represents a reservation.
+                _ => started ? "running" : "reserved",
             };
             return new AgentCommandPage
             {

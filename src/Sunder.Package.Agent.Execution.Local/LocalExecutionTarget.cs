@@ -57,6 +57,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
             AgentExecutionFacetIds.ProcessExecution,
 #if SUNDER_AGENT_LIVE_COMMANDS
             AgentExecutionFacetIds.LiveCommands,
+            AgentExecutionFacetIds.LoopbackServer,
 #endif
             AgentExecutionFacetIds.ResourceResolution,
             AgentExecutionFacetIds.ResourceAuthority,
@@ -171,18 +172,36 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     {
         var (context, request) = (invocation.Context, invocation.Request);
         cancellationToken.ThrowIfCancellationRequested();
+        LoopbackServerCommand.RejectUnary(request.Command);
         return CommandJobs.RunForegroundAsync(CommandJobScope.From(context), ReserveCommand(context, request), cancellationToken);
     }
 
     internal Guid ReserveCommand(AgentExecutionTargetContext context, AgentShellCommandRequest request)
         => CommandJobs.Reserve(CommandJobScope.From(context), async (output, stop) =>
         {
+#if SUNDER_AGENT_LIVE_COMMANDS
+            if (LoopbackServerCommand.Parse(request.Command, request.WorkingDirectory) is { } server)
+                return await ServeAsync(context, server, request.TimeoutSeconds, output, stop).ConfigureAwait(false);
+#endif
             using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, stop).ConfigureAwait(false);
             var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
             return await _shellExecutor.ExecuteShellAsync(config, context, request, stop, output).ConfigureAwait(false);
         });
 
 #if SUNDER_AGENT_LIVE_COMMANDS
+    private async ValueTask<AgentShellCommandResult> ServeAsync(AgentExecutionTargetContext context,
+        LoopbackServerCommand server, long? timeout, CommandOutputWindow output, CancellationToken stop)
+    {
+        var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
+        var directory = LocalPathResolver.ResolvePath(config, server.Directory, allowOutsideConfiguredScope: false);
+        var root = HostSecurePathEngine.SelectConfiguredRoot(config.WorkspacePaths, directory)
+            ?? throw new InvalidOperationException("The static server requires a workspace directory.");
+        using var workspace = HostSecurePathEngine.OpenRoot(root, cancellationToken: stop);
+        using var assets = StaticWorkspaceAsset.OpenDirectory(workspace, directory, stop);
+        return await LoopbackFileServer.RunAsync(assets, directory, server.Port, timeout ?? config.DefaultTimeoutSeconds,
+            output, stop).ConfigureAwait(false);
+    }
+
     public ValueTask<AgentCommandTicket> ReserveCommandAsync(CYounics_Ai_Agent_Execution_Commands_ExecutionCommandsReserveCommandRequest request, CancellationToken token = default)
         => TargetCommandJobs.ReserveTicket(request, ReserveCommand, token);
     public ValueTask StartCommandAsync(AgentCommandTicket ticket, CancellationToken token = default) => CommandJobs.StartTicketAsync(ticket, token);

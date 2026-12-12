@@ -26,7 +26,7 @@ public sealed class DockerWorkspaceExecutionTests
         await File.WriteAllTextAsync(cli, """
             #!/bin/sh
             printf '%s\n' "$@" >> "$0.args"
-            printf 'already visible'
+            printf '\036already visible'
             while [ ! -f "$0.release" ]; do sleep 0.05; done
             """);
         File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -51,6 +51,7 @@ public sealed class DockerWorkspaceExecutionTests
                 page = output.Read(0, 128);
             }
             Assert.False(run.IsCompleted);
+            Assert.True(output.HasStarted);
             Assert.Equal(expected, page.Text);
             Assert.False(page.IsComplete);
             next = output.WaitForOutputAsync(page.NextOffset, deadline.Token);
@@ -312,6 +313,50 @@ public sealed class DockerWorkspaceExecutionTests
         var document = Assert.Single(Assert.Single(result.Scopes).Documents);
         Assert.Equal($"{containerRoot}/AGENTS.md", document.Path);
         Assert.Equal("container policy", document.Content);
+    }
+
+    [Fact]
+    public void DockerServerRequiresOneUnambiguousWorkspaceMount()
+    {
+        using var scope = TestScope.Create();
+        var config = new DockerExecutionRuntimeConfig("image", "fixture", "/bin/sh", [],
+            [new(scope.RootPath, "/work"), new(Path.Combine(scope.RootPath, "other"), "/work/site/assets")], "/work");
+        Assert.Throws<InvalidOperationException>(() => DockerPathResolver.ResolveServerDirectory(config, "site"));
+        Assert.Throws<DockerStructuredBindRequiredException>(() => DockerPathResolver.ResolveServerDirectory(config, "/tmp"));
+        Assert.Equal("/work/site/assets", DockerPathResolver.ResolveServerDirectory(config, "site/assets").Mount.ContainerPath);
+    }
+
+    [DockerIntegrationFact]
+    [SupportedOSPlatform("windows")]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
+    [Trait("Category", "System")]
+    [Trait("Capability", "Docker")]
+    [Trait("Size", "Large")]
+    public async Task DockerLoopbackServersReleaseTheVerifiedMountLeaseBeforeServing()
+    {
+        using var scope = TestScope.Create();
+        await using var lifecycle = new DockerContainerLifecycleService();
+        var runner = new DockerCliRunner(scope.Context);
+        var configs = new DockerExecutionWorkspaceConfigService(scope.Context);
+        await using var target = new DockerExecutionTarget(scope.Context, configs, lifecycle, dockerCliRunner: runner);
+        var (workspace, root) = CreateDockerWorkspace(scope);
+        var binding = CreateBinding(workspace.WorkspaceId, "docker");
+        var context = ToDockerExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        var name = "sunder-loopback-" + Guid.NewGuid().ToString("N");
+        var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
+        await configs.SaveConfigAsync(binding.BindingId, new(image, name, "/bin/sh"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        try
+        {
+            await LoopbackServerScenario.ExerciseAsync(root, target.CommandJobs, CommandJobScope.From(context),
+                (command, directory, timeout) => target.ReserveCommand(context,
+                    new() { Command = command, WorkingDirectory = directory, TimeoutSeconds = timeout }), deadline.Token);
+        }
+        finally
+        {
+            await runner.RunAsync(["rm", "-f", name], 30, CancellationToken.None);
+        }
     }
 
     [DockerIntegrationFact]

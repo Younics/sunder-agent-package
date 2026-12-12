@@ -2,7 +2,7 @@
   <PropertyGroup>
     <SunderTestOwner>younics.ai.agent.execution.local</SunderTestOwner>
     <SunderTestCategory>Conformance</SunderTestCategory>
-    <SunderTestCapabilities>Filesystem;Native;Process;Worker</SunderTestCapabilities>
+    <SunderTestCapabilities>Filesystem;HTTP;Native;Process;Worker</SunderTestCapabilities>
     <SunderTestOS>Any</SunderTestOS>
     <SunderTestSize>Large</SunderTestSize>
     <SunderTestSourceMode>true</SunderTestSourceMode>
@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/Execution/Commands/LoopbackServerScenario.cs" Link="TestSupport/LoopbackServerScenario.cs" />
     <ProjectReference Include="..\..\src\Sunder.Package.Agent\Sunder.Package.Agent.csproj"
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
     <ProjectReference Include="..\..\src\Sunder.Package.Agent.Execution.Local\Sunder.Package.Agent.Execution.Local.csproj"

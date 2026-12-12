@@ -3,6 +3,7 @@
   "requiredLinuxOwners": {
     "ApplyPatch_ExistingFileUpdate_PreservesTheOriginalObject": "younics.ai.agent.tools.files",
     "DockerExecutionTarget_RealDaemon_VerifiesMountAndContainerCanReadNestedHostCreation": "younics.ai.agent.execution.docker",
+    "DockerLoopbackServersReleaseTheVerifiedMountLeaseBeforeServing": "younics.ai.agent.execution.docker",
     "NestedPreviewUsesSelectedLocalAndDockerWorkspaces": "younics.ai.agent.tools.browser"
   },
   "native": {

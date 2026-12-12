@@ -43,7 +43,15 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         ArgumentsJsonSchema = """
         {"type":"object","properties":{"command":{"type":"string"},"workingDirectory":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400},"foregroundWaitSeconds":{"type":"integer","minimum":0,"maximum":60}},"required":["command"],"additionalProperties":false}
         """,
-        RuntimeInstructions = ShellInstructions + "\n- foregroundWaitSeconds controls how long to wait for a result; timeoutSeconds controls how long the command may run. Open a running command in Commands for its output. Do not launch it again.",
+        RuntimeInstructions = ShellInstructions + "\n- foregroundWaitSeconds controls how long to wait for a result; timeoutSeconds controls how long the command may run. Queued commands have not started yet. Check Commands for status and output. Do not launch the same command again.",
+    };
+
+    private static readonly AgentToolDescriptor ServerDescriptor = LiveDescriptor with
+    {
+        RuntimeInstructions = LiveDescriptor.RuntimeInstructions + """
+
+            - For static sites use `sunder:serve PORT` (1024–65535), set workingDirectory to the public assets directory, and use a short foregroundWaitSeconds. This serves that directory read-only at http://127.0.0.1:PORT/ on the host, including for verified Docker workspace mounts. Use a distinct port for each site. Other shell commands hold the workspace writer until exit.
+            """,
     };
 #endif
 
@@ -127,8 +135,17 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         var live = await InvokeTargetAsync(target, token,
             async (_, _, invocationToken) => await commands.FindLiveIssuerAsync(target.Reference, invocationToken).ConfigureAwait(false) is not null,
             static () => false).ConfigureAwait(false);
-        return [live ? LiveDescriptor : Descriptor];
+        if (!live) return [Descriptor];
+        return [SupportsServer(target.Descriptor) ? ServerDescriptor : LiveDescriptor];
     }
+#endif
+
+    private static bool SupportsServer(AgentExecutionTargetDescriptor descriptor)
+#if SUNDER_AGENT_LIVE_COMMANDS
+        => ShellCommandRuns.SupportsLiveCommands(descriptor)
+            && descriptor.Facets.Contains(AgentExecutionFacetIds.LoopbackServer, StringComparer.Ordinal);
+#else
+        => false;
 #endif
 
     public async ValueTask<AgentPromptContextContribution?> ContributeAsync(
@@ -254,6 +271,10 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             cancellationToken,
             async (target, descriptor, invocationToken) =>
             {
+                var commands = ShellCommandRuns.HasRunIdentity(context) ? _commands : null;
+                if (args.Server is not null && (commands is null || !SupportsServer(descriptor)
+                    || context.ResourceOperation?.ActionId != AgentShellCommandReservation.ReserveAction))
+                    return Error(request.ToolId, "The selected target has no managed static server for this run.", "shell-live-unavailable");
                 var targetContext = TargetContext(context.SessionId, context.ProfileId, context.Workspace, context.ExecutionBinding) with
                     {
                         AllowOutsideConfiguredScope = context.AllowOutsideConfiguredScope,
@@ -264,8 +285,8 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
                         ExpectedConfigurationGeneration = context.ExecutionTargetConfigurationGeneration,
                     };
                 var command = new AgentShellCommandRequest { Command = args.Command, WorkingDirectory = args.WorkingDirectory, TimeoutSeconds = args.TimeoutSeconds };
-                if (_commands is not null && ShellCommandRuns.HasRunIdentity(context))
-                    return await _commands.ExecuteAsync(context, request, targetLease.Reference, descriptor, targetContext, command,
+                if (commands is not null)
+                    return await commands.ExecuteAsync(context, request, targetLease.Reference, descriptor, targetContext, command,
                         args.ForegroundWaitSeconds, invocationToken).ConfigureAwait(false);
                 if (args.ForegroundWaitSeconds is not null)
                     return Error(request.ToolId, "A foreground wait requires a live command target and a durable Agent run.", "shell-live-unavailable");
@@ -296,16 +317,14 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
     {
         var (context, request) = (invocation.Context, invocation.Request);
         cancellationToken.ThrowIfCancellationRequested();
-        string? command = null;
-        if (TryParseShellArgs(request.ArgumentsJson, out var args, out _))
-        {
-            command = args.Command;
-        }
+        var command = TryParseShellArgs(request.ArgumentsJson, out var args, out _) ? args.Command : null;
 
         return ValueTask.FromResult<AgentPermissionRequest?>(new AgentPermissionRequest
         {
             ActionId = "shell.execute", BoundaryId = "selected-execution-target",
-            Summary = string.IsNullOrWhiteSpace(command) ? "Execute shell command" : command,
+            Summary = args.Server is { } server
+                ? $"Serve static files from {server.Directory} at http://127.0.0.1:{server.Port}/ on the host"
+                : string.IsNullOrWhiteSpace(command) ? "Execute shell command" : command,
             ToolId = request.ToolId, Command = command, WorkspaceId = context.Workspace?.WorkspaceId,
             BindingId = context.ExecutionBinding?.BindingId, IsMutation = true, Path = null,
             ResourceDisplayName = null, ResourceReference = null, ResourceClaims = [], ResourceCapabilities = [],
@@ -496,8 +515,17 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             error = "Invalid shell arguments: foregroundWaitSeconds must be between 0 and 60.";
             return false;
         }
-        args = new ShellArgs(command!, workingDirectory, timeoutSeconds, foregroundWait);
-        return true;
+        try
+        {
+            args = new ShellArgs(command!, workingDirectory, timeoutSeconds, foregroundWait,
+                LoopbackServerCommand.Parse(command!, workingDirectory));
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            error = LoopbackServerCommand.Usage;
+            return false;
+        }
     }
 
     private static string BuildShellDetailMarkdown(ShellArgs args)
@@ -527,7 +555,8 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
     private static string FormatCount(int count, string noun)
         => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
-    private sealed record ShellArgs(string Command, string? WorkingDirectory = null, int? TimeoutSeconds = null, int? ForegroundWaitSeconds = null);
+    private sealed record ShellArgs(string Command, string? WorkingDirectory = null, int? TimeoutSeconds = null,
+        int? ForegroundWaitSeconds = null, LoopbackServerCommand? Server = null);
 
     private const string ShellDescription = "Execute a non-interactive command in the selected workspace executor.";
 

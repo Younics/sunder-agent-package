@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Tools.Shell;
@@ -23,10 +24,8 @@ internal sealed class ShellCommandJournal(IPackageContext package)
 
     internal static ShellCommandRecord Create(AgentToolExecutionContext context, string arguments, string command)
     {
-        // The command ID identifies a tool execution, not its payload. Reusing it
-        // with different arguments must conflict rather than reserve a second job.
-        var key = JsonSerializer.SerializeToUtf8Bytes(new { context.SessionId, context.RunId, context.RunRevision, context.ToolCallId });
-        var id = new Guid(SHA256.HashData(key).AsSpan(0, 16));
+        var id = AgentShellCommandReservation.IdFor(context.SessionId!.Value, context.RunId!.Value,
+            context.RunRevision!.Value, context.ToolCallId!);
         var hash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             arguments, context.Workspace!.WorkspaceId, context.ExecutionBinding!.BindingId,

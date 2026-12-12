@@ -30,9 +30,11 @@ class RequiredCasesTests(unittest.TestCase):
         owner = "younics.ai.agent.execution.docker"
         inventory = dict(projects=[dict(path="Docker.Tests.csproj", owner=owner)])
         wrong = dict(project="docker.tests", fullyQualifiedName="Docker.Tests.SomePassingCase", outcome="passed")
-        correct = dict(wrong, fullyQualifiedName="Docker.Tests.DockerExecutionTarget_RealDaemon_VerifiesMountAndContainerCanReadNestedHostCreation")
-        self.assertTrue(verify([wrong], inventory, "source", "linux-arm64"))
-        self.assertEqual([], verify([correct], inventory, "source", "linux-arm64"))
+        mount = dict(wrong, fullyQualifiedName="Docker.Tests.DockerExecutionTarget_RealDaemon_VerifiesMountAndContainerCanReadNestedHostCreation")
+        server = dict(wrong, fullyQualifiedName="Docker.Tests.DockerLoopbackServersReleaseTheVerifiedMountLeaseBeforeServing")
+        for missing in ([wrong, mount], [wrong, server]):
+            self.assertTrue(verify(missing, inventory, "source", "linux-arm64"))
+        self.assertEqual([], verify([mount, server], inventory, "source", "linux-arm64"))
 
 
 if __name__ == "__main__":

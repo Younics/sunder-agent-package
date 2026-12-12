@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
 namespace Sunder.Package.Agent.Contracts.Models;
 
 // Private exchange between the Agent run owner and the first-party Shell tool.
@@ -13,4 +16,15 @@ internal sealed record AgentShellCommandReservation(
     internal const string ShellPackage = "younics.ai.agent.tools.shell";
     internal const string ReserveAction = "shell.reserve-for-run.v1";
     internal const string Reserved = "shell-command-reserved-for-run";
+
+    // Keep the original v1 journal key. A changed payload for the same call
+    // conflicts with that entry rather than creating a second command.
+    internal static Guid IdFor(Guid sessionId, Guid runId, long runRevision, string toolCallId)
+    {
+        var key = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            SessionId = sessionId, RunId = runId, RunRevision = runRevision, ToolCallId = toolCallId,
+        });
+        return new Guid(SHA256.HashData(key).AsSpan(0, 16));
+    }
 }

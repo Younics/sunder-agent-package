@@ -10,6 +10,8 @@ public sealed record ProcessRunOptions(
     IProgress<string>? Progress = null)
 {
     internal CommandOutputWindow? LiveOutput { get; init; }
+    // A remote supervisor can acknowledge launch before forwarding user output.
+    internal char? StandardOutputStartMarker { get; init; }
     // Some attached workers own a remote command for the lifetime of stdin.
     internal bool CloseInputToTerminate { get; init; }
 }
@@ -57,6 +59,7 @@ public static class BoundedProcessRunner
         try
         {
             process.Start();
+            if (options.StandardOutputStartMarker is null) options.LiveOutput?.MarkStarted();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -70,7 +73,7 @@ public static class BoundedProcessRunner
 
         try
         {
-            stdoutTask = ReadToEndBoundedAsync(process.StandardOutput, options, cancellationToken);
+            stdoutTask = ReadToEndBoundedAsync(process.StandardOutput, options, cancellationToken, options.StandardOutputStartMarker);
             stderrTask = ReadToEndBoundedAsync(process.StandardError, options, cancellationToken);
             stdinTask = WriteStandardInputAsync(process, options.StandardInput, cancellationToken);
             timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -175,7 +178,8 @@ public static class BoundedProcessRunner
     private static async Task<BoundedProcessOutput> ReadToEndBoundedAsync(
         StreamReader reader,
         ProcessRunOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        char? startMarker = null)
     {
         var buffer = new char[4097];
         var builder = new StringBuilder(capacity: Math.Min(options.MaxOutputLength, buffer.Length));
@@ -189,6 +193,16 @@ public static class BoundedProcessRunner
             if (read == 0)
             {
                 break;
+            }
+            if (startMarker is { } marker)
+            {
+                startMarker = null;
+                if (buffer[0] == marker)
+                {
+                    options.LiveOutput?.MarkStarted();
+                    if (--read == 0) continue;
+                    buffer.AsSpan(1, read).CopyTo(buffer);
+                }
             }
 
             // Keep a split scalar on its own stream until its other half arrives.

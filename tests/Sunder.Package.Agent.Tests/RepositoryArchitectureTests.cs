@@ -788,6 +788,7 @@ public sealed partial class RepositoryArchitectureTests
     public void ProductionPackages_DoNotOwnNetworkCallbackListeners()
     {
         var sourceRoot = Path.Combine(AgentPackageRepositoryInventory.RepositoryRoot.FullName, "src");
+        var staticServer = Path.Combine(sourceRoot, "Sunder.Agent.Execution.Common", "LoopbackFileServer.cs");
         var sourceFiles = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
             .Where(AgentPackageRepositoryInventory.IsSourceFile)
             .ToArray();
@@ -796,7 +797,15 @@ public sealed partial class RepositoryArchitectureTests
         {
             var source = File.ReadAllText(sourceFile);
             Assert.DoesNotContain("HttpListener", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("TcpListener", source, StringComparison.Ordinal);
+            if (sourceFile == staticServer)
+            {
+                // The shell ticket serves workspace files only. Authorization
+                // callbacks still belong exclusively to the host.
+                var listener = Assert.Single(Regex.Matches(source, @"\bTcpListener\s*\(([^)]*)\)"));
+                Assert.Equal("IPAddress.Loopback, port", listener.Groups[1].Value);
+                Assert.DoesNotContain("callback", source, StringComparison.OrdinalIgnoreCase);
+            }
+            else Assert.DoesNotContain("TcpListener", source, StringComparison.Ordinal);
             Assert.DoesNotContain("WebApplication.CreateBuilder", source, StringComparison.Ordinal);
             Assert.DoesNotContain("Socket.Listen", source, StringComparison.Ordinal);
         }
