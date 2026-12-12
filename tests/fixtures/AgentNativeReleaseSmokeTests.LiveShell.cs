@@ -96,9 +96,17 @@ public sealed partial class AgentNativeReleaseSmokeTests
             import functools
             import http.server
             import os
+            import socketserver
 
+            class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
+                def server_bind(self):
+                    # Keep startup independent of reverse hostname lookup.
+                    socketserver.TCPServer.server_bind(self)
+                    self.server_name, self.server_port = self.server_address
+
+            print("Loopback HTTP server initializing", flush=True)
             handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="spike")
-            with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            with LoopbackHTTPServer(("127.0.0.1", 0), handler) as server:
                 with open("launches", "a", encoding="utf-8") as launches:
                     print(os.getpid(), server.server_address[1], file=launches)
                 print("Loopback HTTP server ready", flush=True)
@@ -216,7 +224,16 @@ public sealed partial class AgentNativeReleaseSmokeTests
             }
             // Connect to the endpoint opened by this specific process, not a
             // pre-existing server. The append-only marker also detects replay.
-            await WaitUntilAsync(() => File.Exists(launchLog), () => "The detached loopback server did not start.");
+            var startup = Stopwatch.StartNew();
+            while (!File.Exists(launchLog) && startup.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                await Task.Delay(50, token);
+            }
+            if (!File.Exists(launchLog))
+            {
+                var detail = await Detail(commandId, token);
+                Assert.True(File.Exists(launchLog), $"The detached loopback server did not start. {detail.GetRawText()}");
+            }
             var launch = Assert.Single(await File.ReadAllLinesAsync(launchLog, token)).Split(' ');
             using var child = Process.GetProcessById(int.Parse(launch[0], System.Globalization.CultureInfo.InvariantCulture));
             var endpoint = new Uri($"http://127.0.0.1:{launch[1]}/");
