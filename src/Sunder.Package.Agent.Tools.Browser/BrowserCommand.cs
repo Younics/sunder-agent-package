@@ -5,15 +5,16 @@ namespace Sunder.Package.Agent.Tools.Browser;
 
 internal sealed record BrowserCommand(string Action, Guid? TabId = null, string? Url = null,
     string? Path = null, string[]? Assets = null, string? Selector = null, string? Text = null,
-    int? Width = null, int? Height = null)
+    int? Width = null, int? Height = null, string? AssetPathBase = null)
 {
     internal const string Schema = """
         {"type":"object","properties":{
           "action":{"type":"string","enum":["tabs","open","preview","show","navigate","back","forward","reload","read","click","fill","viewport","screenshot","logs","close"]},
           "tabId":{"type":"string","format":"uuid","description":"Exact tab from this session. Required except for tabs, open and preview."},
-          "url":{"type":"string","maxLength":8192,"description":"HTTP(S) URL for open or navigate."},
+          "url":{"type":"string","maxLength":8192,"description":"HTTP(S) URL for open or navigate, including loopback URLs. Use preview for workspace files."},
           "path":{"type":"string","maxLength":512,"description":"For preview: workspace-relative HTML entry file."},
-          "assets":{"type":"array","maxItems":24,"items":{"type":"string","maxLength":512},"description":"For preview: exact HTML, CSS, JS or JSON assets to read beside the entry file. No other files are served."},
+          "assets":{"type":"array","maxItems":24,"items":{"type":"string","maxLength":512},"description":"For preview: exact HTML, CSS, JS or JSON assets relative to the HTML file's directory by default. For path 'pages/index.html', use 'style.css', or use 'pages/style.css' with assetPathBase 'workspace'. No unlisted files are served."},
+          "assetPathBase":{"type":"string","enum":["entry","workspace"],"description":"For preview: choose 'workspace' for asset paths relative to the workspace. Default 'entry' means relative to the HTML file's directory. In both modes assets must be in that directory or below it."},
           "selector":{"type":"string","maxLength":512,"description":"For click or fill: a CSS selector matching one element."},
           "text":{"type":"string","maxLength":8192,"description":"Value for fill. May be empty."},
           "width":{"type":"integer","minimum":200,"maximum":2048},"height":{"type":"integer","minimum":200,"maximum":2048}
@@ -27,6 +28,8 @@ internal sealed record BrowserCommand(string Action, Guid? TabId = null, string?
         NumberHandling = JsonNumberHandling.Strict,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
+
+    internal IReadOnlyList<(string Name, string Path)> PreviewFiles { get; private set; } = [];
 
     internal static BrowserCommand Parse(string json)
     {
@@ -46,13 +49,21 @@ internal sealed record BrowserCommand(string Action, Guid? TabId = null, string?
         var needsTab = Action is not ("tabs" or "open" or "preview");
         if (TabId.HasValue != needsTab || TabId == Guid.Empty)
             throw new ArgumentException("Supply the exact tabId only for actions on an existing tab.");
-        if ((Url is not null) != (Action is "open" or "navigate")
-            || Url is not null && (Url.Length > 8192 || !Uri.TryCreate(Url, UriKind.Absolute, out var uri)
-                || uri.Scheme is not ("https" or "http") || uri.UserInfo.Length != 0 || string.IsNullOrEmpty(uri.Host)))
+        if ((Url is not null) != (Action is "open" or "navigate"))
             throw new ArgumentException("Open and navigate require an absolute HTTP(S) URL without credentials.");
-        if ((Path is not null) != (Action == "preview") || Assets is not null && Action != "preview")
-            throw new ArgumentException("Only preview accepts a path and assets.");
-        if (Action == "preview") BrowserPreview.ValidatePaths(Path!, Assets ?? []);
+        if (Url is { } url)
+        {
+            if (url.Length > 8192 || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                throw new ArgumentException("Open and navigate require an absolute HTTP(S) URL without credentials.");
+            if (uri.IsFile)
+                throw new ArgumentException("Use preview with a workspace-relative HTML path for local files.");
+            if (uri.Scheme is not ("https" or "http") || uri.UserInfo.Length != 0 || string.IsNullOrEmpty(uri.Host))
+                throw new ArgumentException("Open and navigate require an absolute HTTP(S) URL without credentials.");
+        }
+        if ((Path is not null) != (Action == "preview") || Action != "preview" && (Assets is not null || AssetPathBase is not null))
+            throw new ArgumentException("Only preview accepts path, assets or assetPathBase.");
+        if (Action == "preview")
+            PreviewFiles = BrowserPreview.NormalizeFiles(Path!, Assets ?? [], AssetPathBase);
         if ((Selector is not null) != (Action is "click" or "fill") || Selector is not null
             && (string.IsNullOrWhiteSpace(Selector) || Selector.Length > 512))
             throw new ArgumentException("Click and fill require one CSS selector of up to 512 characters.");

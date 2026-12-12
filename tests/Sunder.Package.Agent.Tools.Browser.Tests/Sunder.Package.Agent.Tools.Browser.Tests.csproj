@@ -4,7 +4,7 @@
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderTestOwner>younics.ai.agent.tools.browser</SunderTestOwner>
     <SunderTestCategory>Conformance</SunderTestCategory>
-    <SunderTestCapabilities>AvaloniaHeadless;Filesystem;Process;Worker</SunderTestCapabilities>
+    <SunderTestCapabilities>AvaloniaHeadless;Docker;Filesystem;Process;Worker</SunderTestCapabilities>
     <SunderTestOS>Any</SunderTestOS>
     <SunderTestSize>Medium</SunderTestSize>
     <SunderTestSourceMode>true</SunderTestSourceMode>
@@ -15,6 +15,8 @@
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
     <ProjectReference Include="../../src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj"
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="LocalWorker" />
+    <ProjectReference Include="../../src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj"
+                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="DockerWorker" />
     <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
                       Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="BrowserWorker" />
     <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
@@ -22,6 +24,7 @@
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport/Sunder.Package.Agent.TestSupport.csproj" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport.Avalonia/Sunder.Package.Agent.TestSupport.Avalonia.csproj" />
     <Compile Include="../Shared/Composition/GeneratedPackageCompositionFixture.cs;../Shared/Repository/*.cs" Link="TestSupport/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Execution/Docker/DockerIntegrationFactAttribute.cs;../Shared/Execution/Docker/OwnedDockerContainerRunner.cs" Link="TestSupport/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Rendered/UiCapture.cs" Link="TestSupport/UiCapture.cs" />
     <Using Include="Sunder.Package.Agent.TestSupport" />
     <PackageReference Include="PuppeteerSharp" />

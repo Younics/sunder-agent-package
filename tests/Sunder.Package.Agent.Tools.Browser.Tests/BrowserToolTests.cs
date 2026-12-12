@@ -16,10 +16,13 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class BrowserToolTests
 {
     [Theory]
-    [InlineData("""{"action":"open","url":"file:///example"}""")]
     [InlineData("""{"action":"open","url":"https://user:secret@example.org"}""")]
     [InlineData("""{"action":"preview","path":"index.html","assets":["../outside.js"]}""")]
     [InlineData("""{"action":"preview","path":"index.html","assets":["index.html"]}""")]
+    [InlineData("""{"action":"preview","path":"pages/index.html","assets":["pages/index.html"],"assetPathBase":"workspace"}""")]
+    [InlineData("""{"action":"preview","path":"pages/index.html","assets":["pages-other/style.css"],"assetPathBase":"workspace"}""")]
+    [InlineData("""{"action":"preview","path":"index.html","assetPathBase":"unknown"}""")]
+    [InlineData("""{"action":"tabs","assetPathBase":"workspace"}""")]
     [InlineData("""{"action":"tabs","tabId":"00000000-0000-0000-0000-000000000001"}""")]
     [InlineData("""{"action":"read"}""")]
     [InlineData("""{"action":"tabs","action":"open"}""")]
@@ -29,6 +32,15 @@ public sealed class BrowserToolTests
         await using var fixture = await BrowserFixture.CreateAsync();
         var error = await fixture.Source.ValidateArgumentsAsync(new("browser", json));
         Assert.Equal("browser-arguments-invalid", error?.ErrorCode);
+    }
+
+    [Fact]
+    public async Task FileUrlPointsToWorkspacePreview()
+    {
+        await using var fixture = await BrowserFixture.CreateAsync();
+        var error = await fixture.Source.ValidateArgumentsAsync(new("browser", """{"action":"open","url":"file:///example.html"}"""));
+        Assert.Equal("browser-arguments-invalid", error?.ErrorCode);
+        Assert.Contains("Use preview", error?.Content);
     }
 
     [Fact]
@@ -51,6 +63,39 @@ public sealed class BrowserToolTests
         Assert.Null(replaced.StructuredPayloadJson);
         var tabs = await fixture.InvokeAsync(new { action = "tabs" });
         Assert.Equal("[]", tabs.Content);
+    }
+
+    [Fact]
+    public async Task PreviewWithTheWrongAssetBaseIsDeniedWithoutLosingTheProvider()
+    {
+        await using var fixture = await BrowserFixture.CreateAsync();
+        var pages = Directory.CreateDirectory(Path.Combine(fixture.Root, "spike/rapids")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(pages, "index.html"), "<title>Rapids</title>");
+        await File.WriteAllTextAsync(Path.Combine(pages, "rapids.css"), "body { color: black; }");
+
+        var args = new { action = "preview", path = "spike/rapids/index.html", assets = new[] { "spike/rapids/rapids.css" } };
+        var denied = await fixture.PlanAsync(args);
+        Assert.Empty(denied.Permission.ActionId);
+        Assert.Empty(denied.Permission.ResourceClaims);
+        Assert.Empty(denied.Permission.ResourceReferences);
+        Assert.Empty(denied.Permission.ResourceCapabilities);
+        Assert.Contains("assetPathBase", denied.Permission.Summary);
+        Assert.True((await fixture.Source.ExecuteAsync(denied.Context, denied.Request)).IsError);
+
+        var corrected = await fixture.PlanAsync(new { args.action, args.path, args.assets, assetPathBase = "workspace" });
+        Assert.Equal("browser.use", corrected.Permission.ActionId);
+        Assert.Equal(new[] { 0, 1 }, corrected.Permission.ResourceClaims.Select(claim => claim.ResourceIndex));
+        Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
+    }
+
+    [Fact]
+    public async Task MissingTabReturnsADenialWithoutLosingTheProvider()
+    {
+        await using var fixture = await BrowserFixture.CreateAsync();
+        var (_, _, permission) = await fixture.PlanAsync(new { action = "read", tabId = Guid.NewGuid() });
+        Assert.Empty(permission.ActionId);
+        Assert.Empty(permission.ResourceReferences);
+        Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
     }
 
     [DesktopBrowserFact]
@@ -132,6 +177,8 @@ internal sealed class BrowserFixture : IAsyncDisposable
 {
     private const string BrowserPackage = "younics.ai.agent.tools.browser";
     private const string LocalPackage = "younics.ai.agent.execution.local";
+    internal const string DockerPackage = "younics.ai.agent.execution.docker";
+    internal const string DockerBindingId = "docker-binding";
     private readonly TemporaryDirectory _temp = TemporaryDirectory.Create("sunder-browser-tests");
     private readonly RegressionTestExtensionCatalog _catalog = new(workerStyleProviderBoundary: true);
     private readonly IAsyncDisposable _worker;
@@ -148,14 +195,15 @@ internal sealed class BrowserFixture : IAsyncDisposable
     {
         var localContext = new TestPackageContext(LocalPackage, Root);
         _local = new LocalExecutionTarget(localContext, new(localContext), new(localContext));
-        _catalog.AddProvider(RegressionTestBindings.ExecutionTargets, _local, LocalPackage);
+        AddExecutionTarget(LocalPackage, _local);
+        var browserVersion = CurrentContractInventory.PackageVersionFor(BrowserPackage);
         var graph = GeneratedPackageCompositionFixture.CreateGeneratedWorker(typeof(BrowserToolSource).Assembly,
-            new TestPackageContext(BrowserPackage, Root, version: "0.1.0"), _catalog.RpcForCaller(BrowserPackage));
+            new TestPackageContext(BrowserPackage, Root, version: browserVersion), _catalog.RpcForCaller(BrowserPackage));
         _worker = graph.Lifetime;
         foreach (var registration in graph.Options.Providers)
         {
             if (registration.ProviderId == "browser.surface")
-                _catalog.AddPackagedProvider(BrowserPackage, "0.1.0", SunderRpcContractDescriptor.Parse(
+                _catalog.AddPackagedProvider(BrowserPackage, browserVersion, SunderRpcContractDescriptor.Parse(
                     File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "browser-surface.rpc.json"))), registration);
             else _catalog.AddGeneratedProvider(BrowserPackage, registration.Handler, registration);
         }
@@ -177,20 +225,32 @@ internal sealed class BrowserFixture : IAsyncDisposable
         }
     }
 
-    internal async Task<(AgentToolExecutionContext Context, AgentToolRequest Request, AgentPermissionRequest Permission)> PlanAsync(object args)
+    internal void AddExecutionTarget(string packageId, object target)
+        => _catalog.AddProvider(RegressionTestBindings.ExecutionTargets, target, packageId);
+
+    internal async Task<(AgentToolExecutionContext Context, AgentToolRequest Request, AgentPermissionRequest Permission)> PlanAsync(
+        object args, string targetKind = "local", string? root = null)
     {
-        const string workspaceId = "preview-workspace";
-        var target = await _catalog.GetRequiredProviderAsync(_catalog.ExecutionTargets);
+        var workspaceId = $"preview-workspace-{targetKind}";
+        var packageId = targetKind == "docker" ? DockerPackage : LocalPackage;
+        var target = Assert.Single((await _catalog.ExecutionTargets.ListAsync()).Providers, value => value.PackageId == packageId);
         var workspace = new AgentWorkspaceRecord(workspaceId, "Preview", null, default, default,
-            [new("path", workspaceId, Root, true, 0, default, default)]);
-        var binding = new AgentWorkspaceBindingRecord("local-binding", workspaceId, RegressionTestBindings.ExecutionTargets,
-            "local", "primary-execution-target", true, 0, default, default);
+            [new("path", workspaceId, root ?? Root, true, 0, default, default)]);
+        var binding = new AgentWorkspaceBindingRecord(targetKind == "docker" ? DockerBindingId : "local-binding",
+            workspaceId, RegressionTestBindings.ExecutionTargets, targetKind, "primary-execution-target", true, 0, default, default);
+        var targetContext = new AgentExecutionTargetContext(_session, "browser-user", workspace, binding);
+        if (targetKind == "docker")
+        {
+            // Workspace warmup verifies the container and captures the image identity before permission planning.
+            var readiness = await target.Service.ReadinessAsync(targetContext);
+            Assert.True(readiness.Status == AgentExecutionTargetReadinessStatus.Ready, readiness.Message);
+        }
         var call = Guid.NewGuid().ToString("N");
         var context = new AgentToolExecutionContext(_session, "browser-user", workspace, binding, RunId: _run, RunRevision: 1, ToolCallId: call)
         {
-            ResourceOperation = new(_run, 1, call, "", -1, "workspace-generation", "binding-generation", BrowserPackage, LocalPackage, "activation"),
+            ResourceOperation = new(_run, 1, call, "", -1, "workspace-generation", "binding-generation", BrowserPackage, packageId, "activation"),
             ExecutionTarget = target.Reference,
-            ExecutionTargetConfigurationGeneration = await target.Service.ConfigurationGenerationAsync(new(_session, "browser-user", workspace, binding)),
+            ExecutionTargetConfigurationGeneration = await target.Service.ConfigurationGenerationAsync(targetContext),
         };
         var request = new AgentToolRequest("browser", JsonSerializer.Serialize(args));
         Assert.Null(await Source.ValidateArgumentsAsync(request));
@@ -198,12 +258,21 @@ internal sealed class BrowserFixture : IAsyncDisposable
         return (context with { ApprovedResourceClaims = permission.ResourceClaims, ApprovedResourceReferences = permission.ResourceReferences }, request, permission);
     }
 
-    internal async Task<AgentToolResult> InvokeAsync(object args)
+    internal async Task<AgentToolResult> InvokeAsync(object args, string targetKind = "local", string? root = null)
     {
-        var (context, request, _) = await PlanAsync(args);
-        var result = await Source.ExecuteAsync(context, request);
-        Assert.False(result.IsError, result.Content);
-        return result;
+        var (context, request, permission) = await PlanAsync(args, targetKind, root);
+        Assert.True(permission.ActionId == "browser.use", permission.Summary);
+        try
+        {
+            var result = await Source.ExecuteAsync(context, request);
+            Assert.False(result.IsError, $"{result.ErrorCode}: {result.Content}");
+            return result;
+        }
+        catch (SunderRpcException exception) when (_catalog.LastInvocationFailure is { } failure
+                                                  && !ReferenceEquals(failure, exception))
+        {
+            throw new AggregateException("Browser execution failed across the Worker RPC boundary.", failure, exception);
+        }
     }
 
     internal static Guid TabId(AgentToolResult result)

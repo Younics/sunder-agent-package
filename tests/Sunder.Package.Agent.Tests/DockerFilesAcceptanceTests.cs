@@ -5,7 +5,6 @@ using System.Text.Json;
 using DockerWorker::Sunder.Package.Agent.Execution.Docker;
 using FilesWorker::Sunder.Package.Agent.Tools.Files;
 using Sunder.Package.Agent.Contracts.Models;
-using Sunder.Sdk.Abstractions;
 using Xunit;
 using DockerModels = DockerWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using static Sunder.Package.Agent.Tests.WorkspaceDockerFixture;
@@ -28,7 +27,7 @@ public sealed class DockerFilesAcceptanceTests
     {
         using var scope = TestScope.Create();
         using var lifecycle = new DockerContainerLifecycleService();
-        var runner = new OwnedContainerRunner(scope.Context, Path.Combine(scope.RootPath, "container.cid"));
+        var runner = new OwnedDockerContainerRunner(scope.Context, Path.Combine(scope.RootPath, "container.cid"));
         var image = Environment.GetEnvironmentVariable("SUNDER_DOCKER_INTEGRATION_IMAGE") ?? "node:22-alpine";
         var inspected = await runner.RunAsync(["image", "inspect", "--format", "{{.Id}}", image], 30, CancellationToken.None);
         Assert.True(inspected.ExitCode == 0 && !inspected.TimedOut,
@@ -158,34 +157,4 @@ public sealed class DockerFilesAcceptanceTests
         }
     }
 
-    private sealed class OwnedContainerRunner(IPackageContext context, string idFile) : DockerCliRunner(context)
-    {
-        internal string? CreatedContainerId
-        {
-            get
-            {
-                if (!File.Exists(idFile)) return null;
-                var id = File.ReadAllText(idFile).Trim();
-                if (id.Length == 0) return null;
-                Assert.Equal(64, id.Length);
-                Assert.All(id, value => Assert.True(char.IsAsciiHexDigit(value)));
-                return id;
-            }
-        }
-
-        protected override Task<DockerCliRunResult> RunCoreAsync(IReadOnlyList<string> args, int timeoutSeconds,
-            CancellationToken cancellationToken, string? standardInput = null, IProgress<string>? progress = null)
-        {
-            var command = args.Count >= 2 && args[0] == "--host" ? 2 : 0;
-            if (args.Count > command && args[command] == "run")
-            {
-                // The CLI can print diagnostics alongside the ID. Keep the ID in
-                // this fixture's private directory, outside the container mount.
-                var run = args.ToList();
-                run.InsertRange(command + 1, ["--cidfile", idFile]);
-                args = run;
-            }
-            return base.RunCoreAsync(args, timeoutSeconds, cancellationToken, standardInput, progress);
-        }
-    }
 }

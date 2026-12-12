@@ -31,7 +31,12 @@ public sealed partial class BuilderSourceMigrationTests
     }
 
     internal static Task<string> Run(string directory, params string[] arguments)
-        => Run(directory, TimeSpan.FromMinutes(3), arguments);
+    {
+        // A full fixture build generates bindings as well as compiling. Use the
+        // canonical source build budget for that work and keep other commands bounded.
+        var timeLimit = TimeSpan.FromMinutes(arguments[0] == "build" ? 15 : 3);
+        return Run(directory, timeLimit, arguments);
+    }
 
     // SDK commands must retain the build host even when VSTest uses a newer CLR.
     internal static string DotnetBuildHost => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host ? host : "dotnet";
