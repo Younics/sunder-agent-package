@@ -27,9 +27,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
         async Task<string> BuildAsync()
         {
+            const string assemblyName = "ControlledNaturalProviders";
             Directory.CreateDirectory(directory);
             WriteImportProject(directory, core, driver, cache, archive, provider: true,
-                packageId: "example.agent.controlled", assemblyName: "ControlledNaturalProviders",
+                packageId: "example.agent.controlled", assemblyName: assemblyName,
                 domainReferences: [typeof(Microsoft.Extensions.DependencyInjection.ServiceProvider).Assembly.Location]);
             CopyMinimalContractFixture(core, directory);
             File.WriteAllText(Path.Combine(directory, "Source.cs"), "public sealed class Seed;");
@@ -51,10 +52,17 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await Run(directory, "msbuild", "Imported.csproj", "-t:FixtureOperation", "-p:Operation=Accept", "-p:BuildProjectReferences=false");
             await Run(directory, "msbuild", "Imported.csproj", "-t:FixtureOperation", "-p:Operation=Freeze", "-p:BuildProjectReferences=false");
             var selected = File.ReadAllBytes(Path.Combine(directory, "sunder-contracts.lock.json"));
-            await Run(directory, "build", "Imported.csproj", "--no-restore", "-p:BuildProjectReferences=false", "-p:GeneratePackageRoles=true");
+            var buildArguments = new List<string> { "build", "Imported.csproj", "--no-restore", "-p:BuildProjectReferences=false", "-p:GeneratePackageRoles=true" };
+            var evidence = Environment.GetEnvironmentVariable("SUNDER_AGENT_SOURCE_ARTIFACT_COMMAND_EVIDENCE");
+            if (!string.IsNullOrWhiteSpace(evidence))
+            {
+                Directory.CreateDirectory(evidence);
+                buildArguments.Add("-bl:" + Path.Combine(evidence, $"controlled-providers-{Guid.NewGuid():N}.binlog"));
+            }
+            var diagnostics = await Run(directory, buildArguments.ToArray());
             Assert.Equal(selected, File.ReadAllBytes(Path.Combine(directory, "sunder-contracts.lock.json")));
             VerifyStrictReferenceMetadata(directory);
-            return Path.Combine(directory, "bin", BuilderSourceMigrationTests.FixtureConfiguration, "net10.0/ControlledNaturalProviders.dll");
+            return BuilderSourceMigrationTests.RequireProbeOutput(directory, assemblyName, diagnostics);
         }
     }
 
