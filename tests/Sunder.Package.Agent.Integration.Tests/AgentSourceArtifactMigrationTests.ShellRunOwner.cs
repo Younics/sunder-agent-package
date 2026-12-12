@@ -264,27 +264,34 @@ public sealed partial class AgentSourceArtifactMigrationTests
             {
                 var site = Directory.CreateDirectory(Path.Combine(root, "public")).FullName;
                 await File.WriteAllTextAsync(Path.Combine(site, "index.html"), "Live site", token);
+                var probe = await PrepareGatedExitAsync(root, "detached", token);
                 using var reservation = new TcpListener(IPAddress.Loopback, 0);
                 reservation.Start();
                 var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
                 reservation.Stop();
                 var server = await InvokeDetached(host, "static-site", $"sunder:serve {port}", 5, "public", 1);
                 Assert.Equal("running", server.State);
-                var command = OperatingSystem.IsWindows()
-                    ? """powershell.exe -NoProfile -NonInteractive -Command "while (!(Test-Path finish-exit)) { Start-Sleep -Milliseconds 50 }; echo untrusted-output; exit 23" """
-                    : "while [ ! -f finish-exit ]; do sleep 0.05; done; echo untrusted-output; exit 23";
-                var exit = await InvokeDetached(host, "detached-exit", command, 10);
+                var exit = await InvokeDetached(host, "detached-exit", probe.Command, 10);
+                var ticket = LastReservation;
                 host.SaveCheckpoint(AgentRunStatus.Completed, "Finished the turn");
                 _active.Complete(run.SessionId, run.RunId, run.RunRevision);
                 using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
                 Assert.Equal("Live site", await client.GetStringAsync($"http://127.0.0.1:{port}/", token));
-                await File.WriteAllTextAsync(Path.Combine(root, "finish-exit"), "finish", token);
+                await File.WriteAllTextAsync(probe.Release, "finish", token);
                 while (_store.GetTurn(exit.Id) is null || _store.GetTurn(server.Id) is null)
                 {
                     await commands.ReconcileAsync(token);
                     await Task.Delay(200, token);
                 }
                 Assert.Contains("timed out", Assert.Single(_store.GetTurn(server.Id)!.Items).TextContent);
+                Assert.Equal("launch", Assert.Single(await File.ReadAllLinesAsync(probe.Launches, token)).Trim());
+                var page = target.Calls.Last(call => call.Method == "read-command"
+                    && call.Request.GetProperty("ticket").GetProperty("ticketId").GetGuid() == ticket).Response;
+                Assert.Equal("completed", page.GetProperty("state").GetString());
+                var result = page.GetProperty("result");
+                Assert.False(result.GetProperty("timedOut").GetBoolean(), result.ToString());
+                Assert.Equal(23, result.GetProperty("exitCode").GetInt32());
+                Assert.Contains("untrusted-output", result.GetProperty("output").GetString());
                 var text = Assert.Single(_store.GetTurn(exit.Id)!.Items).TextContent!;
                 Assert.Contains("exited with code 23", text);
                 Assert.DoesNotContain("untrusted-output", text);

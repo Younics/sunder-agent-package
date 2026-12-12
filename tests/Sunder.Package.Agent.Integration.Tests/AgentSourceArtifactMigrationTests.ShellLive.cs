@@ -16,6 +16,37 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 "workspace-generation", "binding-generation", toolOwner, "younics.ai.agent.execution.local", "live-test"),
         };
 
+    // Keep the process alive until the test releases it, then return a known
+    // nonzero status. On Windows use the selected cmd.exe and the script's
+    // directory for both files, without starting a second shell.
+    private static async Task<(string Command, string Launches, string Release)> PrepareGatedExitAsync(
+        string root, string name, CancellationToken token)
+    {
+        var launches = name + "-launches";
+        var release = name + "-release";
+        string command;
+        if (OperatingSystem.IsWindows())
+        {
+            var script = name + "-command.cmd";
+            await File.WriteAllLinesAsync(Path.Combine(root, script),
+                [
+                    "@echo off",
+                    $"echo launch>>\"%~dp0{launches}\"",
+                    "echo pre-exit",
+                    ":wait_for_release",
+                    $"if not exist \"%~dp0{release}\" goto wait_for_release",
+                    "echo finished untrusted-output",
+                    "exit /b 23",
+                ], token);
+            command = @"call .\" + script;
+        }
+        else
+        {
+            command = $"echo launch >> {launches}; echo pre-exit; while [ ! -f {release} ]; do sleep 0.1; done; echo finished untrusted-output; exit 23";
+        }
+        return (command, Path.Combine(root, launches), Path.Combine(root, release));
+    }
+
     private static async Task VerifyLiveShellCommand(string root, AgentToolExecutionContext execution,
         TestPackageContext shell, RegressionTestRpcState state, FilesTargetProbe target, FilesTargetProbe files,
         Func<string, object, AgentToolExecutionContext?, CancellationToken, Task<AgentToolResult>> execute)
@@ -25,25 +56,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var owner = new RegressionTestRpcClient(state, shell.PackageId);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = deadline.Token;
-        var attempts = Path.Combine(root, "live-launches");
-        var release = Path.Combine(root, "live-release");
-        var command = "echo launch >> live-launches; echo pre-exit; while [ ! -f live-release ]; do sleep 0.1; done; echo finished; exit 23";
-        if (OperatingSystem.IsWindows())
-        {
-            const string script = "live-command.cmd";
-            // Check the same release file as the test, without a second shell or its working directory.
-            await File.WriteAllLinesAsync(Path.Combine(root, script),
-                [
-                    "@echo off",
-                    "echo launch>>\"%~dp0live-launches\"",
-                    "echo pre-exit",
-                    ":wait_for_release",
-                    """if not exist "%~dp0live-release" goto wait_for_release""",
-                    "echo finished",
-                    "exit /b 23",
-                ], token);
-            command = @"call .\" + script;
-        }
+        var (command, attempts, release) = await PrepareGatedExitAsync(root, "live", token);
         var context = ShellRunContext(execution, "live-shell-call", shell.PackageId);
         var args = new { command, foregroundWaitSeconds = 0, timeoutSeconds = 30 };
         var gate = target.BlockCommandStart = new FilesCallGate();
