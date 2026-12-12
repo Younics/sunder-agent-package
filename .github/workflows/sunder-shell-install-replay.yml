@@ -1,0 +1,91 @@
+name: Diagnose macOS Shell installed acceptance
+on:
+  push:
+    branches: [fix/browser-live-release-48966490040]
+permissions: { contents: read, actions: read }
+
+jobs:
+  replay:
+    name: Replay Release 164 Shell archive · ${{ matrix.rid }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    concurrency:
+      group: sunder-agent-hub-install
+      queue: max
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: osx-x64, runner: macos-15-intel }
+          - { rid: osx-arm64, runner: macos-15 }
+    defaults:
+      run:
+        working-directory: sunder-agent-package
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { path: sunder-agent-package, persist-credentials: false }
+      - uses: ./sunder-agent-package/.github/actions/setup
+        with: { node: 'false' }
+      - name: Recover the qualified Release 164 archives
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          import os
+          import shutil
+          import subprocess
+          import sys
+
+          sys.path.insert(0, str(Path("scripts/release").resolve()))
+          import agent_selection
+          import release_inputs
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          family = root / "family"
+          companions = root / "companions"
+          family.mkdir()
+          companions.mkdir()
+          inputs = (
+              (16613918404, "6f054cdeba8639b2bf0485018d88c14a4620960e7e33c9d3bfc0820d4fd47eb7",
+               family, ("younics.ai.agent.2.2.0", "younics.ai.agent.tools.shell.2.2.1")),
+              (16613882660, "9b5abf5551115a562dcd35a8551c0bc01adc281cbb0ac323dd1bdd37b8509239",
+               companions, ("younics.ai.agent.execution.docker.2.2.1",)),
+              (16614139303, "1761caac333c72f0bf37cd2b75cb372b27622877d24a3307ca4b01e170f835b6",
+               companions, ("younics.ai.agent.execution.local.2.2.1",)),
+          )
+          for artifact_id, expected_sha, directory, archives in inputs:
+              path = root / f"qualified-{artifact_id}.zip"
+              with path.open("xb") as output:
+                  subprocess.run(
+                      ["gh", "api", "--allow-escape-sequences",
+                       f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact_id}/zip"],
+                      stdout=output, check=True, env=dict(os.environ, GODEBUG="http2client=0"),
+                  )
+              with path.open("rb") as data:
+                  assert hashlib.file_digest(data, "sha256").hexdigest() == expected_sha
+              with ZipFile(path) as bundle:
+                  for archive in archives:
+                      name = archive + ".sunderpkg"
+                      with bundle.open(name) as data, (directory / name).open("xb") as output:
+                          shutil.copyfileobj(data, output)
+          model, = (release for release in agent_selection.releases()
+                    if release["tag_name"] == "agent-provider-lmstudio/v2.1.1" and not release["draft"])
+          locator = agent_selection.archive_locator(
+              model, {"packageId": "younics.ai.agent.provider.lmstudio", "version": "2.1.1"})
+          assert locator["sha256"] == "e6bb31f84edcef0126704025139bd13bd729f5a42faa56a372d54ee727c15ec1"
+          release_inputs.download(locator, companions / locator["name"])
+          PY
+      - name: Exercise anonymous Hub installation
+        env: { SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN: 'https://hub.sunderapp.io' }
+        run: |
+          export SUNDER_AGENT_NATIVE_LIVE_SHELL_INPUTS="$RUNNER_TEMP/companions"
+          bash scripts/release/run-native-runtime-smoke.sh "$RUNNER_TEMP/family" "$RUNNER_TEMP/metrics" \
+            published younics.ai.agent.tools.shell
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shell-replay-${{ matrix.rid }}
+          path: ${{ runner.temp }}/metrics/*.trx
+          if-no-files-found: ignore
