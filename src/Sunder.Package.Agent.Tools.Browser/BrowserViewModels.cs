@@ -6,7 +6,10 @@ namespace Sunder.Package.Agent.Tools.Browser;
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserViewTarget(Guid SessionId, Guid TabId, string Document,
     [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int Width,
-    [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int Height);
+    [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int Height)
+{
+    internal const int MaximumFrameBytes = 2 * 1024 * 1024;
+}
 
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserViewTab(BrowserViewTarget Target, string Address, bool IsPreview, string? Title = null);

@@ -127,7 +127,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         if (_frame != target) ClearFrame();
         await using var frame = await _surface!.ReadFrameAsync(target, _frameHash, token);
         if (frame is null) return;
-        if (frame.MediaType != "image/jpeg" || frame.Length is not { } length || length is <= 0 or > 2 * 1024 * 1024)
+        if (frame.MediaType != "image/jpeg" || frame.Length is not { } length || length is <= 0 or > BrowserViewTarget.MaximumFrameBytes)
             throw new InvalidDataException("Invalid browser frame.");
         await using var stream = await frame.OpenReadAsync(token);
         var data = new byte[(int)length];

@@ -83,6 +83,12 @@ The existing locks still select 18 Agent contracts plus `sunder.stack.contributo
 The fresh-candidate lane selects all 21 entries and checks the original tuples
 and model projection alongside both additive APIs.
 
+Browser's private panel contract at `0.1.2` declares `browser.surface.unavailable`
+only for `read-frame` and `send-input`. A stale frame must clear, and input is
+never replayed against a new document. A null frame still means the image is
+unchanged. The four methods, their schemas and idempotency, owner-only audience
+and required App discovery/invocation policy are retained.
+
 The initial `agent-current-contracts.json` is now populated from qualified current
 artifacts and separate source/intent review. Only Agent owns a public baseline file;
 the fifteen private/provider-only families use qualified baseline absence. No
