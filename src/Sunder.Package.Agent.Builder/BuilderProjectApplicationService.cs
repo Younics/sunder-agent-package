@@ -306,7 +306,11 @@ public sealed class BuilderProjectApplicationService(
             owned.Last is { } last && changed is not null
                 ? () => changed(last with { ConnectionState = BuilderJobConnectionState.Reconnecting }) : null, token).ConfigureAwait(false);
         snapshot = AcceptSnapshot(owned, snapshot);
-        await journal.SavePartialAsync(owned.Reservation, snapshot, token, scope).ConfigureAwait(false);
+        // Stop polling on cancellation, but let an accepted journal write and its
+        // readback finish under the App scope's revocation token and journal deadline.
+        token.ThrowIfCancellationRequested();
+        await journal.SavePartialAsync(owned.Reservation, snapshot, scope: scope).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         return snapshot;
     }
 
