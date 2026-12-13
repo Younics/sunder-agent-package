@@ -20,6 +20,32 @@ public sealed class McpManagementContentTests
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelledCatalogRead_PreservesCallerCancellationWhenResponseCloses(bool duringTransfer)
+    {
+        using var caller = new CancellationTokenSource();
+        var pending = new TaskCompletionSource<SunderContent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = McpManagementContent.ReadResponseAsync<McpProjection>(new(pending.Task), caller.Token);
+
+        caller.Cancel();
+        if (duringTransfer)
+            pending.SetException(new ObjectDisposedException(nameof(Stream)));
+        else
+        {
+            var response = McpManagementContent.Create(new McpProjection(Servers: []), "catalog.json");
+            await response.DisposeAsync();
+            pending.SetResult(response);
+        }
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.AsTask());
+        Assert.Equal(caller.Token, error.CancellationToken);
+        Assert.IsType<ObjectDisposedException>(error.InnerException);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => McpManagementContent
+            .ReadResponseAsync<McpProjection>(new(pending.Task), CancellationToken.None).AsTask());
+    }
+
     [Fact]
     public async Task GeneratedService_TransfersMultiMiBValuesThroughContentAndEnforcesDigestAndLifetime()
     {
