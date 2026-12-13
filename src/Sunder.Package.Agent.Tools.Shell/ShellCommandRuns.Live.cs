@@ -127,14 +127,18 @@ internal sealed partial class ShellCommandRuns
             && candidate.PackageId == row.TargetPackage && candidate.PackageVersion == row.TargetVersion && candidate.ProviderId == row.TargetProvider
             && candidate.ActivationId == row.TargetActivation && candidate.ActivationEpoch == row.TargetEpoch
             && candidate.SessionGeneration == row.TargetGeneration);
+        var state = "unconfirmed";
         if (issuer is not null)
         {
             try { return await ReadPageAsync(row, issuer, 0, token).ConfigureAwait(false); }
-            catch (SunderRpcException error) when (error.Error.Code == "agent.execution.command-unavailable"
-                || error.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable) { }
+            catch (SunderRpcException error) when (AgentShellCommandReservation.IsTicketUnavailable(error))
+            {
+                state = "unavailable";
+            }
+            catch (SunderRpcException error) when (error.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable) { }
         }
         return await _journal.UpdateAsync(row.Item.CommandId, current =>
-            current with { Item = current.Item with { State = "unconfirmed" } }, token).ConfigureAwait(false);
+            current with { Item = current.Item with { State = state } }, token).ConfigureAwait(false);
     }
 
     private async Task<ShellCommandRecord> ReadPageAsync(ShellCommandRecord row,

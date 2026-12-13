@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -312,7 +313,8 @@ public sealed partial class AgentLocalStore
                 SELECT ItemId, TurnId, SequenceNumber, Kind, TextContent,
                        CASE WHEN Kind = 'Attachment' THEN StructuredPayloadJson ELSE NULL END,
                        WasTruncated, IsError, ErrorCode,
-                       CASE WHEN ErrorCode = $setupError AND length(PresentationPayloadJson) <= $setupMaximumLength
+                       CASE WHEN PresentationPayloadJson = $toolNotice
+                                  OR (ErrorCode = $setupError AND length(PresentationPayloadJson) <= $setupMaximumLength)
                             THEN PresentationPayloadJson END
                 FROM AgentTurnItems
                 WHERE TurnId IN ({string.Join(", ", turnParameters)})
@@ -320,6 +322,7 @@ public sealed partial class AgentLocalStore
                 ORDER BY TurnId, SequenceNumber;
                 """;
             contentCommand.Parameters.AddWithValue("$setupError", AgentSendSetupNotice.ErrorCode);
+            contentCommand.Parameters.AddWithValue("$toolNotice", AgentToolNotice.Presentation);
             contentCommand.Parameters.AddWithValue("$setupMaximumLength", AgentSendSetupNotice.MaximumJsonLength);
             using var reader = contentCommand.ExecuteReader();
             while (reader.Read())

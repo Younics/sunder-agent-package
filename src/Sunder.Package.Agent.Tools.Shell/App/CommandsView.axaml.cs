@@ -68,7 +68,7 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
                             token.ThrowIfCancellationRequested();
                             if (_selected == id && detail?.Item.CommandId == id)
                             {
-                                Status.Text = $"{detail.Item.WorkspaceId} · {detail.Item.State}"
+                                Status.Text = $"{detail.Item.WorkspaceId} · {DisplayState(detail.Item)} · {id:D}"
                                     + (detail.Item.ExitCode is { } exit ? $" · exit {exit}" : "")
                                     + (detail.WasTruncated ? " · earlier output omitted" : "");
                                 if (Output.Text != detail.Output) Output.Text = detail.Output;
@@ -85,6 +85,16 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
         finally { visible.Dispose(); }
     }
 
+    // The panel observes the ticket, not the Agent's Start reply. A reservation
+    // can still be waiting for dispatch or for the workspace writer.
+    private static string DisplayState(ShellCommandListItem item)
+        => item.State switch
+        {
+            "starting" => "waiting for launch",
+            "unavailable" => "final status unavailable",
+            _ => item.State,
+        };
+
     private void ApplyRows(ShellCommandListItem[] rows)
     {
         _applying = true;
@@ -93,7 +103,7 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
             if (!_rows.SequenceEqual(rows))
             {
                 _rows = rows;
-                Runs.ItemsSource = rows.Select(row => $"{row.State} · {row.Command}").ToArray();
+                Runs.ItemsSource = rows.Select(row => $"{DisplayState(row)} · {row.Command}").ToArray();
             }
             if (!rows.Any(row => row.CommandId == _selected)) _selected = rows.FirstOrDefault()?.CommandId;
             Runs.SelectedIndex = Array.FindIndex(rows, row => row.CommandId == _selected);
@@ -106,7 +116,7 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
     {
         if (_applying || Runs.SelectedIndex < 0 || Runs.SelectedIndex >= _rows.Length) return;
         _selected = _rows[Runs.SelectedIndex].CommandId;
-        Status.Text = _rows[Runs.SelectedIndex].State;
+        Status.Text = DisplayState(_rows[Runs.SelectedIndex]);
         Output.Text = "";
     }
 

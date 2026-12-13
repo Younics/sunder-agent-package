@@ -6,6 +6,7 @@ internal sealed class CommandOutputWindow
     private readonly char[] _buffer;
     private readonly object _gate = new();
     private long _end;
+    private volatile bool _started;
     private bool _complete;
     private TaskCompletionSource? _changed;
 
@@ -15,6 +16,10 @@ internal sealed class CommandOutputWindow
             throw new ArgumentOutOfRangeException(nameof(capacity));
         _buffer = new char[capacity];
     }
+
+    // A command may be silent, or may still be waiting for the workspace writer.
+    internal bool HasStarted => _started;
+    internal void MarkStarted() => _started = true;
 
     internal void Append(ReadOnlySpan<char> text)
     {

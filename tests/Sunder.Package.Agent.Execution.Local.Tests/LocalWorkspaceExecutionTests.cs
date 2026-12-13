@@ -1,5 +1,7 @@
 extern alias LocalWorker;
 
+using System.Net;
+using System.Net.Sockets;
 using LocalWorker::Sunder.Agent.Execution.Common;
 using LocalWorker::Sunder.Package.Agent.Execution.Local;
 using Sunder.Package.Agent.Contracts.Models;
@@ -225,6 +227,81 @@ public sealed class LocalWorkspaceExecutionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => target.Start(owner, ticket));
         Assert.True((await target.ReadAsync(owner, ticket, next.NextOffset, 16, TimeSpan.Zero, deadline.Token)).IsComplete);
         Assert.Equal(1, started);
+    }
+
+    [Fact]
+    public async Task OccupiedLoopbackPortDoesNotReportLaunch()
+    {
+        using var scope = TestScope.Create();
+        using var directory = HostSecurePathEngine.OpenRoot(scope.RootPath);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var output = new CommandOutputWindow(256);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            LoopbackFileServer.RunAsync(directory, directory.Path, port, 2, output, default).AsTask());
+        Assert.False(output.HasStarted);
+        Assert.Empty(output.Read(0, 256).Text);
+    }
+
+    [PlatformFact(TestPlatform.Unix, "POSIX allows replacing a directory while it is open.")]
+    public void LocalLoopbackRetainsTheSelectedDirectoryAcrossReplacement()
+    {
+        using var scope = TestScope.Create();
+        var site = Directory.CreateDirectory(Path.Combine(scope.RootPath, "site")).FullName;
+        File.WriteAllText(Path.Combine(site, "index.html"), "original");
+        using var workspace = HostSecurePathEngine.OpenRoot(scope.RootPath);
+        using var assets = StaticWorkspaceAsset.OpenDirectory(workspace, site, default);
+        Directory.Move(site, site + "-old");
+        Directory.CreateDirectory(site);
+        File.WriteAllText(Path.Combine(site, "index.html"), "replacement");
+        using var reader = new StreamReader(StaticWorkspaceAsset.Open(assets, "/", default)!.Content);
+        Assert.Equal("original", reader.ReadToEnd());
+    }
+
+    [Fact]
+    public async Task LocalLoopbackServersShareTheWorkspaceAndStopIndependently()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "work")).FullName;
+        var configs = new LocalExecutionWorkspaceConfigService(scope.Context);
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, configs);
+        await configs.SaveConfigAsync(binding.BindingId, new(OperatingSystem.IsWindows() ? "cmd" : "sh", []));
+        await using var target = new LocalExecutionTarget(scope.Context, configs, new(scope.Context));
+        var context = ToLocalExecutionContext(new(Guid.NewGuid(), null, workspace, binding));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await LoopbackServerScenario.ExerciseAsync(root, target.CommandJobs, CommandJobScope.From(context),
+            (command, directory, timeout) => target.ReserveCommand(context,
+                new() { Command = command, WorkingDirectory = directory, TimeoutSeconds = timeout }), deadline.Token);
+    }
+
+    [FileSystemFact(TestFileSystemCapability.FileSymbolicLinks, "The static server must not serve through symlinks.")]
+    public void LocalLoopbackAssetsAreScopedToTheOriginalDirectory()
+    {
+        using var scope = TestScope.Create();
+        var site = Directory.CreateDirectory(Path.Combine(scope.RootPath, "site")).FullName;
+        var secret = Path.Combine(scope.RootPath, "outside.html");
+        File.WriteAllText(secret, "private");
+        File.CreateSymbolicLink(Path.Combine(site, "link.html"), secret);
+        using var root = HostSecurePathEngine.OpenRoot(scope.RootPath);
+        using var assets = StaticWorkspaceAsset.OpenDirectory(root, site, default);
+        Assert.Null(StaticWorkspaceAsset.Open(assets, "/link.html", default));
+        Assert.Null(StaticWorkspaceAsset.Open(assets, "/%2e%2e/outside.html", default));
+        Assert.Null(StaticWorkspaceAsset.Open(assets, "/%252e%252e/outside.html", default));
+        Assert.Null(StaticWorkspaceAsset.Open(assets, "/..%5coutside.html", default));
+    }
+
+    [FileSystemFact(TestFileSystemCapability.HardLinks, "Static asset reads must reject hard links.")]
+    public void LocalLoopbackAssetsRejectAliasesAndHiddenRoots()
+    {
+        using var scope = TestScope.Create();
+        var hidden = Directory.CreateDirectory(Path.Combine(scope.RootPath, ".private")).FullName;
+        var secret = Path.Combine(hidden, "config.json");
+        File.WriteAllText(secret, "private");
+        TestFileSystemCapabilities.CreateHardLink(Path.Combine(scope.RootPath, "alias.json"), secret);
+        using var root = HostSecurePathEngine.OpenRoot(scope.RootPath);
+        Assert.Throws<InvalidOperationException>(() => StaticWorkspaceAsset.OpenDirectory(root, hidden, default));
+        Assert.Null(StaticWorkspaceAsset.Open(root, "/alias.json", default));
     }
 
     [PlatformFact(TestPlatform.Unix, "Uses a POSIX command with a file-controlled exit.")]

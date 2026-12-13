@@ -29,9 +29,10 @@ public sealed partial class AgentRunShellCommands(
     {
         var command = JsonSerializer.Deserialize<AgentShellCommandReservation>(reply.PresentationPayloadJson ?? "null");
         var target = invocation.ExecutionTargetProvider;
-        if (command is null || target is null || command.CommandId == Guid.Empty || command.TicketId == Guid.Empty
+        if (command is null || target is null || command.TicketId == Guid.Empty
             || command.SessionId != context.SessionId || command.RunId != context.RunId || command.RunRevision != context.RunRevision
             || command.ToolCallId != context.ToolCallId || command.WorkspaceId != context.Workspace?.WorkspaceId
+            || command.CommandId != AgentShellCommandReservation.IdFor(command.SessionId, command.RunId, command.RunRevision, command.ToolCallId)
             || command.BindingId != context.ExecutionBinding?.BindingId || command.ForegroundWaitSeconds is < 0 or > 60
             || command.PackageId != target.PackageId || command.PackageVersion != target.PackageVersion
             || command.ProviderId != target.ProviderId + ".commands" || command.ActivationId != target.ActivationId
@@ -54,7 +55,7 @@ public sealed partial class AgentRunShellCommands(
                 throw new InvalidOperationException("The command already has a launch record; its launch will not be repeated.");
             mustStayJoined = active.IsCallerOwned || sessions.Store.HasOwnedPackageSubmission(key);
             sessions.Store.EnsureRuntimeGenerationCurrent();
-            await SaveAsync(new(command, Phase.Foreground), token).ConfigureAwait(false);
+            await SaveAsync(new(command, Phase.Foreground, reply.ToolId), token).ConfigureAwait(false);
             _admissions.Writer.TryWrite(true);
             runCancellation = CancellationTokenSource.CreateLinkedTokenSource(token, active.CancellationTokenSource.Token);
         }
@@ -66,6 +67,7 @@ public sealed partial class AgentRunShellCommands(
             // Only the execution that saved the new reservation may start it. Recovery
             // can inspect or cancel this ticket even if Start never returns a reply.
             await target.EnsureCurrentAsync(token).ConfigureAwait(false);
+            bool startAcknowledged;
             try
             {
                 if (await startInWorkspace(issuer.Service, ticket, token).ConfigureAwait(false) is { } rejected)
@@ -73,14 +75,14 @@ public sealed partial class AgentRunShellCommands(
                     await CancelAfterFailureAsync(command).ConfigureAwait(false);
                     return rejected;
                 }
+                startAcknowledged = true;
             }
             catch (SunderRpcException error) when (!token.IsCancellationRequested
                 && error.Error.Kind is not (SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded))
             {
-                // Resolve an uncertain Start only through the exact issuer and ticket.
-                // A reservation alone is not evidence that the command started.
-                var observed = await issuer.Service.ReadCommandAsync(ticket, 0, 2, 0, token).ConfigureAwait(false);
-                if (observed.State != "running" && !IsTerminal(observed.State)) throw;
+                // A failed RPC proves neither admission nor rejection. Only an
+                // observed launch or terminal result can resolve this ticket.
+                startAcknowledged = false;
             }
             var started = Stopwatch.GetTimestamp();
             long offset = 0;
@@ -110,10 +112,7 @@ public sealed partial class AgentRunShellCommands(
                     sessions.Store.EnsureRuntimeGenerationCurrent();
                     await SaveAsync(saved with { State = Phase.Detached }, token).ConfigureAwait(false);
                 }
-                return new(reply.ToolId, "Shell command running",
-                    Content: $"Command {command.CommandId} is running. Open it in Commands for the current output.",
-                    StructuredPayloadJson: JsonSerializer.Serialize(new { commandId = command.CommandId, state = "running" }),
-                    BackendId: reply.BackendId) { RequiresPromptContextRefresh = true };
+                return DetachedResult(reply, command.CommandId, page.State, startAcknowledged);
             }
         }
         catch
@@ -123,6 +122,21 @@ public sealed partial class AgentRunShellCommands(
             await AgentServiceOwnedTask.Run(() => CancelAfterFailureAsync(command)).ConfigureAwait(false);
             throw;
         }
+    }
+
+    private static AgentToolResult DetachedResult(AgentToolResult reply, Guid commandId, string targetState, bool startAcknowledged)
+    {
+        var state = targetState == "running" ? "running" : startAcknowledged ? "queued" : "unconfirmed";
+        var status = state switch
+        {
+            "running" => $"Command {commandId} is running.",
+            "queued" => $"Command {commandId} is queued and has not started yet.",
+            _ => $"The start of command {commandId} could not be confirmed. Do not launch it again.",
+        };
+        return new(reply.ToolId, $"Shell command {state}", Content: $"{status} Open it in Commands for the current output.",
+            StructuredPayloadJson: JsonSerializer.Serialize(new { commandId, state }), BackendId: reply.BackendId,
+            IsError: state == "unconfirmed", ErrorCode: state == "unconfirmed" ? AgentToolResultErrorCodes.ToolOutcomeAmbiguous : null)
+        { RequiresPromptContextRefresh = true };
     }
 
     private static AgentToolResult FinalResult(string toolId, string? backend, AgentCommandPage page)

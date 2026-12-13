@@ -13,6 +13,20 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed partial class AgentSourceArtifactMigrationTests
 {
+    // Check the same wire vocabulary through the Worker, generated client and
+    // Agent catalog. Only Local offers resource resolution.
+    private static void AssertExecutionFacets(IEnumerable<string?> facets, bool local, bool liveCommands = true)
+    {
+        List<string> expected =
+        [
+            "process-execution", "resource-authority", "execution-scope", "path-mapping", "path-environment",
+            "ranged-file-read", "media-file-read", "structured-file-search", "scoped-instruction-discovery",
+        ];
+        if (local) expected.Add("resource-resolution");
+        if (liveCommands) expected.AddRange(["live-commands", "loopback-server"]);
+        Assert.Equal(expected.Order(StringComparer.Ordinal), facets.Order(StringComparer.Ordinal));
+    }
+
     private static async Task VerifyAgentExecutionSelection(Assembly owner, RegressionTestRpcState state, AgentWorkspaceRecord workspace)
     {
         using var package = RegressionTestPackageScope.Create();
@@ -23,9 +37,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             AgentRoleBoundary.Call(service, "ListTargetsAsync", CancellationToken.None)!);
         var target = Assert.Single(listed);
         Assert.Equal("local", target.TargetId);
-        Assert.Equal(11, target.Facets.Count);
-        Assert.Contains("live-commands", target.Facets);
-        Assert.Contains("media-file-read", target.Facets);
+        AssertExecutionFacets(target.Facets, local: true);
         Task<object?> Select(AgentWorkspaceBindingRecord? binding, CancellationToken token = default)
             => AgentRoleBoundary.Await(AgentRoleBoundary.Call(service, "ResolveTargetAsync", binding, token)!);
         Assert.Null(await Select(null)); Assert.Null(await Select(host.Binding! with { IsEnabled = false }));

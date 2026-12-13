@@ -12,12 +12,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
     private sealed class FilesTargetProbe(ISunderRpcServiceHandler inner) : ISunderRpcServiceHandler, ISunderRpcDeclaredErrorMetadata
     {
         internal bool EmptyFacets;
+        internal string? OmittedFacet;
         internal bool DisableShell;
         internal Action<JsonElement>? BeforeWrite;
         internal Action? AfterReserve;
         internal FilesCallGate? BlockRead;
         internal FilesCallGate? BlockCommandStart;
         internal bool LoseCommandStartReply;
+        internal Guid? UnretainedCommand;
         internal ConcurrentQueue<(string Method, JsonElement Request, JsonElement Response)> Calls { get; } = new();
         public IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> DeclaredErrors => ((ISunderRpcDeclaredErrorMetadata)inner).DeclaredErrors;
         public async ValueTask<JsonElement> InvokeUnaryAsync(SunderRpcInvocationContext context, string serviceId, string methodId, JsonElement request, CancellationToken token = default)
@@ -30,12 +32,18 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { gate.Cancelled.TrySetResult(); throw; }
             }
             if (methodId == "write-file") BeforeWrite?.Invoke(request);
+            if (methodId == "read-command" && UnretainedCommand is { } missing
+                && request.GetProperty("ticket").GetProperty("ticketId").GetGuid() == missing)
+                throw new SunderRpcException(new(SunderRpcErrorKind.Domain, "agent.execution.command-unavailable", "Ticket no longer retained."));
             var value = await inner.InvokeUnaryAsync(context, serviceId, methodId, request, token);
             if (methodId == "reserve-command") AfterReserve?.Invoke();
-            if (methodId == "describe" && (EmptyFacets || DisableShell))
+            if (methodId == "describe" && (EmptyFacets || OmittedFacet is not null || DisableShell))
             {
                 var rewritten = JsonNode.Parse(value.GetRawText())!;
                 if (EmptyFacets) rewritten["facets"] = new JsonArray();
+                else if (OmittedFacet is { } omitted)
+                    rewritten["facets"] = JsonSerializer.SerializeToNode(value.GetProperty("facets").EnumerateArray()
+                        .Where(facet => facet.GetString() != omitted));
                 if (DisableShell) rewritten["supportsShell"] = false;
                 value = JsonSerializer.SerializeToElement(rewritten);
             }

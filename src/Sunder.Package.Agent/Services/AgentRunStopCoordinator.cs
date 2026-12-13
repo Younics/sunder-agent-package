@@ -67,7 +67,7 @@ public sealed class AgentRunStopCoordinator(
         }
 
         AgentRunCheckpointRecord? requestedCheckpoint = null;
-        var commands = new List<AgentShellCommandReservation>();
+        var commands = new List<AgentRunShellCommands.Ownership>();
         foreach (var session in sessions)
         {
             AgentActiveRunHandle? activeRun;

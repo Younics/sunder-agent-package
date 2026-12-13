@@ -385,7 +385,7 @@ internal static partial class HostFileSystemExecutor
                    StringComparison.OrdinalIgnoreCase);
     }
 
-    private static FileStream OpenReadStream(LocalSecureHandle handle)
+    internal static FileStream OpenReadStream(LocalSecureHandle handle)
         => new(handle.DuplicateHandle(), FileAccess.Read, 64 * 1024, isAsync: false);
 
     private static async Task<AgentFileReadResult> ReadMediaAsync(FileStream stream, string path, long length,

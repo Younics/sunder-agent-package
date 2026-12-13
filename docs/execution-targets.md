@@ -117,6 +117,22 @@ With the optional `younics.ai.agent.execution.commands` contract selected, Shell
 
 `foregroundWaitSeconds` limits how long a dispatcher-owned run waits for a command; `timeoutSeconds` limits the process itself. Committed Steer input can end the foreground wait early. Queue leaves that wait alone. Caller-owned execution stays joined and cancels its process on caller cancellation. **Session actions → Stop session work** also reaches detached commands between turns.
 
+A detached receipt says `queued` when the target has accepted Start but has not confirmed launch, `running` after launch, or `unconfirmed` if the reply was lost and the ticket is still reserved. The v1 target page stays `reserved` until launch. Check **Commands** using the command ID instead of starting another copy. The originating session receives one transcript notice when the command ends. The notice contains status only; command output remains in **Commands**.
+
+If the provider disconnects, **Commands** shows `unconfirmed` and resumes checking when the original provider returns. If that provider confirms it no longer has the ticket, the panel shows `final status unavailable` and stops checking. Neither state authorizes another launch.
+
+### Serving a static site while editing
+
+On a selected Local or Docker target advertising `loopback-server` and a live command provider, use the Shell built-in with an explicit public directory:
+
+```json
+{"command":"sunder:serve 8765","workingDirectory":"spike","foregroundWaitSeconds":1,"timeoutSeconds":3600}
+```
+
+Open `http://127.0.0.1:8765/` on the host. Each site needs its own port (1024–65535). Shell approval covers serving the directory to local clients. The server handles GET and HEAD for static web assets up to 16 MiB each. Directory requests resolve to `index.html`; hidden paths, links, directory listings and writes are rejected.
+
+The listener reads through the retained directory handle so workspace edits are visible on reload. Docker verifies the configured bind mount before handing off the directory and rejects nested mounts within the site. Serving releases the writer and Docker lease. Running an arbitrary command such as `python -m http.server` holds the writer until exit.
+
 ## Workspace Editing And Migration
 
 An execution package commonly has three role-separated objects:

@@ -12,8 +12,18 @@ public sealed partial class AgentRunShellCommands
 {
     private const string Prefix = "run.shell-command.v1.";
     private readonly Channel<bool> _admissions = Channel.CreateBounded<bool>(1);
-    private enum Phase { Foreground, Detached, Stopping }
-    private sealed record Ownership(AgentShellCommandReservation Command, Phase State);
+    // The numeric values are part of the persisted v1 owner record.
+    internal enum Phase { Foreground = 0, Detached = 1, Stopping = 2, StoppingDetached = 3 }
+
+    internal sealed record Ownership(AgentShellCommandReservation Command, Phase State, string ToolId = "shell")
+    {
+        internal AgentDurableRunKey Run => new(Command.RunId, Command.SessionId, Command.RunRevision);
+        internal AgentToolNotice Notice => new(Command.CommandId, Run, Command.ToolCallId, ToolId,
+            AgentShellCommandReservation.ShellPackage, Command.PackageId);
+        internal bool IsDetached => State is Phase.Detached or Phase.StoppingDetached;
+        internal bool IsStopping => State is Phase.Stopping or Phase.StoppingDetached;
+        internal Ownership Stop() => this with { State = IsDetached ? Phase.StoppingDetached : Phase.Stopping };
+    }
 
     private static string Key(AgentShellCommandReservation command) => $"{Prefix}{command.SessionId:N}.{command.CommandId:N}";
     private async Task<Ownership?> ReadOwnershipAsync(string key, CancellationToken token)
@@ -30,33 +40,25 @@ public sealed partial class AgentRunShellCommands
 
     // The session gate excludes new admissions and detaches while Stop records
     // its intent, including tickets from already completed turns.
-    internal async Task<IReadOnlyList<AgentShellCommandReservation>> MarkStoppingAsync(Guid sessionId)
+    internal async Task<IReadOnlyList<Ownership>> MarkStoppingAsync(Guid sessionId)
     {
-        var result = new List<AgentShellCommandReservation>();
+        var result = new List<Ownership>();
         var keys = await package.Storage.State.ListKeysAsync($"{Prefix}{sessionId:N}.").ConfigureAwait(false);
         foreach (var key in keys)
-            if (await ReadOwnershipAsync(key, default).ConfigureAwait(false) is { } row)
-            {
-                await SaveAsync(row with { State = Phase.Stopping }, default).ConfigureAwait(false);
-                result.Add(row.Command);
-            }
+        {
+            if (await ReadOwnershipAsync(key, default).ConfigureAwait(false) is not { } row) continue;
+            var stopping = row.Stop();
+            await SaveAsync(stopping, default).ConfigureAwait(false);
+            result.Add(stopping);
+        }
         return result;
     }
 
-    internal async Task CancelAsync(IReadOnlyList<AgentShellCommandReservation> commands, CancellationToken token = default)
+    internal async Task CancelAsync(IReadOnlyList<Ownership> commands, CancellationToken token = default)
     {
         if (commands.Count == 0) return;
         var catalog = await providers.ListAsync(token).ConfigureAwait(false);
-        await Task.WhenAll(commands.Select(command => CancelAsync(command, catalog, token))).ConfigureAwait(false);
-    }
-
-    private async Task CancelAsync(AgentShellCommandReservation command, ServiceProviderCatalog<AgentServices.IExecutionCommandsService> catalog,
-        CancellationToken token)
-    {
-        if (FindIssuer(command, catalog) is not { } issuer) return;
-        try { await issuer.Service.CancelCommandAsync(Ticket(command), token).ConfigureAwait(false); }
-        catch (SunderRpcException error) when (error.Error.Code == "agent.execution.command-unavailable") { }
-        await ForgetAsync(command, token).ConfigureAwait(false);
+        await Task.WhenAll(commands.Select(row => ResolveAsync(row, catalog, token))).ConfigureAwait(false);
     }
 
     private async Task CancelAfterFailureAsync(AgentShellCommandReservation command)
@@ -64,12 +66,14 @@ public sealed partial class AgentRunShellCommands
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
+            Ownership stopping;
             using (await transitions.EnterAsync(command.SessionId, budget.Token).ConfigureAwait(false))
             {
                 if (await ReadOwnershipAsync(Key(command), budget.Token).ConfigureAwait(false) is not { } row) return;
-                await SaveAsync(row with { State = Phase.Stopping }, budget.Token).ConfigureAwait(false);
+                stopping = row.Stop();
+                await SaveAsync(stopping, budget.Token).ConfigureAwait(false);
             }
-            await CancelAsync([command], budget.Token).ConfigureAwait(false);
+            await CancelAsync([stopping], budget.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is OperationCanceledException or SunderRpcException) { /* Reconciliation retries the durable stop. */ }
     }
@@ -87,7 +91,7 @@ public sealed partial class AgentRunShellCommands
         return true;
     }
 
-    private async Task<bool> ReconcileAsync(CancellationToken token)
+    internal async Task<bool> ReconcileAsync(CancellationToken token)
     {
         var keys = await package.Storage.State.ListKeysAsync(Prefix, token).ConfigureAwait(false);
         if (keys.Count == 0) return false;
@@ -110,29 +114,70 @@ public sealed partial class AgentRunShellCommands
         {
             if (await ReadOwnershipAsync(key, token).ConfigureAwait(false) is not { } current) return;
             row = current;
-            var command = current.Command;
-            var run = sessions.GetRun(command.RunId);
             // Read the phase and check the active handle under the detach gate. A
             // turn that detached and then completed must keep its command running.
-            if (row.State != Phase.Stopping && (run is null || run.Status is AgentDurableRunStatus.Stopped or AgentDurableRunStatus.Interrupted
-                || row.State == Phase.Foreground && !runs.IsCurrent(sessionId, command.RunId, command.RunRevision)))
+            if (!row.IsStopping && !HasOwner(row))
             {
-                row = row with { State = Phase.Stopping };
+                row = row.Stop();
                 await SaveAsync(row, token).ConfigureAwait(false);
             }
         }
-        if (row.State == Phase.Stopping)
-        {
-            await CancelAsync(row.Command, catalog, token).ConfigureAwait(false);
-            return;
-        }
-        if (row.State != Phase.Detached || FindIssuer(row.Command, catalog) is not { } issuer) return;
+        if (row.State != Phase.Foreground) await ResolveAsync(row, catalog, token).ConfigureAwait(false);
+    }
+
+    private bool HasOwner(Ownership row)
+    {
+        var run = sessions.GetRun(row.Command.RunId);
+        if (run?.Key != row.Run || run.Status is AgentDurableRunStatus.Stopped or AgentDurableRunStatus.Interrupted)
+            return false;
+        return row.IsDetached
+            ? sessions.Store.HasToolCall(row.Notice)
+            : runs.IsCurrent(row.Command.SessionId, row.Command.RunId, row.Command.RunRevision);
+    }
+
+    private async Task ResolveAsync(Ownership row, ServiceProviderCatalog<AgentServices.IExecutionCommandsService> catalog,
+        CancellationToken token)
+    {
+        var command = row.Command;
+        if (FindIssuer(command, catalog) is not { } issuer) return;
+        var ticket = Ticket(command);
+        AgentCommandPage? page = null;
         try
         {
-            var page = await issuer.Service.ReadCommandAsync(Ticket(row.Command), 0, 2, 0, token).ConfigureAwait(false);
-            if (!IsTerminal(page.State)) return;
+            if (row.IsStopping) await issuer.Service.CancelCommandAsync(ticket, token).ConfigureAwait(false);
+            if (row.IsDetached)
+            {
+                // A natural exit may have won the race with Cancel.
+                page = await issuer.Service.ReadCommandAsync(ticket, 0, 2, 0, token).ConfigureAwait(false);
+                if (!IsTerminal(page.State)) return;
+            }
         }
-        catch (SunderRpcException error) when (error.Error.Code == "agent.execution.command-unavailable") { }
-        await ForgetAsync(row.Command, token).ConfigureAwait(false);
+        catch (SunderRpcException error) when (AgentShellCommandReservation.IsTicketUnavailable(error))
+        {
+            // Settle the owner record without inventing an exit status.
+        }
+
+        using (await transitions.EnterAsync(command.SessionId, token).ConfigureAwait(false))
+        {
+            if (await ReadOwnershipAsync(Key(command), token).ConfigureAwait(false) is not { } current
+                || current.Command != command) return;
+            // The transcript and owner journal commit independently. The stable
+            // command ID makes delivery idempotent if deletion needs to be retried.
+            if (current.IsDetached && !sessions.TryRecordToolNotice(current.Notice, CompletionText(command.CommandId, page))) return;
+            await ForgetAsync(command, token).ConfigureAwait(false);
+        }
+    }
+
+    private static string CompletionText(Guid id, AgentCommandPage? page)
+    {
+        var outcome = page switch
+        {
+            { State: "completed", Result: { TimedOut: true } } => "timed out",
+            { State: "completed", Result: { } result } => $"exited with code {result.ExitCode}",
+            { State: "canceled" } => "was canceled",
+            { State: "failed" } => "failed",
+            _ => "has no confirmed final status",
+        };
+        return $"Shell command {id:D} {outcome}. Open Commands for its output.";
     }
 }

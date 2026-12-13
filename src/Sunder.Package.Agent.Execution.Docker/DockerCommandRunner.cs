@@ -7,7 +7,8 @@ namespace Sunder.Package.Agent.Execution.Docker;
 internal sealed class DockerCommandRunner(IPackageContext packageContext, DockerCliRunner dockerCliRunner) : IDockerCommandExecutor
 {
     // Docker's attached stdin belongs only to the supervisor. On EOF it signals
-    // its own verified process group; neither a PID file nor a second exec is used.
+    // its own verified process group. The leading record separator on fd 3
+    // acknowledges this supervisor's launch, not just the local Docker CLI's.
     private const string CommandSupervisor = """
         IFS=' ' read -r pid name state parent group rest < /proc/self/stat || exit 125
         if [ "$pid" != "$$" ] || [ "$group" != "$$" ]; then
@@ -15,6 +16,7 @@ internal sealed class DockerCommandRunner(IPackageContext packageContext, Docker
             exit 125
         fi
         (IFS= read -r unused <&4; kill -KILL 0) </dev/null >&2 &
+        printf '\036' >&3
         "$@" </dev/null >&3 2>&5 3>&- 4<&- 5>&-
         printf '%s' "$?"
         kill -KILL 0

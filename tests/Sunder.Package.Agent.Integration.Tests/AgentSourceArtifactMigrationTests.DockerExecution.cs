@@ -14,9 +14,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     {
         var covered = new HashSet<string>(StringComparer.Ordinal);
         var facets = (await Call("describe", () => client.DescribeAsync())).Facets;
-        Assert.Equal(liveCommands, facets.Contains("live-commands"));
-        Assert.Equal(liveCommands ? 10 : 9, facets.Count);
-        Assert.Contains("media-file-read", facets);
+        AssertExecutionFacets(facets, local: false, liveCommands);
         var unavailable = await Assert.ThrowsAsync<SunderRpcException>(() =>
             Call("resolve-resources", () => client.ResolveResourcesAsync(context, [])));
         Assert.Equal(SunderRpcErrorKind.Domain, unavailable.Error.Kind);

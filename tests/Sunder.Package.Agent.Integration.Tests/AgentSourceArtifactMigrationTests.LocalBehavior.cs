@@ -166,10 +166,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     private static async Task VerifyLocalExecution(AgentExecutionTargetContext context, string workspace, string outside, string shell,
         AgentServices.IExecutionTargetService client)
     {
-        var facets = (await client.DescribeAsync()).Facets;
-        Assert.Equal(11, facets.Count);
-        Assert.Contains("live-commands", facets);
-        Assert.Contains("media-file-read", facets);
+        AssertExecutionFacets((await client.DescribeAsync()).Facets, local: true);
         var generation = await client.ConfigurationGenerationAsync(context);
         Assert.Equal("ready", Json(await client.ReadinessAsync(context)).GetProperty("status").GetString());
         Assert.Equal(shell, (await client.ShellAsync(context)).ExecutablePath);

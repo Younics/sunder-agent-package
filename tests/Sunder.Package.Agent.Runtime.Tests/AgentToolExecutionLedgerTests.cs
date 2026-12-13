@@ -1,5 +1,6 @@
 extern alias AgentCore;
 
+using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Runtime;
@@ -186,6 +187,48 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.Equal(execution.OwnerPackageId, item.ToolOwnerPackageId);
         Assert.Equal(execution.ToolSchemaId, item.ToolSchemaId);
         Assert.Equal(execution.ToolSchemaVersion, item.ToolSchemaVersion);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ToolNoticeRequiresItsOriginalReceiptAndSurvivingTranscript(bool deleteSession)
+    {
+        using var scope = DurableRunTestScope.Create();
+        using var store = new AgentLocalStore(scope.Context);
+        var workspace = new AgentWorkspaceService(store).CreateWorkspace("Site");
+        var session = store.CreateSession("Preview", workspaceId: workspace.WorkspaceId);
+        var run = store.ReserveRun(session.SessionId, "profile", "Serve");
+        var started = store.TryStartRun(run.Key, run.Epoch, "Serve", [], null, "Running")!;
+        var epoch = started.Transition.Run.Epoch;
+        const string owner = "younics.ai.agent.tools.shell";
+        const string target = "younics.ai.agent.execution.local";
+        var preparation = Prepare("call", "shell", "{}", false, owner, executionTargetOwnerPackageId: target);
+        var execution = Assert.Single(store.TryPrepareToolExecutions(run.Key, epoch, [preparation])!).Execution;
+        Assert.NotNull(store.TryStartToolExecution(run.Key, epoch, execution.ExecutionId, execution.InvocationFingerprint));
+        var notice = new AgentToolNotice(Guid.NewGuid(), run.Key, execution.CallId, "shell", owner, target);
+        Assert.True(store.AppendToolNotice(notice, "Finished").Pending);
+        Assert.Null(store.GetTurn(notice.Id));
+
+        var result = store.TryCompleteToolExecution(run.Key, epoch, execution.ExecutionId, AgentToolExecutionStatus.Completed,
+            new("shell", "Running", StructuredPayloadJson: JsonSerializer.Serialize(new { commandId = notice.Id })), "completed")!;
+        Assert.NotNull(store.TryTransitionRun(run.Key, epoch, AgentRunStatus.Completed, "Done"));
+        Assert.Null(store.AppendToolNotice(notice with { Id = Guid.NewGuid() }, "Wrong command").Turn);
+        Assert.Null(store.AppendToolNotice(notice with { OwnerPackageId = "other" }, "Wrong owner").Turn);
+        Assert.Null(store.AppendToolNotice(notice with { ExecutionTargetOwnerPackageId = "other" }, "Wrong target").Turn);
+        Assert.Null(store.AppendToolNotice(notice with { Run = run.Key with { RunRevision = 42 } }, "Wrong run").Turn);
+        var turn = Assert.IsType<AgentTurnRecord>(store.AppendToolNotice(notice, "Finished").Turn);
+        Assert.True(turn.TurnSequence > result.ToolResultTurn.TurnSequence);
+        Assert.True(AgentToolNotice.IsNotice(store.GetTranscriptHeader(turn.TurnId)!));
+        Assert.Null(store.AppendToolNotice(notice, "Duplicate").Turn);
+        Assert.Single(store.ListTurns(session.SessionId), AgentToolNotice.IsNotice);
+
+        if (deleteSession) store.DeleteSessionTree(session.SessionId);
+        else store.RollbackTranscript(session.SessionId, started.UserTurn.TurnId);
+        var late = store.AppendToolNotice(notice, "Stale");
+        Assert.False(late.Pending);
+        Assert.Null(late.Turn);
+        Assert.Null(store.GetTurn(notice.Id));
     }
 
     [Fact]
