@@ -5,6 +5,7 @@ using System.Text.Json;
 using Avalonia.Headless.XUnit;
 using BuilderApp::Sunder.Package.Agent.Builder;
 using Sunder.App.Services;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
 using Xunit;
@@ -43,14 +44,17 @@ public sealed class BuilderJobCompositionTests
         finally { release.TrySetResult(); await gate; }
     }
 
-    [AvaloniaFact]
-    public async Task FailedJobThenQueuedSuccessorSettlesWithItsOwnJournalAndDispatcherAuthority()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedJobThenQueuedSuccessorSettlesWithItsOwnJournalAndDispatcherAuthority(bool settleDuringWrite)
     {
         using var files = RegressionTestPackageScope.Create();
         var publication = new AppPackageGenerationPublication();
         publication.Publish();
         var updates = new AppPackageStateUpdates(publication);
-        var journal = new BuilderJobJournal(new GuardedStorage(new BuilderJobJournalFiles(files.Context), publication), updates);
+        var storage = new GuardedStorage(new BuilderJobJournalFiles(files.Context), publication);
+        var journal = new BuilderJobJournal(storage, updates);
         await using var queue = new BackgroundTaskQueueService(maxParallelism: 1);
         var backend = new Backend();
         await using var application = new BuilderProjectApplicationService(backend, new Store(), new(queue), journal);
@@ -73,8 +77,26 @@ public sealed class BuilderJobCompositionTests
             backend.ReleaseFirst.SetResult();
             Assert.Equal("failed", (await first.WaitAsync(TimeSpan.FromSeconds(5))).State);
             await backend.SecondRead.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (settleDuringWrite)
+            {
+                storage.WriteGate = new AsyncGate();
+                backend.ReleaseSecond.SetResult();
+                await storage.WriteGate.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
             using var handoff = publication.BeginDataHandoff();
-            backend.ReleaseSecond.SetResult();
+            if (storage.WriteGate is { } writeGate)
+            {
+                // Deliver the job cancellation while the App has a mutation in flight.
+                await RenderedViewWaits.WaitUntilAsync(() => queue.ListTasks().Any(t => t.State == BackgroundTaskState.Cancelling));
+                Assert.False(handoff.Drained.IsCompleted);
+                writeGate.Release();
+            }
+            else
+            {
+                backend.ReleaseSecond.SetResult();
+            }
+
             // The successor was already accepted. Its exact terminal read/cleanup must
             // persist under its own authority even though new App admission is closed.
             Assert.Equal("succeeded", (await second.WaitAsync(TimeSpan.FromSeconds(5))).State);
@@ -83,22 +105,29 @@ public sealed class BuilderJobCompositionTests
             Assert.Contains(presented, snapshot => snapshot.Id == "second-job" && snapshot.State == "succeeded");
             using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(files.RootPath, "builder-admission/journal.v1.json")));
             Assert.Empty(document.RootElement.GetProperty("pending").EnumerateArray());
-            Assert.Equal(2, document.RootElement.GetProperty("completed").GetArrayLength());
+            Assert.Equal(new[] { "failed", "succeeded" }, document.RootElement.GetProperty("completed").EnumerateArray()
+                .Select(row => row.GetProperty("lastSnapshot").GetProperty("state").GetString()));
         }
         finally
         {
             backend.ReleaseFirst.TrySetResult();
             backend.ReleaseSecond.TrySetResult();
+            storage.WriteGate?.Release();
             await Task.WhenAll(first, second);
         }
     }
 
     private sealed class GuardedStorage(BuilderJobJournalFiles files, AppPackageGenerationPublication publication) : IBuilderJobJournalStorage
     {
+        public AsyncGate? WriteGate { get; set; }
         public Task<IAsyncDisposable> EnterAsync(CancellationToken token) => files.EnterAsync(token);
         public Task<byte[]?> ReadAsync(CancellationToken token) => files.ReadAsync(token);
         public Task WriteAsync(byte[] bytes, CancellationToken token)
-            => publication.RunDataMutationAsync(() => files.WriteAsync(bytes, token), token);
+            => publication.RunDataMutationAsync(async () =>
+            {
+                if (WriteGate is { } gate) await gate.EnterAndWaitAsync();
+                await files.WriteAsync(bytes, token);
+            }, token);
     }
 
     private sealed class Backend : IBuilderBackend
