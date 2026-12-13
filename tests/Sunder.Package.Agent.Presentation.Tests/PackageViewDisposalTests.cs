@@ -106,7 +106,7 @@ public sealed class PackageViewDisposalTests
     }
 
     [AvaloniaFact]
-    public async Task MemoryInspectorView_DisposeCancelsOwnedViewModelLoad()
+    public async Task MemoryInspectorView_OnlyModelDisposalCancelsTheBorrowedLoad()
     {
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
@@ -144,6 +144,8 @@ public sealed class PackageViewDisposalTests
         await embeddingProvider.ReadinessStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         view.Dispose();
+        Assert.False(embeddingProvider.CancellationObserved.Task.IsCompleted);
+        viewModel.Dispose();
         await embeddingProvider.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => navigation);
 
@@ -152,7 +154,7 @@ public sealed class PackageViewDisposalTests
     }
 
     [AvaloniaFact]
-    public async Task McpView_DisposeStopsOwnedViewModelFromReloading()
+    public async Task McpView_BorrowsModelUntilItsOwnerStopsReloading()
     {
         using var scope = RegressionTestPackageScope.Create();
         var catalog = new McpServerCatalogService(scope.Context);
@@ -165,6 +167,8 @@ public sealed class PackageViewDisposalTests
 
         view.Dispose();
         view.Dispose();
+        Assert.False(viewModel.IsDisposed);
+        viewModel.Dispose();
         await catalog.SaveServerAsync(CreateMcpServer("created-after-disposal"), EmptyValues, EmptyValues);
         await Task.Delay(50);
 
@@ -173,7 +177,7 @@ public sealed class PackageViewDisposalTests
     }
 
     [AvaloniaFact]
-    public async Task SkillsView_DisposeStopsOwnedViewModelFromReloading()
+    public async Task SkillsView_BorrowsModelUntilItsOwnerStopsReloading()
     {
         using var scope = RegressionTestPackageScope.Create();
         var store = new SkillStore(scope.Context);
@@ -186,6 +190,8 @@ public sealed class PackageViewDisposalTests
 
         view.Dispose();
         view.Dispose();
+        Assert.False(viewModel.IsDisposed);
+        viewModel.Dispose();
         store.SaveSkill(CreateSkill("created-after-disposal"));
 
         Assert.Null(view.DataContext);
@@ -193,7 +199,7 @@ public sealed class PackageViewDisposalTests
     }
 
     [AvaloniaFact]
-    public async Task SubagentsView_DisposeStopsOwnedViewModelFromReloading()
+    public async Task SubagentsView_BorrowsModelUntilItsOwnerStopsReloading()
     {
         using var scope = RegressionTestPackageScope.Create();
         var service = new SubagentService(new SubagentStore(scope.Context));
@@ -207,6 +213,8 @@ public sealed class PackageViewDisposalTests
 
         view.Dispose();
         view.Dispose();
+        Assert.True(viewModel.CanNavigateSubagents);
+        viewModel.Dispose();
         service.CreateSubagent("Created after disposal");
 
         Assert.Null(view.DataContext);
@@ -214,7 +222,7 @@ public sealed class PackageViewDisposalTests
     }
 
     [AvaloniaFact]
-    public async Task SubsessionsView_DisposeStopsOwnedViewModelFromReloading()
+    public async Task SubsessionsView_DetachesBeforeModelRetiresOnCurrentAndLegacyApps()
     {
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
@@ -232,6 +240,12 @@ public sealed class PackageViewDisposalTests
 
         view.Dispose();
         view.Dispose();
+        var detailed = !viewModel.IsDetailedTranscript;
+        viewModel.IsDetailedTranscript = detailed;
+        Assert.Equal(detailed, viewModel.IsDetailedTranscript);
+        viewModel.Dispose();
+        // Older Apps release the data context before the provider releases it again.
+        viewModel.Dispose();
         services.SessionService.CreateSession("Created after disposal", parentSessionId: parent.SessionId);
 
         Assert.Null(view.DataContext);

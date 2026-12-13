@@ -50,7 +50,7 @@ public sealed class SubsessionNavigationTests
         using var catalog = new RegressionTestExtensionCatalog();
         catalog.AddRuntimeCatalog(new SubsessionRuntimeCatalogServiceProxy(runtime));
         using var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, catalog);
-        var viewModel = runtimeAdapter.CreateViewModel();
+        using var viewModel = runtimeAdapter.CreateViewModel();
         // This legacy flat-page fixture owns Detailed's single-publication contract.
         viewModel.IsDetailedTranscript = true;
         using var view = new SubsessionsView(viewModel);
@@ -190,6 +190,7 @@ public sealed class SubsessionNavigationTests
         using var scope = harness.Scope;
         using var catalog = harness.Catalog;
         using var runtimeAdapter = harness.RuntimeAdapter;
+        using var viewModel = harness.ViewModel;
         using var view = harness.View;
         var window = harness.Window;
         try
@@ -267,6 +268,7 @@ public sealed class SubsessionNavigationTests
         using var scope = harness.Scope;
         using var catalog = harness.Catalog;
         using var runtimeAdapter = harness.RuntimeAdapter;
+        using var viewModel = harness.ViewModel;
         using var view = harness.View;
         var window = harness.Window;
         try
@@ -371,7 +373,7 @@ public sealed class SubsessionNavigationTests
         using var catalog = new RegressionTestExtensionCatalog();
         catalog.AddRuntimeCatalog(new SubsessionRuntimeCatalogServiceProxy(runtime));
         using var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, catalog);
-        var viewModel = runtimeAdapter.CreateViewModel();
+        using var viewModel = runtimeAdapter.CreateViewModel();
         viewModel.IsDetailedTranscript = true;
         using var view = new SubsessionsView(viewModel);
         var window = new Window { Width = 900, Height = 500, Content = view };
@@ -451,7 +453,7 @@ public sealed class SubsessionNavigationTests
     public async Task SubsessionsView_OrdinaryInitializationFailureOpensWithVisibleRetry()
     {
         using var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(new ThrowingRpcClient());
-        var viewModel = runtimeAdapter.CreateViewModel();
+        using var viewModel = runtimeAdapter.CreateViewModel();
         using var view = new SubsessionsView(viewModel);
         var window = new Window { Width = 800, Height = 500, Content = view };
         window.Show();
@@ -473,7 +475,7 @@ public sealed class SubsessionNavigationTests
     public async Task SubsessionsView_AnchoredInitializationFailureCompletesVisibleFallbackPlacement()
     {
         using var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(new ThrowingRpcClient());
-        var viewModel = runtimeAdapter.CreateViewModel();
+        using var viewModel = runtimeAdapter.CreateViewModel();
         using var view = new SubsessionsView(viewModel);
         var window = new Window { Width = 800, Height = 500, Content = view };
         window.Show();
@@ -523,7 +525,7 @@ public sealed class SubsessionNavigationTests
         services.ExtensionCatalog.AddRuntimeCatalog(
             new AgentRuntimeCatalog(services.SessionService, profileService, services.WorkspaceService));
         using var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
-        var viewModel = runtimeAdapter.CreateViewModel();
+        using var viewModel = runtimeAdapter.CreateViewModel();
         using var view = new SubsessionsView(viewModel);
         var window = new Window { Width = 800, Height = 500, Content = view };
         window.Show();

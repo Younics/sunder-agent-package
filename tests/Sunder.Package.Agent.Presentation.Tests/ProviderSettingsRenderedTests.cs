@@ -59,8 +59,7 @@ public sealed partial class ProviderSettingsRenderedTests
         var view = provider.GetRequiredService<Control>();
         view.DataContext = new object();
 
-        // The shell retires cached controls on its UI dispatcher before it drains
-        // the generated composition's singleton service container off-thread.
+        // Legacy Apps can release a DI-created control again off the dispatcher.
         Assert.IsAssignableFrom<IDisposable>(view).Dispose();
         Assert.Null(view.DataContext);
         await Task.Run(async () =>
@@ -84,7 +83,7 @@ public sealed partial class ProviderSettingsRenderedTests
         new DockerApp::Sunder.Generated.Package.AppModule()
             .ConfigureAppServices(services, scope.Context);
         await using var provider = services.BuildServiceProvider();
-        using var view = provider.GetRequiredService<DockerExecutionSettingsView>();
+        var view = provider.GetRequiredService<DockerExecutionSettingsView>();
         var viewModel = Assert.IsType<DockerExecutionSettingsViewModel>(view.DataContext);
         var source = new Border();
         var candidateHost = new ContentControl
@@ -170,7 +169,7 @@ public sealed partial class ProviderSettingsRenderedTests
     public void OpenAiSettingsView_HasBoundAuthorizeButton()
     {
         using var scope = RegressionTestPackageScope.Create();
-        var viewModel = new OpenAiSettingsViewModel(
+        using var viewModel = new OpenAiSettingsViewModel(
             scope.Context,
             new ConnectedOpenAiManagementClient(isConnected: false));
         using var view = new OpenAiSettingsView(viewModel);
@@ -189,7 +188,7 @@ public sealed partial class ProviderSettingsRenderedTests
         var management = new ConnectedOpenAiManagementClient { HoldCheck = true };
         await new OpenAiSettingsDisplay([ConnectedOpenAiManagementClient.Work with { NeedsCheck = true }], "work", true, null)
             .SaveAsync(scope.Context, default);
-        var viewModel = new OpenAiSettingsViewModel(scope.Context, management);
+        using var viewModel = new OpenAiSettingsViewModel(scope.Context, management);
         using var view = new OpenAiSettingsView(viewModel);
         var lifecycle = Assert.IsAssignableFrom<IPackageViewNavigationPreparationTarget>(view.DataContext);
         var navigation = new PackageViewNavigationContext("settings:younics.ai.agent.provider.openai", new Dictionary<string, string?>());
@@ -242,7 +241,7 @@ public sealed partial class ProviderSettingsRenderedTests
         using var scope = RegressionTestPackageScope.Create();
         var missingConsent = new OpenAiChatGptAccountOption("other", "Other · alex@example.test", true, false);
         var management = new ConnectedOpenAiManagementClient { Other = missingConsent };
-        var model = new OpenAiSettingsViewModel(scope.Context, management);
+        using var model = new OpenAiSettingsViewModel(scope.Context, management);
         using var view = new OpenAiSettingsView(model);
         await model.InitializeAsync();
         var window = new Window { Content = view, Width = 375, Height = 650 };

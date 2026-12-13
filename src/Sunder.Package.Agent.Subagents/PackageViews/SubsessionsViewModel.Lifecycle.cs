@@ -130,14 +130,15 @@ public sealed partial class SubsessionsViewModel
 
     public void Dispose()
     {
-        _transcriptModeCancellation?.Cancel();
-        _transcriptModeCancellation?.Dispose();
         if (_disposed)
         {
             return;
         }
 
         _disposed = true;
+        _transcriptModeCancellation?.Cancel();
+        _transcriptModeCancellation?.Dispose();
+        _transcriptModeCancellation = null;
         Interlocked.Increment(ref _navigationHighlightGeneration);
         _navigationHighlightCancellation?.Cancel();
         _navigationHighlightCancellation?.Dispose();

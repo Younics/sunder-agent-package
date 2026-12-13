@@ -54,7 +54,8 @@ public sealed class TranscriptLargeActivityViewTests
         SeedLargeActivity(new AgentLocalStore(scope.Context).DatabasePath, session.SessionId, count);
         services.ExtensionCatalog.AddRuntimeCatalog(new AgentRuntimeCatalog(services.SessionService, profiles, services.WorkspaceService));
         using var adapter = subsessions ? new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog) : null;
-        using var lifetime = subsessions ? (IDisposable)new SubsessionsView(adapter!.CreateViewModel()) : CreateAgentChatView(scope, services, profiles);
+        using var model = adapter?.CreateViewModel();
+        using var lifetime = model is not null ? (IDisposable)new SubsessionsView(model) : CreateAgentChatView(scope, services, profiles);
         var view = (Control)lifetime;
         var window = new Window { Width = 850, Height = 700, Content = view };
         window.Show();

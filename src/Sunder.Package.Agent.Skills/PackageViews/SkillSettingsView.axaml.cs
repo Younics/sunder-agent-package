@@ -13,7 +13,6 @@ public partial class SkillSettingsView : UserControl, IDisposable
 {
     private readonly AdaptiveMasterDetail _adaptiveLayout;
     private PresentationOperationObserver _operations;
-    private SkillSettingsViewModel? _viewModel;
     private bool _disposed;
 
     public SkillSettingsView()
@@ -37,7 +36,6 @@ public partial class SkillSettingsView : UserControl, IDisposable
     public SkillSettingsView(SkillSettingsViewModel viewModel)
         : this()
     {
-        _viewModel = viewModel;
         DataContext = viewModel;
     }
 
@@ -65,9 +63,7 @@ public partial class SkillSettingsView : UserControl, IDisposable
         _disposed = true;
         _operations.Dispose();
         _adaptiveLayout.Dispose();
-        _viewModel?.Dispose();
         DataContext = null;
-        _viewModel = null;
     }
 
     private void OnSkillItemTapped(object? sender, TappedEventArgs e)

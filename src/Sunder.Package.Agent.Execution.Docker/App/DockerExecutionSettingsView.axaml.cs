@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Execution.Docker;
 [Sunder.Sdk.Packaging.SunderPackageSettingsView(ViewModel = typeof(DockerExecutionSettingsViewModel))]
 public partial class DockerExecutionSettingsView : UserControl, IDisposable
 {
-    private DockerExecutionSettingsViewModel? _viewModel;
     private PresentationOperationObserver _operations;
     private bool _disposed;
 
@@ -22,7 +21,6 @@ public partial class DockerExecutionSettingsView : UserControl, IDisposable
     public DockerExecutionSettingsView(DockerExecutionSettingsViewModel viewModel)
         : this()
     {
-        _viewModel = viewModel;
         DataContext = viewModel;
     }
 
@@ -49,8 +47,6 @@ public partial class DockerExecutionSettingsView : UserControl, IDisposable
         _disposed = true;
         _operations.Dispose();
         DataContext = null;
-        _viewModel?.Dispose();
-        _viewModel = null;
     }
 
     private void OnChooseDockerCliClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

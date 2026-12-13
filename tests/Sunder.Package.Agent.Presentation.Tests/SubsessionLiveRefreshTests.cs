@@ -46,7 +46,7 @@ public sealed class SubsessionLiveRefreshTests
             AgentRoleBoundary.As<Sunder.Generated.Packages.Younics_Ai_Agent_Services.IRuntimeCatalogService>(catalog))
         { InitialWatchResetForwarded = initialResetForwarded });
         using var adapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
-        var model = adapter.CreateViewModel();
+        using var model = adapter.CreateViewModel();
         using var view = new SubsessionsView(model);
         var window = new Window { Width = 820, Height = 700, Content = view };
         window.Show();
@@ -136,7 +136,7 @@ public sealed class SubsessionLiveRefreshTests
         { InitialWatchResetForwarded = initialResetForwarded };
         services.ExtensionCatalog.AddRuntimeCatalog(proxy);
         using var adapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
-        var model = adapter.CreateViewModel();
+        using var model = adapter.CreateViewModel();
         using var view = new SubsessionsView(model);
         var window = new Window { Width = 820, Height = 700, Content = view };
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

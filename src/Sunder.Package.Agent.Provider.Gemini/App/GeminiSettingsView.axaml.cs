@@ -5,7 +5,6 @@ namespace Sunder.Package.Agent.Provider.Gemini;
 [Sunder.Sdk.Packaging.SunderPackageSettingsView(ViewModel = typeof(GeminiSettingsViewModel))]
 public partial class GeminiSettingsView : UserControl, IDisposable
 {
-    private GeminiSettingsViewModel? _viewModel;
     private int _disposed;
 
     public GeminiSettingsView()
@@ -17,7 +16,6 @@ public partial class GeminiSettingsView : UserControl, IDisposable
     public GeminiSettingsView(GeminiSettingsViewModel viewModel)
         : this()
     {
-        _viewModel = viewModel;
         DataContext = viewModel;
     }
 
@@ -25,7 +23,5 @@ public partial class GeminiSettingsView : UserControl, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         DataContext = null;
-        _viewModel?.Dispose();
-        _viewModel = null;
     }
 }
