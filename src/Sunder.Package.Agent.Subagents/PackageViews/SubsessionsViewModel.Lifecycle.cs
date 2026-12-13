@@ -139,10 +139,7 @@ public sealed partial class SubsessionsViewModel
         }
 
         _disposed = true;
-        Interlocked.Increment(ref _navigationHighlightGeneration);
-        _navigationHighlightCancellation?.Cancel();
-        _navigationHighlightCancellation?.Dispose();
-        _navigationHighlightCancellation = null;
+        InvalidateNavigationHighlight();
         _initialization.Dispose();
         if (_changeNotifications is not null)
         {

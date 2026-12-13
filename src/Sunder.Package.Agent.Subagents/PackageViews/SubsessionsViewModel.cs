@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
@@ -9,7 +8,6 @@ using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Package.Agent.Subagents.Runtime;
 using Sunder.Package.Agent.Subagents.Services;
 using Sunder.Sdk.Abstractions;
-using Sunder.Sdk.Avalonia.Theming;
 
 namespace Sunder.Package.Agent.Subagents.PackageViews;
 
@@ -19,10 +17,8 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     private const int OlderTranscriptTurnPageSize = 30;
     private const int TranscriptVisibleRowLimit = 60;
     private const string ListRefreshChannel = "subsessions-list";
-    private const string NavigationChannel = "subsessions-navigation";
 
     private readonly IPresentationDispatcher _uiDispatcher;
-    private readonly TimeProvider _timeProvider;
     private readonly TranscriptTimelineState<SubsessionTranscriptRowViewModel> _timeline;
     private readonly TranscriptActivityProjection<SubsessionTranscriptRowViewModel> _transcriptItemsProjection;
     private readonly ActivityTicker _activityTicker = new();
@@ -40,8 +36,6 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     private ISubsessionCheckpointReader? _checkpointReader;
     private ISubsessionTranscriptPageReader? _transcriptReader;
     private ISubsessionChangeNotifications? _changeNotifications;
-    private CancellationTokenSource? _navigationHighlightCancellation;
-    private long _navigationHighlightGeneration;
     private Task _transcriptLoadOperation = Task.CompletedTask;
     private int _forceRuntimeTranscriptRefresh;
     private int _suppressAutomaticTranscriptLoad;
@@ -54,7 +48,7 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
         TimeProvider? timeProvider)
     {
         _uiDispatcher = uiDispatcher;
-        _timeProvider = timeProvider ?? TimeProvider.System;
+        _highlightTimeProvider = timeProvider ?? TimeProvider.System;
         _tasks = new PresentationTaskScope((exception, token) => _uiDispatcher.InvokeAsync(() =>
         {
             if (!_disposed)
@@ -171,10 +165,6 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     public bool CanLoadNewerTranscriptRows => _timeline.CanLoadNewer && SelectedSubsession is not null;
 
     public bool IsSelectedSubsessionRunActive => SelectedSubsession?.IsRunActive == true;
-
-    internal object? NavigationAnchorKey { get; private set; }
-
-    internal long? NavigationSelectionAuthorityRevision { get; private set; }
 
     public SubsessionListItemViewModel? SelectedSubsession
     {
@@ -649,8 +639,7 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     {
         if (e.PropertyName == nameof(KeyedAdaptiveListDetailState<Guid, SubsessionListItemViewModel>.SelectedItem))
         {
-            NavigationAnchorKey = null;
-            NavigationSelectionAuthorityRevision = null;
+            ClearNavigationPlacement();
             OnPropertyChanged(nameof(SelectedSubsession));
             OnPropertyChanged(nameof(HasSelectedSubsession));
             OnPropertyChanged(nameof(IsSelectedSubsessionRunActive));
@@ -688,15 +677,6 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowCompactDetail));
         OnPropertyChanged(nameof(ShowListPane));
         OnPropertyChanged(nameof(ShowDetailPane));
-    }
-
-    private void CancelNavigation()
-    {
-        _requests.Invalidate(NavigationChannel);
-        _preparingAnchoredNavigation = null;
-        _anchoredNavigationTarget = null;
-        NavigationAnchorKey = null;
-        NavigationSelectionAuthorityRevision = null;
     }
 
     private void RunWithAutomaticTranscriptLoadSuppressed(Action action, bool suppress = true)
@@ -792,12 +772,4 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
         }
         MergeRunActivities(catalog.Activities);
     }
-
-    private static Guid? TryGetSessionId(IReadOnlyDictionary<string, string?> parameters)
-        => parameters.TryGetValue(
-               SubagentConstants.SubsessionNavigationSessionIdKey,
-               out var value)
-           && Guid.TryParse(value, out var sessionId)
-            ? sessionId
-            : null;
 }
