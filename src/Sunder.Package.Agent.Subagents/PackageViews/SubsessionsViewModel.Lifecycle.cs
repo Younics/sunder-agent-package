@@ -40,8 +40,9 @@ public sealed partial class SubsessionsViewModel
         ISubsessionTranscriptPageReader transcriptReader,
         ISubsessionChangeNotifications changeNotifications,
         IPresentationDispatcher uiDispatcher,
-        PresentationOperationObserver? operationObserver = null)
-        : this(null, uiDispatcher, operationObserver)
+        PresentationOperationObserver? operationObserver = null,
+        TimeProvider? timeProvider = null)
+        : this(null, uiDispatcher, operationObserver, timeProvider)
     {
         SetRuntimePorts(sessionReader, checkpointReader, transcriptReader, changeNotifications);
     }
