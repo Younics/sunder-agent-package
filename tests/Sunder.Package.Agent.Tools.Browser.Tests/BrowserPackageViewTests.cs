@@ -68,15 +68,58 @@ public sealed class BrowserPackageViewTests
         Task<JsonElement> ClickAsync(JsonElement target) => rpc.InvokeAsync(provider.Endpoint, "browser-surface", "send-input",
             JsonSerializer.SerializeToElement(new { target, action = "click", x = 50, y = 50, deltaX = 0, deltaY = 0, value = (string?)null })).AsTask();
 
+        async Task<JsonElement> ReadFrameAsync(JsonElement target, string? previousHash = null, CancellationToken token = default)
+        {
+            await using var scope = await rpc.CreateCallScopeAsync();
+            return await scope.InvokeAsync(provider.Endpoint, "browser-surface", "read-frame",
+                JsonSerializer.SerializeToElement(new { target, previousHash }), cancellationToken: token);
+        }
+
+        async Task AssertStaleTargetAsync(JsonElement target)
+        {
+            var frame = await Assert.ThrowsAsync<SunderRpcException>(() => ReadFrameAsync(target));
+            Assert.Equal((SunderRpcErrorKind.Domain, "browser.surface.unavailable"), (frame.Error.Kind, frame.Error.Code));
+            var click = await Assert.ThrowsAsync<SunderRpcException>(() => ClickAsync(target));
+            Assert.Equal((SunderRpcErrorKind.Domain, "browser.surface.unavailable"), (click.Error.Kind, click.Error.Code));
+        }
+
         var beforeResize = await CurrentTargetAsync();
         await fixture.InvokeAsync(new { action = "viewport", tabId, width = 390, height = 700 });
-        await Assert.ThrowsAsync<SunderRpcException>(() => ClickAsync(beforeResize));
+        await AssertStaleTargetAsync(beforeResize);
         var beforeReload = await CurrentTargetAsync();
         await fixture.InvokeAsync(new { action = "reload", tabId });
-        await Assert.ThrowsAsync<SunderRpcException>(() => ClickAsync(beforeReload));
+        await AssertStaleTargetAsync(beforeReload);
         Assert.Contains("Waiting", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
-        await ClickAsync(await CurrentTargetAsync());
+        var current = await CurrentTargetAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadFrameAsync(current, token: new CancellationToken(true)));
+        var frames = await Task.WhenAll(ReadFrameAsync(current), ReadFrameAsync(current));
+        var hash = frames[0].GetProperty("sha256").GetString();
+        Assert.Equal(hash, frames[1].GetProperty("sha256").GetString());
+        Assert.Equal(JsonValueKind.Null, (await ReadFrameAsync(current, hash)).ValueKind);
+        await ClickAsync(current);
         Assert.Contains("clicked", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
+        await fixture.InvokeAsync(new { action = "close", tabId });
+        await AssertStaleTargetAsync(current);
+
+        // High-entropy pixels exercise the panel's JPEG budget independently of
+        // the tool's PNG screenshot. The target must still use full coordinates.
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "large.html"), """
+            <canvas width="2048" height="2048"></canvas><script>
+            const ctx = document.querySelector("canvas").getContext("2d");
+            const image = ctx.createImageData(2048, 2048);
+            for (let i = 0; i < image.data.length; i += 65536)
+                crypto.getRandomValues(image.data.subarray(i, i + 65536));
+            for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
+            ctx.putImageData(image, 0, 0);
+            </script>
+            """);
+        var large = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "large.html" }));
+        await fixture.InvokeAsync(new { action = "viewport", tabId = large, width = 2048, height = 2048 });
+        var full = await CurrentTargetAsync();
+        var compressed = await ReadFrameAsync(full);
+        Assert.Equal("image/jpeg", compressed.GetProperty("mediaType").GetString());
+        Assert.InRange(compressed.GetProperty("length").GetInt64(), 1, 2 * 1024 * 1024);
+        Assert.Equal(2048, (await CurrentTargetAsync()).GetProperty("width").GetInt32());
     }
 
     [DesktopBrowserFact]
@@ -104,15 +147,26 @@ public sealed class BrowserPackageViewTests
             window.Show();
             try
             {
-                await File.WriteAllTextAsync(Path.Combine(fixture.Root, "one.html"), """
-                    <!doctype html><title>Shared tab</title><body style="background:#aac">
+                var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "spike", "rapids")).FullName;
+                await File.WriteAllTextAsync(Path.Combine(directory, "index.html"), """
+                    <!doctype html><title>Shared tab</title><link rel="stylesheet" href="rapids.css">
                     <input id="name" style="position:absolute;left:0;top:0;width:150px;height:40px" oninput="result.textContent=this.value">
-                    <button id="choose" style="position:absolute;left:0;top:60px;width:150px;height:40px"
-                    onclick="document.body.style.background='green';result.textContent+=' selected'">Choose</button>
+                    <button id="choose" style="position:absolute;left:0;top:60px;width:150px;height:40px">Choose</button>
                     <p id="result" style="position:absolute;top:120px">Waiting</p>
+                    <script src="sim.js"></script><script src="play.js"></script>
                     """, deadline.Token);
+                await File.WriteAllTextAsync(Path.Combine(directory, "rapids.css"), "body.selected { background: green }", deadline.Token);
+                await File.WriteAllTextAsync(Path.Combine(directory, "sim.js"), "function select() { result.textContent += ' selected'; }", deadline.Token);
+                await File.WriteAllTextAsync(Path.Combine(directory, "play.js"),
+                    "choose.onclick = () => { select(); document.body.className = 'selected'; };", deadline.Token);
                 await File.WriteAllTextAsync(Path.Combine(fixture.Root, "two.html"), "<title>Other</title>Sibling tab", deadline.Token);
-                var first = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "one.html" }));
+                var first = BrowserFixture.TabId(await fixture.InvokeAsync(new
+                {
+                    action = "preview", path = "spike/rapids/index.html", assets = new[] { "rapids.css", "sim.js", "play.js" },
+                }));
+                var image = view.FindControl<Image>("ViewportImage")!;
+                await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 1000, Height: 740 } }, deadline.Token);
+                Assert.Null(((RegressionTestRpcClient)fixture.ViewRpc).State.LastInvocationFailure);
                 var second = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "two.html" }));
                 await UntilAsync(() => shell.Parameters?.GetValueOrDefault("tabId") == second.ToString("D"), deadline.Token);
                 await fixture.InvokeAsync(new { action = "viewport", tabId = first, width = 390, height = 700 });
@@ -121,7 +175,6 @@ public sealed class BrowserPackageViewTests
                 Assert.Equal(BrowserView.ViewId, shell.OpenedViewId);
                 Assert.Equal(fixture.SessionId.ToString("D"), shell.Parameters!["sessionId"]);
                 await view.OnNavigatedToAsync(new(shell.OpenedViewId!, shell.Parameters), deadline.Token);
-                var image = view.FindControl<Image>("ViewportImage")!;
                 await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 390, Height: 700 } }, deadline.Token);
 
                 var host = view.FindControl<Grid>("ViewportHost")!;

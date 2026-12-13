@@ -30,10 +30,10 @@ public sealed partial class BrowserTabs : IAsyncDisposable
     }
 
     private BrowserTab Find(Guid session, Guid id)
-        => FindOpenTab(session, id) ?? throw new ArgumentException("That browser tab is not open in this session.");
+        => FindOpenTab(session, id) ?? throw new BrowserTabUnavailableException("That browser tab is not open in this session.");
 
     private BrowserTab? FindOpenTab(Guid session, Guid id)
-        => _tabs.TryGetValue(id, out var tab) && tab.SessionId == session && !tab.Page.IsClosed ? tab : null;
+        => _tabs.TryGetValue(id, out var tab) && tab.SessionId == session && tab.IsOpen ? tab : null;
 
     internal async Task<BrowserOutput> ExecuteAsync(Guid session, BrowserCommand command, BrowserPreview? preview,
         IReadOnlyList<string> approvedReferences, CancellationToken token)
@@ -47,7 +47,7 @@ public sealed partial class BrowserTabs : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (command.Action == "tabs")
                 return new("Browser tabs in this session", JsonSerializer.Serialize(_tabs.Values
-                    .Where(item => item.SessionId == session && !item.Page.IsClosed).Select(item => item.Describe())));
+                    .Where(item => item.SessionId == session && item.IsOpen).Select(item => item.Describe())));
             if (creating)
                 tab = await CreateTabAsync(session, preview, token);
             else tab = Find(session, command.TabId!.Value);
@@ -89,6 +89,10 @@ public sealed partial class BrowserTabs : IAsyncDisposable
         async Task<BrowserOutput> VisitAsync(string document)
         {
             var result = await tab.ApplyAsync(command, document, token);
+            // Registration reserves capacity and lets session cleanup find the
+            // page. Publish it only after the first authorized snapshot succeeds.
+            token.ThrowIfCancellationRequested();
+            if (creating) tab.MarkReady();
             if (creating || command.Action == "show") RequestPanel(tab);
             return result;
         }

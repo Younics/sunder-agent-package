@@ -14,7 +14,7 @@ public sealed partial class BrowserTabs
     {
         lock (_panelGate)
         {
-            if (tab.IsRetired) return;
+            if (!tab.IsOpen) return;
             _panel = new(Guid.NewGuid(), tab.SessionId, tab.Id);
             _panelRequested.TrySetResult();
             _panelRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -46,7 +46,7 @@ public sealed partial class BrowserTabs
     internal async Task<IReadOnlyList<BrowserViewTab>> ListViewTabsAsync(CancellationToken token)
     {
         await _registry.WaitAsync(token);
-        try { return _tabs.Values.Where(tab => !tab.Page.IsClosed).Select(tab => tab.ViewTab()).ToArray(); }
+        try { return _tabs.Values.Where(tab => tab.IsOpen).Select(tab => tab.ViewTab()).ToArray(); }
         finally { _registry.Release(); }
     }
 
@@ -65,15 +65,26 @@ public sealed partial class BrowserTabs
         var tab = await LockViewTabAsync(target, token);
         try
         {
-            tab.RequireViewTarget(target);
-            var jpeg = await tab.Page.ScreenshotDataAsync(new() { Type = ScreenshotType.Jpeg, Quality = 75 });
-            token.ThrowIfCancellationRequested();
-            tab.RequireViewTarget(target);
-            if (jpeg.Length > 2 * 1024 * 1024) throw new InvalidOperationException("The browser viewport is too large.");
+            // A detailed 2048px canvas can exceed the panel budget. Keep the
+            // exact viewport for input coordinates and reduce JPEG quality once.
+            var jpeg = await CaptureAsync(75);
+            if (jpeg.Length > BrowserViewTarget.MaximumFrameBytes) jpeg = await CaptureAsync(40);
+            if (jpeg.Length > BrowserViewTarget.MaximumFrameBytes)
+                throw new BrowserTabUnavailableException("The browser viewport is too large.");
             if (previousHash is not null && Convert.ToHexStringLower(SHA256.HashData(jpeg)) == previousHash) return null;
             return SunderContent.FromBytes(jpeg, "image/jpeg", "viewport.jpg");
         }
         finally { tab.Actions.Release(); }
+
+        async Task<byte[]> CaptureAsync(int quality)
+        {
+            token.ThrowIfCancellationRequested();
+            tab.RequireViewTarget(target);
+            var jpeg = await tab.Page.ScreenshotDataAsync(new() { Type = ScreenshotType.Jpeg, Quality = quality });
+            token.ThrowIfCancellationRequested();
+            tab.RequireViewTarget(target);
+            return jpeg;
+        }
     }
 
     internal async Task SendViewInputAsync(BrowserViewInput input, CancellationToken token)
@@ -111,10 +122,11 @@ public sealed partial class BrowserTabs
                     break;
                 case "back" or "forward" or "reload" or "navigate":
                     var command = new BrowserCommand(input.Action, target.TabId, Url: input.Value);
-                    command.Validate();
+                    try { command.Validate(); }
+                    catch (ArgumentException error) { throw new BrowserTabUnavailableException(error.Message); }
                     await tab.ApplyAsync(command, target.Document, token);
                     break;
-                default: throw new ArgumentException("Unsupported browser view input.");
+                default: throw new BrowserTabUnavailableException("Unsupported browser view input.");
             }
         }
         finally { tab.Actions.Release(); }
