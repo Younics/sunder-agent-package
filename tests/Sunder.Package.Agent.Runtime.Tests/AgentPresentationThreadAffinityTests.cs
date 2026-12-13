@@ -120,7 +120,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
             propertyThreads.Enqueue(Environment.CurrentManagedThreadId);
         selectedSession!.PropertyChanged += (_, _) =>
             sessionPropertyThreads.Enqueue(Environment.CurrentManagedThreadId);
-        viewModel.ClearComposerCommand.CanExecuteChanged += (_, _) =>
+        viewModel.CancelRollbackCommand.CanExecuteChanged += (_, _) =>
             siblingCommandThreads.Enqueue(Environment.CurrentManagedThreadId);
 
         Task rollback = Task.CompletedTask;

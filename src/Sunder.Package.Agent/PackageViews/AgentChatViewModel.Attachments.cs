@@ -211,8 +211,6 @@ public sealed partial class AgentChatViewModel
         OnPropertyChanged(nameof(HasPendingAttachments));
         OnPropertyChanged(nameof(PendingAttachmentSummaryText));
         SendMessageCommand.NotifyCanExecuteChanged();
-        NotifyBusyInputCommandsChanged();
-        ClearComposerCommand.NotifyCanExecuteChanged();
     }
 
     private void ShowAttachmentPreviewImage(string fileName, byte[] content)
