@@ -634,6 +634,10 @@ public sealed partial class AgentChatViewModel
         {
             NotifySelectedSessionRunStateChanged();
         }
+        else if (e.PropertyName == nameof(AgentSessionListItemViewModel.DisplayedRunRevision))
+        {
+            RefreshComposerActions();
+        }
     }
 
     private void NotifySelectedSessionRunStateChanged()
@@ -641,10 +645,7 @@ public sealed partial class AgentChatViewModel
         RefreshQuestion();
         OnPropertyChanged(nameof(IsSelectedSessionRunActive));
         OnPropertyChanged(nameof(IsSelectedSessionRunInactive));
-        OnPropertyChanged(nameof(ShowSendAction));
-        OnPropertyChanged(nameof(ShowStopAction));
-        SendMessageCommand.NotifyCanExecuteChanged();
-        NotifyBusyInputCommandsChanged();
+        RefreshComposerActions();
         UpdateActivityRowForCurrentState();
     }
 
@@ -655,12 +656,9 @@ public sealed partial class AgentChatViewModel
         OnPropertyChanged(nameof(ShowTranscriptSurface));
         OnPropertyChanged(nameof(ShowCollapsedComposer));
         OnPropertyChanged(nameof(ShowExpandedComposer));
-        OnPropertyChanged(nameof(ShowSendAction));
-        OnPropertyChanged(nameof(ShowStopAction));
+        RefreshComposerActions();
         OnPropertyChanged(nameof(CanLoadOlderTranscriptRows));
         OnPropertyChanged(nameof(CanLoadNewerTranscriptRows));
-        SendMessageCommand.NotifyCanExecuteChanged();
-        NotifyBusyInputCommandsChanged();
         UpdateActivityRowForCurrentState();
     }
 

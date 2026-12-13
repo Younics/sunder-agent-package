@@ -434,7 +434,7 @@ public sealed partial class SubsessionsViewModel
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1.8), token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(1.8), _timeProvider, token).ConfigureAwait(false);
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!IsCurrentNavigationHighlight(anchorKey, generation, token))
@@ -449,7 +449,7 @@ public sealed partial class SubsessionsViewModel
                         }
                     }
                 }, token).ConfigureAwait(false);
-                await Task.Delay(TimeSpan.FromMilliseconds(650), token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(650), _timeProvider, token).ConfigureAwait(false);
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!IsCurrentNavigationHighlight(anchorKey, generation, token))

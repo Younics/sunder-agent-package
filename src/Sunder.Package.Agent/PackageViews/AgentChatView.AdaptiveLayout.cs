@@ -21,6 +21,7 @@ public partial class AgentChatView
             _usesWideLayout = useWideLayout;
             HeaderWideLayout.IsVisible = useWideLayout;
             HeaderNarrowLayout.IsVisible = !useWideLayout;
+            ChatLayout.Classes.Set("compact", !useWideLayout);
             TranscriptScrollContent.Classes.Set("compact", !useWideLayout);
             QueueRestoreComposerEditorState();
         }

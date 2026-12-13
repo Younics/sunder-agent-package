@@ -215,7 +215,8 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.False(viewModel.IsComposerExpanded);
         Assert.Equal(userTurn.TurnId, viewModel.PendingRollbackTurnId);
         Assert.Equal("original message", viewModel.DraftMessage);
-        Assert.Equal("Cancel Rollback", viewModel.ClearComposerButtonText);
+        Assert.True(viewModel.CancelRollbackCommand.CanExecute(null));
+        Assert.False(viewModel.ShowMessageMode);
         var pendingAttachment = Assert.Single(viewModel.PendingAttachments);
         Assert.Equal("note.txt", pendingAttachment.FileName);
         Assert.Equal("attachment body", Encoding.UTF8.GetString(pendingAttachment.UploadRequest.Content));
@@ -226,7 +227,7 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Null(viewModel.PendingRollbackTurnId);
         Assert.Empty(viewModel.DraftMessage);
         Assert.Empty(viewModel.PendingAttachments);
-        Assert.Equal("Clear", viewModel.ClearComposerButtonText);
+        Assert.False(viewModel.CancelRollbackCommand.CanExecute(null));
     }
 
     [Fact]

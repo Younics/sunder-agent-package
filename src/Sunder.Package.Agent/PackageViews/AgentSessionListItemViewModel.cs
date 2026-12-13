@@ -71,6 +71,7 @@ public sealed partial class AgentSessionListItemViewModel : ObservableObject
 
     public void ApplyCheckpoint(AgentRunCheckpointRecord? checkpoint, bool markUnread)
     {
+        var previousRevision = DisplayedRunRevision;
         DisplayedRunRevision = checkpoint?.RunRevision;
         if (checkpoint is null)
         {
@@ -90,6 +91,11 @@ public sealed partial class AgentSessionListItemViewModel : ObservableObject
             };
             StatusBrush = ResolveStatusBrush(checkpoint.Status);
             IsRunActive = checkpoint.Status is AgentRunStatus.Idle or AgentRunStatus.Running or AgentRunStatus.WaitingForApproval;
+        }
+
+        if (DisplayedRunRevision != previousRevision)
+        {
+            OnPropertyChanged(nameof(DisplayedRunRevision));
         }
 
         if (markUnread && !IsSelected)

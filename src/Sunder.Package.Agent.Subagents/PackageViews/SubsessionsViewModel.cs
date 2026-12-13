@@ -22,6 +22,7 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     private const string NavigationChannel = "subsessions-navigation";
 
     private readonly IPresentationDispatcher _uiDispatcher;
+    private readonly TimeProvider _timeProvider;
     private readonly TranscriptTimelineState<SubsessionTranscriptRowViewModel> _timeline;
     private readonly TranscriptActivityProjection<SubsessionTranscriptRowViewModel> _transcriptItemsProjection;
     private readonly ActivityTicker _activityTicker = new();
@@ -49,9 +50,11 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     private SubsessionsViewModel(
         TimeSpan? activityQuietDelay,
         IPresentationDispatcher uiDispatcher,
-        PresentationOperationObserver? operationObserver = null)
+        PresentationOperationObserver? operationObserver,
+        TimeProvider? timeProvider)
     {
         _uiDispatcher = uiDispatcher;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _tasks = new PresentationTaskScope((exception, token) => _uiDispatcher.InvokeAsync(() =>
         {
             if (!_disposed)
