@@ -18,7 +18,6 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
     private readonly McpEditorSecretMask _secretMask = new();
     private PresentationOperationObserver _operations;
     private AgentMcpSettingsViewModel? _viewModel;
-    private AgentMcpSettingsViewModel? _ownedViewModel;
     private bool _syncingEditor;
     private bool _syncingViewModel;
     private bool _disposed;
@@ -49,7 +48,6 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
     public AgentMcpSettingsView(AgentMcpSettingsViewModel viewModel)
         : this()
     {
-        _ownedViewModel = viewModel;
         DataContext = viewModel;
     }
 
@@ -128,8 +126,6 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
 
         DataContext = null;
         _viewModel = null;
-        _ownedViewModel?.Dispose();
-        _ownedViewModel = null;
     }
 
     private void OnImportConfigFileClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

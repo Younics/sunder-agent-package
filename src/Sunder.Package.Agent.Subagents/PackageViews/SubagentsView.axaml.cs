@@ -54,7 +54,6 @@ public partial class SubagentsView : UserControl, IDisposable, IPackageViewWarmu
         _disposed = true;
         _adaptiveLayout.Dispose();
         _tasks.Dispose();
-        _viewModel?.Dispose();
         DataContext = null;
         _viewModel = null;
     }

@@ -76,7 +76,7 @@ public sealed class SubsessionToolExpansionTests
             new AgentRuntimeCatalog(services.SessionService, profileService, services.WorkspaceService));
 
         using var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
-        var viewModel = runtimeAdapter.CreateViewModel();
+        using var viewModel = runtimeAdapter.CreateViewModel();
         using var view = new SubsessionsView(viewModel);
         var window = new Window { Width = 900, Height = 900, Content = view };
         window.Show();

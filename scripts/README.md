@@ -4,7 +4,7 @@
 | --- | --- |
 | `ci/` | Ordinary exact-input hydration, parallel builds and test execution. |
 | `release/` | Automatic dependencies; explicit cold acceptance; native capture/no-rebuild fan-in; immutable publication, atomic cohort visibility and reviewed reverse. |
-| `dev/` | Optional contract-cache diagnostics/orchestration and deliberate source-lock preparation from an exact Core feed. Never a normal authoring prerequisite or part of immutable publication/promotion. |
+| `dev/` | Optional contract-cache diagnostics and release lock refresh from NuGet.org. Neither is required for an ordinary build or release. |
 | `test/` | Test inventory, duration/evidence report and analyzer/report fixtures. |
 | `test/release/` | Release tooling mocks, bounded native transport fixtures, and explicit real-input qualification commands. |
 | `compatibility/` | Current dependency/artifact boundary checks; protected history is outside product discovery. |
@@ -184,9 +184,10 @@ Project evaluation distinguishes NuGet `PackageId` from runtime
 `SunderPackageFamilyId`, including Package Maker's explicit identity. Protocol
 dependencies and artifacts remain prohibited; no remote absence audit is used.
 
-Local Core candidate preparation is documented by the Core producer's script guide.
-Given its exact feed, run `bash scripts/dev/refresh-release-locks.sh <feed>`;
-inspect the resulting lock changes before release qualification.
+After updating the public Sunder package versions in `Directory.Packages.props`,
+keep the `Sunder.Package.Build` pin in `global.json` in sync. From the repository
+root, run `bash scripts/dev/refresh-release-locks.sh` to restore from NuGet.org
+using `NuGet.Config`. Review the lock changes before release qualification.
 
 ### Current contract records
 

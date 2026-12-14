@@ -40,7 +40,6 @@ public partial class MemoryInspectorView : UserControl, IDisposable, IPackageVie
 
         _disposed = true;
         if (_observedModel is not null) _observedModel.PropertyChanged -= OnModelChanged;
-        _viewModel?.Dispose();
         DataContext = null;
         _viewModel = null;
     }

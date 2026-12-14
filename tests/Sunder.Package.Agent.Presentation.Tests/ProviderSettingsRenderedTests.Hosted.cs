@@ -39,7 +39,6 @@ public sealed partial class ProviderSettingsRenderedTests
             "openai" => new OpenAi.OpenAiSettingsView(new OpenAi.OpenAiSettingsViewModel(scope.Context, new ConnectedOpenAiManagementClient())),
             _ => throw new ArgumentOutOfRangeException(nameof(package)),
         };
-        using var lifetime = Assert.IsAssignableFrom<IDisposable>(view);
         var preparation = Assert.IsAssignableFrom<IPackageViewNavigationPreparationTarget>(view.DataContext);
         Assert.True(await preparation.PrepareNavigationAsync(new("settings:test", new Dictionary<string, string?>())));
         if (view.DataContext is OpenAi.OpenAiSettingsViewModel openAi)

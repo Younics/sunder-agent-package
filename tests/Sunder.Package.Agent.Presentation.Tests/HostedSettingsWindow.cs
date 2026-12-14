@@ -50,8 +50,13 @@ internal sealed class HostedSettingsWindow : IAsyncDisposable
     {
         Window.CloseForShutdown();
         Model.Dispose();
+        // The fixture registers the view directly, without installing a package
+        // handle for the host to retire. Drain that registration before its DI.
+        var release = await _registry.UnregisterPackageWithOutcomeAsync(PackageId, CancellationToken.None);
         await _host.DisposeAsync();
         if (_activation is not null) await _activation.DisposeAsync();
+        Xunit.Assert.True(release.CleanupProven);
+        Xunit.Assert.Null(_view?.DataContext);
     }
 
     private sealed class SettingsModule(Control view) : ISunderAppPackageModule

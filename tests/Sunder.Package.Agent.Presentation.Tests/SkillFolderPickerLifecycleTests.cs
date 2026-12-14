@@ -19,7 +19,7 @@ public sealed class SkillFolderPickerLifecycleTests
         var store = new SkillStore(scope.Context);
         await using var runtime = SkillManagementGatewayFixture.Create(scope.Context, store,
             new SkillImportService(store, new NoOpGitHubSkillClient(), scope.Context));
-        var viewModel = new SkillSettingsViewModel(runtime.Gateway);
+        using var viewModel = new SkillSettingsViewModel(runtime.Gateway);
         await viewModel.InitializeAsync();
         var view = new SkillSettingsView(viewModel);
         var picker = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -44,7 +44,7 @@ public sealed class SkillFolderPickerLifecycleTests
         var store = new SkillStore(scope.Context);
         await using var runtime = SkillManagementGatewayFixture.Create(scope.Context, store,
             new SkillImportService(store, new NoOpGitHubSkillClient(), scope.Context));
-        var viewModel = new SkillSettingsViewModel(runtime.Gateway);
+        using var viewModel = new SkillSettingsViewModel(runtime.Gateway);
         await viewModel.InitializeAsync();
         using var view = new SkillSettingsView(viewModel);
 

@@ -248,7 +248,7 @@ public sealed class TranscriptActivityGroupViewTests
         AppendMixedActivity(services.SessionService, child.SessionId);
         services.ExtensionCatalog.AddRuntimeCatalog(new AgentRuntimeCatalog(services.SessionService, profiles, services.WorkspaceService));
         using var adapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
-        var model = adapter.CreateViewModel();
+        using var model = adapter.CreateViewModel();
         using var view = new SubsessionsView(model);
         var window = new Window { Width = 900, Height = 900, Content = view };
         window.Show();
@@ -334,7 +334,7 @@ public sealed class TranscriptActivityGroupViewTests
             services.SessionService.AppendTextTurn(child.SessionId, AgentMessageRole.Assistant, "Later message " + index);
         services.ExtensionCatalog.AddRuntimeCatalog(new AgentRuntimeCatalog(services.SessionService, profiles, services.WorkspaceService));
         using var adapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
-        var model = adapter.CreateViewModel();
+        using var model = adapter.CreateViewModel();
         using var view = new SubsessionsView(model);
         var window = new Window { Width = 900, Height = 600, Content = view };
         window.Show();

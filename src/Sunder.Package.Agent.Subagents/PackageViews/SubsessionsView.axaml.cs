@@ -128,7 +128,6 @@ public partial class SubsessionsView : UserControl,
             _viewModel.PropertyChanging -= OnViewModelPropertyChanging;
             _viewModel.TranscriptChanging -= OnTranscriptChanging;
             _viewModel.TranscriptChanged -= OnTranscriptChanged;
-            _viewModel.Dispose();
         }
 
         DataContext = null;

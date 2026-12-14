@@ -13,9 +13,9 @@
       },
       "Sunder.Package.Build": {
         "type": "Direct",
-        "requested": "[1.2.2, )",
-        "resolved": "1.2.2",
-        "contentHash": "OvuqbjWM7+HBie5qY22jvPY/qvbppmODIgllyee7p1rvxvzw7+aY1qzedEWimEg+fExag15Ysa83xXa08UX7zw=="
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "6/sem/qPeOPaXX4WawmaZPdAxj9qPpH4ivKOQN0oo+xtT+mtIVL7kLQXhJ1mZiSaz+HQ77tTSzsyUS0t4Qrg5g=="
       },
       "Sunder.Sdk": {
         "type": "Direct",

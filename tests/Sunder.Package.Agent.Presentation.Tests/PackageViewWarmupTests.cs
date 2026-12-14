@@ -151,10 +151,12 @@ public sealed class PackageViewWarmupTests
             services.WorkspaceService,
             services.TargetService,
             services.ExtensionCatalog);
-        using var subagents = new SubagentsView(new SubagentsViewModel(subagentGateway));
-        using var subsessions = new SubsessionsView(subsessionRuntime.CreateViewModel());
+        using var subagentsModel = new SubagentsViewModel(subagentGateway);
+        using var subagents = new SubagentsView(subagentsModel);
+        using var subsessionsModel = subsessionRuntime.CreateViewModel();
+        using var subsessions = new SubsessionsView(subsessionsModel);
         var inspector = CreateMemoryInspector(scope.Context, services.ExtensionCatalog);
-        var memoryViewModel = (MemoryInspectorViewModel)Activator.CreateInstance(
+        using var memoryViewModel = (MemoryInspectorViewModel)Activator.CreateInstance(
             typeof(MemoryInspectorViewModel),
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
             binder: null,

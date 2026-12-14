@@ -108,7 +108,7 @@ public sealed partial class SettingsLayoutTests
                 TransportType = ConfiguredMcpTransportType.HttpSse, EndpointUrl = "https://example.com/mcp" }]
         };
         var queue = new SettingsTaskQueueFixture();
-        var model = new AgentMcpSettingsViewModel(gateway, new(queue));
+        using var model = new AgentMcpSettingsViewModel(gateway, new(queue));
         await model.InitializeAsync();
         using var view = new AgentMcpSettingsView(model);
         var window = new Window { Width = width, Height = 720, Content = view };
@@ -186,7 +186,7 @@ public sealed partial class SettingsLayoutTests
     [InlineData(1000)]
     public async Task SkillsOverviewOwnsCommonImportWhileDetailShowsExactlyOneSourceWithoutLosingUrl(double width)
     {
-        var model = new SkillSettingsViewModel(new SettingsLayoutFixtures.SkillGateway());
+        using var model = new SkillSettingsViewModel(new SettingsLayoutFixtures.SkillGateway());
         await model.InitializeAsync();
         using var view = new SkillSettingsView(model);
         var window = new Window { Width = width, Height = 720, Content = view };

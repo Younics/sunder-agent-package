@@ -5,7 +5,6 @@ namespace Sunder.Package.Agent.Provider.OpenAI;
 [Sunder.Sdk.Packaging.SunderPackageSettingsView(ViewModel = typeof(OpenAiSettingsViewModel))]
 public partial class OpenAiSettingsView : UserControl, IDisposable
 {
-    private OpenAiSettingsViewModel? _viewModel;
     private int _disposed;
 
     public OpenAiSettingsView()
@@ -17,7 +16,6 @@ public partial class OpenAiSettingsView : UserControl, IDisposable
     public OpenAiSettingsView(OpenAiSettingsViewModel viewModel)
         : this()
     {
-        _viewModel = viewModel;
         DataContext = viewModel;
     }
 
@@ -25,7 +23,5 @@ public partial class OpenAiSettingsView : UserControl, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         DataContext = null;
-        _viewModel?.Dispose();
-        _viewModel = null;
     }
 }

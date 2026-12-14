@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Execution.Local;
 [Sunder.Sdk.Packaging.SunderPackageSettingsView(ViewModel = typeof(LocalExecutionSettingsViewModel))]
 public partial class LocalExecutionSettingsView : UserControl, IDisposable
 {
-    private LocalExecutionSettingsViewModel? _viewModel;
     private PresentationOperationObserver _operations;
     private bool _disposed;
 
@@ -22,7 +21,6 @@ public partial class LocalExecutionSettingsView : UserControl, IDisposable
     public LocalExecutionSettingsView(LocalExecutionSettingsViewModel viewModel)
         : this()
     {
-        _viewModel = viewModel;
         DataContext = viewModel;
     }
 
@@ -49,8 +47,6 @@ public partial class LocalExecutionSettingsView : UserControl, IDisposable
         _disposed = true;
         _operations.Dispose();
         DataContext = null;
-        _viewModel?.Dispose();
-        _viewModel = null;
     }
 
     private void OnChooseShellExecutableClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

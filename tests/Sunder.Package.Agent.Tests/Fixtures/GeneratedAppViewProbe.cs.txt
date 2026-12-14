@@ -13,6 +13,7 @@ using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Avalonia;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Notifications;
+using Sunder.Sdk.Packaging;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
@@ -67,7 +68,7 @@ registrations.AddSingleton<IPackageAppStateUpdates>(stateUpdates);
 registrations.AddSingleton<IPackageWorkerExecutionObservations>(executionObservations);
 var services = registrations.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
 using var appLifetime = new AppServicesLifetime(services, PumpUntil);
-var registry = new AppViewRegistry();
+using var registry = new AppViewRegistry(services, PumpUntil);
 module.RegisterAppContributions(registry, services);
 if (blocked?.Started != 0 && blocked is not null) throw new Exception("Registration started runtime work.");
 if (skillState is SkillsStateProbe { Queries: not 0 }) throw new Exception("Registration started Skills transfer cleanup.");
@@ -85,7 +86,7 @@ if (shell)
     if (registration.Id != "younics.ai.agent.tools.shell.commands" || registration.Name != "Commands"
         || registration.DefaultPlacement != PackageViewPlacement.LeftBottom || type.Assembly != assembly || registry.Settings.Count != 0)
         throw new Exception("The Commands view lost its Shell package registration.");
-    var view = (Control)services.GetRequiredService(type);
+    var view = registry.Open(type);
     var picker = view.FindControl<ComboBox>("Runs")!;
     var output = view.FindControl<TextBox>("Output")!;
     var status = view.FindControl<TextBlock>("Status")!;
@@ -135,8 +136,8 @@ else
     viewType = registry.Settings.Single();
 }
 if (viewType.Assembly != assembly) throw new Exception("View registration lost role ownership.");
-var first = (Control)services.GetRequiredService(viewType);
-var second = (Control)services.GetRequiredService(viewType);
+var first = registry.Open(viewType);
+var second = registry.Open(viewType);
 Dispatcher.UIThread.RunJobs();
 if (ReferenceEquals(first, second) || first.DataContext is null || ReferenceEquals(first.DataContext, second.DataContext))
     throw new Exception("Views/models must be distinct transient instances.");
@@ -190,7 +191,7 @@ var docker = assembly.GetName().Name == "Sunder.Package.Agent.Execution.Docker.A
 if (background.Subscriptions != (docker ? 2 : 0)) throw new Exception("The views lost their activation-owned queue subscriptions.");
 VerifyViewModel(first, assembly);
 VerifyViewModel(second, assembly);
-((IDisposable)first).Dispose();
+registry.Close(first);
 if (background.Subscriptions != (docker ? 1 : 0)) throw new Exception("The disposed view retained its queue subscription.");
 if (first.DataContext is not null) throw new Exception("The view retained its disposed model.");
 if (memory)
@@ -220,7 +221,7 @@ else
     catch (TargetInvocationException error) when (error.InnerException is ObjectDisposedException) { }
 }
 var secondInitialization = mcp || skills ? (Task)second.DataContext!.GetType().GetMethod("InitializeAsync")!.Invoke(second.DataContext, null)! : null;
-((IDisposable)second).Dispose();
+registry.Close(second);
 if (background.Subscriptions != 0) throw new Exception("Queue subscriptions survived view disposal.");
 if (blocked is not null)
 {
@@ -235,9 +236,13 @@ if (blocked is not null)
 static void VerifyViewModel(Control view, Assembly assembly, bool requiresCommands = true)
 {
     var model = view.DataContext ?? throw new Exception("The view has no model.");
+    var declared = view.GetType().GetCustomAttribute<SunderPackageSettingsViewAttribute>()?.ViewModel;
     if (view.GetType().Assembly != assembly || model.GetType().Assembly != assembly
-        || !ReferenceEquals(model, Field(view, "_viewModel") ?? view.GetType().GetProperty("Model", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(view)))
-        throw new Exception("Constructor and DataContext must share one role-local view model.");
+        || declared is not null && declared != model.GetType())
+        throw new Exception("The view must bind its role-local model.");
+    if (view.GetType().GetField("_viewModel", BindingFlags.Instance | BindingFlags.NonPublic) is { } retained
+        && !ReferenceEquals(model, retained.GetValue(view)))
+        throw new Exception("The retained model differs from the bound model.");
     foreach (var operations in new[] { Field(view, "_operations"), Field(model, "_operations"), Field(model, "_presentationOperations") }.OfType<object>()
         .Where(value => value.GetType().FullName == "Sunder.Package.Agent.Shared.Presentation.PresentationOperationObserver"))
         foreach (var field in new[] { "_writeEvent", "_publishNotification" })
@@ -315,7 +320,7 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
     foreach (var parity in new[] { 0, 1 })
         for (var index = parity; index < controls.Count; index += 2)
         {
-            ((IDisposable)controls[index]).Dispose();
+            registry.Close(controls[index]);
             PumpUntil(() => loads[index].IsCompleted);
             try { loads[index].GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
             if (controls[index].DataContext is not null) throw new Exception("Agent view retained its disposed model.");
@@ -329,8 +334,8 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
 
     void AddPair(Type type, bool commands)
     {
-        var first = (Control)services.GetRequiredService(type);
-        var second = (Control)services.GetRequiredService(type);
+        var first = registry.Open(type);
+        var second = registry.Open(type);
         VerifyViewModel(first, assembly, commands); VerifyViewModel(second, assembly, commands);
         if (ReferenceEquals(first, second) || ReferenceEquals(first.DataContext, second.DataContext)) throw new Exception("Agent view/model lifetime changed.");
         controls.Add(first); controls.Add(second);
@@ -354,8 +359,8 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         if (registration.Id != "younics.sunder.package.maker" || registration.Name != "Sunder Package Maker"
             || registration.IconAssetPath != "Assets/builder-icon.png" || registration.DefaultPlacement != PackageViewPlacement.Middle || !registration.ShowInHotbarByDefault)
             throw new Exception("Builder navigation metadata changed.");
-        var first = (Control)services.GetRequiredService(type);
-        var second = (Control)services.GetRequiredService(type);
+        var first = registry.Open(type);
+        var second = registry.Open(type);
         VerifyViewModel(first, assembly, requiresCommands: false); VerifyViewModel(second, assembly, requiresCommands: false);
         var model = first.DataContext!;
         if (ReferenceEquals(first, second) || !ReferenceEquals(model, second.DataContext)
@@ -382,7 +387,7 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         PumpUntil(() => navigation.IsCompleted);
         if (!navigation.IsCanceled || loading.IsCompleted || blocked.Started != 1 || state.Reads != 1)
             throw new Exception("Builder navigation cancellation changed activation-owned initialization.");
-        ((IDisposable)first).Dispose();
+        registry.Close(first);
         if (first.DataContext is not null || !ReferenceEquals(model, second.DataContext) || loading.IsCompleted || blocked.Active != 1)
             throw new Exception("Closing a Builder view stopped its shared model.");
 
@@ -405,17 +410,17 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
                     != (string)project.GetType().GetProperty("Id")!.GetValue(project)!)
                 throw new Exception("Builder autosave lost the local source bookmark.");
         }
-        ((IDisposable)second).Dispose();
-        var reopened = (Control)services.GetRequiredService(type);
+        registry.Close(second);
+        var reopened = registry.Open(type);
         if (second.DataContext is not null || !ReferenceEquals(model, reopened.DataContext) || loading.IsCompleted || state.WriteCompleted)
             throw new Exception("Builder lost pending work across view reopening.");
         var resumed = ((IPackageViewWarmupTarget)reopened).WarmupAsync().AsTask();
-        ((IDisposable)reopened).Dispose();
+        registry.Close(reopened);
         if (reopened.DataContext is not null || resumed.IsCompleted || blocked.Started != 1 || state.Reads != 2)
             throw new Exception("Builder reopening restarted initialization.");
 
-        var settings = (Control)services.GetRequiredService(settingsType);
-        var otherSettings = (Control)services.GetRequiredService(settingsType);
+        var settings = registry.Open(settingsType);
+        var otherSettings = registry.Open(settingsType);
         if (settings.DataContext?.GetType().Assembly != assembly || otherSettings.DataContext?.GetType().Assembly != assembly)
             throw new Exception("Builder settings lost their role-local models.");
         if (ReferenceEquals(settings, otherSettings) || ReferenceEquals(settings.DataContext, otherSettings.DataContext)
@@ -432,7 +437,8 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         var refresh = (Task)settingsModel.GetType().GetMethod("RefreshAsync")!
             .Invoke(settingsModel, [CancellationToken.None])!;
         PumpUntil(() => blocked.Started == 3 && blocked.Active == 3);
-        ((IDisposable)settings).Dispose(); ((IDisposable)otherSettings).Dispose();
+        registry.Close(settings);
+        registry.Close(otherSettings);
         if (settings.DataContext is not null || otherSettings.DataContext is not null || refresh.IsCompleted || blocked.Active != 3)
             throw new Exception("Closing SDK settings cancelled activation-owned work.");
 
@@ -466,8 +472,8 @@ static void VerifySubagentsViews(Assembly assembly, ServiceProvider services, Ap
         var (type, registration) = registry.Views.Single(entry => entry.Registration.Id == id);
         if (registration.Name != name || registration.IconAssetPath != "assets/" + icon || registration.DefaultPlacement != placement || !registration.ShowInHotbarByDefault)
             throw new Exception("Subagents navigation metadata changed.");
-        var first = (Control)services.GetRequiredService(type);
-        var second = (Control)services.GetRequiredService(type);
+        var first = registry.Open(type);
+        var second = registry.Open(type);
         VerifyViewModel(first, assembly); VerifyViewModel(second, assembly);
         if (ReferenceEquals(first, second) || ReferenceEquals(first.DataContext, second.DataContext)) throw new Exception("Subagents views/models are not transient.");
         views.Add(first); views.Add(second);
@@ -509,7 +515,7 @@ static void VerifySubagentsViews(Assembly assembly, ServiceProvider services, Ap
     }
     for (var index = 0; index < views.Count; index++)
     {
-        ((IDisposable)views[index]).Dispose();
+        registry.Close(views[index]);
         if (views[index].DataContext is not null) throw new Exception("A disposed Subagents view retained its model.");
         var expected = index == 0 ? 3 : 2;
         PumpUntil(() => loads[index].IsCompleted && blocked.Active == expected);
@@ -559,13 +565,60 @@ public sealed class AppServicesLifetime(ServiceProvider services, Action<Func<bo
     }
 }
 
-public sealed class AppViewRegistry : IAvaloniaPackageContributionRegistry
+public sealed class AppViewRegistry(IServiceProvider services, Action<Func<bool>> pump) : IAvaloniaPackageContributionRegistry, IDisposable
 {
+    // This probe resolves the public DI registrations directly. One scope per
+    // control owns its transients, including the declared model. Shared services
+    // must outlive every view until the root provider is retired.
+    private readonly Dictionary<Control, AsyncServiceScope> _scopes = [];
     public List<Type> Settings { get; } = [];
     public List<(Type View, PackageViewRegistration Registration)> Views { get; } = [];
     public void RegisterSettingsView<TView>() where TView : Control => Settings.Add(typeof(TView));
     public void RegisterPackageView<TView>(PackageViewRegistration registration) where TView : Control
         => Views.Add((typeof(TView), registration));
+
+    public Control Open(Type type)
+    {
+        var scope = services.CreateAsyncScope();
+        try
+        {
+            // A view can use DataContext alone. Observe what the constructor
+            // binds so a second model assigned by generated DI cannot hide it.
+            object? initialModel = null;
+            using var binding = StyledElement.DataContextProperty.Changed.AddClassHandler<Control>((control, change) =>
+            {
+                if (control.GetType() == type) initialModel ??= change.NewValue;
+            });
+            var view = (Control)scope.ServiceProvider.GetRequiredService(type);
+            if (!ReferenceEquals(initialModel, view.DataContext))
+                throw new Exception("Generated DI replaced the model bound by the view constructor.");
+            _scopes.Add(view, scope);
+            return view;
+        }
+        catch
+        {
+            Drain(scope);
+            throw;
+        }
+    }
+
+    public void Close(Control view)
+    {
+        if (!_scopes.Remove(view, out var scope)) throw new Exception("Unowned view.");
+        Drain(scope);
+    }
+
+    public void Dispose()
+    {
+        foreach (var view in _scopes.Keys.ToArray()) Close(view);
+    }
+
+    private void Drain(AsyncServiceScope scope)
+    {
+        var release = scope.DisposeAsync().AsTask();
+        pump(() => release.IsCompleted);
+        release.GetAwaiter().GetResult();
+    }
 }
 
 public class MetadataHost : DispatchProxy
