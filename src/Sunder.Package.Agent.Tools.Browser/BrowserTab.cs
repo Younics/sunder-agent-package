@@ -15,8 +15,10 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     internal IBrowserContext Context { get; } = context;
     internal IPage Page { get; } = page;
     internal SemaphoreSlim Actions { get; } = new(1);
+    private volatile bool _ready;
     private volatile bool _retired;
-    internal bool IsRetired => _retired;
+    internal bool IsOpen => _ready && !_retired && !Page.IsClosed;
+    internal void MarkReady() => _ready = true;
     internal void Retire() => _retired = true;
     private long _document;
     internal string DocumentReference => $"browser:{Id:D}:{Interlocked.Read(ref _document)}";
@@ -50,21 +52,21 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     internal void RequireViewTarget(BrowserViewTarget target)
     {
         RequireSameDocument(target.Document);
-        if (target != ViewTarget()) throw new InvalidOperationException("The browser viewport changed. Wait for the current frame.");
+        if (target != ViewTarget()) throw new BrowserTabUnavailableException("The browser viewport changed. Wait for the current frame.");
     }
 
     private void RequireWebDocument()
     {
-        if (IsRetired || Page.IsClosed || !Uri.TryCreate(Page.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+        if (_retired || Page.IsClosed || !Uri.TryCreate(Page.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
             || uri.UserInfo.Length != 0 || preview is not null && !preview.ContainsDocument(uri))
-            throw new InvalidOperationException("This tab no longer displays an authorized web document.");
+            throw new BrowserTabUnavailableException("This tab no longer displays an authorized web document.");
     }
 
     private void RequireSameDocument(string expected)
     {
         RequireWebDocument();
         if (DocumentReference != expected)
-            throw new InvalidOperationException("The tab navigated since permission was checked. Request this action again.");
+            throw new BrowserTabUnavailableException("The tab navigated since permission was checked. Request this action again.");
     }
 
     internal async Task<BrowserOutput> ApplyAsync(BrowserCommand command, string approvedDocument, CancellationToken token)
@@ -75,7 +77,7 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
             case "preview": await Page.GoToAsync(preview!.EntryUrl, WaitUntilNavigation.DOMContentLoaded); break;
             case "open":
             case "navigate":
-                if (preview is not null) throw new ArgumentException("Open another tab to navigate outside a workspace preview.");
+                if (preview is not null) throw new BrowserTabUnavailableException("Open another tab to navigate outside a workspace preview.");
                 await Page.GoToAsync(command.Url!, WaitUntilNavigation.DOMContentLoaded);
                 break;
             case "back": await Page.GoBackAsync(new() { WaitUntil = [WaitUntilNavigation.DOMContentLoaded] }); break;
@@ -205,3 +207,5 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
 }
 
 internal sealed record BrowserOutput(string Summary, string Content, string? Attachment = null);
+
+internal sealed class BrowserTabUnavailableException(string message) : InvalidOperationException(message);

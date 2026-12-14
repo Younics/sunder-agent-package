@@ -155,8 +155,15 @@ public sealed class BrowserToolTests
         using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
         // Wait for the request, then leave the response pending while the caller stops.
         Assert.Equal(1, await connection.GetStream().ReadAsync(new byte[1], deadline.Token));
+        // A panel that's already open can ask for a frame before the first
+        // navigation completes. It must never be given the initial blank page.
+        var rpc = fixture.ViewRpc;
+        var panel = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers);
+        var visible = await rpc.InvokeAsync(panel.Endpoint, "browser-surface", "list-tabs",
+            JsonSerializer.SerializeToElement(new { }), cancellationToken: deadline.Token);
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(keep, Assert.Single(visible.EnumerateArray()).GetProperty("target").GetProperty("tabId").GetGuid());
 
         using var list = JsonDocument.Parse((await fixture.InvokeAsync(new { action = "tabs" })).Content!);
         Assert.Equal(keep, Assert.Single(list.RootElement.EnumerateArray()).GetProperty("tabId").GetGuid());
