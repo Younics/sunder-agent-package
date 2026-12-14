@@ -309,15 +309,10 @@ public sealed class McpSettingsRaceTests
         viewModel.EditorText = newerEdit;
         write.Release.SetResult();
         await save;
+        await viewModel.RefreshCatalogAsync().WaitAsync(TestContext.Current.CancellationToken);
 
-        AdaptiveEditorLifecycleContract.EditDuringSaveRemainsDirty(
-            Adapt(
-                viewModel,
-                isDirty: () => viewModel.StatusText.Contains(
-                    "remain unsaved",
-                    StringComparison.OrdinalIgnoreCase)),
-            newerEdit);
-        Assert.Equal(newerEdit, viewModel.EditorText);
+        AdaptiveEditorLifecycleContract.EditDuringSaveRemainsDirty(Adapt(viewModel), newerEdit);
+        Assert.Equal(McpStatusKind.Warning, viewModel.StatusKind);
         Assert.Contains("remain unsaved", viewModel.StatusText, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -454,7 +449,6 @@ public sealed class McpSettingsRaceTests
 
     private static IAdaptiveEditorLifecycleAdapter Adapt(
         AgentMcpSettingsViewModel viewModel,
-        Func<bool>? isDirty = null,
         Func<int>? publicationCount = null)
         => new DelegateAdaptiveEditorLifecycleAdapter(
             "MCP",
@@ -462,7 +456,7 @@ public sealed class McpSettingsRaceTests
                 IsHydrating: !viewModel.IsDisposed && viewModel.IsDocumentLoading,
                 CanMutate: !viewModel.IsDisposed && viewModel.SaveCommand.CanExecute(null),
                 IsBusy: !viewModel.IsDisposed && viewModel.IsBusy,
-                IsDirty: isDirty?.Invoke() ?? false,
+                IsDirty: viewModel.HasUnsavedChanges,
                 viewModel.SelectedServer?.ServerId,
                 viewModel.EditorText,
                 publicationCount?.Invoke() ?? 0,

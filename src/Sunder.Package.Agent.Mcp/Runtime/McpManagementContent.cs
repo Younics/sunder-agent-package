@@ -34,8 +34,19 @@ internal static class McpManagementContent
 
     internal static async ValueTask<T> ReadResponseAsync<T>(ValueTask<SunderContent> result, CancellationToken token) where T : notnull
     {
-        await using var content = await result.ConfigureAwait(false);
-        return JsonSerializer.Deserialize<T>(await ReadBytesAsync(content, token).ConfigureAwait(false), Json)
+        byte[] bytes;
+        try
+        {
+            await using var content = await result.ConfigureAwait(false);
+            bytes = await ReadBytesAsync(content, token).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException error) when (token.IsCancellationRequested)
+        {
+            // Cancellation can close the response stream while the transport
+            // is copying it or while the App is reading the delivered content.
+            throw new OperationCanceledException("MCP response read cancelled.", error, token);
+        }
+        return JsonSerializer.Deserialize<T>(bytes, Json)
             ?? throw new InvalidDataException("The MCP management payload is empty.");
     }
 
