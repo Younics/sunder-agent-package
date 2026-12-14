@@ -134,11 +134,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         && !HasPendingSessionInputs
         && !IsSendPending(SelectedSession.SessionId);
 
-    public bool ShowSendAction =>
-        !IsSelectedSessionSendPending() && (IsSelectedSessionRunInactive || IsRollbackPending);
-
-    public bool ShowStopAction => (IsSelectedSessionRunActive || HasPendingSessionInputs) && !IsRollbackPending;
-
     private AgentSessionInputStatus? SelectedInputStatus => SelectedSession is { } session && _runCoordinator is IAgentBusyInputGateway busy
         ? busy.GetInputStatus(session.SessionId) : null;
 
@@ -188,12 +183,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     public bool ShowExpandedComposer => CanUseChat && IsComposerExpanded;
 
     public bool IsRollbackPending => PendingRollbackTurnId is not null;
-
-    public string ClearComposerButtonText => IsRollbackPending ? "Cancel Rollback" : "Clear";
-
-    public string ClearComposerToolTipText => IsRollbackPending
-        ? "Cancel rollback and clear message"
-        : "Clear message and attachments";
 
     public bool CanLoadOlderTranscriptRows =>
         _timeline.CanLoadOlder && DisplayedSession is not null;
@@ -279,7 +268,10 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     private bool _isSendOnEnterEnabled = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ComposerSizeToolTip))]
     private bool _isComposerExpanded;
+
+    public string ComposerSizeToolTip => IsComposerExpanded ? "Collapse composer" : "Expand composer";
 
     partial void OnIsComposerExpandedChanged(bool value)
     {
@@ -305,75 +297,28 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         }
 
         SendMessageCommand.NotifyCanExecuteChanged();
-        NotifyBusyInputCommandsChanged();
-        ClearComposerCommand.NotifyCanExecuteChanged();
     }
 
     private void OnPendingRollbackTurnIdChanged(Guid? value)
     {
         OnPropertyChanged(nameof(IsRollbackPending));
-        OnPropertyChanged(nameof(ClearComposerButtonText));
-        OnPropertyChanged(nameof(ClearComposerToolTipText));
-        OnPropertyChanged(nameof(ShowSendAction));
-        OnPropertyChanged(nameof(ShowStopAction));
-        SendMessageCommand.NotifyCanExecuteChanged();
-        NotifyBusyInputCommandsChanged();
-        ClearComposerCommand.NotifyCanExecuteChanged();
+        CancelRollbackCommand.NotifyCanExecuteChanged();
+        RefreshComposerActions();
     }
-
-    [RelayCommand(CanExecute = nameof(CanClearComposer))]
-    private void ClearComposer()
-    {
-        if (IsRollbackPending)
-        {
-            CancelRollback();
-            return;
-        }
-
-        DraftMessage = string.Empty;
-        if (SelectedSession is not null)
-        {
-            SelectedSession.DraftMessage = string.Empty;
-        }
-
-        ClearPendingAttachments();
-    }
-
-    private bool CanClearComposer() =>
-        IsRollbackPending || !string.IsNullOrEmpty(DraftMessage) || PendingAttachments.Count > 0;
 
     [RelayCommand(CanExecute = nameof(CanSendMessage), AllowConcurrentExecutions = true)]
     private Task SendMessageAsync()
-        => _operations.SubmitAsync(
-            SendMessageOperation,
-            token => SendMessageCoreAsync(token),
-            cancellationToken => ReconcileChatSnapshotAsync(cancellationToken));
-
-    private bool CanQueueInput() => CanUseChat && _runCoordinator is IAgentBusyInputGateway && ShowStopAction
-        && !IsSelectedSessionSendPending() && PendingAttachments.Count == 0 && !string.IsNullOrWhiteSpace(DraftMessage);
-
-    private bool CanSendBusyInput() => IsSelectedSessionRunActive && CanQueueInput();
-
-    private void NotifyBusyInputCommandsChanged()
     {
-        SteerCommand.NotifyCanExecuteChanged();
-        QueueCommand.NotifyCanExecuteChanged();
-        ReplaceCommand.NotifyCanExecuteChanged();
+        if (!CanSendMessage()) return Task.CompletedTask;
+
+        AgentRunCommandKind? action = ShowMessageMode ? SelectedMessageMode.Kind : null;
+        return _operations.SubmitAsync(
+            SendMessageOperation,
+            token => SendMessageCoreAsync(token, action),
+            cancellationToken => ReconcileChatSnapshotAsync(cancellationToken));
     }
 
-    [RelayCommand(CanExecute = nameof(CanSendBusyInput))]
-    private Task SteerAsync() => SubmitBusyAsync(AgentRunCommandKind.Steer);
-
-    [RelayCommand(CanExecute = nameof(CanQueueInput))]
-    private Task QueueAsync() => SubmitBusyAsync(AgentRunCommandKind.Queue);
-
-    [RelayCommand(CanExecute = nameof(CanSendBusyInput))]
-    private Task ReplaceAsync() => SubmitBusyAsync(AgentRunCommandKind.Replace);
-
-    private Task SubmitBusyAsync(AgentRunCommandKind kind) => _operations.SubmitAsync(SendMessageOperation,
-        token => SendMessageCoreAsync(token, kind), token => ReconcileChatSnapshotAsync(token));
-
-    private async Task SendMessageCoreAsync(CancellationToken cancellationToken, AgentRunCommandKind? busyAction = null)
+    private async Task SendMessageCoreAsync(CancellationToken cancellationToken, AgentRunCommandKind? busyAction)
     {
         var selectedSession = SelectedSession;
         if (selectedSession is null)
@@ -429,6 +374,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
             return;
         }
         submission.DraftRevision = _draftRevisions.GetValueOrDefault(sessionId);
+        if (busyAction == AgentRunCommandKind.Replace) SelectedMessageMode = AgentMessageMode.Steer;
         NotifySendPendingStateChanged(sessionId);
         RequestTranscriptTailFollow(sessionId);
 
@@ -529,12 +475,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
             }).ConfigureAwait(false);
         }
     }
-
-    private bool CanSendMessage() =>
-        CanUseChat
-        && !IsSelectedSessionSendPending()
-        && (IsSelectedSessionRunInactive || IsRollbackPending)
-        && (!string.IsNullOrWhiteSpace(DraftMessage) || PendingAttachments.Count > 0);
 
     [RelayCommand]
     private Task OpenSendSetupAsync(AgentTextTranscriptRowViewModel? row)

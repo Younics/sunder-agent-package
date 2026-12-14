@@ -67,6 +67,20 @@ retained implementation library.
 | Local models | Agent, LM Studio and Local Execution |
 | Extensible workspace | Agent, provider, MCP, Skills and Subagents |
 
+## Sending a message during a run
+
+Choose the Agent on the left of the chat toolbar. While a run is active, choose
+how to deliver the next message on the right, then press **Send** or use Enter
+if **Send with Enter** is on.
+
+- **Steer** adds the message at the next model request in the current run.
+- **Queue** starts a later turn. Queued messages run in order.
+- **Replace** stops the current run and starts with this message. Select it
+  explicitly each time.
+
+Changing the selector sends nothing. Between queued turns only **Queue** is
+available. **Stop** remains a separate action.
+
 ## How It Fits Together
 
 Each family has one authored Library project. Core generates isolated exact-RID

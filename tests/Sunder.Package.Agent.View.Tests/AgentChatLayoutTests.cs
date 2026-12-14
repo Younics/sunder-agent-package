@@ -105,26 +105,49 @@ public sealed class AgentChatLayoutTests
             var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
             model.IsComposerExpanded = expanded;
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
-            Assert.False(model.ShowSendAction);
-            Assert.True(model.ShowStopAction);
+            var toolbar = view.GetVisualDescendants().OfType<Control>().Where(item => item.IsEffectivelyVisible).ToArray();
+            var agent = Assert.Single(toolbar.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Agent");
+            var mode = Assert.Single(toolbar.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Message delivery");
+            var send = Assert.Single(toolbar.OfType<Button>(), item => item.Command == model.SendMessageCommand);
+            var stop = Assert.Single(toolbar.OfType<Button>(), item => item.Command == model.StopRunCommand);
+            var editor = Assert.Single(toolbar.OfType<TextBox>(), item => item.Classes.Contains("composer-input"));
+            Assert.DoesNotContain(toolbar.OfType<Button>(), item => item.Content is "Clear" or "Steer" or "Queue" or "Replace");
+            var agentPosition = agent.TranslatePoint(default, view)!.Value;
+            var modePosition = mode.TranslatePoint(default, view)!.Value;
+            Assert.Equal(agentPosition.Y, modePosition.Y);
+            Assert.True(agentPosition.X < view.Bounds.Width / 2 && modePosition.X > view.Bounds.Width / 2);
+            Assert.True(stop.TranslatePoint(default, view)!.Value.X + stop.Bounds.Width <= send.TranslatePoint(default, view)!.Value.X);
+            Assert.Equal(["Steer", "Queue", "Replace"], mode.Items.Cast<AgentMessageMode>().Select(option => option.Name));
+            Assert.Equal("Steer", model.SelectedMessageMode.Name);
+            UiCapture.Save(window, expanded ? "composer-expanded" : "composer-collapsed");
             // The live cache can be ahead of the last revision applied to the control.
             services.SessionService.Store.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Running, "Newer run");
             foreach (var kind in new[] { AgentRunCommandKind.Steer, AgentRunCommandKind.Queue, AgentRunCommandKind.Replace })
             {
-                var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
-                    item => item.IsEffectivelyVisible && Equals(item.Content, kind.ToString()));
-                Assert.False(button.IsEffectivelyEnabled);
+                Assert.False(send.IsEffectivelyEnabled);
                 model.DraftMessage = $"Draft for {kind}";
-                Assert.True(button.IsEffectivelyEnabled);
-                var submission = Assert.IsAssignableFrom<IAsyncRelayCommand>(button.Command)
-                    .ExecuteAsync(button.CommandParameter);
+                var count = gateway.Commands.Count;
+                mode.SelectedItem = mode.Items.Cast<AgentMessageMode>().Single(option => option.Name == kind.ToString());
+                Assert.Equal(count, gateway.Commands.Count);
+                Assert.True(send.IsEffectivelyEnabled);
+                if (kind == AgentRunCommandKind.Queue)
+                {
+                    model.IsSendOnEnterEnabled = true;
+                    editor.Focus();
+                    window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
+                    window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
+                }
+                else send.Command!.Execute(send.CommandParameter);
+                await WaitUntilAsync(() => gateway.Commands.Count == count + 1);
+                var submission = model.SendMessageCommand.ExecutionTask!;
                 if (kind == AgentRunCommandKind.Replace)
                 {
-                    await WaitUntilAsync(() => gateway.Commands.Count == 3);
+                    Assert.Equal("Steer", model.SelectedMessageMode.Name);
                     model.DraftMessage = "Keep typing while the reply is in flight";
+                    Assert.False(send.IsEffectivelyEnabled);
                     gateway.ConfirmReplace.TrySetResult();
                     await submission.WaitAsync(TimeSpan.FromSeconds(10));
-                    await WaitUntilAsync(() => button.IsEffectivelyEnabled);
+                    await WaitUntilAsync(() => send.IsEffectivelyEnabled);
                     Assert.Equal("Keep typing while the reply is in flight", model.DraftMessage);
                 }
                 else
@@ -145,13 +168,59 @@ public sealed class AgentChatLayoutTests
             services.SessionService.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Completed, "Between queued turns");
             await WaitUntilAsync(() => !model.IsSelectedSessionRunActive);
             Assert.True(model.ShowStopAction);
-            Assert.False(model.ShowSendAction);
-            Assert.True(model.QueueCommand.CanExecute(null));
-            Assert.False(model.SteerCommand.CanExecute(null));
-            Assert.False(model.ReplaceCommand.CanExecute(null));
+            Assert.Equal("Queue", Assert.IsType<AgentMessageMode>(mode.SelectedItem).Name);
+            Assert.False(mode.IsEffectivelyEnabled);
+            Assert.True(send.IsEffectivelyEnabled);
             Assert.Equal("1 queued for later", model.SessionInputStatus);
+            await model.SendMessageCommand.ExecuteAsync(null);
+            Assert.Equal(AgentRunCommandKind.Queue, gateway.Commands[3].Kind);
+            Assert.Equal(4, gateway.Commands[3].ExpectedRunRevision);
+            window.Width = 320;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.True(mode.TranslatePoint(default, view)!.Value.X >= 0);
+            Assert.True(send.TranslatePoint(default, view)!.Value.X + send.Bounds.Width <= view.Bounds.Width);
+            Assert.True(agent.Bounds.Width > 0);
+            UiCapture.Save(window, expanded ? "composer-narrow-expanded" : "composer-narrow-collapsed");
+            gateway.InputStatus = null;
+            services.SessionService.SaveCheckpoint(session.SessionId, 5, AgentRunStatus.Completed, "Idle");
+            await WaitUntilAsync(() => !mode.IsEffectivelyVisible);
+            Assert.False(stop.IsEffectivelyVisible);
+            Assert.True(send.IsEffectivelyVisible);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ReplaceSelectionBelongsToOneSessionAndRun()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var session = Assert.Single(services.SessionService.ListSessions());
+        services.SessionService.CreateSession("Other session", workspaceId: session.WorkspaceId, profileId: session.ProfileId);
+        foreach (var item in services.SessionService.ListSessions())
+            services.SessionService.SaveCheckpoint(item.SessionId, 3, AgentRunStatus.Running, "Active");
+        var gateway = new RecordingBusyGateway();
+        using var model = RegressionTestAppViews.Chat(profiles, services.WorkspaceService, services.SessionService,
+            NoOpPermissionGateway.Instance, gateway);
+        await model.InitializeAsync();
+
+        var selected = Assert.IsType<AgentSessionListItemViewModel>(model.SelectedSession);
+        var other = Assert.Single(model.Sessions, item => item.SessionId != selected.SessionId);
+        var replace = Assert.Single(model.MessageModes, mode => mode.Name == "Replace");
+        model.SelectedMessageMode = replace;
+        model.SelectedSession = other;
+        Assert.Equal("Steer", model.SelectedMessageMode.Name);
+
+        // A new run can arrive without an intervening inactive checkpoint.
+        model.SelectedMessageMode = replace;
+        void ApplyRun(long revision) => other.ApplyCheckpoint(new(Guid.NewGuid(), other.SessionId, revision,
+            AgentApp::Sunder.Package.Agent.Contracts.Models.AgentRunStatus.Running, "Running", DateTimeOffset.UtcNow), markUnread: false);
+        ApplyRun(3);
+        Assert.Same(replace, model.SelectedMessageMode);
+        ApplyRun(4);
+        Assert.Equal("Steer", model.SelectedMessageMode.Name);
+        Assert.Empty(gateway.Commands);
     }
 
     private sealed class RecordingBusyGateway : NoOpRunGateway, IAgentBusyInputGateway

@@ -16,6 +16,7 @@ using AgentCompactTranscriptPage = SubagentsApp::Sunder.Generated.Packages.Youni
 using AgentTranscriptActivityMembersRequest = SubagentsApp::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentTranscriptActivityMembersRequest;
 using AgentTranscriptActivityMembersPage = SubagentsApp::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentTranscriptActivityMembersPage;
 using AgentTranscriptActivityGroup = SubagentsApp::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentTranscriptActivityGroup;
+using PresentationDispatcher = SubagentsApp::Sunder.Package.Agent.Shared.Presentation.PresentationDispatcher;
 
 namespace Sunder.Package.Agent.Presentation.Tests;
 
@@ -146,8 +147,8 @@ internal sealed class CatalogBackedSubsessionRuntimeAdapter :
         return await _transcript.LoadToolDetailAsync(request, cancellationToken);
     }
 
-    public SubsessionsViewModel CreateViewModel()
-        => new(this, this, this, this);
+    public SubsessionsViewModel CreateViewModel(TimeProvider? timeProvider = null)
+        => new(this, this, this, this, PresentationDispatcher.Capture(), timeProvider: timeProvider);
 
     public async Task<AgentCompactTranscriptPage> LoadCompactTranscriptAsync(AgentCompactTranscriptRequest request, CancellationToken cancellationToken = default)
     {

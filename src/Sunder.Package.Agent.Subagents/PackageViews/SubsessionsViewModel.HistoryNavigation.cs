@@ -7,11 +7,26 @@ namespace Sunder.Package.Agent.Subagents.PackageViews;
 
 public sealed partial class SubsessionsViewModel
 {
+    private const string NavigationChannel = "subsessions-navigation";
+
+    private readonly TimeProvider _highlightTimeProvider;
+    private CancellationTokenSource? _navigationHighlightCancellation;
+    private long _navigationHighlightGeneration;
     private (LatestRequestTicket Request, TranscriptNavigationTarget Target)? _preparingAnchoredNavigation;
     private TranscriptNavigationTarget? _anchoredNavigationTarget;
 
+    internal object? NavigationAnchorKey { get; private set; }
+
+    internal long? NavigationSelectionAuthorityRevision { get; private set; }
+
     private bool IsPreparingAnchoredNavigation
         => _preparingAnchoredNavigation is { } pending && _requests.IsCurrent(pending.Request);
+
+    private static Guid? TryGetSessionId(IReadOnlyDictionary<string, string?> parameters)
+        => parameters.TryGetValue(SubagentConstants.SubsessionNavigationSessionIdKey, out var value)
+           && Guid.TryParse(value, out var sessionId)
+            ? sessionId
+            : null;
 
     internal static TranscriptNavigationTarget? TryGetNavigationAnchor(
         IReadOnlyDictionary<string, string?> parameters)
@@ -78,8 +93,7 @@ public sealed partial class SubsessionsViewModel
             _preparingAnchoredNavigation = navigationAnchor is null ? null : (navigation, navigationAnchor);
             if (navigationAnchor is null) _anchoredNavigationTarget = null;
             ClearNavigationHighlightForPreparation();
-            NavigationAnchorKey = null;
-            NavigationSelectionAuthorityRevision = null;
+            ClearNavigationPlacement();
         }, cancellationToken).ConfigureAwait(false);
         // AsyncOnce initialization can outlive this caller; let only the current
         // navigation below select an anchored session after metadata is ready.
@@ -184,6 +198,14 @@ public sealed partial class SubsessionsViewModel
                 cancellationToken).ConfigureAwait(false);
         }
         return true;
+    }
+
+    private void CancelNavigation()
+    {
+        _requests.Invalidate(NavigationChannel);
+        _preparingAnchoredNavigation = null;
+        _anchoredNavigationTarget = null;
+        ClearNavigationPlacement();
     }
 
     private void EnsureCurrentNavigation(LatestRequestTicket navigation)
@@ -355,6 +377,12 @@ public sealed partial class SubsessionsViewModel
         }
     }
 
+    private void ClearNavigationPlacement()
+    {
+        NavigationAnchorKey = null;
+        NavigationSelectionAuthorityRevision = null;
+    }
+
     internal bool IsCurrentNavigationPlacement(Guid targetSessionId)
         => NavigationAnchorKey is not null
            && NavigationSelectionAuthorityRevision == IntentRevision
@@ -389,12 +417,17 @@ public sealed partial class SubsessionsViewModel
         }
     }
 
-    internal void ClearNavigationHighlightForPreparation()
+    private void InvalidateNavigationHighlight()
     {
         Interlocked.Increment(ref _navigationHighlightGeneration);
         _navigationHighlightCancellation?.Cancel();
         _navigationHighlightCancellation?.Dispose();
         _navigationHighlightCancellation = null;
+    }
+
+    internal void ClearNavigationHighlightForPreparation()
+    {
+        InvalidateNavigationHighlight();
         foreach (var row in Messages)
         {
             row.ClearNavigationHighlight();
@@ -434,7 +467,7 @@ public sealed partial class SubsessionsViewModel
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1.8), token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(1.8), _highlightTimeProvider, token).ConfigureAwait(false);
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!IsCurrentNavigationHighlight(anchorKey, generation, token))
@@ -449,7 +482,7 @@ public sealed partial class SubsessionsViewModel
                         }
                     }
                 }, token).ConfigureAwait(false);
-                await Task.Delay(TimeSpan.FromMilliseconds(650), token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(650), _highlightTimeProvider, token).ConfigureAwait(false);
                 await RunOnUiThreadAsync(() =>
                 {
                     if (!IsCurrentNavigationHighlight(anchorKey, generation, token))

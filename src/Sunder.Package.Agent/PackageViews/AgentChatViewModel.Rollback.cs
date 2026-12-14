@@ -74,7 +74,7 @@ public sealed partial class AgentChatViewModel
         }).ConfigureAwait(false);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsRollbackPending))]
     private void CancelRollback()
     {
         ClearRollbackStateOnly();

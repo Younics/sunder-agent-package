@@ -31,7 +31,6 @@ public sealed partial class AgentChatViewModel
         OnPropertyChanged(nameof(ShowExpandedComposer));
         OnPropertyChanged(nameof(IsSelectedSessionRunInactive));
         SendMessageCommand.NotifyCanExecuteChanged();
-        NotifyBusyInputCommandsChanged();
     }
 
     private (string Title, string Description) GetSetupContent()

@@ -23,6 +23,17 @@ public sealed class ManualTimeProvider : TimeProvider
 
     public override long GetTimestamp() => GetUtcNow().UtcTicks;
 
+    public TimeSpan? TimeUntilNextTimer
+    {
+        get
+        {
+            lock (_syncRoot)
+            {
+                return NextScheduledTimer()?.DueAtUtc - _utcNow;
+            }
+        }
+    }
+
     public override ITimer CreateTimer(
         TimerCallback callback,
         object? state,
@@ -52,9 +63,7 @@ public sealed class ManualTimeProvider : TimeProvider
             ManualTimer[] due;
             lock (_syncRoot)
             {
-                var next = _timers
-                    .Where(static timer => timer.IsScheduled)
-                    .MinBy(static timer => timer.DueAtUtc);
+                var next = NextScheduledTimer();
                 if (next is null || next.DueAtUtc > target)
                 {
                     _utcNow = target;
@@ -77,6 +86,9 @@ public sealed class ManualTimeProvider : TimeProvider
             }
         }
     }
+
+    private ManualTimer? NextScheduledTimer()
+        => _timers.Where(static timer => timer.IsScheduled).MinBy(static timer => timer.DueAtUtc);
 
     private void Remove(ManualTimer timer)
     {

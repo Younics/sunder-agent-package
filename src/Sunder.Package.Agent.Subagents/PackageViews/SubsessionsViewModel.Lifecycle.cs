@@ -40,8 +40,9 @@ public sealed partial class SubsessionsViewModel
         ISubsessionTranscriptPageReader transcriptReader,
         ISubsessionChangeNotifications changeNotifications,
         IPresentationDispatcher uiDispatcher,
-        PresentationOperationObserver? operationObserver = null)
-        : this(null, uiDispatcher, operationObserver)
+        PresentationOperationObserver? operationObserver = null,
+        TimeProvider? timeProvider = null)
+        : this(null, uiDispatcher, operationObserver, timeProvider)
     {
         SetRuntimePorts(sessionReader, checkpointReader, transcriptReader, changeNotifications);
     }
@@ -138,10 +139,7 @@ public sealed partial class SubsessionsViewModel
         }
 
         _disposed = true;
-        Interlocked.Increment(ref _navigationHighlightGeneration);
-        _navigationHighlightCancellation?.Cancel();
-        _navigationHighlightCancellation?.Dispose();
-        _navigationHighlightCancellation = null;
+        InvalidateNavigationHighlight();
         _initialization.Dispose();
         if (_changeNotifications is not null)
         {

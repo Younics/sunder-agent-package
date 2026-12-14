@@ -18,7 +18,7 @@
       <StreamGeometry x:Key="AgentChat.Icon.Workspace">M3.25 3.25 L7.25 3.25 L7.25 7.25 L3.25 7.25 Z M8.75 3.25 L12.75 3.25 L12.75 7.25 L8.75 7.25 Z M3.25 8.75 L7.25 8.75 L7.25 12.75 L3.25 12.75 Z M8.75 8.75 L12.75 8.75 L12.75 12.75 L8.75 12.75 Z</StreamGeometry>
       <StreamGeometry x:Key="AgentChat.Icon.Path">M2.75 5.25 L6.25 5.25 L7.3 6.45 L13.25 6.45 L13.25 12.25 L2.75 12.25 Z</StreamGeometry>
 
-      <DataTemplate x:Key="BusyInputActions" x:DataType="vm:AgentChatViewModel">
+      <DataTemplate x:Key="ComposerFeedback" x:DataType="vm:AgentChatViewModel">
         <StackPanel Spacing="4" HorizontalAlignment="Right">
           <StackPanel Spacing="6" MaxWidth="440"
                       IsVisible="{Binding QuestionPrompt, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -44,14 +44,6 @@
           </StackPanel>
           <TextBlock Text="{Binding SessionInputStatus}" IsVisible="{Binding SessionInputStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                      Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" HorizontalAlignment="Right" />
-          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowStopAction}">
-            <Button Classes="primary-action compact-action" Content="Steer" Command="{Binding SteerCommand}"
-                    ToolTip.Tip="Deliver this message at the next model request" />
-            <Button Classes="secondary-action compact-action" Content="Queue" Command="{Binding QueueCommand}"
-                    ToolTip.Tip="Start a new turn after this run finishes" />
-            <Button Classes="secondary-action compact-action danger-action" Content="Replace" Command="{Binding ReplaceCommand}"
-                    ToolTip.Tip="Stop this run and start with this message" />
-          </StackPanel>
         </StackPanel>
       </DataTemplate>
 
@@ -116,6 +108,73 @@
                      MaxLines="2"
                      TextTrimming="CharacterEllipsis"
                      VerticalAlignment="Center" />
+        </Grid>
+      </DataTemplate>
+
+      <DataTemplate x:Key="ComposerToolbar" x:DataType="vm:AgentChatViewModel">
+        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Classes="secondary-action composer-action"
+                    Content="+"
+                    Click="OnAttachFilesClick"
+                    ToolTip.Tip="Attach files or paste copied files"
+                    IsEnabled="{Binding IsSelectedSessionRunInactive}" />
+            <ToggleButton Classes="composer-action"
+                          Content="⛶"
+                          IsChecked="{Binding IsComposerExpanded, Mode=TwoWay}"
+                          ToolTip.Tip="{Binding ComposerSizeToolTip}" />
+          </StackPanel>
+          <shared:SunderComboBox Grid.Column="1"
+                                 Classes="composer-select"
+                                 HorizontalAlignment="Left"
+                                 MaxWidth="360"
+                                 ItemsSource="{Binding Profiles}"
+                                 SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
+                                 IsEnabled="{Binding HasProfiles}"
+                                 SelectionBoxItemTemplate="{StaticResource AgentSelectionBoxTemplate}"
+                                 ItemTemplate="{StaticResource AgentDropDownItemTemplate}"
+                                 AutomationProperties.Name="Agent"
+                                 ToolTip.Tip="Agent" />
+          <StackPanel Classes="composer-send-actions" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Classes="secondary-action composer-action cancel-rollback"
+                    Content="Cancel Rollback"
+                    Command="{Binding CancelRollbackCommand}"
+                    IsVisible="{Binding IsRollbackPending}" />
+            <shared:SunderComboBox Classes="composer-select"
+                                   Width="108"
+                                   ItemsSource="{Binding MessageModes}"
+                                   SelectedItem="{Binding SelectedMessageMode, Mode=TwoWay}"
+                                   IsVisible="{Binding ShowMessageMode}"
+                                   IsEnabled="{Binding IsSelectedSessionRunActive}"
+                                   AutomationProperties.Name="Message delivery"
+                                   ToolTip.Tip="{Binding SelectedMessageMode.Description}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:AgentMessageMode">
+                  <TextBlock Text="{Binding Name}" ToolTip.Tip="{Binding Description}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </shared:SunderComboBox>
+            <ToggleButton Classes="composer-action"
+                          Content="∞"
+                          IsChecked="{Binding IsUnrestrictedModeEnabled, Mode=TwoWay}"
+                          ToolTip.Tip="Unrestricted Mode" />
+            <ToggleButton Classes="composer-action"
+                          Content="↵"
+                          IsChecked="{Binding IsSendOnEnterEnabled, Mode=TwoWay}"
+                          ToolTip.Tip="Send with Enter" />
+            <Button Classes="secondary-action composer-action"
+                    Content="■"
+                    Command="{Binding StopRunCommand}"
+                    AutomationProperties.Name="Stop"
+                    ToolTip.Tip="Stop"
+                    IsVisible="{Binding ShowStopAction}" />
+            <Button Classes="primary-action composer-action"
+                    Content="↑"
+                    Command="{Binding SendMessageCommand}"
+                    AutomationProperties.Name="Send"
+                    ToolTip.Tip="{Binding SendToolTip}"
+                    IsVisible="{Binding ShowSendAction}" />
+          </StackPanel>
         </Grid>
       </DataTemplate>
 
@@ -360,7 +419,7 @@
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
-    <Style Selector="ComboBox.header-select, ComboBox.composer-agent-select">
+    <Style Selector="ComboBox.header-select, ComboBox.composer-select">
       <Setter Property="MinHeight" Value="36" />
       <Setter Property="Padding" Value="10,4" />
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Popover}" />
@@ -368,20 +427,18 @@
       <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
     </Style>
 
-    <Style Selector="ComboBox.header-select:pointerover, ComboBox.composer-agent-select:pointerover">
+    <Style Selector="ComboBox.header-select:pointerover, ComboBox.composer-select:pointerover">
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Hover}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
     </Style>
 
-    <Style Selector="ComboBox.header-select:focus, ComboBox.header-select:focus-within, ComboBox.header-select:focus-visible, ComboBox.composer-agent-select:focus, ComboBox.composer-agent-select:focus-within, ComboBox.composer-agent-select:focus-visible">
+    <Style Selector="ComboBox.header-select:focus, ComboBox.header-select:focus-within, ComboBox.header-select:focus-visible, ComboBox.composer-select:focus, ComboBox.composer-select:focus-within, ComboBox.composer-select:focus-visible">
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Popover}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Strong}" />
     </Style>
 
-    <Style Selector="ComboBox.composer-agent-select">
+    <Style Selector="ComboBox.composer-select">
       <Setter Property="MinWidth" Value="0" />
-      <Setter Property="MaxWidth" Value="360" />
-      <Setter Property="HorizontalAlignment" Value="Right" />
     </Style>
 
     <Style Selector="TextBlock.agent-title">
@@ -726,7 +783,25 @@
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
 
-    <Style Selector="Button.composer-action.clear">
+    <Style Selector="StackPanel.composer-send-actions">
+      <Setter Property="Grid.Column" Value="2" />
+      <Setter Property="Spacing" Value="8" />
+    </Style>
+
+    <Style Selector="Grid.compact StackPanel.composer-send-actions">
+      <Setter Property="Grid.Column" Value="0" />
+      <Setter Property="Grid.ColumnSpan" Value="3" />
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Margin" Value="0,8,0,0" />
+      <Setter Property="Spacing" Value="4" />
+    </Style>
+
+    <Style Selector="Grid.compact StackPanel.composer-send-actions Button.composer-action, Grid.compact StackPanel.composer-send-actions ToggleButton.composer-action">
+      <Setter Property="Width" Value="36" />
+      <Setter Property="MinWidth" Value="0" />
+    </Style>
+
+    <Style Selector="Button.composer-action.cancel-rollback">
       <Setter Property="Width" Value="NaN" />
       <Setter Property="Padding" Value="12,0" />
       <Setter Property="FontSize" Value="13" />
@@ -1302,7 +1377,7 @@
     </DataTemplate>
   </UserControl.DataTemplates>
 
-  <Grid>
+  <Grid x:Name="ChatLayout">
     <Border Classes="agent-chat-shell">
       <Grid RowDefinitions="Auto,*,Auto">
         <Border Grid.Row="0"
@@ -1621,7 +1696,7 @@
             <Grid Grid.Row="2"
                   RowDefinitions="Auto,Auto,Auto"
                   RowSpacing="8">
-              <ContentControl Grid.Row="2" Content="{Binding}" ContentTemplate="{StaticResource BusyInputActions}" />
+              <ContentControl Grid.Row="2" Content="{Binding}" ContentTemplate="{StaticResource ComposerFeedback}" />
               <Border Grid.Row="0"
                       Classes="attachment-tray"
                       IsVisible="{Binding HasPendingAttachments}">
@@ -1645,64 +1720,8 @@
                   </ScrollViewer>
                 </Grid>
               </Border>
-              <Grid Grid.Row="1"
-                    ColumnDefinitions="Auto,*"
-                    ColumnSpacing="8">
-                <StackPanel Grid.Column="0"
-                            Orientation="Horizontal"
-                            HorizontalAlignment="Left"
-                            Spacing="8">
-                  <Button Classes="secondary-action composer-action"
-                          Content="+"
-                          Click="OnAttachFilesClick"
-                          ToolTip.Tip="Attach files or paste copied files"
-                          IsEnabled="{Binding IsSelectedSessionRunInactive}" />
-                  <ToggleButton Classes="composer-action"
-                                Content="⛶"
-                                IsChecked="{Binding IsComposerExpanded, Mode=TwoWay}"
-                                ToolTip.Tip="Collapse composer" />
-                  <Button Classes="secondary-action composer-action clear"
-                          Content="{Binding ClearComposerButtonText}"
-                          Command="{Binding ClearComposerCommand}"
-                          ToolTip.Tip="{Binding ClearComposerToolTipText}" />
-                </StackPanel>
-                <Grid Grid.Column="1"
-                      ColumnDefinitions="*,Auto,Auto,Auto"
-                      ColumnSpacing="8"
-                      MinWidth="0"
-                      HorizontalAlignment="Stretch">
-                  <shared:SunderComboBox Grid.Column="0"
-                                         Classes="composer-agent-select"
-                                         ItemsSource="{Binding Profiles}"
-                                         SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
-                                         IsEnabled="{Binding HasProfiles}"
-                                         SelectionBoxItemTemplate="{StaticResource AgentSelectionBoxTemplate}"
-                                         ItemTemplate="{StaticResource AgentDropDownItemTemplate}"
-                                         ToolTip.Tip="Agent" />
-                  <ToggleButton Grid.Column="1"
-                                Classes="composer-action"
-                                Content="∞"
-                                IsChecked="{Binding IsUnrestrictedModeEnabled, Mode=TwoWay}"
-                                ToolTip.Tip="Unrestricted Mode" />
-                  <ToggleButton Grid.Column="2"
-                                Classes="composer-action"
-                                Content="↵"
-                                IsChecked="{Binding IsSendOnEnterEnabled, Mode=TwoWay}"
-                                ToolTip.Tip="Send with Enter" />
-                  <Button Grid.Column="3"
-                          Classes="primary-action composer-action"
-                          Content="↑"
-                          Command="{Binding SendMessageCommand}"
-                          ToolTip.Tip="Send"
-                          IsVisible="{Binding ShowSendAction}" />
-                  <Button Grid.Column="3"
-                          Classes="secondary-action composer-action"
-                          Content="■"
-                          Command="{Binding StopRunCommand}"
-                          ToolTip.Tip="Stop"
-                          IsVisible="{Binding ShowStopAction}" />
-                </Grid>
-              </Grid>
+              <ContentControl Grid.Row="1" Content="{Binding}" ContentTemplate="{StaticResource ComposerToolbar}"
+                              HorizontalContentAlignment="Stretch" />
             </Grid>
           </Grid>
         </Border>
@@ -1755,7 +1774,7 @@
 
             <Grid RowDefinitions="Auto,Auto,Auto,Auto"
                   RowSpacing="8">
-              <ContentControl Grid.Row="3" Content="{Binding}" ContentTemplate="{StaticResource BusyInputActions}" />
+              <ContentControl Grid.Row="3" Content="{Binding}" ContentTemplate="{StaticResource ComposerFeedback}" />
               <TextBox x:Name="CollapsedComposerTextBox"
                        Grid.Row="0"
                        Classes="composer-input"
@@ -1789,64 +1808,8 @@
                   </ScrollViewer>
                 </Grid>
               </Border>
-              <Grid Grid.Row="2"
-                    ColumnDefinitions="Auto,*"
-                    ColumnSpacing="8">
-                <StackPanel Grid.Column="0"
-                            Orientation="Horizontal"
-                            HorizontalAlignment="Left"
-                            Spacing="8">
-                  <Button Classes="secondary-action composer-action"
-                          Content="+"
-                          Click="OnAttachFilesClick"
-                          ToolTip.Tip="Attach files or paste copied files"
-                          IsEnabled="{Binding IsSelectedSessionRunInactive}" />
-                  <ToggleButton Classes="composer-action"
-                                Content="⛶"
-                                IsChecked="{Binding IsComposerExpanded, Mode=TwoWay}"
-                                ToolTip.Tip="Expand composer" />
-                  <Button Classes="secondary-action composer-action clear"
-                          Content="{Binding ClearComposerButtonText}"
-                          Command="{Binding ClearComposerCommand}"
-                          ToolTip.Tip="{Binding ClearComposerToolTipText}" />
-                </StackPanel>
-                <Grid Grid.Column="1"
-                      ColumnDefinitions="*,Auto,Auto,Auto"
-                      ColumnSpacing="8"
-                      MinWidth="0"
-                      HorizontalAlignment="Stretch">
-                  <shared:SunderComboBox Grid.Column="0"
-                                         Classes="composer-agent-select"
-                                         ItemsSource="{Binding Profiles}"
-                                         SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
-                                         IsEnabled="{Binding HasProfiles}"
-                                         SelectionBoxItemTemplate="{StaticResource AgentSelectionBoxTemplate}"
-                                         ItemTemplate="{StaticResource AgentDropDownItemTemplate}"
-                                         ToolTip.Tip="Agent" />
-                  <ToggleButton Grid.Column="1"
-                                Classes="composer-action"
-                                Content="∞"
-                                IsChecked="{Binding IsUnrestrictedModeEnabled, Mode=TwoWay}"
-                                ToolTip.Tip="Unrestricted Mode" />
-                  <ToggleButton Grid.Column="2"
-                                Classes="composer-action"
-                                Content="↵"
-                                IsChecked="{Binding IsSendOnEnterEnabled, Mode=TwoWay}"
-                                ToolTip.Tip="Send with Enter" />
-                  <Button Grid.Column="3"
-                          Classes="primary-action composer-action"
-                          Content="↑"
-                          Command="{Binding SendMessageCommand}"
-                          ToolTip.Tip="Send"
-                          IsVisible="{Binding ShowSendAction}" />
-                  <Button Grid.Column="3"
-                          Classes="secondary-action composer-action"
-                          Content="■"
-                          Command="{Binding StopRunCommand}"
-                          ToolTip.Tip="Stop"
-                          IsVisible="{Binding ShowStopAction}" />
-                </Grid>
-              </Grid>
+              <ContentControl Grid.Row="2" Content="{Binding}" ContentTemplate="{StaticResource ComposerToolbar}"
+                              HorizontalContentAlignment="Stretch" />
             </Grid>
           </StackPanel>
         </Border>

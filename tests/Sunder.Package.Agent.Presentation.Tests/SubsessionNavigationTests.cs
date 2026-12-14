@@ -260,10 +260,15 @@ public sealed class SubsessionNavigationTests
         }
     }
 
-    [AvaloniaFact]
-    public async Task SubsessionsView_RapidRepeatHistoryHighlightIgnoresOlderClearCallback()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubsessionsView_RapidRepeatHistoryHighlightIgnoresOlderClearCallback(bool repeatDuringFade)
     {
-        var harness = CreateSubsessionHistoryHighlightHarness();
+        var clock = new ManualTimeProvider();
+        var hold = TimeSpan.FromSeconds(1.8);
+        var fade = TimeSpan.FromMilliseconds(650);
+        var harness = CreateSubsessionHistoryHighlightHarness(clock);
         using var scope = harness.Scope;
         using var catalog = harness.Catalog;
         using var runtimeAdapter = harness.RuntimeAdapter;
@@ -286,7 +291,13 @@ public sealed class SubsessionNavigationTests
                 GetPrivateField(harness.ViewModel, "_navigationHighlightCancellation"));
             var firstGeneration = Assert.IsType<long>(
                 GetPrivateField(harness.ViewModel, "_navigationHighlightGeneration"));
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            var firstRow = Assert.Single(harness.ViewModel.Messages, row => row.IsNavigationTargetHighlighted);
+            clock.Advance(repeatDuringFade ? hold : TimeSpan.FromMilliseconds(500));
+            if (repeatDuringFade)
+            {
+                // The clear timer is armed only after the UI has applied the fade.
+                await WaitUntilAsync(() => firstRow.IsNavigationTargetFading && clock.TimeUntilNextTimer == fade);
+            }
 
             await view.OnNavigatedToAsync(context);
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
@@ -310,30 +321,28 @@ public sealed class SubsessionNavigationTests
                 firstGeneration,
                 CancellationToken.None));
             Assert.True(latestRow.IsNavigationTargetHighlighted);
+            Assert.False(latestRow.IsNavigationTargetFading);
+            Assert.Equal(hold, clock.TimeUntilNextTimer);
 
-            var fading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            System.ComponentModel.PropertyChangedEventHandler onFading = (_, change) =>
-            {
-                if (change.PropertyName == nameof(latestRow.IsNavigationTargetFading)
-                    && latestRow.IsNavigationTargetFading) fading.TrySetResult();
-            };
-            latestRow.PropertyChanged += onFading;
-            try
-            {
-                if (latestRow.IsNavigationTargetFading) fading.TrySetResult();
-                // Observe the actual transition inside the same budget. Render work
-                // alone can overtake the Background callback which applies the fade.
-                await fading.Task.WaitAsync(TimeSpan.FromMilliseconds(2100));
-                await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Background);
+            clock.Advance(hold);
+            await WaitUntilAsync(() => latestRow.IsNavigationTargetFading && clock.TimeUntilNextTimer == fade);
 
-                Assert.True(latestRow.IsNavigationTargetHighlighted);
-                Assert.True(latestRow.IsNavigationTargetFading);
-                Assert.Equal("Search result target", latestRow.NavigationHighlightHelpText);
-                Assert.Equal(
-                    "Search result target",
-                    Avalonia.Automation.AutomationProperties.GetHelpText(latestPresenter));
-            }
-            finally { latestRow.PropertyChanged -= onFading; }
+            // Past the first highlight's clear deadline, just before the replacement's.
+            var lastMillisecond = TimeSpan.FromMilliseconds(1);
+            clock.Advance(fade - lastMillisecond);
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Background);
+            Assert.True(latestRow.IsNavigationTargetHighlighted);
+            Assert.True(latestRow.IsNavigationTargetFading);
+            Assert.Equal("Search result target", latestRow.NavigationHighlightHelpText);
+            Assert.Equal(
+                "Search result target",
+                Avalonia.Automation.AutomationProperties.GetHelpText(latestPresenter));
+
+            clock.Advance(lastMillisecond);
+            await WaitUntilAsync(() => !latestRow.IsNavigationTargetHighlighted);
+            Assert.False(latestRow.IsNavigationTargetFading);
+            Assert.Null(latestRow.NavigationHighlightHelpText);
+            Assert.Null(Avalonia.Automation.AutomationProperties.GetHelpText(latestPresenter));
         }
         finally
         {
@@ -553,7 +562,8 @@ public sealed class SubsessionNavigationTests
         AgentTurnRecord[] Turns,
         RegressionTestPackageScope Scope,
         RegressionTestExtensionCatalog Catalog,
-        CatalogBackedSubsessionRuntimeAdapter RuntimeAdapter) CreateSubsessionHistoryHighlightHarness()
+        CatalogBackedSubsessionRuntimeAdapter RuntimeAdapter) CreateSubsessionHistoryHighlightHarness(
+            TimeProvider? timeProvider = null)
     {
         var scope = RegressionTestPackageScope.Create();
         var createdAt = new DateTimeOffset(2026, 7, 28, 12, 0, 0, TimeSpan.Zero);
@@ -584,7 +594,7 @@ public sealed class SubsessionNavigationTests
         var runtimeAdapter = new CatalogBackedSubsessionRuntimeAdapter(
             scope.Context,
             catalog);
-        var viewModel = runtimeAdapter.CreateViewModel();
+        var viewModel = runtimeAdapter.CreateViewModel(timeProvider);
         viewModel.IsDetailedTranscript = true;
         var view = new SubsessionsView(viewModel);
         var window = new Window { Width = 900, Height = 500, Content = view };

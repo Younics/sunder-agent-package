@@ -1,0 +1,66 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using Sunder.Package.Agent.Runtime;
+
+namespace Sunder.Package.Agent.PackageViews;
+
+public sealed class AgentMessageMode
+{
+    internal static readonly AgentMessageMode Steer = new(AgentRunCommandKind.Steer, "Deliver at the next model request");
+    internal static readonly AgentMessageMode Queue = new(AgentRunCommandKind.Queue, "Start a new turn after this run finishes");
+    internal static readonly AgentMessageMode Replace = new(AgentRunCommandKind.Replace, "Stop this run and start with this message");
+
+    private AgentMessageMode(AgentRunCommandKind kind, string description)
+    {
+        Kind = kind;
+        Description = description;
+    }
+
+    internal AgentRunCommandKind Kind { get; }
+    public string Name => Kind.ToString();
+    public string Description { get; }
+}
+
+public sealed partial class AgentChatViewModel
+{
+    private (Guid? Session, long? Revision) _modeTarget;
+
+    public IReadOnlyList<AgentMessageMode> MessageModes { get; } =
+        [AgentMessageMode.Steer, AgentMessageMode.Queue, AgentMessageMode.Replace];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SendToolTip))]
+    [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
+    private AgentMessageMode _selectedMessageMode = AgentMessageMode.Steer;
+
+    public bool ShowStopAction => (IsSelectedSessionRunActive || HasPendingSessionInputs) && !IsRollbackPending;
+    public bool ShowMessageMode => ShowStopAction && _runCoordinator is IAgentBusyInputGateway;
+    public bool ShowSendAction => ShowMessageMode || !IsSelectedSessionSendPending() && (IsSelectedSessionRunInactive || IsRollbackPending);
+    public string SendToolTip => ShowMessageMode ? SelectedMessageMode.Description : "Send";
+
+    private bool CanSendMessage()
+    {
+        if (!CanUseChat || IsSelectedSessionSendPending()) return false;
+        var hasText = !string.IsNullOrWhiteSpace(DraftMessage);
+        if (!ShowStopAction) return hasText || HasPendingAttachments;
+        return ShowMessageMode && hasText && !HasPendingAttachments && SelectedSession?.DisplayedRunRevision is not null
+            && (IsSelectedSessionRunActive || SelectedMessageMode == AgentMessageMode.Queue);
+    }
+
+    private void RefreshComposerActions()
+    {
+        // Never carry a replacement over to a different run. Between queued
+        // turns there is no active request to steer or replace.
+        var target = (SelectedSession?.SessionId, SelectedSession?.DisplayedRunRevision);
+        if (!IsSelectedSessionRunActive && HasPendingSessionInputs)
+            SelectedMessageMode = AgentMessageMode.Queue;
+        else if (_modeTarget != target || !ShowMessageMode)
+            SelectedMessageMode = AgentMessageMode.Steer;
+        _modeTarget = target;
+
+        OnPropertyChanged(nameof(ShowSendAction));
+        OnPropertyChanged(nameof(ShowStopAction));
+        OnPropertyChanged(nameof(ShowMessageMode));
+        OnPropertyChanged(nameof(SendToolTip));
+        SendMessageCommand.NotifyCanExecuteChanged();
+    }
+}
