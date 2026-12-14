@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Sunder.Runtime.Contracts;
 using Sunder.Runtime.Host.Services;
 using Sunder.Runtime.LocalState;
 using Xunit;
@@ -10,6 +12,32 @@ namespace Sunder.Runtime.Host.Tests;
 
 public sealed partial class AgentNativeReleaseSmokeTests
 {
+    // Retain Host-side timing in the TRX even if the App exits before its
+    // first marker. Never log session URLs, credentials or request bodies.
+    private static async Task TraceAppAdmissionAsync(HttpContext context, RequestDelegate next)
+    {
+        var path = context.Request.Path.Value;
+        var phase = path == RuntimeApiRoutes.AppPolicySessions ? "open" :
+            path?.EndsWith("/load-permit", StringComparison.Ordinal) == true ? "permit" : null;
+        if (phase is null)
+        {
+            await next(context);
+            return;
+        }
+
+        var elapsed = Stopwatch.StartNew();
+        int? status = null;
+        try
+        {
+            await next(context);
+            status = context.Response.StatusCode;
+        }
+        finally
+        {
+            Console.WriteLine($"Native App {phase}: {elapsed.ElapsedMilliseconds} ms; HTTP {status}; aborted={context.RequestAborted.IsCancellationRequested}");
+        }
+    }
+
     private static ProcessStartInfo CreateNativeAppStartInfo(string assembly, string workingDirectory)
     {
         Assert.True(File.Exists(assembly), "The exact qualified App entry point is required.");
@@ -44,6 +72,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
             await File.WriteAllBytesAsync(configPath, JsonSerializer.SerializeToUtf8Bytes(new
             {
                 connectionPath, responsePath, snapshot,
+                runtimeInstanceId = services.GetRequiredService<RuntimeSessionOwner>().Stamp.RuntimeInstanceId,
                 manifestSha256 = RuntimeRpcPackageMetadata.GetManifestSha256(source.ContentIndex!),
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
             var start = CreateNativeAppStartInfo(assembly, Path.GetDirectoryName(assembly)!);

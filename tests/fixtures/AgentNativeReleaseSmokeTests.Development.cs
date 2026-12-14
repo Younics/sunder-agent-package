@@ -210,13 +210,13 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Assert.Equal(original.SourceContentIdentity, snapshot.SourceContentIdentity);
             Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(original.Target), JsonSerializer.SerializeToElement(snapshot.Target)));
         }
-        var package = Assert.Single(services.GetRequiredService<PackageSessionLifecycleService>().GetActivePackages(), row => row.PackageId == AgentPackageId);
         var connectionPath = Path.Combine(root, "snapshot-connection.json");
         RuntimeConnectionInfoStore.Save(connection, connectionPath);
         var config = Path.Combine(root, "snapshot-config.json");
         await File.WriteAllBytesAsync(config, JsonSerializer.SerializeToUtf8Bytes(new
         {
-            connectionPath, package, snapshot, snapshotPath, uninstall,
+            connectionPath, snapshot, snapshotPath, uninstall,
+            runtimeInstanceId = services.GetRequiredService<RuntimeSessionOwner>().Stamp.RuntimeInstanceId,
             sessionRoot = Path.Combine(root, "app-session"),
             runtimeRoot = paths.RootPath,
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), deadline.Token);

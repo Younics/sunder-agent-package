@@ -42,7 +42,7 @@ jobs:
   installed:
     name: Install from Hub · ${{ matrix.subject.package }} · ${{ matrix.target.rid }}
     needs: uploaded
-    if: ${{ !cancelled() && needs.uploaded.outputs.packages != '' && needs.uploaded.outputs.packages != '[]' }}
+    if: &has-uploads ${{ !cancelled() && needs.uploaded.outputs.packages != '' && needs.uploaded.outputs.packages != '[]' }}
     runs-on: ${{ matrix.target.runner }}
     permissions: { contents: write } # Required to read unpublished GitHub drafts.
     timeout-minutes: 240
@@ -111,7 +111,9 @@ jobs:
   tested:
     name: Select packages with six successful installs
     needs: [uploaded, installed]
-    if: ${{ !cancelled() && (needs.installed.result == 'success' || needs.installed.result == 'failure') }}
+    # A cancelled RID disqualifies its own package. Require all six original
+    # receipts per package even when the overall install matrix was interrupted.
+    if: *has-uploads
     runs-on: ubuntu-24.04
     permissions: { contents: read, actions: read }
     outputs:

@@ -63,6 +63,8 @@ internal static class StartupHook
             var snapshot = config.GetProperty("snapshot").Deserialize<PackageUiSnapshotDescriptor>(Json)!;
             var activation = Guid.NewGuid();
             using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var runtime = new RuntimeApiClientFactory(gateway).CreateClient<IRuntimeStartupClient>();
+            await NativeAppSnapshotProbe.ReadReadyPackageAsync(runtime, direct, config.GetProperty("runtimeInstanceId").GetGuid(), snapshot, startup.Token);
             var admission = await policy.AcquireLoadAsync(snapshot, activation, startup.Token);
             try
             {

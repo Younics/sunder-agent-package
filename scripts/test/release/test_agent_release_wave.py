@@ -125,10 +125,13 @@ class ReleaseWaveTests(unittest.TestCase):
         uploads = {}
         for p in packages:
             uploads[p] = success(p + " / Upload the GitHub release archive to Hub", "hub-ready-" + p)
-        jobs[1]["conclusion"] = "failure"
-        ready, errors = wave.eligible_packages("uploads", "extensions", dict.fromkeys(packages), jobs, artifacts, 2)
-        self.assertEqual([dict(package=self.extension, handoff=uploads[self.extension])], ready)
-        self.assertEqual(1, len(errors))
+        # An unassigned test runner skips its package's upload. Even if the
+        # artifact exists, only the sibling with a successful job may proceed.
+        for conclusion in ("failure", "skipped", "cancelled"):
+            jobs[1]["conclusion"] = conclusion
+            ready, errors = wave.eligible_packages("uploads", "extensions", dict.fromkeys(packages), jobs, artifacts, 2)
+            self.assertEqual([dict(package=self.extension, handoff=uploads[self.extension])], ready)
+            self.assertEqual(1, len(errors))
         receipts = {}
         for p in packages:
             receipts[p] = [success(f"Accept extensions / Install from Hub · {p} · {rid}", f"installed-{p}-{rid}") for rid in wave.RIDS]
@@ -138,6 +141,7 @@ class ReleaseWaveTests(unittest.TestCase):
         self.assertEqual(([first, second], []), wave.eligible_packages("installs", "extensions", uploads, jobs, artifacts, 2))
         # A failed current RID must not be credited with its older successful artifact.
         for result, available in (([*jobs[:-1], dict(jobs[-1], conclusion="failure")], artifacts),
+                                  ([*jobs[:-1], dict(jobs[-1], conclusion="cancelled", runner_id=0, steps=[])], artifacts),
                                   (jobs[:-1], artifacts), (jobs, artifacts[:-1]),
                                   (jobs, [*artifacts[:-1], dict(artifacts[-1], expired=True)]),
                                   (jobs, [*artifacts[:-1], dict(artifacts[-1], created_at="05")]),
@@ -183,7 +187,9 @@ class ReleaseWaveTests(unittest.TestCase):
         self.assertIn("needs.approve.result == 'success'", workflow.split("\n  owner:\n")[1].split("\n  owner-accept:")[0])
         self.assertIn("needs: [select, approve, owner-accept]", workflow)
         self.assertIn("needs: [select, approve, extensions]", workflow)
-        self.assertIn("needs.extensions.result == 'failure'", workflow)
+        self.assertNotIn("needs.extensions.result", workflow)
+        accept = (ROOT / ".github/workflows/sunder-package-accept.yml").read_text()
+        self.assertNotIn("needs.installed.result", accept)
         self.assertEqual(4, workflow.count("approval: ${{ needs.approve.outputs.plan }}"))
 
     def test_owner_wave_uses_this_attempts_success_and_only_this_runs_artifact_ids(self):
