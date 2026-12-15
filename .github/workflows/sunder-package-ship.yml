@@ -35,9 +35,10 @@ jobs:
       deps: ${{ steps.inputs.outputs.inputs_sha256 }}
       context: ${{ steps.context.outputs.artifact-id }}
     steps:
-      - &checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { path: sunder-agent-package, persist-credentials: false }
+      # Read retained Agent contract records by producer SHA. Fetch the tagged
+      # history here instead of making an anonymous Git request during planning.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: sunder-agent-package, persist-credentials: false, fetch-depth: 0 }
       - if: fromJSON(inputs.approval).packages[inputs.package].source != github.sha
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -70,6 +71,11 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.resume == 'false'
     runs-on: ${{ matrix.runner }}
+    # Queue scarce Apple silicon runners before acquisition. Allow one owned
+    # suite and one archive exercise concurrently; other RIDs stay independent.
+    concurrency:
+      group: owned-${{ github.run_id }}-${{ matrix.rid }}-${{ matrix.rid == 'osx-arm64' && 'shared' || inputs.package }}
+      queue: max
     timeout-minutes: 180
     strategy: &six
       fail-fast: false
@@ -79,7 +85,9 @@ jobs:
       PLAN_SHA: ${{ needs.prepare.outputs.plan }}
       INPUTS_SHA: ${{ needs.prepare.outputs.deps }}
     steps:
-      - *checkout
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: sunder-agent-package, persist-credentials: false }
       - uses: ./sunder-agent-package/.github/actions/setup
       - &context
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -155,6 +163,9 @@ jobs:
     name: Exercise composed archive · ${{ matrix.rid }}
     needs: [prepare, compose]
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: exercise-${{ github.run_id }}-${{ matrix.rid }}-${{ matrix.rid == 'osx-arm64' && 'shared' || inputs.package }}
+      queue: max
     timeout-minutes: 240
     strategy: *six
     env:

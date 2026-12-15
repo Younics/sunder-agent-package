@@ -127,7 +127,7 @@ jobs:
     needs: [select, approve, owner-accept]
     # A failed new Agent stops only extensions that actually need that version.
     # Each lane resolves its own exact published owner before building.
-    if: >-
+    if: &approved-extensions >-
       !cancelled() && needs.approve.result == 'success' && needs.select.outputs.extensions != '[]'
     strategy:
       fail-fast: false
@@ -147,7 +147,9 @@ jobs:
   extensions-accept:
     name: Accept extensions
     needs: [select, approve, extensions]
-    if: ${{ !cancelled() && needs.approve.result == 'success' && (needs.extensions.result == 'success' || needs.extensions.result == 'failure') }}
+    # Wait for the entire wave, then join each successful upload to its
+    # artifact. A runner cancellation can change the aggregate matrix result.
+    if: *approved-extensions
     uses: ./.github/workflows/sunder-package-accept.yml
     secrets:
       SUNDER_REGISTRY_API_KEY: ${{ secrets.SUNDER_REGISTRY_API_KEY }}

@@ -294,6 +294,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
         builder.Host.UseServiceProviderFactory(new DefaultServiceProviderFactory(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }));
         var app = builder.Build();
         launchResolver = app.Services.GetRequiredService<CapturingExecutionRuntimeLaunchResolver>();
+        app.Use(TraceAppAdmissionAsync);
         app.UseMiddleware<RuntimeProblemDetailsMiddleware>();
         app.UseMiddleware<RuntimeBearerAuthenticationMiddleware>();
         app.MapRuntimeHandshakeEndpoint();

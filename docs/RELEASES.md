@@ -52,6 +52,19 @@ published owner can still ship.
 When selected, the owner completes all five steps before the extension wave
 resolves its locked dependencies. Otherwise the extension wave starts directly.
 
+macOS ARM64 uses `macos-26`. Validation queues components separately from family
+integration; Release queues owned tests separately from archive exercises. Each
+queue requests one ARM64 Mac at a time. If a runner never starts, the affected
+package is reported as incomplete. Passing siblings can still enter installed
+acceptance and promotion. Cancelling the workflow stops both steps.
+
+The Windows x64 Agent validation job exercises its current-RID archive with
+the signed App before merge. The snapshot and RPC probes check the ready
+Runtime instance, generation and package build over authenticated IPC before
+requesting a tracked load. `process.txt` records startup timing and the TRX
+records session-open and permit timing. Release repeats the exercise with
+the composed universal archive on every RID.
+
 Browser requires its Chromium-backed view and tool tests on each RID before
 retaining the tested leaf. The development and installed archive checks exercise
 its owner-only panel RPC through the shipped App and bundled Host.

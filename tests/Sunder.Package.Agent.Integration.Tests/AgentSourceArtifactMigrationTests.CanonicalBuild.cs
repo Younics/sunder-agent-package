@@ -48,7 +48,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var build = new CanonicalFamilyBuild(project, source, fixture, cache, evidence, _output);
         // Imported props participate in the authored configuration. Raw XML is
         // not authoritative for whether the canonical root is a package project.
-        using (var evaluation = JsonDocument.Parse(await build.Run("msbuild", denyNetwork: false, arguments:
+        using (var evaluation = JsonDocument.Parse(await build.Run("msbuild",
                    ["-getProperty:SunderPackageProject,SunderPackageFamilyId,OutputType,SunderPackageAppProject,SunderPackageRole,MSBuildProjectFullPath"])))
         {
             var properties = evaluation.RootElement.GetProperty("Properties");
@@ -62,14 +62,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
         // API selection below is deliberate fixture authoring, not a developer
         // prerequisite. Restore its compiler references without acquiring the old
         // production selection; then exercise ordinary restore for the selected inputs.
-        await build.Run("restore", "--disable-parallel", "--no-dependencies", "-p:SunderRestoreContracts=false");
+        await build.Run("restore", ["--disable-parallel", "--no-dependencies", "-p:SunderRestoreContracts=false"]);
         if (ownerArchive is not null) await build.SelectFixtureOwner(ownerArchive, catalog!);
         var restore = new List<string> { "--disable-parallel", "--no-dependencies" };
         // An independent local family still exercises restore, but has no platform
         // constraints for an offline catalog to satisfy. Core rejects such an override.
         if (hasImports) restore.Add("-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog!));
         if (ownerArchive is not null) restore.Add("-p:SunderPackageCandidatePath=" + ownerArchive);
-        await build.Run("restore", denyNetwork: true, arguments: restore.ToArray());
+        await build.Run("restore", restore.ToArray(), denyNetwork: true);
         // Core's source pack builds the exact-RID roles, checks the contracts,
         // and composes sunder-dev before writing the archive. Probe those same
         // generated outputs instead of doing a separate build and copying twice.
@@ -97,8 +97,6 @@ public sealed partial class AgentSourceArtifactMigrationTests
         private byte[]? _fixtureLock;
         internal string Directory => fixture;
 
-        internal Task Run(string command, params string[] arguments) => Run(command, false, arguments);
-
         internal async Task SelectFixtureOwner(string archive, string catalog)
         {
             // A fresh source artifact may have a different content identity from
@@ -121,9 +119,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 NewLine = "\n",
             };
             File.WriteAllText(_fixtureLockPath, fixtureSelection.ToJsonString(json) + "\n");
-            await Run("msbuild", denyNetwork: true, arguments:
+            await Run("msbuild",
                 ["-t:UpdateSunderPackageApi", "-p:SunderPackageId=younics.ai.agent", "-p:SunderPackageCandidatePath=" + archive,
-                    "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)]);
+                    "-p:SunderPlatformCatalogPath=" + Path.GetFullPath(catalog)], denyNetwork: true);
             const string commands = "younics.ai.agent.execution.commands";
             var implementsCommands = Path.GetFileName(source) is "Sunder.Package.Agent.Execution.Local" or "Sunder.Package.Agent.Execution.Docker";
             _fixtureLock = File.ReadAllBytes(_fixtureLockPath);
@@ -172,7 +170,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(Convert.ToHexStringLower(contentIdentity), newArtifact.GetProperty("selectedPackageContentIdentity").GetString());
         }
 
-        internal async Task<string> Run(string command, bool denyNetwork, params string[] arguments)
+        internal async Task<string> Run(string command, string[] arguments, bool denyNetwork = false, TimeSpan? timeLimit = null)
         {
             var start = new ProcessStartInfo(BuilderSourceMigrationTests.DotnetBuildHost)
             {
@@ -199,19 +197,23 @@ public sealed partial class AgentSourceArtifactMigrationTests
             if (commandEvidence is not null) start.ArgumentList.Add("-bl:" + commandEvidence + ".binlog");
             var family = Path.GetFileName(source);
             var phase = arguments.FirstOrDefault(argument => argument.StartsWith("-t:", StringComparison.Ordinal))?[3..] ?? command;
+            var limit = timeLimit ?? TimeSpan.FromMinutes(15);
             var timer = Stopwatch.StartNew();
-            output.WriteLine($"Source artifact {family}: {phase} started");
+            output.WriteLine($"Source artifact {family}: {phase} started (limit {limit:c})");
             using var process = Process.Start(start)!;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(900));
+            using var timeout = new CancellationTokenSource(limit);
             var standardOutput = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
             try { await process.WaitForExitAsync(timeout.Token); }
-            catch
+            catch (Exception failure)
             {
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync();
                 output.WriteLine($"Source artifact {family}: {phase} interrupted after {timer.Elapsed:c}");
                 EndCanonicalCommandEvidence(commandEvidence, source, _fixtureLockPath, process.ExitCode, await standardOutput, await error);
+                if (failure is OperationCanceledException cancelled
+                    && cancelled.CancellationToken == timeout.Token && timeout.IsCancellationRequested)
+                    throw new TimeoutException($"Source artifact {family}: {phase} exceeded {limit:c}.", failure);
                 throw;
             }
             var stdout = await standardOutput;
@@ -226,7 +228,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal async Task Pack()
         {
             System.IO.Directory.CreateDirectory(Path.Combine(fixture, "bin"));
-            await Run("msbuild", "-t:PackSunderPackage", "-p:SunderPackageOutputPath=" + Path.Combine(fixture, "bin/agent-source.sunderpkg"));
+            // Even the repeat pack builds the roles and checks contracts before writing
+            // the archive. On hosted Intel Macs that can consume most of 15 minutes.
+            await Run("msbuild",
+                ["-t:PackSunderPackage", "-p:SunderPackageOutputPath=" + Path.Combine(fixture, "bin/agent-source.sunderpkg")],
+                timeLimit: TimeSpan.FromMinutes(30));
             CopyOutputs();
         }
 
