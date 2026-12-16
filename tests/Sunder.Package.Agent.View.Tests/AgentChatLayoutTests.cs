@@ -14,6 +14,7 @@ using Avalonia.VisualTree;
 using Avalonia;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Tests;
@@ -33,6 +34,28 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class AgentChatLayoutTests
 {
+    [AvaloniaFact]
+    public async Task ChatRoutesWebLinksWithoutPassingSessionAuthorityAndAllowsExternalFallback()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var shell = new CapturingHistoryShellViewService();
+        AgentChatViewModel Chat(IPackageShellViewService? views) => RegressionTestAppViews.Chat(profiles,
+            services.WorkspaceService, services.SessionService, NoOpPermissionGateway.Instance, new RecordingBusyGateway(),
+            shellViewService: views);
+        using var model = Chat(shell);
+        Assert.False(await model.OpenBrowserLinkAsync(new Uri("file:///tmp/index.html"), default));
+        Assert.False(await model.OpenBrowserLinkAsync(new Uri("https://user:secret@example.org/"), default));
+        Assert.Null(shell.OpenedViewId);
+        var link = new Uri("https://example.org/page?q=one%20two#section");
+        Assert.True(await model.OpenBrowserLinkAsync(link, default));
+        Assert.Equal("younics.ai.agent.tools.browser", shell.OpenedViewId);
+        Assert.Equal(new KeyValuePair<string, string?>("openUrl", link.AbsoluteUri), Assert.Single(shell.Parameters!));
+        using var unavailable = Chat(null);
+        Assert.False(await unavailable.OpenBrowserLinkAsync(link, default));
+    }
+
     [AvaloniaFact]
     public async Task SessionPackageAccessEditorGrantsAndRevokesThroughTheOwnerForTheDisplayedSession()
     {
@@ -164,14 +187,21 @@ public sealed class AgentChatLayoutTests
                 Assert.Equal($"Draft for {kind}", request.UserMessage);
             }
             Assert.Equal(3, gateway.Commands.Select(command => command.UserTurnId).Distinct().Count());
-            gateway.InputStatus = new(0, 1, AgentInputState.Pending);
+            var queued = gateway.Commands.Single(command => command.Kind == AgentRunCommandKind.Queue);
+            gateway.InputStatus = new(0, 1, AgentInputState.Pending,
+                [new(queued.UserTurnId!.Value, AgentInputMode.Queue, queued.UserMessage!)]);
             services.SessionService.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Completed, "Between queued turns");
             await WaitUntilAsync(() => !model.IsSelectedSessionRunActive);
             Assert.True(model.ShowStopAction);
             Assert.Equal("Queue", Assert.IsType<AgentMessageMode>(mode.SelectedItem).Name);
             Assert.False(mode.IsEffectivelyEnabled);
             Assert.True(send.IsEffectivelyEnabled);
-            Assert.Equal("1 queued for later", model.SessionInputStatus);
+            var pending = Assert.IsType<AgentPendingMessageRowViewModel>(model.TranscriptItems[^2]);
+            Assert.Equal(queued.UserTurnId, pending.RowId);
+            Assert.Equal(queued.UserMessage, pending.Content);
+            Assert.StartsWith("You · Today,", pending.MessageHeaderText);
+            Assert.EndsWith(" · Queued", pending.MessageHeaderText);
+            Assert.IsType<AgentTranscriptTailSentinelRowViewModel>(model.TranscriptItems[^1]);
             await model.SendMessageCommand.ExecuteAsync(null);
             Assert.Equal(AgentRunCommandKind.Queue, gateway.Commands[3].Kind);
             Assert.Equal(4, gateway.Commands[3].ExpectedRunRevision);
@@ -184,10 +214,44 @@ public sealed class AgentChatLayoutTests
             gateway.InputStatus = null;
             services.SessionService.SaveCheckpoint(session.SessionId, 5, AgentRunStatus.Completed, "Idle");
             await WaitUntilAsync(() => !mode.IsEffectivelyVisible);
+            Assert.Empty(model.TranscriptItems.OfType<AgentPendingMessageRowViewModel>());
             Assert.False(stop.IsEffectivelyVisible);
             Assert.True(send.IsEffectivelyVisible);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task SteeringTakesItsDeliveredPositionWhileQueuedMessagesStayBelowNewActivity()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var sessions = services.SessionService;
+        var session = Assert.Single(sessions.ListSessions());
+        var lease = new AgentDurableRunLease(sessions.Store.ReserveRun(session.SessionId, session.ProfileId!, "Current run"));
+        Assert.NotNull(sessions.TryTransitionRun(lease, AgentRunStatus.Running, "Working"));
+        AgentInputReceipt Submit(AgentInputMode mode, string text) => sessions.Store.SubmitSessionInput(
+            "", Guid.NewGuid(), session.SessionId, session.ProfileId!, session.WorkspaceId!, mode, lease.Key.RunRevision, text);
+        var steer = Submit(AgentInputMode.Steer, "Follow up on this run");
+        var queued = Submit(AgentInputMode.Queue, "Start another run later");
+        var gateway = new RecordingBusyGateway { InputStatus = sessions.Store.GetInputStatus(session.SessionId) };
+        using var model = RegressionTestAppViews.Chat(profiles, services.WorkspaceService, sessions,
+            NoOpPermissionGateway.Instance, gateway);
+        await model.InitializeAsync();
+        Assert.Equal([steer.RequestId, queued.RequestId],
+            model.TranscriptItems.OfType<AgentPendingMessageRowViewModel>().Select(row => row.RowId));
+
+        var earlier = sessions.AppendTextTurn(lease, AgentMessageRole.Assistant, "Still answering the previous message");
+        Assert.True(sessions.DeliverSteers(lease, completing: false));
+        var response = sessions.AppendTextTurn(lease, AgentMessageRole.Assistant, "Response to the steer");
+        // Leave the UI's inbox snapshot stale to exercise the arrival order
+        // where the real user turn precedes the receipt's session notification.
+        await WaitUntilAsync(() => model.TranscriptItems.Any(row => row.RowId == response.TurnId));
+        Assert.Equal([earlier.TurnId, steer.RequestId, response.TurnId],
+            model.TranscriptItems.OfType<AgentTextTranscriptRowViewModel>().Select(row => row.RowId));
+        Assert.Equal(queued.RequestId, Assert.Single(model.TranscriptItems.OfType<AgentPendingMessageRowViewModel>()).RowId);
+        Assert.Equal(queued.RequestId, model.TranscriptItems[^2].RowId);
     }
 
     [AvaloniaFact]

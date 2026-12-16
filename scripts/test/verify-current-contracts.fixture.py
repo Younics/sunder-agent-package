@@ -52,13 +52,13 @@ class CurrentContractsTests(unittest.TestCase):
         reviewed = verifier.release.load(ROOT / verifier.RECORDS)
         before = copy.deepcopy(reviewed)
         package_id = "younics.ai.agent.provider.openai"
-        # Exercise a single independent bump from the reviewed baseline.
-        self.expected["packageVersions"] = {r["packageId"]: json.loads(r["canonicalDescriptor"])["version"]
-                                            for r in reviewed["contracts"] if r["exposure"] == "package"}
+        # Private records for the same package may have been reviewed at
+        # different versions. Project them to the authored versions first.
+        baseline = verifier.project_reviewed_records(reviewed, self.expected)
         self.expected["packageVersions"][package_id] = "2.3.1-rc.2+Build.7"
         projected = verifier.project_reviewed_records(reviewed, self.expected)
         self.assertEqual(before, reviewed)
-        for old, new in zip(reviewed["contracts"], projected["contracts"]):
+        for old, new in zip(baseline["contracts"], projected["contracts"]):
             if old["packageId"] != package_id or old["exposure"] != "package":
                 self.assertEqual(old, new)
                 continue

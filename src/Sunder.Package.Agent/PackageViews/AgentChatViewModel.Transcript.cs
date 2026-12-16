@@ -264,6 +264,30 @@ public sealed partial class AgentChatViewModel
     internal void SetTranscriptRowExpanded(AgentTranscriptRowViewModel row, bool isExpanded)
         => _timeline.SetRowExpanded(row, isExpanded);
 
+    private AgentPendingMessageRowViewModel[] _pendingMessages = [];
+
+    private void RefreshPendingMessages()
+    {
+        var pending = DisplayedSession is { } session && session.SessionId == SelectedSession?.SessionId
+            ? SelectedInputStatus?.PendingMessages : null;
+        if (_pendingMessages.Select(row => row.Message).SequenceEqual(pending ?? [])) return;
+        OnTimelineRowsChanging(isPageApplication: false);
+        _pendingMessages = pending?.Select(message =>
+            _pendingMessages.FirstOrDefault(row => row.Message == message) ?? new AgentPendingMessageRowViewModel(message)).ToArray() ?? [];
+        _transcriptItemsProjection.RefreshSuffix();
+        OnTimelineRowsChanged();
+    }
+
+    private IReadOnlyList<AgentTranscriptRowViewModel> ProjectTranscriptTail(IReadOnlyList<AgentTranscriptRowViewModel> rows)
+    {
+        if (_pendingMessages.Length == 0 || _timeline.HasNewerRows || _timeline.SessionId != DisplayedSession?.SessionId)
+            return [RunActivityRow, TailSentinelRow];
+        // A persisted turn can arrive before the receipt's session notification.
+        // Put new tool activity and responses above messages still in the inbox.
+        var delivered = rows.OfType<AgentTextTranscriptRowViewModel>().Select(row => row.RowId).ToHashSet();
+        return [RunActivityRow, .. _pendingMessages.Where(row => !delivered.Contains(row.RowId)), TailSentinelRow];
+    }
+
     private void OnTimelineRowsChanging(bool isPageApplication)
     {
         if (!_isBatchingTranscriptNotifications)
@@ -618,6 +642,7 @@ public sealed partial class AgentChatViewModel
                 break;
             case nameof(TranscriptTimelineState<AgentTranscriptRowViewModel>.HasNewerRows):
                 OnPropertyChanged(nameof(HasNewerTranscriptRows));
+                if (_pendingMessages.Length != 0) _transcriptItemsProjection.RefreshSuffix();
                 break;
             case nameof(TranscriptTimelineState<AgentTranscriptRowViewModel>.IsLoadingOlder):
                 OnPropertyChanged(nameof(IsLoadingOlderTranscriptRows));

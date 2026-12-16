@@ -162,16 +162,39 @@ public sealed partial class AgentLocalStore
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.Parameters.AddWithValue("$session", sessionId.ToString());
+        // One snapshot for the counts and the pending rows. Package and child
+        // inputs still count for Stop but must never be presented as "You".
         command.CommandText = """
-            SELECT
-              (SELECT COUNT(*) FROM AgentSessionInputs WHERE SessionId = $session AND Mode = 'Steer' AND State = 'Pending'),
-              (SELECT COUNT(*) FROM AgentSessionInputs WHERE SessionId = $session AND Mode = 'Queue' AND State = 'Pending'),
-              State FROM AgentSessionInputs WHERE SessionId = $session ORDER BY Sequence DESC LIMIT 1;
+            SELECT latest.State, i.Mode, i.TurnId, CASE WHEN i.Caller = '' THEN i.Body END
+            FROM (SELECT State FROM AgentSessionInputs WHERE SessionId = $session ORDER BY Sequence DESC LIMIT 1) latest
+            LEFT JOIN AgentSessionInputs i ON i.SessionId = $session AND i.State = 'Pending'
+            ORDER BY i.Sequence;
             """;
         using var reader = command.ExecuteReader();
-        return reader.Read()
-            ? new(reader.GetInt32(0), reader.GetInt32(1), Enum.Parse<AgentInputState>(reader.GetString(2)))
-            : null;
+        if (!reader.Read()) return null;
+        var lastState = Enum.Parse<AgentInputState>(reader.GetString(0));
+        var steers = 0;
+        var queued = 0;
+        var messages = new List<AgentPendingMessage>();
+        do
+        {
+            if (reader.IsDBNull(1)) break;
+            var mode = Enum.Parse<AgentInputMode>(reader.GetString(1));
+            if (mode == AgentInputMode.Steer) steers++; else queued++;
+            if (!reader.IsDBNull(3))
+                messages.Add(new(Guid.Parse(reader.GetString(2)), mode, reader.GetString(3)));
+        } while (reader.Read());
+        // Bound the private snapshot even for 32 simultaneous maximum-size
+        // submissions. The durable body and eventual transcript stay complete.
+        var limit = 128 * 1024 / Math.Max(1, messages.Count);
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var text = messages[i].Text;
+            if (text.Length <= limit) continue;
+            var end = char.IsLowSurrogate(text[limit]) ? limit - 1 : limit;
+            messages[i] = messages[i] with { Text = text[..end] + "…" };
+        }
+        return new(steers, queued, lastState, messages);
     }
 
     // Selection and creation use the same write transaction as the receipt update.

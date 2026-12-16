@@ -126,7 +126,11 @@ public sealed partial class AgentChatViewModel
             static row => (row as AgentToolInvocationRowViewModel)?.ActivityMember,
             static (first, state) => new AgentActivityGroupRowViewModel(first, state),
             RunActivityRow,
-            TailSentinelRow) { InitialNavigationAnchor = () => _timeline.SelectedAnchorKey };
+            TailSentinelRow)
+        {
+            InitialNavigationAnchor = () => _timeline.SelectedAnchorKey,
+            ProjectSuffix = ProjectTranscriptTail,
+        };
         if (_timeline.SupportsCompact) _transcriptItemsProjection.SetPassThrough();
         TranscriptItems = _transcriptItemsProjection.Items;
         _runActivity = new AgentRunActivityState(

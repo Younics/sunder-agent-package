@@ -75,6 +75,19 @@ public partial class AgentChatView : UserControl,
     private bool _lastComposerExpanded;
     private bool _disposed;
 
+    private void TranscriptLink_OnClick(object? sender, LiveMarkdown.Avalonia.LinkClickedEventArgs e)
+    {
+        if (e.Handled || e.HRef is not { IsAbsoluteUri: true, Scheme: "http" or "https" } link) return;
+        e.Handled = true;
+        if (link.UserInfo.Length != 0 || _viewModel is not { } model) return;
+        var launcher = TopLevel.GetTopLevel(this)?.Launcher;
+        _tasks.Run(async token =>
+        {
+            if (!await model.OpenBrowserLinkAsync(link, token) && !token.IsCancellationRequested && launcher is not null)
+                await launcher.LaunchUriAsync(link);
+        });
+    }
+
     public AgentChatView()
     {
         _tasks = new PresentationTaskScope(PresentationTaskScope.IgnoreExpectedFailure, PresentationDispatcher.Capture().ShutdownToken);

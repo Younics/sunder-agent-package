@@ -95,6 +95,12 @@ public sealed class BrowserToolTests
         var (_, _, permission) = await fixture.PlanAsync(new { action = "read", tabId = Guid.NewGuid() });
         Assert.Empty(permission.ActionId);
         Assert.Empty(permission.ResourceReferences);
+        var show = await fixture.PlanAsync(new { action = "show", tabId = Guid.NewGuid() });
+        Assert.Equal("browser.use", show.Permission.ActionId);
+        Assert.Empty(show.Permission.ResourceReferences);
+        var recovery = await fixture.Source.ExecuteAsync(show.Context, show.Request);
+        Assert.True(recovery.IsError);
+        Assert.Contains("open with the original URL", recovery.Content);
         Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
     }
 
@@ -136,6 +142,57 @@ public sealed class BrowserToolTests
         Assert.DoesNotContain("Waiting", stale.Content);
         await fixture.Cleaner.DeleteSessionAsync(context.SessionId!.Value);
         Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
+    }
+
+    [DesktopBrowserFact]
+    public async Task ClosedSiteRequiresFreshSameSessionApprovalAndChatLinksStaySeparate()
+    {
+        await using var fixture = await BrowserFixture.CreateAsync();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/page?q=private#part";
+        async Task ReplyAsync()
+        {
+            using var client = await listener.AcceptTcpClientAsync(token);
+            var stream = client.GetStream();
+            using var reader = new StreamReader(stream);
+            Assert.StartsWith("GET /page?q=private ", await reader.ReadLineAsync(token));
+            while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+            await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Reopened</title><link rel='icon' href='data:,'>Ready"u8.ToArray(), token);
+        }
+        var reply = ReplyAsync();
+        var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "open", url }));
+        await reply;
+        var show = new { action = "show", tabId };
+        var original = await fixture.PlanAsync(show);
+        await fixture.InvokeAsync(new { action = "close", tabId });
+        Assert.True((await fixture.Source.ExecuteAsync(original.Context, original.Request, token)).IsError);
+        var reopen = await fixture.PlanAsync(show);
+        Assert.DoesNotContain("private", reopen.Permission.Summary);
+        Assert.NotEqual(original.Permission.ResourceReference, reopen.Permission.ResourceReference);
+        Assert.True((await fixture.Source.ExecuteAsync(reopen.Context with { SessionId = Guid.NewGuid() }, reopen.Request, token)).IsError);
+        reply = ReplyAsync();
+        var fresh = BrowserFixture.TabId(await fixture.Source.ExecuteAsync(reopen.Context, reopen.Request, token));
+        await reply;
+        Assert.NotEqual(tabId, fresh);
+        Assert.True((await fixture.Source.ExecuteAsync(reopen.Context, reopen.Request, token)).IsError);
+        await fixture.Cleaner.DeleteSessionAsync(fixture.SessionId, token);
+        Assert.True((await fixture.Source.ExecuteAsync(reopen.Context, reopen.Request, token)).IsError);
+
+        var rpc = fixture.ViewRpc;
+        var panel = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers);
+        reply = ReplyAsync();
+        var opened = await rpc.InvokeAsync(panel.Endpoint, "browser-surface", "open-link",
+            JsonSerializer.SerializeToElement(url), cancellationToken: token);
+        await reply;
+        Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
+        var tabs = await rpc.InvokeAsync(panel.Endpoint, "browser-surface", "list-tabs",
+            JsonSerializer.SerializeToElement(new { }), cancellationToken: token);
+        var tab = Assert.Single(tabs.EnumerateArray());
+        Assert.Equal("Reopened", tab.GetProperty("title").GetString());
+        Assert.Equal(opened.GetProperty("tabId").GetGuid(), tab.GetProperty("target").GetProperty("tabId").GetGuid());
     }
 
     [DesktopBrowserFact]

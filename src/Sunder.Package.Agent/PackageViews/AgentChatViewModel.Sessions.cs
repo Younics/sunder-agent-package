@@ -9,6 +9,14 @@ namespace Sunder.Package.Agent.PackageViews;
 
 public sealed partial class AgentChatViewModel
 {
+    internal async Task<bool> OpenBrowserLinkAsync(Uri link, CancellationToken token)
+    {
+        if (_shellViewService is null || link is not { IsAbsoluteUri: true, Scheme: "http" or "https" }
+            || link.UserInfo.Length != 0 || link.AbsoluteUri.Length > 8192) return false;
+        return await _shellViewService.OpenViewPanelAsync("younics.ai.agent.tools.browser",
+            new Dictionary<string, string?> { ["openUrl"] = link.AbsoluteUri }, token);
+    }
+
     partial void OnSelectedSessionChanging(
         AgentSessionListItemViewModel? oldValue,
         AgentSessionListItemViewModel? newValue
@@ -445,7 +453,12 @@ public sealed partial class AgentChatViewModel
             changedSession,
             _sessionService.GetLatestCheckpoint(sessionId),
             PendingQuestion: (_runCoordinator as IAgentQuestionGateway)?.GetPendingQuestion(sessionId));
-        if (selectedSessionId == sessionId) RefreshQuestion();
+        if (selectedSessionId == sessionId)
+        {
+            RefreshQuestion();
+            RefreshPendingMessages();
+            RefreshComposerActions();
+        }
 
         if (changedSession.ParentSessionId is null)
         {
@@ -651,7 +664,7 @@ public sealed partial class AgentChatViewModel
 
     private void NotifyDisplayedSessionStateChanged()
     {
-        OnPropertyChanged(nameof(SessionInputStatus));
+        RefreshPendingMessages();
         OnPropertyChanged(nameof(IsDisplayedSessionRunActive));
         OnPropertyChanged(nameof(ShowTranscriptSurface));
         OnPropertyChanged(nameof(ShowCollapsedComposer));

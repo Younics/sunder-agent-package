@@ -56,6 +56,7 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
     }
 
     public event EventHandler? Rendered;
+    public event EventHandler<LinkClickedEventArgs>? LinkClick;
 
     public event EventHandler? GeometryChanged;
 
@@ -341,8 +342,11 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         TranscriptToolDiagnostics.MarkdownRendererCreated();
         renderer.PropertyChanged += OnCurrentRendererPropertyChanged;
         renderer.RenderStateChanged += OnCurrentRendererRenderStateChanged;
+        renderer.LinkClick += OnLinkClick;
         Children.Add(renderer);
     }
+
+    private void OnLinkClick(object? sender, LinkClickedEventArgs e) => LinkClick?.Invoke(this, e);
 
     private void OnPresenterLayoutUpdated(object? sender, EventArgs e)
     {
@@ -592,6 +596,7 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         {
             _currentRenderer.PropertyChanged -= OnCurrentRendererPropertyChanged;
             _currentRenderer.RenderStateChanged -= OnCurrentRendererRenderStateChanged;
+            _currentRenderer.LinkClick -= OnLinkClick;
             _currentRenderer.SourceBuilder = null;
             TranscriptToolDiagnostics.MarkdownRendererDestroyed();
         }

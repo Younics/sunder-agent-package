@@ -139,16 +139,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
 
     private bool HasPendingSessionInputs => SelectedInputStatus is { PendingSteers: > 0 } or { QueuedTurns: > 0 };
 
-    public string? SessionInputStatus => SelectedInputStatus switch
-    {
-        { PendingSteers: > 0, QueuedTurns: > 0 } input => $"{input.PendingSteers} pending for this run · {input.QueuedTurns} queued for later",
-        { PendingSteers: > 0 } input => $"{input.PendingSteers} pending for this run",
-        { QueuedTurns: > 0 } input => $"{input.QueuedTurns} queued for later",
-        { LastState: AgentInputState.Delivered } => "Last input delivered",
-        { LastState: AgentInputState.Cancelled } => "Last input cancelled",
-        _ => null,
-    };
-
     public bool IsDisplayedSessionRunActive => DisplayedSession?.IsRunActive == true;
 
     public bool IsComposerCollapsed => !IsComposerExpanded;
@@ -396,12 +386,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
                 {
                     submission.Commit();
                     CompleteAuthoritativeComposerReconciliation(selectedSession, submission);
-                    ApplySessionStatus(selectedSession, action switch
-                    {
-                        AgentRunCommandKind.Steer => "Steering message saved for the next model request.",
-                        AgentRunCommandKind.Queue => "Message queued after this run.",
-                        _ => "Replacement message accepted.",
-                    });
+                    RefreshPendingMessages();
                 }).ConfigureAwait(false);
                 shouldEndSubmission = true;
                 return;

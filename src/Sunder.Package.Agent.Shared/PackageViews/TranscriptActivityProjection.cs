@@ -75,6 +75,9 @@ internal sealed class TranscriptActivityProjection<TRow> : IDisposable where TRo
 
     public ReadOnlyObservableCollection<TRow> Items { get; }
     internal Func<object?>? InitialNavigationAnchor { get; init; }
+    internal Func<IReadOnlyList<TRow>, IReadOnlyList<TRow>>? ProjectSuffix { get; init; }
+
+    internal void RefreshSuffix() => Rebuild();
 
     public void SetDetailed(bool value)
     {
@@ -161,10 +164,13 @@ internal sealed class TranscriptActivityProjection<TRow> : IDisposable where TRo
         _rebuilding = true;
         try
         {
+            // Reconcile temporary rows against the incoming window, including
+            // when its changes have not yet been published to the source list.
+            var suffix = ProjectSuffix?.Invoke(_current) ?? _suffix;
             if (_passThrough)
             {
-                if (replaceWindow) _items.ReplaceAll(_current.Concat(_suffix));
-                else _items.ReconcilePresentation(_current.Concat(_suffix).ToArray());
+                if (replaceWindow) _items.ReplaceAll(_current.Concat(suffix));
+                else _items.ReconcilePresentation(_current.Concat(suffix).ToArray());
                 return;
             }
             var projected = new List<TRow>();
@@ -214,8 +220,8 @@ internal sealed class TranscriptActivityProjection<TRow> : IDisposable where TRo
             foreach (var entry in memberships) _memberships.Add(entry.Key, entry.Value);
             // A wholly new transcript window publishes once, as before. Active
             // window regrouping preserves realized rows and permanent suffixes.
-            if (replaceWindow) _items.ReplaceAll(projected.Concat(_suffix));
-            else _items.ReconcilePresentation(projected.Concat(_suffix).ToArray());
+            if (replaceWindow) _items.ReplaceAll(projected.Concat(suffix));
+            else _items.ReconcilePresentation(projected.Concat(suffix).ToArray());
             foreach (var old in _groups.Except(retained).ToArray())
             {
                 old.State.PropertyChanged -= OnGroupChanged;
