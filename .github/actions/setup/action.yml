@@ -38,4 +38,8 @@ runs:
       if: inputs.node == 'true'
       shell: bash
       run: |
-        npm install --global "npm@$(tr -d '\r\n' < "$GITHUB_WORKSPACE/sunder-agent-package/.npm-version")" --registry=https://registry.npmjs.org
+        version="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/sunder-agent-package/.npm-version")"
+        if [[ "$(npm --version)" != "$version" ]]; then
+          npm install --global "npm@$version" --registry=https://registry.npmjs.org
+        fi
+        test "$(npm --version)" = "$version"

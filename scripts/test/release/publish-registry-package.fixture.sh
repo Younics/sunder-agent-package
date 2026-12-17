@@ -315,10 +315,18 @@ set_latest_form=''
 initial_availability_form=''
 first_option="$1"
 response_limit=''
+retry=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --max-filesize)
       response_limit="$2"
+      shift 2
+      ;;
+    --retry)
+      retry="$2"
+      shift 2
+      ;;
+    --proto|--connect-timeout|--max-time|--retry-max-time)
       shift 2
       ;;
     -o)
@@ -351,7 +359,7 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
-    --disable|--fail-with-body|-sS|-s)
+    --disable|--fail-with-body|--retry-connrefused|-sS|-s)
       shift
       ;;
     http://*|https://*)
@@ -370,7 +378,11 @@ done
 details_suffix="/api/v1/packages/$MOCK_EXPECTED_PACKAGE_ID/versions/$MOCK_EXPECTED_VERSION"
 if [[ "$method" == GET && "$url" == *"$details_suffix" ]]; then
   printf 'DETAILS\n' >> "$MOCK_REGISTRY_CALLS"
-  if [[ "$(< "$MOCK_REGISTRY_STATE")" == published ]]; then
+  if [[ "$(< "$MOCK_REGISTRY_STATE")" == pending ]]; then
+    : > "$output"
+    printf 'published\n' > "$MOCK_REGISTRY_STATE"
+    status=404
+  elif [[ "$(< "$MOCK_REGISTRY_STATE")" == published ]]; then
     cp "$MOCK_REGISTRY_DETAILS" "$output"
     status=200
   else
@@ -387,6 +399,7 @@ if [[ "$method" == POST && "$url" == */api/v1/packages/publish ]]; then
   printf 'PUBLISH\n' >> "$MOCK_REGISTRY_CALLS"
   [[ "$first_option" == --disable && "$write_out" == '%{http_code}' && -n "$output" && "$response_limit" == 65536 ]] \
     || { printf 'Publish requires a single bounded response and a separate HTTP status.\n' >&2; exit 2; }
+  [[ -z "$retry" ]] || { printf 'Publication must not enable transport retries.\n' >&2; exit 2; }
   [[ "$authorization" == "$MOCK_EXPECTED_PUBLISH_TOKEN" ]] \
     || { printf 'Publish request did not use the scoped publish token.\n' >&2; exit 2; }
   [[ "$expected_resource" == "$MOCK_EXPECTED_PACKAGE_ID" ]] \
@@ -411,6 +424,7 @@ if [[ "$method" == POST && "$url" == */api/v1/packages/publish ]]; then
   esac
   printf 'published\n' > "$MOCK_REGISTRY_STATE"
   case "${MOCK_UPLOAD_OUTCOME:-success}" in
+    delayed-after-commit) printf 'pending\n' > "$MOCK_REGISTRY_STATE"; printf '000'; exit 28 ;;
     fail-after-commit) printf '000'; exit 28 ;;
     malformed-after-commit) printf '{incomplete response\n' > "$output"; printf '200'; exit 0 ;;
     conflict-after-commit)
@@ -443,6 +457,7 @@ case "$url" in
     exit 2
     ;;
 esac
+printf '200'
 MOCK_CURL
 chmod +x "$mock_bin/curl"
 
@@ -710,14 +725,16 @@ for decision in reservation expired descriptor unknown malformed oversize; do
 done
 
 printf '%s\n' '{"errorCode":"registry.v1.package.version_exists","errors":["The immutable package version already exists."]}' > "$MOCK_PUBLISH_REJECTION"
-for outcome in fail-after-commit malformed-after-commit http-conflict-after-commit; do
+for outcome in fail-after-commit delayed-after-commit malformed-after-commit http-conflict-after-commit; do
   reset_fixture absent
   write_listed_details
   export MOCK_UPLOAD_OUTCOME="$outcome"
   run_listed_publisher > "$fixture_dir/$outcome.log" 2>&1
   grep -Fq 'Recovered exact Listed publication' "$fixture_dir/$outcome.log"
   [[ "$(grep -c '^PUBLISH$' "$MOCK_REGISTRY_CALLS")" -eq 1 ]]
-  [[ "$(grep -c '^DETAILS$' "$MOCK_REGISTRY_CALLS")" -eq 2 ]]
+  expected_reads=2
+  [[ "$outcome" != delayed-after-commit ]] || expected_reads=3
+  [[ "$(grep -c '^DETAILS$' "$MOCK_REGISTRY_CALLS")" -eq "$expected_reads" ]]
   [[ "$(grep -c '^CANONICAL$' "$MOCK_REGISTRY_CALLS")" -eq 1 && "$(grep -c '^PROJECTION ' "$MOCK_REGISTRY_CALLS")" -eq 2 ]]
   : > "$MOCK_REGISTRY_CALLS"
   run_listed_publisher > "$fixture_dir/$outcome-retry.log"
@@ -733,7 +750,9 @@ for outcome in fail-before-commit conflict-after-commit; do
     exit 1
   fi
   [[ "$(grep -c '^PUBLISH$' "$MOCK_REGISTRY_CALLS")" -eq 1 ]]
-  [[ "$(grep -c '^DETAILS$' "$MOCK_REGISTRY_CALLS")" -eq 2 ]]
+  expected_reads=2
+  [[ "$outcome" != fail-before-commit ]] || expected_reads=4
+  [[ "$(grep -c '^DETAILS$' "$MOCK_REGISTRY_CALLS")" -eq "$expected_reads" ]]
 done
 
 for mutation in missing-publication owner content inventory initial-state current-state extra-member; do

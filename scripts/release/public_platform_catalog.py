@@ -1,8 +1,8 @@
 """Read the exact platform catalog from the public Sunder Registry, never Core source."""
 from pathlib import Path
-import subprocess
 from urllib.parse import quote
 
+import read_retry
 import release_inputs as inputs
 
 REGISTRY = "https://hub.sunderapp.io"
@@ -11,10 +11,8 @@ MAX_BYTES = 64 * 1024 * 1024
 
 
 def download(url):
-    return subprocess.check_output([
-        "curl", "--disable", "--proto", "=https", "--silent", "--show-error", "--fail",
-        "--max-time", "45", "--max-filesize", str(MAX_BYTES), url,
-    ], timeout=50)
+    return read_retry.command([*read_retry.CURL_GET, "--max-time", "35", "--max-filesize", str(MAX_BYTES), url],
+                              "Public platform catalog")
 
 
 def fetch(source, destination, packages=None):

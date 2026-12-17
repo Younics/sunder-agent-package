@@ -343,13 +343,35 @@ jq -c '
     | sort_by([(if .kind == "runtime" then 1 else 2 end), .rid]))
 ' "$local_manifest_path" > "$expected_projection_keys_path"
 
+read_registry() {
+  local url="$1" output="$2" maximum="$3" timeout="$4"
+  local status transport attempt
+  for attempt in 1 2; do
+    rm -f -- "$output"
+    transport=0
+    status="$(curl --disable -sS --proto '=https' --connect-timeout 10 --max-time "$timeout" \
+      --retry 2 --retry-connrefused --retry-max-time 45 --max-filesize "$maximum" \
+      -o "$output" -w '%{http_code}' "$url")" || transport=$?
+    if [[ "$transport" == 0 && "$status" =~ ^[0-9]{3}$ ]]; then
+      printf '%s' "$status"
+      return 0
+    fi
+    case "$transport" in
+      5|6|16|18|52|55|56|92)
+        [[ "$attempt" == 1 ]] || return 1
+        printf 'Registry read interrupted (curl %s); retrying the same resource.\n' "$transport" >&2
+        sleep 1
+        ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
 fetch_version_details() {
-  if ! details_status="$(curl -sS -o "$details_path" -w '%{http_code}' "$details_url")"; then
+  if ! details_status="$(read_registry "$details_url" "$details_path" 4194304 45)"; then
     printf "Could not fetch Registry version details for package '%s' %s.\n" "$package_id" "$version" >&2
     return 1
   fi
-  [[ "$details_status" =~ ^[0-9]{3}$ ]] \
-    || { printf "Registry returned an invalid HTTP status for package '%s' %s.\n" "$package_id" "$version" >&2; return 1; }
 }
 
 inspect_projection_archive() {
@@ -662,7 +684,7 @@ PY
     printf "Registry advertised an invalid canonical download URL for package '%s' %s.\n" "$package_id" "$version" >&2
     return 1
   fi
-  if ! curl --fail-with-body -sS "$canonical_url" -o "$canonical_download"; then
+  if [[ "$(read_registry "$canonical_url" "$canonical_download" "$advertised_canonical_size" 150)" != 200 ]]; then
     printf "Could not download the Registry canonical archive for package '%s' %s.\n" "$package_id" "$version" >&2
     return 1
   fi
@@ -699,13 +721,13 @@ PY
       return 1
     fi
     projection_download="$temp_dir/projection-$index.sunderpkg"
-    if ! curl --fail-with-body -sS "$projection_url" -o "$projection_download"; then
+    advertised_projection_sha="$(jq -r --argjson index "$index" '.projections[$index].sha256' "$details_path")"
+    advertised_projection_size="$(jq -r --argjson index "$index" '.projections[$index].size' "$details_path")"
+    if [[ "$(read_registry "$projection_url" "$projection_download" "$advertised_projection_size" 150)" != 200 ]]; then
       printf "Could not download Registry projection '%s' for package '%s' %s.\n" \
         "$projection_label" "$package_id" "$version" >&2
       return 1
     fi
-    advertised_projection_sha="$(jq -r --argjson index "$index" '.projections[$index].sha256' "$details_path")"
-    advertised_projection_size="$(jq -r --argjson index "$index" '.projections[$index].size' "$details_path")"
     projection_sha="$(hash_file "$projection_download")"
     projection_size="$(file_size "$projection_download")"
     [[ "$projection_sha" == "$advertised_projection_sha" && "$projection_size" == "$advertised_projection_size" ]] || {
@@ -798,7 +820,8 @@ unset registry_api_key
 publish_body="$temp_dir/publish-response.json"
 response_limit=65536
 curl_exit=0
-publish_status="$(curl --disable -s --max-filesize "$response_limit" -o "$publish_body" -w '%{http_code}' \
+publish_status="$(curl --disable -s --proto '=https' --connect-timeout 10 --max-time 240 \
+  --max-filesize "$response_limit" -o "$publish_body" -w '%{http_code}' \
   -H "@$authorization_file" \
   -H "X-Sunder-Expected-Resource-Id: $package_id" \
   -H 'X-Sunder-Set-Latest: false' \
@@ -819,9 +842,19 @@ if [[ "$publish_summary" != confirmed ]]; then
   fi
 fi
 
-# An unknown upload outcome is reconciled by one exact readback,
-# never a second upload, tag mutation, unyank or compensating operation.
+# Only a successful or ambiguous upload may need time to become observable.
+# A readback never sends a second upload or changes availability or tags.
 fetch_version_details
+if [[ "$details_status" == 404 && ( "$publish_status" =~ ^(000|2[0-9]{2}|5[0-9]{2})$ \
+     || "$publish_summary" == 'errorCode=registry.v1.package.version_exists;'* \
+     || "$curl_exit" =~ ^(5|6|7|16|18|28|52|55|56|92)$ ) ]]; then
+  for delay in 1 2; do
+    printf 'Registry version is not visible yet; checking the result of the same upload in %ss.\n' "$delay" >&2
+    sleep "$delay"
+    fetch_version_details
+    [[ "$details_status" == 404 ]] || break
+  done
+fi
 [[ "$details_status" == "200" ]] || {
   printf "Registry version details for package '%s' %s returned HTTP %s after publication.\n" \
     "$package_id" "$version" "$details_status" >&2

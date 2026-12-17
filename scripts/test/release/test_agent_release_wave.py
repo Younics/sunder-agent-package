@@ -151,6 +151,81 @@ class ReleaseWaveTests(unittest.TestCase):
             self.assertEqual(1, len(errors))
             self.assertIn(other, errors[0])
 
+    def test_rerun_omits_an_announced_sibling_only_with_its_exact_receipts(self):
+        with patch.object(selection, "registry_version", return_value=None), patch.object(selection.inputs, "gh_json", return_value=[]):
+            plan, _ = selection.package_plan(ROOT, self.source, self.hub, self.owner, [])
+        from agent_publication import WORKFLOW
+        from native_runtime_evidence import INSTALLED
+        os.environ["SUNDER_AGENT_APPROVED_PLAN"] = r.canonical(self.scope).decode()
+        row, = selection.selected(plan)
+        archive = selection.archive_name(row)
+        record = dict(packageId=self.owner, version=row["version"], path=archive, size=91,
+                      sha256="b" * 64, packageContentIdentity="c" * 64, publicInventorySha256="d" * 64)
+        evidence = r.publication(record, "e" * 32)
+        plan_bytes = r.canonical(plan) + b"\n"
+        plan_sha = r.sha(plan_bytes)
+        bundles = [dict(path=f"native-installed-{rid}{suffix}", size=19, sha256="a" * 64)
+                   for rid in wave.RIDS for suffix in (".tar.gz", ".json")]
+        installed = dict(planSha256=plan_sha, artifactSourceCommit=self.source, registryOrigin=self.hub,
+                         nativeRuns=[dict(rid=rid) for rid in wave.RIDS], bundles=bundles,
+                         archives=[dict(packageId=self.owner, archive=archive, size=91, sha256="b" * 64)])
+        provenance = dict(planSha256=plan_sha, artifactSourceCommit=self.source,
+                          invocation=dict(repository=selection.REPOSITORY, releaseId=5, workflowPath=WORKFLOW,
+                                          workflowRef=f"{selection.REPOSITORY}/{WORKFLOW}@refs/heads/main"),
+                          publication=dict(registryOrigin=self.hub), artifacts=[record])
+        files = {selection.PLAN: plan_bytes, r.PUBLICATIONS: r.canonical([evidence]) + b"\n"}
+
+        def source_files():
+            files[INSTALLED] = r.canonical(installed) + b"\n"
+            files["release-provenance.json"] = r.canonical(provenance) + b"\n"
+            inventory = [dict(path=name, size=len(data), sha256=r.sha(data)) for name, data in files.items()]
+            inventory += [dict(path=archive, size=91, sha256="b" * 64), *bundles]
+            assets = [dict(name=item["path"], size=item["size"], id=index, state="uploaded", digest="sha256:" + item["sha256"])
+                      for index, item in enumerate(inventory, 1)]
+            return dict(id=5, tag_name=row["tag"], draft=False, target_commitish=self.source, assets=assets)
+
+        def read_asset(locator, path, **_):
+            path.write_bytes(files[locator["name"]])
+
+        observed = dict(isYanked=False, canonicalArtifact=dict(size=91, sha256="b" * 64), publication=evidence)
+        with patch("agent_publication.GitHubRelease.get", side_effect=lambda _: source_files()), \
+             patch("agent_publication.remote_tag"), patch.object(selection, "registry_version", return_value=observed), \
+             patch.object(selection.inputs, "download", side_effect=read_asset):
+            self.assertTrue(selection.announced_package(ROOT, self.owner, self.scope, [source_files()]))
+            observed["canonicalArtifact"]["sha256"] = "f" * 64
+            with self.assertRaisesRegex(r.Invalid, "Hub does not match"):
+                selection.announced_package(ROOT, self.owner, self.scope, [source_files()])
+            installed["nativeRuns"].pop()
+            with self.assertRaisesRegex(r.Invalid, "installed acceptance"):
+                selection.announced_package(ROOT, self.owner, self.scope, [source_files()])
+
+    def test_unknown_upload_ack_recovers_only_the_exact_existing_handoff(self):
+        directory = self.context / "handoff"
+        directory.mkdir()
+        (directory / "plan.json").write_bytes(b"approved")
+        origin = dict(id=12, head_sha=self.source, head_branch="main", repository_id=34, head_repository_id=34)
+        artifact = dict(name="hub-ready-test", id=7, expired=False, size_in_bytes=1024, digest="sha256:" + "a" * 64,
+                        workflow_run=origin)
+        content = b"approved"
+
+        def download(_, path):
+            with ZipFile(path, "w") as archive:
+                archive.writestr("plan.json", content)
+
+        with patch.dict(os.environ, GITHUB_REF_NAME="main"), patch.object(wave.hosted, "entries", return_value=[]):
+            self.assertIsNone(wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=True))
+            with self.assertRaisesRegex(r.Invalid, "missing or ambiguous"):
+                wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=False)
+        with patch.dict(os.environ, GITHUB_REF_NAME="main"), patch.object(wave.hosted, "entries", return_value=[artifact]), \
+             patch.object(wave.hosted, "download", side_effect=download):
+            self.assertEqual(7, wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=False))
+            content = b"tampered"
+            with self.assertRaisesRegex(r.Invalid, "file bytes differ"):
+                wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=True)
+            origin["head_sha"] = "b" * 40
+            with self.assertRaisesRegex(r.Invalid, "another run or repository"):
+                wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=True)
+
     def test_failed_job_rerun_can_have_unassigned_copies_of_the_successful_matrix_job(self):
         name = "Accept extensions / Install from Hub · test.package · linux-x64"
         prefix = "installed-test.package-linux-x64"
@@ -206,6 +281,7 @@ class ReleaseWaveTests(unittest.TestCase):
                         created_at="2026-11-27T10:15:55Z", expired=False)
         # GitHub credits a carried job to attempt 2 but keeps its original execution times.
         with patch.dict(os.environ, WAVE="owner", GITHUB_RUN_ATTEMPT="2", SUNDER_AGENT_APPROVED_PLAN=r.canonical(self.scope).decode()), \
+             patch.object(selection, "releases", return_value=[]), \
              patch.object(wave.hosted, "attempt_jobs", return_value=[dict(job, run_attempt=1), job]), \
              patch.object(wave.hosted, "entries", return_value=[artifact, dict(artifact, id=124, workflow_run=dict(origin, id=13)),
                                                                 dict(artifact, id=125, workflow_run=dict(origin, head_sha="b" * 40))]):

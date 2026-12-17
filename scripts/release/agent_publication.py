@@ -5,12 +5,12 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-import threading
 import time
 from urllib.parse import quote
 
 import agent_cohort as cohort
 import agent_release as r
+import read_retry
 
 WORKFLOW = ".github/workflows/sunder-package-release.yml"
 REPOSITORY = "Younics/sunder-agent-package"
@@ -56,6 +56,12 @@ class GitHubRelease:
         command = ["gh", "api", "--hostname", "github.com", "--method", method,
             "-H", "Accept: application/vnd.github+json", f"repos/{self.repository}/{suffix}"]
         if value is not None: command += ["--input", "-"]
+        if method == "GET":
+            try:
+                data = read_retry.command(command, "GitHub release metadata")
+            except subprocess.CalledProcessError as error:
+                raise r.Invalid(f"GitHub GET failed: {suffix}") from error
+            return r.decode(data)
         result = subprocess.run(command, input=r.canonical(value) if value is not None else None, capture_output=True, timeout=300)
         r.require(result.returncode == 0, f"GitHub {method} failed: {suffix}")
         return r.decode(result.stdout) if result.stdout.strip() else None
@@ -97,36 +103,15 @@ class GitHubRelease:
         return current
 
     def download(self, asset, destination):
-        destination = Path(destination)
-        expected = asset_identity(asset)
-        r.require(destination.parent.is_dir() and not destination.is_symlink(), "Unsafe download destination")
-        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".release-", delete=False) as output:
-            path = Path(output.name)
+        size, digest = asset_identity(asset)
+        route = f"repos/{self.repository}/releases/assets/{asset['id']}"
         try:
-            with path.open("wb") as output, tempfile.TemporaryFile() as errors:
-                process = subprocess.Popen(["gh", "api", "--hostname", "github.com", "-H", "Accept: application/octet-stream",
-                    f"repos/{self.repository}/releases/assets/{asset['id']}"], stdout=subprocess.PIPE, stderr=errors)
-                timer = threading.Timer(300, process.kill)
-                timer.start()
-                try:
-                    size = 0
-                    while data := process.stdout.read(1024 * 1024):
-                        size += len(data)
-                        r.require(size <= asset["size"], "Downloaded asset exceeds its declared size")
-                        output.write(data)
-                    r.require(process.wait(timeout=10) == 0, "Release download failed")
-                finally:
-                    timer.cancel()
-                    if process.poll() is None: process.kill()
-                    process.wait()
-                    process.stdout.close()
-            r.require(file_identity(path) == expected, "Downloaded asset bytes differ")
-            if destination.exists():
-                r.require(file_identity(destination) == expected, "Download would overwrite different bytes")
-            else:
-                os.link(path, destination)  # Atomic no-replace publication.
-        finally:
-            path.unlink(missing_ok=True)
+            read_retry.verified_download(lambda: [
+                "gh", "api", "--hostname", "github.com", "--allow-escape-sequences",
+                "-H", "Accept: application/octet-stream", route,
+            ], destination, size, digest[7:], "GitHub release asset", timeout=300, reuse=True)
+        except ValueError as error:
+            raise r.Invalid(str(error)) from error
 
     def upload(self, release_id, paths):
         paths = list(paths)
@@ -199,7 +184,7 @@ def install_plans(directory, provenance, *, package=None):
         payload = dict(packages=[dict(packageId=key, version=manifest["version"], desiredTargets=targets[key]) for key, manifest in sorted(manifests.items())],
             installedPackages=[], includePrerelease=any(not r.version(manifest["version"])[1] for manifest in manifests.values()),
             compatibility=dict(profiles=profiles, rid=rid))
-        status, data, failed = cohort.http(provenance["publication"]["registryOrigin"], "/api/v1/packages/resolve-package-changes", r.encoded(payload))
+        status, data, failed = cohort.read(provenance["publication"]["registryOrigin"], "/api/v1/packages/resolve-package-changes", r.encoded(payload))
         r.require(not failed and status == 200, "Public install-plan resolution failed for " + rid)
         value = r.decode(data)
         r.require(value["success"] is True and not value["errors"] and not value["conflicts"] and len(value["items"]) == len(manifests)

@@ -10,12 +10,13 @@ runs:
         set -euo pipefail
         if [[ ! -x /opt/google/chrome/chrome ]]; then
           installer="$RUNNER_TEMP/google-chrome-stable-arm64.deb"
-          curl --disable --fail --silent --show-error --proto '=https' --max-time 180 \
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 150 \
+            --connect-timeout 10 --retry 2 --retry-connrefused --retry-max-time 45 \
             --output "$installer" https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb
           test "$(dpkg-deb --field "$installer" Package)" = google-chrome-stable
           test "$(dpkg-deb --field "$installer" Architecture)" = arm64
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "$installer"
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends "$installer"
         fi
         /opt/google/chrome/chrome --version
     - name: Require desktop cases

@@ -1,17 +1,25 @@
 """Read GitHub Actions results as data, never as sources or executable inputs."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
-import subprocess
-from threading import Timer
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+from urllib.parse import quote
+from zipfile import ZipFile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import release_inputs as inputs
+import read_retry
 
 REPOSITORY = "Younics/sunder-agent-package"
 API = f"repos/{REPOSITORY}/actions"
 
 
 def api_json(route):
-    return inputs.decode(subprocess.check_output(["gh", "api", "-H", "Accept: application/vnd.github+json",
-                                                  f"{API}/{route}"], timeout=45))
+    return inputs.gh_json(f"{API}/{route}")
 
 
 def entries(route, key, *, limit=100):
@@ -72,26 +80,74 @@ def artifact_receipt(run, artifact, name, maximum):
 
 def download(record, path):
     route = f"{API}/artifacts/{inputs.positive(record['artifactId'])}/zip"
-    with path.open("xb") as output, subprocess.Popen(
-        ["gh", "api", "--allow-escape-sequences", route], stdout=subprocess.PIPE
-    ) as process:
-        deadline = Timer(120, process.kill)
-        deadline.start()
-        try:
-            size = 0
-            while data := process.stdout.read(65536):
-                size += len(data)
-                inputs.require(size <= record["size"], "Actions artifact exceeded its declared size")
-                output.write(data)
-            inputs.require(process.wait() == 0, "Actions artifact download failed")
-        finally:
-            deadline.cancel()
-            if process.poll() is None:
-                process.kill()
-    verify_zip(record, path)
+    try:
+        read_retry.verified_download(lambda: ["gh", "api", "--allow-escape-sequences", route],
+                                     path, inputs.positive(record["size"]), inputs.digest(record["zipSha256"]),
+                                     "GitHub Actions artifact", timeout=120)
+    except ValueError as error:
+        raise inputs.Invalid(str(error)) from error
 
 
 def verify_zip(record, path):
     path = inputs.regular(path)
     inputs.require(path.stat().st_size == record["size"] and inputs.file_sha(path) == record["zipSha256"],
-                   "Original Actions artifact size or ZIP digest differs")
+                    "Original Actions artifact size or ZIP digest differs")
+
+
+def reconcile_upload(name, directory, *, allow_absent):
+    """Recover an upload acknowledgement only if the existing ZIP has the exact files."""
+    run_id = inputs.positive(int(os.environ["GITHUB_RUN_ID"]))
+    repository_id = inputs.positive(int(os.environ["GITHUB_REPOSITORY_ID"]))
+    matches = list(entries(f"runs/{run_id}/artifacts?name={quote(name, safe='')}", "artifacts"))
+    if not matches and allow_absent:
+        return
+    inputs.require(len(matches) == 1, "Required artifact is missing or ambiguous")
+    run = dict(id=run_id, repository=dict(id=repository_id), head_branch=os.environ["GITHUB_REF_NAME"],
+               head_sha=os.environ["GITHUB_SHA"])
+    receipt = artifact_receipt(run, matches[0], name, 2 * 1024**3)
+    directory = inputs.directory(directory)
+    expected = {}
+    for path in directory.rglob("*"):
+        relative = path.relative_to(directory)
+        if any(part.startswith(".") for part in relative.parts):
+            continue  # upload-artifact's default excludes hidden inputs.
+        inputs.require(not path.is_symlink(), "Artifact inputs cannot contain links")
+        if not path.is_dir():
+            expected[relative.as_posix()] = inputs.regular(path)
+    inputs.require(expected, "Cannot reconcile an empty artifact")
+    parents = {parent.as_posix() + "/" for name in expected for parent in Path(name).parents if parent != Path(".")}
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "artifact.zip"
+        download(receipt, path)
+        with ZipFile(path) as archive:
+            members = []
+            for member in archive.infolist():
+                mode = stat.S_IFMT(member.external_attr >> 16)
+                if member.is_dir():
+                    inputs.require(member.filename in parents and mode in (0, stat.S_IFDIR), "Unexpected artifact directory")
+                else:
+                    inputs.require(mode in (0, stat.S_IFREG), "Invalid artifact member type")
+                    members.append(member)
+            inputs.require(len(members) == len(expected) and {member.filename for member in members} == expected.keys(),
+                           "Existing Actions artifact file inventory differs")
+            for member in members:
+                source = expected[member.filename]
+                inputs.require(member.file_size == source.stat().st_size, "Existing Actions artifact file size differs")
+                digest = hashlib.sha256()
+                with archive.open(member) as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        digest.update(chunk)
+                inputs.require(digest.hexdigest() == inputs.file_sha(source), "Existing Actions artifact file bytes differ")
+    return receipt["artifactId"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=reconcile_upload.__doc__)
+    parser.add_argument("name")
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--allow-absent", action="store_true")
+    args = parser.parse_args()
+    artifact = reconcile_upload(args.name, args.directory, allow_absent=args.allow_absent)
+    if artifact is not None:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"artifact_id={artifact}\n")

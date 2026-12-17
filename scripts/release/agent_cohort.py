@@ -161,7 +161,8 @@ def store(path, value):
 def http(registry, route, payload=None, token=None, *, method="POST", headers=()):
     registry = origin(registry)
     command = ["curl", "--disable", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2",
-               "--max-redirs", "0", "--max-time", "60", "--max-filesize", "1048576", "--write-out", "\n%{http_code}"]
+               "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "60",
+               "--max-filesize", "1048576", "--write-out", "\n%{http_code}"]
     if payload is not None:
         command += ["--request", method, "--header", "Content-Type: application/json", "--data-binary", "@-"]
     for header in headers:
@@ -183,8 +184,27 @@ def http(registry, route, payload=None, token=None, *, method="POST", headers=()
     return int(status), body, response.returncode
 
 
+def read(registry, route, payload=None):
+    from urllib.error import HTTPError
+    import read_retry
+
+    require(payload is None or route in ("/api/v1/policy/synchronize", "/api/v1/packages/resolve-package-changes"),
+            "Read retries require an anonymous Hub query")
+
+    def query():
+        response = http(registry, route) if payload is None else http(registry, route, payload)
+        status, _, transport = response
+        if transport in read_retry.CURL_TRANSPORT:
+            raise subprocess.CalledProcessError(transport, ["curl"])
+        if not transport and status in read_retry.TRANSIENT_HTTP:
+            raise HTTPError(registry + route, status, "Transient Hub response", None, None)
+        return response
+
+    return read_retry.read(query, "Hub release query")
+
+
 def get(registry, route):
-    status, body, transport = http(registry, route)
+    status, body, transport = read(registry, route)
     require(not transport and status == 200, f"Registry read failed ({status}); no cohort mutation is safe")
     return decode(body)
 
@@ -261,7 +281,7 @@ def confirm_listed(registry, subjects, archives, minimum):
     subjects = sorted(subjects, key=lambda p: (p["packageId"], p["version"], p["packageContentIdentity"]))
     synchronization = {"nonce": secrets.token_hex(16), "packages": subjects,
                        "platformCatalogs": [platforms[key] for key in sorted(platforms)], "minimumPackagePolicy": minimum}
-    status, body, transport = http(registry, "/api/v1/policy/synchronize", encoded(synchronization))
+    status, body, transport = read(registry, "/api/v1/policy/synchronize", encoded(synchronization))
     require(not transport and status == 200, "Fresh cohort policy synchronization failed")
     current = policy_snapshot(decode(body), registry, synchronization)
     require(all(p["packageState"] == "Active" and p["versionAvailability"] == "Listed" and p["disposition"] == "Allowed"

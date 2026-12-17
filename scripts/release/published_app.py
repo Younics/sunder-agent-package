@@ -7,16 +7,21 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+from urllib.parse import quote
 from uuid import uuid4
 from zipfile import ZipFile
 
 from ci_platforms import RIDS
+import read_retry
 import release_inputs as inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 DISTRIBUTION = "https://github.com/Younics/sunder-core/releases/download"
+RELEASE_API = "https://api.github.com/repos/Younics/sunder-core/releases"
 MAX_ARCHIVE_BYTES = 384 * 1024**2
 MAX_PAYLOAD_BYTES = 768 * 1024**2
+RELEASE_GET = [*read_retry.CURL_GET, "--location", "--proto-redir", "=https", "--max-redirs", "5"]
 
 
 def current_rid():
@@ -39,11 +44,46 @@ def fresh_download_url(asset_url):
     return f"{asset_url}?request={uuid4().hex}"
 
 
+def api_asset(version, name, maximum):
+    tag = f"app/v{version}"
+    metadata = read_retry.command([
+        *read_retry.CURL_GET, "-H", "Accept: application/vnd.github+json", "--max-filesize", str(4 * 1024**2),
+        f"{RELEASE_API}/tags/{quote(tag, safe='')}",
+    ], "Public App release metadata")
+    release = inputs.decode(metadata)
+    inputs.require(release["tag_name"] == tag and release["draft"] is False, "Wrong App release metadata")
+    matches = [asset for asset in release["assets"] if asset["name"] == name]
+    inputs.require(len(matches) == 1, "Missing or ambiguous public App asset")
+    asset, = matches
+    inputs.require(asset["state"] == "uploaded" and inputs.positive(asset["size"]) <= maximum
+                   and asset["digest"].startswith("sha256:"), "Incomplete App asset metadata")
+    return (f"{RELEASE_API}/assets/{inputs.positive(asset['id'])}", asset["size"], inputs.digest(asset["digest"][7:]))
+
+
+def download_from_api(version, destination, maximum, expected=None, env=None):
+    url, size, sha256 = api_asset(version, destination.name, maximum)
+    inputs.require(expected is None or (size, sha256) == expected, "App asset API differs from the pinned image")
+    read_retry.verified_download(lambda: [
+        *RELEASE_GET, "-H", "Accept: application/octet-stream", fresh_download_url(url),
+    ], destination, size, sha256, "App release asset API", env=env)
+
+
 @lru_cache(maxsize=8)
 def release_provenance(version):
-    data = subprocess.check_output(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-        "--proto", "=https", "--proto-redir", "=https", "--max-time", "45", "--max-filesize", str(1024**2),
-        fresh_download_url(f"{DISTRIBUTION}/app/v{version}/release-provenance.json")], timeout=50)
+    name = "release-provenance.json"
+    maximum = 1024**2
+    url = f"{DISTRIBUTION}/app/v{version}/{name}"
+    try:
+        data = read_retry.read(lambda: subprocess.check_output(
+            [*RELEASE_GET, "--max-filesize", str(maximum), fresh_download_url(url)],
+            stderr=subprocess.PIPE, timeout=40), "App release provenance")
+    except subprocess.SubprocessError as error:
+        if not read_retry.retryable(error):
+            raise
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / name
+            download_from_api(version, destination, maximum)
+            data = destination.read_bytes()
     return inputs.decode(data)
 
 
@@ -123,12 +163,14 @@ def prepare(destination, rid=None, *, installed=False):
     destination.mkdir(parents=True)
     archive = destination / selected["name"]
     env = inputs.isolated_env(destination / "home", destination / "home/contracts")
-    subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-                    "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
-                    "--max-filesize", str(selected["size"]), "--output", str(archive), fresh_download_url(selected["url"])],
-                   env=env, check=True, timeout=185)
-    inputs.require(inputs.regular(archive).stat().st_size == selected["size"]
-                   and inputs.file_sha(archive) == selected["sha256"], "App release image differs from the reviewed publication")
+    try:
+        read_retry.verified_download(lambda: [*RELEASE_GET, fresh_download_url(selected["url"])],
+                                     archive, selected["size"], selected["sha256"], "Pinned App release image", env=env)
+    except subprocess.SubprocessError as error:
+        if not read_retry.retryable(error):
+            raise
+        download_from_api(selected["version"], archive, MAX_ARCHIVE_BYTES,
+                          expected=(selected["size"], selected["sha256"]), env=env)
     if rid.startswith("osx-"):
         app = extract_macos(archive, destination)
     elif rid.startswith("linux-"):

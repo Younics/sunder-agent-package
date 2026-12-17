@@ -1,0 +1,63 @@
+name: Retain an immutable Agent release artifact
+description: Retry a missing upload once, or verify the existing exact artifact after a lost acknowledgement.
+inputs:
+  name:
+    description: Unique name in this run.
+    required: true
+  path:
+    description: One directory containing the required handoff.
+    required: true
+  retention-days:
+    description: Retention for the artifact.
+    default: '90'
+outputs:
+  artifact-id:
+    description: The ID of the successful or byte-verified upload.
+    value: ${{ steps.first.outputs.artifact-id || steps.existing.outputs.artifact_id || steps.second.outputs.artifact-id || steps.recovered.outputs.artifact_id }}
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: 0
+    - name: Reconcile the first upload against the original files
+      id: existing
+      if: steps.first.outcome == 'failure'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT: ${{ inputs.name }}
+        DIRECTORY: ${{ inputs.path }}
+        VERIFY_UPLOAD: ${{ github.action_path }}/../../../scripts/ci/hosted_evidence.py
+      run: python3 -B "$VERIFY_UPLOAD" "$ARTIFACT" "$DIRECTORY" --allow-absent
+    - id: second
+      if: steps.first.outcome == 'failure' && steps.existing.outputs.artifact_id == ''
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: 0
+    - name: Require the original files after the upload retry
+      id: recovered
+      if: steps.second.outcome == 'failure'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT: ${{ inputs.name }}
+        DIRECTORY: ${{ inputs.path }}
+        VERIFY_UPLOAD: ${{ github.action_path }}/../../../scripts/ci/hosted_evidence.py
+      run: python3 -B "$VERIFY_UPLOAD" "$ARTIFACT" "$DIRECTORY"
+    - name: Confirm the immutable handoff
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ steps.first.outputs.artifact-id || steps.existing.outputs.artifact_id || steps.second.outputs.artifact-id || steps.recovered.outputs.artifact_id }}
+      run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'

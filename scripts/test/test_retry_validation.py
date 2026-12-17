@@ -10,7 +10,7 @@ import retry_validation as retry
 
 def job(name, identifier, *, attempt=1, conclusion="cancelled", started=False):
     return dict(name=name, id=identifier, run_attempt=attempt, conclusion=conclusion, status="completed",
-                runner_id=1 if started else 0, steps=[{"name": "Run tests"}] if started else [],
+                runner_id=1 if started else 0, steps=[dict(name="Run tests", conclusion=conclusion)] if started else [],
                 check_run_url=f"https://api.github.com/repos/{retry.hosted.REPOSITORY}/check-runs/{identifier}")
 
 
@@ -19,6 +19,7 @@ class RetryValidationTests(unittest.TestCase):
         browser = job("Browser · osx-arm64", 10)
         provider = job("Provider · osx-arm64", 11)
         summary = job("Summary", 20, conclusion="failure", started=True)
+        summary["steps"][0]["name"] = "Run python3 -B scripts/ci/workflow_summary.py validate"
         windows = job("family integration · win-arm64", 30, conclusion="failure", started=True)
         manual_cancel = job("Cancelled by a new push", 40)
 

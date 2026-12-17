@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 from zipfile import ZipFile
@@ -82,10 +83,12 @@ def successful_artifact(jobs, artifacts, job_name, prefix, attempt):
     return r.positive(matches[0]["id"])
 
 
-def eligible_packages(phase, wave, packages, jobs, artifacts, attempt):
+def eligible_packages(phase, wave, packages, jobs, artifacts, attempt, *, announced=None):
     ready, errors = [], []
     for package, handoff in packages.items():
         try:
+            if announced is not None and announced(package):
+                continue
             if phase == "uploads":
                 prefix = "Main Agent" if wave == "owner" else package
                 handoff = successful_artifact(jobs, artifacts, prefix + " / Upload the GitHub release archive to Hub",
@@ -97,7 +100,7 @@ def eligible_packages(phase, wave, packages, jobs, artifacts, attempt):
                                                 f"installed-{package}-{rid}", attempt) for rid in RIDS]
                 row = dict(package=package, handoff=handoff, receipts=receipts)
             ready.append(row)
-        except r.Invalid as error:
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             errors.append(f"{package}: {error}")
     return ready, errors
 
@@ -114,11 +117,17 @@ def route(phase):
         packages = {row["package"]: r.positive(row["handoff"]) for row in published}
     run = scope["runId"]
     attempt = r.positive(int(os.environ["GITHUB_RUN_ATTEMPT"]))
+    announced = None
+    if packages and attempt > 1:
+        remote = selection.releases()
+
+        def announced(package):
+            return selection.announced_package(ROOT, package, scope, remote)
     jobs = [j for j in hosted.attempt_jobs(run, attempt)
             if (j["run_id"], j["run_attempt"], j["head_sha"]) == (run, attempt, scope["source"])]
     artifacts = [a for a in hosted.entries(f"runs/{run}/artifacts", "artifacts")
                  if (a["workflow_run"]["id"], a["workflow_run"]["head_sha"]) == (run, scope["source"])]
-    ready, errors = eligible_packages(phase, wave, packages, jobs, artifacts, attempt)
+    ready, errors = eligible_packages(phase, wave, packages, jobs, artifacts, attempt, announced=announced)
     for error in errors:
         print("::error::" + error)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

@@ -59,6 +59,7 @@ jobs:
           PLAN_SHA: ${{ steps.plan.outputs.plan_sha256 }}
         run: python3 -B scripts/ci/package_release.py inputs
       - id: context
+        if: steps.plan.outputs.resume != 'complete'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: context-${{ inputs.package }}-${{ github.run_attempt }}
@@ -77,6 +78,7 @@ jobs:
       group: owned-${{ github.run_id }}-${{ matrix.rid }}-${{ matrix.rid == 'osx-arm64' && 'shared' || inputs.package }}
       queue: max
     timeout-minutes: 180
+    permissions: { contents: read, actions: read }
     strategy: &six
       fail-fast: false
       matrix: ${{ fromJSON(inputs.platforms) }}
@@ -98,7 +100,15 @@ jobs:
       - uses: ./sunder-agent-package/.github/actions/browser-tests
         if: inputs.package == 'younics.ai.agent.tools.browser'
       - run: python3 -B scripts/ci/package_release.py leaf
-      - if: always()
+      - name: Retain the tested native leaf
+        uses: ./sunder-agent-package/.github/actions/retain-release-artifact
+        with:
+          name: tested-leaf-${{ needs.prepare.outputs.context }}-${{ matrix.rid }}
+          path: sunder-agent-package/artifacts/leaf
+          retention-days: 30
+      - name: Retain owned-test diagnostics
+        if: always()
+        continue-on-error: true # The validation command already audited its required test evidence.
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tests-${{ inputs.package }}-${{ matrix.rid }}-${{ github.run_attempt }}
@@ -106,12 +116,6 @@ jobs:
             sunder-agent-package/artifacts/reports
             sunder-agent-package/artifacts/test-results
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: tested-leaf-${{ needs.prepare.outputs.context }}-${{ matrix.rid }}
-          path: sunder-agent-package/artifacts/leaf
-          if-no-files-found: error
-          compression-level: 0
 
   compose:
     name: Compose and inspect archive
@@ -153,6 +157,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: inspection-${{ inputs.package }}-${{ github.run_attempt }}
@@ -229,6 +234,7 @@ jobs:
           merge-multiple: true
       - run: python3 -B scripts/ci/package_release.py assemble
       - if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: budget-${{ inputs.package }}-${{ github.run_attempt }}
@@ -304,7 +310,7 @@ jobs:
     concurrency:
       group: sunder-agent-hub-writer
       queue: max
-    permissions: { contents: write } # Read the draft and retain the Hub publication receipt.
+    permissions: { contents: write, actions: read } # Read the draft and reconcile its Hub handoff.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -336,9 +342,7 @@ jobs:
           mkdir "$RUNNER_TEMP/hub-ready"
           cp "$RUNNER_TEMP/context/release-plan.json" "$RUNNER_TEMP/hub-ready/"
           printf '%s\n' "$SUNDER_STAGED_INPUTS_SHA256" > "$RUNNER_TEMP/hub-ready/staged.sha256"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: hub-ready-${{ inputs.package }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/hub-ready
-          if-no-files-found: error
-          retention-days: 90

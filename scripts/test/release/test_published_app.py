@@ -1,5 +1,6 @@
 """The shipped distribution, rather than a source build, owns the test boundary."""
 import hashlib
+import io
 from pathlib import Path
 import stat
 import sys
@@ -32,20 +33,43 @@ class PublishedAppTests(unittest.TestCase):
             rid = "linux-arm64"
             approved = dict(app.selection(rid), size=4, sha256=hashlib.sha256(b"good").hexdigest())
 
-            def download(*_args, **_kwargs):
-                (target / approved["name"]).write_bytes(b"bad!")
+            class Response:
+                stdout = io.BytesIO(b"bad!")
+
+                def wait(self):
+                    return 0
+
+                def poll(self):
+                    return 0
 
             with patch.object(app, "current_rid", return_value=rid), \
                  patch.object(app, "selection", return_value=approved), \
-                 patch.object(app.subprocess, "run", side_effect=download) as command, \
-                 self.assertRaisesRegex(ValueError, "differs from the reviewed publication"):
+                 patch.object(app.subprocess, "Popen", return_value=Response()) as command, \
+                 patch.object(app, "download_from_api") as fallback, \
+                 self.assertRaisesRegex(ValueError, "downloaded bytes differ"):
                 app.prepare(target)
             command.assert_called_once()
+            fallback.assert_not_called()
             download_url = urlsplit(command.call_args.args[0][-1])
             self.assertEqual(approved["url"], download_url._replace(query="").geturl())
             self.assertTrue(download_url.query)
             self.assertFalse((target / "app-input.json").exists())
-            self.assertEqual(b"bad!", (target / approved["name"]).read_bytes())
+            self.assertFalse((target / approved["name"]).exists())
+
+    def test_dns_failure_cannot_select_a_different_api_asset(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "native"
+            approved = dict(app.selection("linux-arm64"), size=4, sha256="a" * 64)
+            dns = subprocess.CalledProcessError(6, ["curl"])
+            with patch.object(app, "current_rid", return_value="linux-arm64"), \
+                 patch.object(app, "selection", return_value=approved), \
+                 patch.object(app.read_retry, "verified_download", side_effect=dns) as download, \
+                 patch.object(app, "api_asset", return_value=(app.RELEASE_API + "/assets/123", 4, "b" * 64)), \
+                 self.assertRaisesRegex(ValueError, "asset API differs"):
+                app.prepare(target)
+            download.assert_called_once()
+            self.assertFalse((target / approved["name"]).exists())
 
     def test_velopack_projects_the_app_and_its_bundled_host_without_installing(self):
         with tempfile.TemporaryDirectory() as temporary:

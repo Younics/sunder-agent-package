@@ -85,7 +85,7 @@ def asset_locator(release, name):
 
 def registry_version(registry, row):
     route = "/api/v1/packages/" + quote(row["packageId"], safe="") + "/versions/" + quote(row["version"], safe="")
-    status, data, failed = cohort.http(registry, route)
+    status, data, failed = cohort.read(registry, route)
     r.require(not failed and status in (200, 404), "Registry version reconciliation failed: " + row["packageId"])
     if status == 404:
         return None
@@ -196,14 +196,75 @@ def approved_scope(source):
     return scope
 
 
-def authorize_package(source, plan):
+def authorize_package(source, plan, subject=None):
     scope = approved_scope(source)
     rows = selected(plan)
-    subject = plan.get("releasePackage")
-    r.require(plan["schemaVersion"] == 3 and subject == os.environ["PACKAGE"] and plan["registryOrigin"] == scope["registryOrigin"]
-              and len(rows) == 1 and rows[0]["packageId"] == subject
-              and scope["packages"].get(subject) == dict(version=rows[0]["version"], source=plan["artifactSourceCommit"]),
-              "Package, version or producer is outside the approved release plan")
+    subject = os.environ["PACKAGE"] if subject is None else subject
+    r.require(plan["schemaVersion"] == 3 and plan.get("releasePackage") == subject and plan["registryOrigin"] == scope["registryOrigin"]
+               and len(rows) == 1 and rows[0]["packageId"] == subject
+               and scope["packages"].get(subject) == dict(version=rows[0]["version"], source=plan["artifactSourceCommit"]),
+               "Package, version or producer is outside the approved release plan")
+
+
+def announced_package(source, subject, scope, remote):
+    """A rerun can omit a sibling that already completed its approved release."""
+    from agent_publication import GitHubRelease, WORKFLOW, remote_tag
+    from native_runtime_evidence import INSTALLED
+
+    row, = (row for row in r.inventory(source)["packages"] if row["packageId"] == subject)
+    approved = scope["packages"][subject]
+    tag = row["key"] + "/v" + approved["version"]
+    matches = [release for release in remote if release["tag_name"] == tag and not release["draft"]]
+    if not matches:
+        return False
+    release, = matches
+    store = GitHubRelease(REPOSITORY, tag)
+    release = store.get(release["id"])
+    r.require(not release["draft"] and release["target_commitish"] == approved["source"],
+              "Published package is outside the approved producer")
+    remote_tag(store, approved["source"])
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        for name in (PLAN, INSTALLED, "release-provenance.json", r.PUBLICATIONS):
+            inputs.download(asset_locator(release, name), directory / name, maximum=8 * 1024**2)
+        plan = r.load(directory / PLAN)
+        authorize_package(source, plan, subject)
+        plan_sha = r.file_sha(directory / PLAN)
+        provenance = r.load(directory / "release-provenance.json")
+        invocation = provenance["invocation"]
+        r.require(invocation["repository"] == REPOSITORY and invocation["workflowPath"] == WORKFLOW
+                  and invocation["workflowRef"] == f"{REPOSITORY}/{WORKFLOW}@refs/heads/main"
+                  and invocation["releaseId"] == release["id"] and provenance["planSha256"] == plan_sha
+                  and provenance["artifactSourceCommit"] == approved["source"]
+                  and provenance["publication"]["registryOrigin"] == scope["registryOrigin"],
+                  "Published provenance differs from the approved release")
+        records = provenance["artifacts"]
+        record, = (record for record in records if record["packageId"] == subject)
+        archive = archive_locator(release, dict(packageId=subject, version=approved["version"]))
+        r.require(record["version"] == approved["version"] and all(
+            record[key] == archive[locator_key] for key, locator_key in (("sha256", "sha256"), ("size", "size"), ("path", "name"))),
+            "Published archive differs from the original tested bytes")
+        installed = r.load(directory / INSTALLED)
+        r.require(installed["planSha256"] == plan_sha and installed["artifactSourceCommit"] == approved["source"]
+                  and installed["registryOrigin"] == scope["registryOrigin"]
+                  and sorted(run["rid"] for run in installed["nativeRuns"]) == sorted(inputs.RIDS)
+                  and installed["archives"] == [dict(packageId=item["packageId"], archive=item["path"],
+                      size=item["size"], sha256=item["sha256"]) for item in sorted(records, key=lambda item: item["packageId"])],
+                  "Published installed acceptance differs from the approved release")
+        for bundle in installed["bundles"]:
+            locator = asset_locator(release, bundle["path"])
+            r.require((locator["size"], locator["sha256"]) == (bundle["size"], bundle["sha256"]),
+                      "Published installed receipt bytes differ")
+        r.require({item["path"] for item in installed["bundles"]} == {
+            f"native-installed-{rid}{suffix}" for rid in inputs.RIDS for suffix in (".json", ".tar.gz")
+        } and len(installed["bundles"]) == 2 * len(inputs.RIDS), "Published installed receipt set is incomplete")
+        observed = registry_version(scope["registryOrigin"], record)
+        receipt = r.read_publications(directory, records, required=True)[subject]
+        r.require(observed and observed["isYanked"] is False and observed["publication"] == receipt
+                  and all(observed["canonicalArtifact"][key] == archive[key] for key in ("size", "sha256")),
+                  "Hub does not match the completed published release")
+    print(f"Already announced and verified {subject}@{approved['version']}.")
+    return True
 
 
 def locked_dependencies(source, row):
@@ -467,7 +528,13 @@ def main():
         remote = releases()
         value, resume = package_plan(source, os.environ["GITHUB_SHA"], os.environ["REGISTRY_API_URL"], args.package, remote,
                                      context=args.plan.parent)
-        r.require(value is not None, "Package is already published; do not stage another release")
+        if value is None:
+            r.require(int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) > 1
+                      and announced_package(source, args.package, approved_scope(source), remote),
+                      "Package is already published; do not stage another release")
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write("resume=complete\n")
+            return
         producer = value["artifactSourceCommit"]
         authorize_package(source, value)
         args.plan.parent.mkdir(parents=True, exist_ok=True)

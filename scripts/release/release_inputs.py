@@ -21,6 +21,7 @@ from agent_release import (Invalid, archive_metadata, authoring_origin, canonica
                            package_imports, regular, require, safe_relative, sha, source_file, version)
 
 from ci_platforms import RIDS
+import read_retry
 MANIFEST = "cold-inputs.json"
 MAX_MANIFEST = 262144
 
@@ -50,7 +51,7 @@ def locator(value, maximum=268435456):
 
 
 def gh_json(route):
-    data = subprocess.check_output(["gh", "api", "-H", "Accept: application/vnd.github+json", route])
+    data = read_retry.command(["gh", "api", "-H", "Accept: application/vnd.github+json", route], "GitHub input metadata")
     return decode(data)
 
 
@@ -68,24 +69,12 @@ def download(selected, output, maximum=268435456):
             and asset["state"] == "uploaded" and asset["url"] == "https://api.github.com/" + route,
             "Durable input metadata differs from the reviewed locator")
     require(not output.exists() and not output.is_symlink(), "Input destination already exists")
-    process = subprocess.Popen(["gh", "api", "-H", "Accept: application/octet-stream", route], stdout=subprocess.PIPE)
     try:
-        count = 0
-        with output.open("xb") as stream:
-            while True:
-                chunk = process.stdout.read(65536)
-                if not chunk:
-                    break
-                count += len(chunk)
-                require(count <= selected["size"], "Durable input exceeded its approved length")
-                stream.write(chunk)
-        require(process.wait() == 0 and count == selected["size"] and file_sha(output) == selected["sha256"],
-                "Durable input bytes differ from their approved hash/size")
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        process.stdout.close()
+        read_retry.verified_download(lambda: [
+            "gh", "api", "--allow-escape-sequences", "-H", "Accept: application/octet-stream", route,
+        ], output, selected["size"], selected["sha256"], "Pinned release input")
+    except ValueError as error:
+        raise Invalid(str(error)) from error
 
 
 def package_scope(source, packages=None):
