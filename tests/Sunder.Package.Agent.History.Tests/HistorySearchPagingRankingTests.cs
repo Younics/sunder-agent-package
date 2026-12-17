@@ -72,9 +72,12 @@ public sealed class HistorySearchPagingRankingTests
         }
         var indexer = services.GetRequiredService<HistorySearchIndexingService>();
         var projection = services.GetRequiredService<HistorySearchStore>();
+        var runtimeState = services.GetRequiredService<HistorySearchRuntimeState>();
         var search = services.GetRequiredService<HistorySearchService>();
         await indexer.StartAsync();
-        await WaitUntilAsync(() => projection.GetSnapshot().DocumentCount == 47);
+        await HistorySearchTestReadiness.WaitAsync(
+            projection, runtimeState, search, "item46", expectedDocumentCount: 47,
+            timeout: TimeSpan.FromMinutes(1));
 
         var firstPass = await ReadAllPagesAsync(search, "paging shared", 7);
         var secondPass = await ReadAllPagesAsync(search, "paging shared", 11);
@@ -128,9 +131,11 @@ public sealed class HistorySearchPagingRankingTests
         sessions.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant, body);
         var indexer = services.GetRequiredService<HistorySearchIndexingService>();
         var projection = services.GetRequiredService<HistorySearchStore>();
+        var runtimeState = services.GetRequiredService<HistorySearchRuntimeState>();
         var search = services.GetRequiredService<HistorySearchService>();
         await indexer.StartAsync();
-        await WaitUntilAsync(() => projection.GetSnapshot().DocumentCount == 1);
+        await HistorySearchTestReadiness.WaitAsync(
+            projection, runtimeState, search, "target-near-end", expectedDocumentCount: 1);
 
         var response = await search.SearchAsync(new HistorySearchRequest("target-near-end"));
         var hit = Assert.Single(response.Results);
@@ -201,17 +206,4 @@ public sealed class HistorySearchPagingRankingTests
 
     private static RegressionTestRuntime CreateRuntime(RegressionTestPackageScope scope)
         => RegressionTestRuntime.Create(scope.Context);
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-        while (!condition())
-        {
-            if (DateTimeOffset.UtcNow >= deadline)
-            {
-                throw new TimeoutException("Timed out waiting for History Search indexing.");
-            }
-            await Task.Delay(20);
-        }
-    }
 }
