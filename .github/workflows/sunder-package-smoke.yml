@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       behavior: ${{ steps.selection.outputs.behavior }}
+      behavior_jobs: ${{ steps.selection.outputs.behavior_jobs }}
+      checks: ${{ steps.selection.outputs.checks }}
+      integration: ${{ steps.selection.outputs.integration }}
       native: ${{ steps.selection.outputs.native }}
       packages: ${{ steps.selection.outputs.packages }}
       selected_count: ${{ steps.selection.outputs.selected_count }}
@@ -49,7 +52,7 @@ jobs:
   checks:
     name: Check repository scripts
     needs: prepare
-    if: needs.prepare.outputs.selected_count != '0'
+    if: needs.prepare.outputs.checks == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -66,7 +69,7 @@ jobs:
   dependencies:
     name: Prepare locked dependencies
     needs: prepare
-    if: needs.prepare.outputs.selected_count != '0'
+    if: needs.prepare.outputs.behavior_jobs != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -89,10 +92,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGES: ${{ needs.prepare.outputs.packages }}
+          INTEGRATION: ${{ needs.prepare.outputs.integration }}
         run: |
           set -euo pipefail
           python3 -B scripts/ci/version_selection.py --packages "$PACKAGES" --verify-versions
-          python3 -B scripts/ci/agent_ci.py resolve --output "$RUNNER_TEMP/agent-inputs" --packages "$PACKAGES" --test-dependencies --allow-missing
+          args=(--output "$RUNNER_TEMP/agent-inputs" --packages "$PACKAGES" --test-dependencies --allow-missing)
+          [[ "$INTEGRATION" == '[]' ]] || args+=(--integration)
+          python3 -B scripts/ci/agent_ci.py resolve "${args[@]}"
       - name: Seal published inputs
         id: seal
         env:
@@ -191,7 +197,7 @@ jobs:
     concurrency:
       group: validate-${{ github.run_id }}-${{ matrix.rid }}-${{ matrix.rid == 'osx-arm64' && matrix.lane || matrix.label }}
       queue: max
-    timeout-minutes: ${{ matrix.lane == 'component' && 180 || 360 }}
+    timeout-minutes: ${{ matrix.lane == 'family' && 360 || 180 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.behavior) }}
@@ -224,6 +230,7 @@ jobs:
           RID: ${{ matrix.rid }}
           LANE: ${{ matrix.lane }}
           PACKAGE: ${{ matrix.package }}
+          INTEGRATION: ${{ needs.prepare.outputs.integration }}
           STRESS: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
@@ -233,6 +240,9 @@ jobs:
             component)
               packages="$(python3 -B -c 'import json,os; print(json.dumps([os.environ["PACKAGE"]]))')"
               args+=(--packages "$packages")
+              ;;
+            integration)
+              args+=(--integration "$INTEGRATION")
               ;;
             family)
               app_input="$RUNNER_TEMP/agent-app"

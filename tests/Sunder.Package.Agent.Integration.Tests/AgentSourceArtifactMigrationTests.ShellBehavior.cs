@@ -20,14 +20,15 @@ using LocalWorker::Sunder.Package.Agent.Execution.Local;
 public sealed partial class AgentSourceArtifactMigrationTests
 {
     [AgentPublicSourceMigrationFact]
-    public Task ShellGeneratedRoles_ExerciseSelectedExecutionContract()
+    public async Task ShellGeneratedRoles_ExerciseSelectedExecutionContract()
     {
         var shell = CanonicalPackageRoles.Source("Tools.Shell");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(shell, "bin", CanonicalPackageRoles.Configuration,
             "net10.0/sunder-dev/manifest/sunder-package.json")));
         var live = manifest.RootElement.GetProperty("usesContracts").EnumerateArray()
             .Any(use => use.GetProperty("contractId").GetString() == "younics.ai.agent.execution.commands");
-        return VerifyShellBehavior(shell, CanonicalPackageRoles.Source("Execution.Local"), live);
+        await VerifyShellBehavior(shell, CanonicalPackageRoles.Source("Execution.Local"), live);
+        await VerifySourceGeneratedAppView("Tools.Shell");
     }
 
     private static async Task VerifyShellBehavior(string worker, string localWorker, bool liveCommands)

@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 from family_policy import FAMILY_PACKAGE_IDS
+from ci_platforms import RIDS
 
 def outcomes(jobs, expected):
     if set(jobs) != set(expected):
@@ -27,15 +28,23 @@ def verify(jobs, mode):
     count = int(outputs["selected_count"])
     if not 0 <= count <= len(FAMILY_PACKAGE_IDS):
         raise ValueError("Invalid package selection count")
-    active = count > 0
+    checks = json.loads(outputs["checks"])
+    integration = json.loads(outputs["integration"])
+    active = count > 0 or bool(integration)
+    expected_native_jobs = (count + int(bool(integration) or count == len(FAMILY_PACKAGE_IDS))) * len(RIDS)
+    if (type(checks) is not bool or type(integration) is not list or (active and not checks)
+            or int(outputs["behavior_jobs"]) != expected_native_jobs):
+        raise ValueError("Invalid validation scope or native job count")
     if mode == "validate":
         pending = json.loads(jobs["dependencies"]["outputs"]["pending"]) if active else []
-        expected = {"checks": active, "dependencies": active, "bootstrap": active and bool(pending),
-                    "admit-owner": active and bool(pending), "behavior": active}
+        expected = {"checks": checks, "dependencies": active, "bootstrap": active and bool(pending),
+                     "admit-owner": active and bool(pending), "behavior": active}
     else:
         raise ValueError("Unknown workflow summary")
     outcomes(jobs, dict(prepare=True, **expected))
-    return f"{count} selected packages: all required {mode} jobs succeeded." if active else "No packages selected."
+    if checks:
+        return f"{count} selected packages, {expected_native_jobs} native jobs: all planned checks passed."
+    return "No executable changes."
 
 
 if __name__ == "__main__":

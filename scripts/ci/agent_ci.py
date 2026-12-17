@@ -93,11 +93,14 @@ def scoped_candidates(source, candidates, packages):
     return result
 
 
-def test_dependency_scope(source, selected):
+def test_dependency_scope(source, selected, *, integration=False):
     import project_scope
+    from version_selection import INTEGRATION_PROJECT
     source = Path(source).resolve(strict=True)
     inventory = inputs.load(generate_inventory(source, selected))
     roots = project_scope.projects(source, selected, inventory, "source")
+    if integration and INTEGRATION_PROJECT not in roots:
+        roots.append(INTEGRATION_PROJECT)
     return project_scope.packages(source, roots, {"Configuration": "Release"}, inputs.without_credentials())
 
 
@@ -350,6 +353,13 @@ def validate(args):
     source = Path(args.source).resolve()
     packages = getattr(args, "packages", None)
     selected = None if packages is None else version_selection.package_ids(source, json.loads(packages))
+    focus = json.loads(args.integration) if getattr(args, "integration", None) is not None else []
+    if getattr(args, "integration", None) is not None:
+        inputs.require(type(focus) is list and focus and all(isinstance(case, str) for case in focus)
+                       and len(set(focus)) == len(focus) and set(focus) <= set(version_selection.INTEGRATION_CASES.values())
+                       and selected is None and args.mode == "source" and not args.shared
+                       and not args.release_leaf and not args.builder_diagnostics,
+                       "Focused integration requires known cases and an independent source job")
     leaf = getattr(args, "release_leaf", None)
     if leaf:
         inputs.require(selected and len(selected) == 1 and args.mode == "source"
@@ -377,11 +387,12 @@ def validate(args):
             print("No locked-SDK compatibility cases belong to this component; selection retained.")
             return
     import project_scope
-    if getattr(args, "shared", False):
+    if focus or getattr(args, "shared", False):
         inputs.require(selected is None, "Shared family validation is an explicit full-validation lane")
-        inputs.require(getattr(args, "published_app", None), "Shared Agent validation requires the published App")
+        inputs.require(focus or getattr(args, "published_app", None), "Shared Agent validation requires the published App")
         inventory = inputs.load(inventory_path)
-        inventory["projects"] = [row for row in inventory["projects"] if row["owner"] == "agent-family"]
+        inventory["projects"] = [row for row in inventory["projects"] if row["owner"] == "agent-family"
+                                 and (not focus or row["path"] == version_selection.INTEGRATION_PROJECT)]
         inputs.require(inventory["projects"], "Empty family validation selection")
         inventory_path.write_bytes(inputs.canonical(inventory) + b"\n")
         args.project = [row["path"] for row in inventory["projects"] if args.mode in row["modes"]]
@@ -424,7 +435,7 @@ def validate(args):
             inputs.require(tested_input() == before, "Qualified role inputs changed during owned tests")
             native["collect_component"](source, leaf, args.rid, expected)
         else:
-            test_lanes.validate(state, args.mode, args.stress, rid=getattr(args, "rid", None))
+            test_lanes.validate(state, args.mode, args.stress, rid=getattr(args, "rid", None), focus=focus)
 
 
 def main():
@@ -445,6 +456,7 @@ def main():
     resolve_parser.add_argument("--packages", help="JSON package IDs whose exact dependencies are required")
     resolve_parser.add_argument("--allow-missing", action="store_true", help="Prepare published inputs and schedule native unpublished owners")
     resolve_parser.add_argument("--test-dependencies", action="store_true", help="Include the evaluated owned test dependency closure")
+    resolve_parser.add_argument("--integration", action="store_true", help="Include the focused integration project's dependencies")
     complete_parser = commands.add_parser("complete-inputs")
     complete_parser.add_argument("--source", default=str(Path(__file__).resolve().parents[2]))
     complete_parser.add_argument("--inputs", required=True)
@@ -471,6 +483,7 @@ def main():
     validate_parser.add_argument("--stress", action="store_true")
     validate_parser.add_argument("--builder-diagnostics", action="store_true", help="Run focused then full source-mode Builder tests")
     validate_parser.add_argument("--shared", action="store_true", help="Run shared family behavior and authoring")
+    validate_parser.add_argument("--integration", help="JSON list of explicitly selected integration cases")
     validate_parser.add_argument("--rid", help="Verify this native job's required test cases")
     validate_parser.add_argument("--release-leaf", type=Path, help="Retain this package's tested native leaf for one prebuilt composition")
     validate_parser.add_argument("--packages", help="JSON version-selected package IDs; omitted means full validation")
@@ -489,7 +502,10 @@ def main():
         elif args.action == "prepare-verifier": test_lanes.prepare_verifier()
     elif args.action == "resolve":
         selected = None if args.packages is None else json.loads(args.packages)
-        if args.test_dependencies: selected = test_dependency_scope(args.source, selected)
+        if args.integration and not args.test_dependencies:
+            parser.error("--integration requires --test-dependencies")
+        if args.test_dependencies:
+            selected = test_dependency_scope(args.source, selected, integration=args.integration)
         resolve(args.source, args.output, selected, allow_missing=args.allow_missing)
     elif args.action == "complete-inputs":
         import dependency_inputs
