@@ -84,10 +84,12 @@ if (shell)
 {
     var (type, registration) = registry.Views.Single();
     if (registration.Id != "younics.ai.agent.tools.shell.commands" || registration.Name != "Commands"
+        || registration.IconAssetPath != "Assets/commands-icon.png"
         || registration.DefaultPlacement != PackageViewPlacement.LeftBottom || type.Assembly != assembly || registry.Settings.Count != 0)
         throw new Exception("The Commands view lost its Shell package registration.");
     var view = registry.Open(type);
-    var picker = view.FindControl<ComboBox>("Runs")!;
+    var picker = view.FindControl<ListBox>("Runs")!;
+    var command = view.FindControl<TextBox>("CommandText")!;
     var output = view.FindControl<TextBox>("Output")!;
     var status = view.FindControl<TextBlock>("Status")!;
     var window = new Window { Content = view, Width = 500, Height = 350 };
@@ -96,7 +98,11 @@ if (shell)
         window.Show();
         PumpUntil(() => picker.ItemCount == 2 && output.Text == "earlier command");
         picker.SelectedIndex = 1;
-        PumpUntil(() => output.Text == "output before exit" && status.Text!.Contains("running"));
+        PumpUntil(() => output.Text == "output before exit" && status.Text!.Contains("Running"));
+        if (command.Text != "live\nsecond line" || picker.IsEffectivelyVisible || !view.FindControl<Button>("Back")!.IsEffectivelyVisible)
+            throw new Exception("Commands did not switch from preview to full command.");
+        window.Width = 850;
+        PumpUntil(() => picker.IsEffectivelyVisible && output.IsEffectivelyVisible);
         blocked!.CommandFinished = true;
         PumpUntil(() => output.Text == "final output" && status.Text!.Contains("exit 23"));
         if (picker.SelectedIndex != 1) throw new Exception("The Commands panel lost the open run on completion.");
@@ -858,6 +864,7 @@ public class CommandsViewScope : DispatchProxy
         if ((string)args[2]! != "detail") throw new Exception("Unexpected Commands method.");
         var row = rows.Single(row => row.commandId == ((JsonElement)args[3]!).GetGuid());
         var output = row.commandId == Earlier ? "earlier command" : finished ? "final output" : "output before exit";
-        return ValueTask.FromResult(JsonSerializer.SerializeToElement(new { item = row, output, wasTruncated = false }));
+        var item = row.commandId == Live ? row with { command = "live\nsecond line" } : row;
+        return ValueTask.FromResult(JsonSerializer.SerializeToElement(new { item, output, wasTruncated = false }));
     }
 }

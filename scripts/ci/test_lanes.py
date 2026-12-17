@@ -155,8 +155,11 @@ def tests(state_path, lane):
                       if owner in owners and (selected is None or owner in selected)]
     directory = source / "artifacts/test-results" / ("artifact" if lane == "artifact" else "required" if lane == "required-linux" else "full")
     if lane == "source":
+        from version_selection import INTEGRATION_CASES
         projects = [row["path"] for row in inventory["projects"] if mode in row["modes"] and not row.get("requiredOnly")]
         filter_value = "FullyQualifiedName!~" + artifact
+        # Full family qualification exercises these views with its packed artifacts.
+        filter_value += "&FullyQualifiedName!=" + INTEGRATION_CASES["app-views"]
         if sys.platform == "linux":
             filter_value += "".join("&FullyQualifiedName!~" + name for name in POLICY["requiredLinuxOwners"])
     elif lane == "artifact":
@@ -231,7 +234,24 @@ def source_artifacts(state_path):
     (output / "source-artifact-evidence.json").write_bytes(native.compact(evidence) + b"\n")
 
 
-def validate(state_path, mode, stress=False, *, rid=None, pack_source=True):
+def integration_tests(state_path, source, cases):
+    from version_selection import INTEGRATION_PROJECT
+    project = INTEGRATION_PROJECT
+    name = Path(project).stem
+    output = source / "artifacts/test-results/full"
+    output.mkdir(parents=True)
+    common = ["dotnet", "test", project, "-c", "Release", "--no-build", "--no-restore"]
+    selection = "|".join("FullyQualifiedName=" + case for case in cases)
+    count = run_project(state_path, source, project, common, selection, output)
+    if count != len(cases):
+        raise ValueError(f"Expected {len(cases)} focused integration cases, discovered {count}")
+    discovery = json.loads((output / (name + ".discovery.json")).read_bytes())
+    results = project_results(output, name, discovery)
+    if len(results) != len(cases) or {row["fullyQualifiedName"] for row in results if row["outcome"] == "passed"} != set(cases):
+        raise ValueError("A selected integration case did not execute once and pass")
+
+
+def validate(state_path, mode, stress=False, *, rid=None, pack_source=True, focus=()):
     import agent_ci
     state, environment = agent_ci.context(state_path)
     source = Path(state["source"])
@@ -253,8 +273,11 @@ def validate(state_path, mode, stress=False, *, rid=None, pack_source=True):
             path = source / "artifacts/test-results"
             if path.exists(): shutil.rmtree(path)
         try:
-            tests(state_path, mode)
-            if mode == "source":
+            if focus:
+                integration_tests(state_path, source, focus)
+            else:
+                tests(state_path, mode)
+            if mode == "source" and not focus:
                 if state.get("selectedPackages") is None:
                     tests(state_path, "artifact")
                 if platform == "linux":

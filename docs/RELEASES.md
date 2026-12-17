@@ -73,8 +73,16 @@ tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds
 and activates a package with Agent **absent**. Those belong to their respective
 packages. [Validate](../.github/workflows/sunder-package-smoke.yml) selects changed
-packages for PRs and merge queues. Dispatch it manually for stress coverage;
-the default `all` selects the full family.
+packages and affected integration cases for PRs and merge queues. Its selection
+summary explains package ownership and lists the cases and native job count.
+Private package changes can stay within their owners; shared build inputs and
+unclassified executable changes still select the full family. Dispatch Validate
+manually for stress coverage; the default `all` selects the full family.
+
+On the default branch, the validation retry workflow can request up to two
+additional attempts for a same-repository PR if GitHub reports that a hosted
+runner never acquired a job and there are no unrelated failures. It keeps
+successful jobs from the original attempt and stops when the PR is superseded.
 
 ### Ordinary CI inputs
 

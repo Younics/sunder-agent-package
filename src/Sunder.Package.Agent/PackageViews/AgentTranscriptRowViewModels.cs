@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using LiveMarkdown.Avalonia;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Shared.PackageViews;
 
 namespace Sunder.Package.Agent.PackageViews;
@@ -57,6 +58,33 @@ public abstract partial class AgentTranscriptRowViewModel(Guid rowId, DateTimeOf
     {
         IsNavigationTargetHighlighted = false;
         IsNavigationTargetFading = false;
+    }
+}
+
+public sealed class AgentPendingMessageRowViewModel : AgentTranscriptRowViewModel
+{
+    internal AgentPendingMessageRowViewModel(AgentPendingMessage message)
+        : base(message.UserTurnId, SubmissionTime(message.UserTurnId), ("pending", message.UserTurnId))
+    {
+        Message = message;
+        var time = CreatedAtUtc == DateTimeOffset.MinValue ? "" : $" · {AgentTextTranscriptRowViewModel.FormatSentAtText(CreatedAtUtc)}";
+        MessageHeaderText = $"You{time} · {(message.Mode == AgentInputMode.Steer ? "Steering" : "Queued")}";
+    }
+
+    internal AgentPendingMessage Message { get; }
+    public string Content => Message.Text;
+    public string MessageHeaderText { get; }
+
+    private static DateTimeOffset SubmissionTime(Guid id)
+    {
+        // UUIDv7 starts with a 48-bit Unix millisecond timestamp. Older
+        // submissions have random IDs; omit the time instead of inventing it.
+        if (id.Version != 7) return DateTimeOffset.MinValue;
+        Span<byte> bytes = stackalloc byte[16];
+        id.TryWriteBytes(bytes, bigEndian: true, out _);
+        var milliseconds = (long)(System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(bytes) >> 16);
+        return milliseconds <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
+            ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds) : DateTimeOffset.MinValue;
     }
 }
 
@@ -211,7 +239,7 @@ public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewMode
             _ => role.ToString()
         };
 
-    private static string FormatSentAtText(DateTimeOffset createdAtUtc)
+    internal static string FormatSentAtText(DateTimeOffset createdAtUtc)
     {
         var localCreatedAt = createdAtUtc.ToLocalTime();
         var today = DateTimeOffset.Now.Date;

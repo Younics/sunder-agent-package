@@ -27,6 +27,9 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     private (Guid SessionId, Guid TabId)? _selection;
     private BrowserViewTarget? _frame;
     private string? _frameHash;
+    private (Guid Tab, int Width, int Height)? _requestedFit;
+    private (int Width, int Height)? _measured;
+    private bool _refreshInterrupted;
     private bool _updatingTabStrip;
     private bool _disposed;
     private int _queuedInputs;
@@ -40,13 +43,30 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     internal BrowserView(IBrowserSurfaceService surface) : this() => _surface = surface;
 
-    public ValueTask OnNavigatedToAsync(PackageViewNavigationContext context, CancellationToken cancellationToken = default)
+    public async ValueTask OnNavigatedToAsync(PackageViewNavigationContext context, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!_disposed && _surface is not null && context.Parameters.GetValueOrDefault("openUrl") is { } url
+            && url.Length <= 8192 && Uri.TryCreate(url, UriKind.Absolute, out var link)
+            && link.Scheme is "http" or "https" && link.UserInfo.Length == 0 && link.Host.Length > 0)
+        {
+            Status.Text = $"Opening {link.Host}…";
+            try
+            {
+                var target = await _surface.OpenLinkAsync(url, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                Choose(BrowserTabHeader.KeyOf(target));
+                Status.Text = null;
+            }
+            catch (SunderRpcException) when (!cancellationToken.IsCancellationRequested)
+            {
+                Status.Text = "Could not open this link in Browser.";
+            }
+            return;
+        }
         if (!_disposed && Guid.TryParse(context.Parameters.GetValueOrDefault("sessionId"), out var session)
             && Guid.TryParse(context.Parameters.GetValueOrDefault("tabId"), out var tab))
             Choose((session, tab));
-        return ValueTask.CompletedTask;
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -105,15 +125,24 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
                         UpdateTabs(tabs);
                         if (CurrentTab() is { } tab)
                         {
-                            await DisplayFrameAsync(tab.Target, token);
+                            if (!await FitViewportAsync(tab.Target, token))
+                            {
+                                await DisplayFrameAsync(tab.Target, token);
+                                _refreshInterrupted = false;
+                                UpdateNavigationButtons();
+                            }
                             delay = 120;
                         }
                     }
                     catch (Exception error) when (IsSurfaceFailure(error))
                     {
                         if (token.IsCancellationRequested) return;
-                        ClearFrame();
-                        EmptyMessage.Text = "Waiting for the browser tab…";
+                        // A failed poll is not evidence that the tab was closed.
+                        // Retain the last verified image, but require a fresh
+                        // target check before accepting more input.
+                        _refreshInterrupted = true;
+                        UpdateNavigationButtons();
+                        if (_frame is null) EmptyMessage.Text = "Waiting for the browser tab…";
                     }
                 }
                 await Task.Delay(delay, token);
@@ -122,10 +151,31 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
+    private async Task<bool> FitViewportAsync(BrowserViewTarget target, CancellationToken token)
+    {
+        var bounds = ViewportHost.Bounds;
+        if (bounds.Width <= 0 || bounds.Height <= 0 || _queuedInputs != 0) return false;
+        var scale = Math.Min(2048 / Math.Max(bounds.Width, bounds.Height),
+            Math.Max(1, 200 / Math.Min(bounds.Width, bounds.Height)));
+        var width = Math.Clamp((int)Math.Round(bounds.Width * scale), 200, 2048);
+        var height = Math.Clamp((int)Math.Round(bounds.Height * scale), 200, 2048);
+        // Wait for two consistent samples while dragging a splitter. A tab
+        // pinned by an explicit viewport command can decline the fit.
+        var stable = _measured == (width, height);
+        _measured = (width, height);
+        if (!stable || _requestedFit == (target.TabId, width, height)) return false;
+        if (width == target.Width && height == target.Height) return false;
+        _refreshInterrupted = true;
+        UpdateNavigationButtons();
+        await _surface!.SendInputAsync(new(target, "fit-panel", width, height), token);
+        token.ThrowIfCancellationRequested();
+        _requestedFit = (target.TabId, width, height);
+        return true;
+    }
+
     private async Task DisplayFrameAsync(BrowserViewTarget target, CancellationToken token)
     {
-        if (_frame != target) ClearFrame();
-        await using var frame = await _surface!.ReadFrameAsync(target, _frameHash, token);
+        await using var frame = await _surface!.ReadFrameAsync(target, _frame == target ? _frameHash : null, token);
         if (frame is null) return;
         if (frame.MediaType != "image/jpeg" || frame.Length is not { } length || length is <= 0 or > BrowserViewTarget.MaximumFrameBytes)
             throw new InvalidDataException("Invalid browser frame.");
@@ -185,7 +235,8 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         finally { _updatingTabStrip = false; }
         NoTabs.IsVisible = _headers.Count == 0;
         var selected = CurrentTab();
-        if (selected?.Target != _frame && _frame is not null) ClearFrame();
+        if (_frame is { } displayed && (selected is null || BrowserTabHeader.KeyOf(selected.Target) != BrowserTabHeader.KeyOf(displayed)
+            || selected.Target.Document != displayed.Document)) ClearFrame();
         if (previous?.Target.TabId != selected?.Target.TabId || previous?.Address != selected?.Address && !Address.IsFocused)
             Address.Text = selected?.Address;
         Address.IsReadOnly = selected is not { IsPreview: false };
@@ -209,10 +260,12 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         }
     }
 
+    private bool CanInteract => !_refreshInterrupted && _frame is not null && CurrentTab()?.Target == _frame;
+
     private void UpdateNavigationButtons()
     {
-        BackButton.IsEnabled = ForwardButton.IsEnabled = ReloadButton.IsEnabled = _frame is not null;
-        GoButton.IsEnabled = _frame is not null && !Address.IsReadOnly;
+        BackButton.IsEnabled = ForwardButton.IsEnabled = ReloadButton.IsEnabled = CanInteract;
+        GoButton.IsEnabled = CanInteract && !Address.IsReadOnly;
     }
 
     private void Choose((Guid SessionId, Guid TabId) selection)
@@ -234,7 +287,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     private bool PagePoint(Point point, out int x, out int y)
     {
         x = y = 0;
-        if (_frame is not { } frame) return false;
+        if (!CanInteract || _frame is not { } frame) return false;
         var bounds = ViewportHost.Bounds;
         var scale = Math.Min(bounds.Width / frame.Width, bounds.Height / frame.Height);
         if (scale <= 0) return false;
@@ -331,7 +384,7 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     }
 
     private bool CanSend(BrowserViewInput input) => input.Action == "close"
-        ? FindTab(BrowserTabHeader.KeyOf(input.Target)) is not null : _frame == input.Target;
+        ? FindTab(BrowserTabHeader.KeyOf(input.Target)) is not null : CanInteract && _frame == input.Target;
 
     private static bool IsSurfaceFailure(Exception error) =>
         error is SunderRpcException or IOException or InvalidOperationException or ArgumentException or TimeoutException or InvalidDataException;

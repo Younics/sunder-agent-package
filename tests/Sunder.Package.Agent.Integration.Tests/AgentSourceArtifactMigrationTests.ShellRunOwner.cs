@@ -265,14 +265,16 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var site = Directory.CreateDirectory(Path.Combine(root, "public")).FullName;
                 await File.WriteAllTextAsync(Path.Combine(site, "index.html"), "Live site", token);
                 var probe = await PrepareGatedExitAsync(root, "detached", token);
+                var exit = await InvokeDetached(host, "detached-exit", probe.Command, 20);
+                var ticket = LastReservation;
                 using var reservation = new TcpListener(IPAddress.Loopback, 0);
                 reservation.Start();
                 var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
                 reservation.Stop();
-                var server = await InvokeDetached(host, "static-site", $"sunder:serve {port}", 5, "public", 1);
+                // Start the preview after dispatching the exit probe so slow process
+                // startup cannot consume the preview's lifetime before the HTTP check.
+                var server = await InvokeDetached(host, "static-site", $"sunder:serve {port}", 10, "public", 1);
                 Assert.Equal("running", server.State);
-                var exit = await InvokeDetached(host, "detached-exit", probe.Command, 10);
-                var ticket = LastReservation;
                 host.SaveCheckpoint(AgentRunStatus.Completed, "Finished the turn");
                 _active.Complete(run.SessionId, run.RunId, run.RunRevision);
                 using var client = new HttpClient(new HttpClientHandler { UseProxy = false });

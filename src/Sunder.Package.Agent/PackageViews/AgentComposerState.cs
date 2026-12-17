@@ -53,13 +53,16 @@ internal sealed class AgentComposerState
                 return null;
             }
 
+            // The correlation ID survives restart, including while the input
+            // has no transcript turn (and therefore no turn timestamp) yet.
+            var now = DateTimeOffset.UtcNow;
             var submission = new AgentComposerSubmission(
                 sessionId,
-                Guid.NewGuid(),
+                Guid.CreateVersion7(now),
                 text,
                 attachments,
                 rollbackTurnId,
-                DateTimeOffset.UtcNow);
+                now);
             _pendingSubmissions.Add(sessionId, submission);
             return submission;
         }

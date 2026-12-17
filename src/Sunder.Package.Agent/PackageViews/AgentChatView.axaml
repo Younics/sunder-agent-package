@@ -42,8 +42,6 @@
                      PlaceholderText="Your answer" AutomationProperties.Name="Your answer" />
             <Button Classes="primary-action compact-action" Content="Answer" Command="{Binding AnswerQuestionCommand}" />
           </StackPanel>
-          <TextBlock Text="{Binding SessionInputStatus}" IsVisible="{Binding SessionInputStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                     Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" HorizontalAlignment="Right" />
         </StackPanel>
       </DataTemplate>
 
@@ -295,6 +293,7 @@
                     HorizontalAlignment="Stretch"
                     IsVisible="{Binding ShowMarkdownDetails}">
               <shared:StreamingMarkdownPresenter MarkdownBuilder="{Binding DetailMarkdownBuilder}"
+                                                 LinkClick="TranscriptLink_OnClick"
                                                  MinWidth="0"
                                                  HorizontalAlignment="Stretch"
                                                  GeometryChanged="TranscriptMarkdown_OnRendered"
@@ -1042,6 +1041,15 @@
               IsHitTestVisible="False" />
     </DataTemplate>
 
+    <DataTemplate x:DataType="vm:AgentPendingMessageRowViewModel">
+      <StackPanel Spacing="4" Margin="0,0,0,30" MinWidth="0">
+        <TextBlock Classes="message-header user" Text="{Binding MessageHeaderText}" />
+        <Border Classes="message-bubble user" Opacity="0.7" MinWidth="0">
+          <SelectableTextBlock Text="{Binding Content}" TextWrapping="Wrap" />
+        </Border>
+      </StackPanel>
+    </DataTemplate>
+
     <DataTemplate x:DataType="vm:AgentTextTranscriptRowViewModel">
       <Grid Margin="0,0,0,30"
             MinWidth="0"
@@ -1071,6 +1079,7 @@
                   <StackPanel Spacing="10"
                               MinWidth="0">
                   <shared:StreamingMarkdownPresenter MarkdownBuilder="{Binding MarkdownBuilder}"
+                                                     LinkClick="TranscriptLink_OnClick"
                                                      MinWidth="0"
                                                      HorizontalAlignment="Stretch"
                                                      IsVisible="{Binding HasContent}"
@@ -1148,6 +1157,7 @@
                   <StackPanel Spacing="10"
                               MinWidth="0">
                   <shared:StreamingMarkdownPresenter MarkdownBuilder="{Binding MarkdownBuilder}"
+                                                     LinkClick="TranscriptLink_OnClick"
                                                      MinWidth="0"
                                                      HorizontalAlignment="Stretch"
                                                      IsVisible="{Binding HasContent}"

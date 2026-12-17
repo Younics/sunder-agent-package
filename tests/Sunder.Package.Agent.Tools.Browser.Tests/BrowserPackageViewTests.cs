@@ -45,6 +45,8 @@ public sealed class BrowserPackageViewTests
         var provider = Assert.Single((await other.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers);
         var empty = JsonSerializer.SerializeToElement(new { });
         await Assert.ThrowsAsync<SunderRpcException>(() => other.InvokeAsync(provider.Endpoint, "browser-surface", "list-tabs", empty).AsTask());
+        await Assert.ThrowsAsync<SunderRpcException>(() => other.InvokeAsync(provider.Endpoint, "browser-surface", "open-link",
+            JsonSerializer.SerializeToElement("https://example.invalid/")).AsTask());
         var owned = await fixture.ViewRpc.InvokeAsync(provider.Endpoint, "browser-surface", "list-tabs", empty);
         Assert.Empty(owned.EnumerateArray());
     }
@@ -165,7 +167,16 @@ public sealed class BrowserPackageViewTests
                     action = "preview", path = "spike/rapids/index.html", assets = new[] { "rapids.css", "sim.js", "play.js" },
                 }));
                 var image = view.FindControl<Image>("ViewportImage")!;
-                await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 1000, Height: 740 } }, deadline.Token);
+                var host = view.FindControl<Grid>("ViewportHost")!;
+                bool FitsPanel() => image.Source is Bitmap bitmap && bitmap.PixelSize.Width == Math.Round(host.Bounds.Width)
+                    && bitmap.PixelSize.Height == Math.Round(host.Bounds.Height);
+                await UntilAsync(FitsPanel, deadline.Token);
+                window.Height = 770;
+                window.Width = 470;
+                await UntilAsync(() => host.Bounds.Height > host.Bounds.Width && FitsPanel(), deadline.Token);
+                window.Height = 510;
+                window.Width = 710;
+                await UntilAsync(() => host.Bounds.Height < host.Bounds.Width && FitsPanel(), deadline.Token);
                 Assert.Null(((RegressionTestRpcClient)fixture.ViewRpc).State.LastInvocationFailure);
                 var second = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "two.html" }));
                 await UntilAsync(() => shell.Parameters?.GetValueOrDefault("tabId") == second.ToString("D"), deadline.Token);
@@ -177,7 +188,6 @@ public sealed class BrowserPackageViewTests
                 await view.OnNavigatedToAsync(new(shell.OpenedViewId!, shell.Parameters), deadline.Token);
                 await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 390, Height: 700 } }, deadline.Token);
 
-                var host = view.FindControl<Grid>("ViewportHost")!;
                 window.UpdateLayout();
                 var scale = Math.Min(host.Bounds.Width / 390, host.Bounds.Height / 700);
                 Assert.InRange(scale, 0.1, 1);
@@ -189,11 +199,17 @@ public sealed class BrowserPackageViewTests
                 while (!(await fixture.InvokeAsync(new { action = "read", tabId = first })).Content!.Contains("from Sunder", StringComparison.Ordinal))
                     await Task.Delay(40, deadline.Token);
 
+                var reload = view.FindControl<Button>("ReloadButton")!;
+                await UntilAsync(() => reload.IsEnabled, deadline.Token);
+                ((RegressionTestRpcClient)fixture.ViewRpc).State.FailNextResponseContentRegistration(new IOException("Frame transfer interrupted"));
                 var result = await fixture.InvokeAsync(new { action = "click", tabId = first, selector = "#choose" });
                 Assert.Contains("from Sunder selected", result.Content);
+                await UntilAsync(() => !reload.IsEnabled, deadline.Token);
+                Assert.IsType<Bitmap>(image.Source);
+                Assert.False(view.FindControl<TextBlock>("EmptyMessage")!.IsVisible);
                 // Observe actual pixels in the panel independently of the tool's DOM result.
                 var center = host.TranslatePoint(new Point(host.Bounds.Width / 2, host.Bounds.Height / 2), window)!.Value;
-                await UntilAsync(() => IsGreenAt(window, center), deadline.Token);
+                await UntilAsync(() => reload.IsEnabled && IsGreenAt(window, center), deadline.Token);
                 UiCapture.Save(window, "browser-package-view");
                 Assert.Contains("Sibling tab", (await fixture.InvokeAsync(new { action = "read", tabId = second })).Content);
 
@@ -210,7 +226,7 @@ public sealed class BrowserPackageViewTests
                 await UntilAsync(() => scroller.Viewport.Width > 0 && scroller.Extent.Width > scroller.Viewport.Width,
                     deadline.Token);
                 tabStrip.SelectedIndex = 1;
-                await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 1000, Height: 740 } }, deadline.Token);
+                await UntilAsync(FitsPanel, deadline.Token);
                 await UntilAsync(() => scroller.Offset.X > 0, deadline.Token);
 
                 var selectedHeader = tabStrip.SelectedItem;
@@ -240,7 +256,7 @@ public sealed class BrowserPackageViewTests
                 window.Content = null;
                 Assert.Null(image.Source);
                 window.Content = view;
-                await UntilAsync(() => image.Source is Bitmap { PixelSize: { Width: 1000, Height: 740 } }, deadline.Token);
+                await UntilAsync(FitsPanel, deadline.Token);
 
                 await fixture.Cleaner.DeleteSessionAsync(fixture.SessionId, deadline.Token);
                 await UntilAsync(() => image.Source is null && tabStrip.ItemCount == 0, deadline.Token);

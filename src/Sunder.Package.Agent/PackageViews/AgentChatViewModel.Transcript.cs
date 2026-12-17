@@ -618,6 +618,7 @@ public sealed partial class AgentChatViewModel
                 break;
             case nameof(TranscriptTimelineState<AgentTranscriptRowViewModel>.HasNewerRows):
                 OnPropertyChanged(nameof(HasNewerTranscriptRows));
+                if (_pendingMessages.Length != 0) _transcriptItemsProjection.RefreshSuffix();
                 break;
             case nameof(TranscriptTimelineState<AgentTranscriptRowViewModel>.IsLoadingOlder):
                 OnPropertyChanged(nameof(IsLoadingOlderTranscriptRows));

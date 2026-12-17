@@ -34,6 +34,17 @@ internal sealed partial class BrowserSurfaceService(BrowserTabs tabs)
     }
 
     [SunderMethod(Errors = ["browser.surface.unavailable"])]
+    public async ValueTask<BrowserViewTarget> OpenLinkAsync(string url, SunderRpcInvocationContext context, CancellationToken token = default)
+    {
+        RequireOwner(context);
+        try { return await tabs.OpenLinkAsync(url, token); }
+        catch (Exception error) when (IsTabFailure(error) || error is ArgumentException or InvalidOperationException or ProcessException)
+        {
+            throw Unavailable(token);
+        }
+    }
+
+    [SunderMethod(Errors = ["browser.surface.unavailable"])]
     public async ValueTask SendInputAsync(BrowserViewInput input, SunderRpcInvocationContext context, CancellationToken token = default)
     {
         RequireOwner(context);

@@ -35,6 +35,9 @@ class VersionSelectionTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "change")
 
+    def selected(self, base, source=None):
+        return sorted(selection.changed_scope(source or self.source, base)[0])
+
     def test_shallow_event_base_selects_unbumped_package_without_sdk_or_registry(self):
         base = self.initialize()
         changed = self.rows[2]
@@ -45,25 +48,25 @@ class VersionSelectionTests(unittest.TestCase):
         self.assertEqual("true", self.git("rev-parse", "--is-shallow-repository", cwd=checkout))
         self.assertNotEqual(0, subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], cwd=checkout,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
-        self.assertEqual([changed["packageId"]], selection.affected_by_changes(checkout, base))
-        self.assertEqual([], selection.affected_by_changes(checkout, self.git("rev-parse", "HEAD", cwd=checkout)))
+        self.assertEqual([changed["packageId"]], self.selected(base, checkout))
+        self.assertEqual([], self.selected(self.git("rev-parse", "HEAD", cwd=checkout), checkout))
         with self.assertRaises(selection.r.Invalid):
-            selection.affected_by_changes(checkout, "main")
+            self.selected("main", checkout)
         with self.assertRaises(subprocess.CalledProcessError):
-            selection.affected_by_changes(checkout, "f" * 40)
+            self.selected("f" * 40, checkout)
 
     def test_docs_only_can_skip_but_workflow_only_and_unowned_source_cannot(self):
         base = self.initialize()
         (self.source / "docs").mkdir()
         (self.source / "docs/guide.md").write_text("Documentation")
         self.commit()
-        self.assertEqual([], selection.affected_by_changes(self.source, base))
+        self.assertEqual(({}, set(), False), selection.changed_scope(self.source, base))
         for name in (".github/workflows/validate.yml", "src/Shared/Helper.cs"):
             path = self.source / name
             path.parent.mkdir(parents=True)
             path.write_text("changed")
             self.commit()
-            self.assertEqual(sorted(selection.r.FAMILY_PACKAGE_IDS), selection.affected_by_changes(self.source, base))
+            self.assertEqual(sorted(selection.r.FAMILY_PACKAGE_IDS), self.selected(base))
             base = self.git("rev-parse", "HEAD")
 
     def test_owned_test_and_cross_folder_rename_select_both_ends_and_reverse_dependencies(self):
@@ -84,12 +87,78 @@ class VersionSelectionTests(unittest.TestCase):
         base = self.git("rev-parse", "HEAD")
         test.write_text("// Changed test.")
         self.commit()
-        self.assertEqual([other["packageId"]], selection.affected_by_changes(self.source, base))
+        self.assertEqual([other["packageId"]], self.selected(base))
         base = self.git("rev-parse", "HEAD")
         test.rename((self.source / package["projectPath"]).with_name(test.name))
         self.commit()
         self.assertEqual(sorted([package["packageId"], consumer["packageId"], other["packageId"]]),
-                         selection.affected_by_changes(self.source, base))
+                         self.selected(base))
+
+    def test_private_contracts_version_labels_and_transcript_compile_owners_do_not_expand_old_locks(self):
+        owner_projects = {row["packageId"]: self.source / row["projectPath"] for row in self.rows}
+        for key in (selection.AGENT, selection.SUBAGENTS):
+            project = owner_projects[key]
+            project.write_text(project.read_text().replace("</PropertyGroup>",
+                "<SunderAgentSharedTranscript>true</SunderAgentSharedTranscript></PropertyGroup>"))
+        shared = self.source / selection.TRANSCRIPT_SOURCES
+        shared.mkdir()
+        (shared / "Sunder.Package.Agent.Shared.props").write_text("""
+<Project><ItemGroup Condition="'$(SunderAgentSharedTranscript)' == 'true'">
+<Compile Include="$(MSBuildThisFileDirectory)PackageViews\\Transcript.cs" />
+</ItemGroup></Project>""")
+        source = shared / "PackageViews/Transcript.cs"
+        source.parent.mkdir()
+        source.write_text("// baseline")
+        records = self.source / "compatibility/agent-current-contracts.json"
+        record = dict(contractId="example.private", packageId=selection.AGENT, exposure="package")
+        records.write_text(json.dumps(dict(schemaVersion=1, contracts=[record])))
+        base = self.initialize()
+        source.write_text("// change")
+        records.write_text(json.dumps(dict(schemaVersion=1, contracts=[dict(record, abiSha256="new")])))
+        project = owner_projects[selection.AGENT]
+        project.write_text(project.read_text().replace("<Version>2.0.0", "<Version>2.0.1"))
+        self.commit()
+        reasons, cases, checks = selection.changed_scope(self.source, base)
+        self.assertEqual({selection.AGENT, selection.SUBAGENTS}, reasons.keys())
+        self.assertEqual({selection.AGENT, selection.SUBAGENTS}, cases)
+        self.assertTrue(checks)
+        self.assertIn("compiles the shared transcript sources", reasons[selection.SUBAGENTS])
+
+    def test_public_contract_source_selects_its_declared_consumers(self):
+        owner = next(row for row in self.rows if row["packageId"] == selection.AGENT)
+        consumer = next(row for row in self.rows if row["packageId"] == selection.SHELL)
+        service = Path(owner["projectPath"]).with_name("Service.cs")
+        (self.source / service).write_text("// baseline")
+        inventory = self.source / selection.r.REVIEWED_INVENTORY
+        data = json.loads(inventory.read_bytes())
+        data["contracts"] = [dict(contractId="example.public", packageId=selection.AGENT, exposure="public", source=service.as_posix())]
+        inventory.write_text(json.dumps(data))
+        lock = self.source / Path(consumer["projectPath"]).with_name("sunder-contracts.lock.json")
+        value = json.loads(lock.read_bytes())
+        value["providerImports"]["service"] = dict(packageId=selection.AGENT, contractId="example.public")
+        lock.write_text(json.dumps(value))
+        base = self.initialize()
+        (self.source / service).write_text("// changed service behavior")
+        self.commit()
+        self.assertEqual(sorted([selection.AGENT, selection.SHELL]), self.selected(base))
+
+    def test_validation_scripts_and_known_family_test_select_preflight_and_only_its_role_probe(self):
+        base = self.initialize()
+        for path in (".github/workflows/sunder-package-smoke.yml",
+                     selection.INTEGRATION_ROOT + "AgentSourceArtifactMigrationTests.ShellLive.cs"):
+            file = self.source / path
+            file.parent.mkdir(parents=True)
+            file.write_text("change")
+        self.commit()
+        self.assertEqual(({}, {selection.SHELL}, True), selection.changed_scope(self.source, base))
+        output = self.root / "outputs"
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True):
+            selection.write_outputs([], {}, {selection.SHELL}, True, matrix=True)
+        planned = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual([selection.INTEGRATION_CASES[selection.SHELL]], json.loads(planned["integration"]))
+        jobs = json.loads(planned["behavior"])["include"]
+        self.assertEqual(set(summary.RIDS), {job["rid"] for job in jobs})
+        self.assertTrue(all(job["lane"] == "integration" for job in jobs))
 
     def test_explicit_full_and_empty_selection_do_not_evaluate_or_resolve_dependencies(self):
         for option, expected in ((["--all"], len(self.rows)), (["--packages", "[]"], 0)):
@@ -134,14 +203,20 @@ class VersionSelectionTests(unittest.TestCase):
                     with self.subTest(mode=mode, job=name, outcome=outcome), self.assertRaises(ValueError):
                         summary.verify(broken, mode)
         family_size = len(self.rows)
-        for count, pending in ((0, False), (1, False), (family_size, True), (1, True)):
-            active = count > 0
-            required = {"prepare": True, "checks": active, "bootstrap": pending, "dependencies": active,
-                        "admit-owner": pending, "behavior": active}
+        for count, pending, checks, integration in (
+                (0, False, False, []), (0, False, True, []), (0, False, True, [selection.INTEGRATION_CASES[selection.SHELL]]),
+                (1, False, True, []), (family_size, True, True, []), (1, True, True, [])):
+            active = count > 0 or bool(integration)
+            required = {"prepare": True, "checks": checks, "bootstrap": pending, "dependencies": active,
+                         "admit-owner": pending, "behavior": active}
             jobs = {name: dict(result="success" if value else "skipped", outputs={}) for name, value in required.items()}
-            jobs["prepare"]["outputs"] = dict(selected_count=str(count))
+            jobs["prepare"]["outputs"] = dict(selected_count=str(count), checks=json.dumps(checks),
+                integration=json.dumps(integration), behavior_jobs=str((count + bool(integration or count == family_size)) * len(summary.RIDS)))
             jobs["dependencies"]["outputs"]["pending"] = json.dumps(["younics.ai.agent"] if pending else [])
             audit(jobs, "validate")
+            jobs["prepare"]["outputs"]["behavior_jobs"] = "-1"
+            with self.assertRaises(ValueError):
+                summary.verify(jobs, "validate")
 
 
 if __name__ == "__main__": unittest.main()

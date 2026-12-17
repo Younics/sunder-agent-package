@@ -23,6 +23,7 @@ public sealed class AgentMessageMode
 public sealed partial class AgentChatViewModel
 {
     private (Guid? Session, long? Revision) _modeTarget;
+    private AgentPendingMessageRowViewModel[] _pendingMessages = [];
 
     public IReadOnlyList<AgentMessageMode> MessageModes { get; } =
         [AgentMessageMode.Steer, AgentMessageMode.Queue, AgentMessageMode.Replace];
@@ -62,5 +63,27 @@ public sealed partial class AgentChatViewModel
         OnPropertyChanged(nameof(ShowMessageMode));
         OnPropertyChanged(nameof(SendToolTip));
         SendMessageCommand.NotifyCanExecuteChanged();
+    }
+
+    private void RefreshPendingMessages()
+    {
+        var pending = DisplayedSession is { } session && session.SessionId == SelectedSession?.SessionId
+            ? SelectedInputStatus?.PendingMessages : null;
+        if (_pendingMessages.Select(row => row.Message).SequenceEqual(pending ?? [])) return;
+        OnTimelineRowsChanging(isPageApplication: false);
+        _pendingMessages = pending?.Select(message =>
+            _pendingMessages.FirstOrDefault(row => row.Message == message) ?? new AgentPendingMessageRowViewModel(message)).ToArray() ?? [];
+        _transcriptItemsProjection.RefreshSuffix();
+        OnTimelineRowsChanged();
+    }
+
+    private IReadOnlyList<AgentTranscriptRowViewModel> ProjectTranscriptTail(IReadOnlyList<AgentTranscriptRowViewModel> rows)
+    {
+        if (_pendingMessages.Length == 0 || _timeline.HasNewerRows || _timeline.SessionId != DisplayedSession?.SessionId)
+            return [RunActivityRow, TailSentinelRow];
+        // A persisted turn can arrive before the receipt's session notification.
+        // Put new tool activity and responses above messages still in the inbox.
+        var delivered = rows.OfType<AgentTextTranscriptRowViewModel>().Select(row => row.RowId).ToHashSet();
+        return [RunActivityRow, .. _pendingMessages.Where(row => !delivered.Contains(row.RowId)), TailSentinelRow];
     }
 }

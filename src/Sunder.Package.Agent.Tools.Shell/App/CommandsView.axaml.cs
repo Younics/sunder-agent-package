@@ -7,7 +7,9 @@ using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Tools.Shell;
 
-[SunderPackageView("younics.ai.agent.tools.shell.commands", "Commands", DefaultPlacement = PackageViewPlacement.LeftBottom)]
+internal sealed record CommandPreview(string Command, string Status);
+
+[SunderPackageView("younics.ai.agent.tools.shell.commands", "Commands", IconPath = "Assets/commands-icon.png", DefaultPlacement = PackageViewPlacement.LeftBottom)]
 public sealed partial class CommandsView : UserControl, IPackageViewNavigationTarget, IDisposable
 {
     private readonly ICommandsService? _commands;
@@ -15,8 +17,14 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
     private ShellCommandListItem[] _rows = [];
     private Guid? _selected;
     private bool _applying;
+    private bool _showDetail;
 
-    public CommandsView() => InitializeComponent();
+    public CommandsView()
+    {
+        InitializeComponent();
+        SizeChanged += (_, _) => UpdateLayoutMode();
+        UpdateLayoutMode();
+    }
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     internal CommandsView(ICommandsService commands) : this() => _commands = commands;
@@ -26,8 +34,7 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
         cancellationToken.ThrowIfCancellationRequested();
         if (Guid.TryParse(context.Parameters.GetValueOrDefault("commandId"), out var id))
         {
-            _selected = id;
-            Output.Text = "";
+            Select(id);
         }
         return ValueTask.CompletedTask;
     }
@@ -68,14 +75,19 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
                             token.ThrowIfCancellationRequested();
                             if (_selected == id && detail?.Item.CommandId == id)
                             {
-                                Status.Text = $"{detail.Item.WorkspaceId} · {DisplayState(detail.Item)} · {id:D}"
-                                    + (detail.Item.ExitCode is { } exit ? $" · exit {exit}" : "")
+                                Status.Text = $"{DisplayState(detail.Item)} · {detail.Item.WorkspaceId}"
+                                    + (detail.Item.Command is { Length: 513 } command && command.EndsWith('…') ? " · older command may be truncated" : "")
                                     + (detail.WasTruncated ? " · earlier output omitted" : "");
+                                if (CommandText.Text != detail.Item.Command) CommandText.Text = detail.Item.Command;
                                 if (Output.Text != detail.Output) Output.Text = detail.Output;
                             }
+                            else if (_selected == id) ClearDetail("Command no longer available.");
                         }
                     }
-                    catch (SunderRpcException) when (!token.IsCancellationRequested) { Status.Text = "Command history is unavailable."; }
+                    catch (SunderRpcException) when (!token.IsCancellationRequested)
+                    {
+                        Empty.Text = Status.Text = "Command history is unavailable.";
+                    }
                 }
                 await Task.Delay(500, token);
             }
@@ -88,12 +100,15 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
     // The panel observes the ticket, not the Agent's Start reply. A reservation
     // can still be waiting for dispatch or for the workspace writer.
     private static string DisplayState(ShellCommandListItem item)
-        => item.State switch
+        => (item.State switch
         {
-            "starting" => "waiting for launch",
-            "unavailable" => "final status unavailable",
+            "starting" => "○ Waiting for launch",
+            "running" => "● Running",
+            "completed" when item.ExitCode is 0 or null => "✓ Completed",
+            "completed" or "failed" => "× Failed",
+            "unavailable" => "Final status unavailable",
             _ => item.State,
-        };
+        }) + (item.ExitCode is { } exit ? $" · exit {exit}" : "");
 
     private void ApplyRows(ShellCommandListItem[] rows)
     {
@@ -103,11 +118,17 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
             if (!_rows.SequenceEqual(rows))
             {
                 _rows = rows;
-                Runs.ItemsSource = rows.Select(row => $"{DisplayState(row)} · {row.Command}").ToArray();
+                Runs.ItemsSource = rows.Select(row => new CommandPreview(row.Command, DisplayState(row))).ToArray();
             }
-            if (!rows.Any(row => row.CommandId == _selected)) _selected = rows.FirstOrDefault()?.CommandId;
-            Runs.SelectedIndex = Array.FindIndex(rows, row => row.CommandId == _selected);
-            if (_selected is null) { Status.Text = "No commands yet."; Output.Text = ""; }
+            if (!rows.Any(row => row.CommandId == _selected))
+            {
+                _selected = rows.FirstOrDefault()?.CommandId;
+                _showDetail = false;
+                ClearDetail("");
+            }
+            Empty.IsVisible = rows.Length == 0;
+            Empty.Text = "No commands yet.";
+            UpdateLayoutMode();
         }
         finally { _applying = false; }
     }
@@ -115,9 +136,45 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
     private void OnSelected(object? sender, SelectionChangedEventArgs e)
     {
         if (_applying || Runs.SelectedIndex < 0 || Runs.SelectedIndex >= _rows.Length) return;
-        _selected = _rows[Runs.SelectedIndex].CommandId;
-        Status.Text = DisplayState(_rows[Runs.SelectedIndex]);
+        Select(_rows[Runs.SelectedIndex].CommandId);
+    }
+
+    private void ClearDetail(string status)
+    {
+        Status.Text = status;
+        CommandText.Text = "";
         Output.Text = "";
+    }
+
+    private void Select(Guid id)
+    {
+        if (_selected != id) ClearDetail("Loading command…");
+        _selected = id;
+        _showDetail = true;
+        UpdateLayoutMode();
+    }
+
+    private void OnBack(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        _showDetail = false;
+        UpdateLayoutMode();
+        Runs.Focus();
+    }
+
+    private void UpdateLayoutMode()
+    {
+        var narrow = Bounds.Width < 640;
+        Back.IsVisible = narrow;
+        History.IsVisible = !narrow || !_showDetail;
+        Details.IsVisible = _selected.HasValue && (!narrow || _showDetail);
+        Grid.SetColumnSpan(History, narrow ? 2 : 1);
+        Grid.SetColumn(Details, narrow ? 0 : 1);
+        Grid.SetColumnSpan(Details, narrow ? 2 : 1);
+        Details.Margin = narrow ? default : new Thickness(12, 0, 0, 0);
+        var applying = _applying;
+        _applying = true;
+        try { Runs.SelectedIndex = Details.IsVisible ? Array.FindIndex(_rows, row => row.CommandId == _selected) : -1; }
+        finally { _applying = applying; }
     }
 
     public void Dispose()

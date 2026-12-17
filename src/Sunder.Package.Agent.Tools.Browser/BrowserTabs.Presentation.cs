@@ -98,12 +98,15 @@ public sealed partial class BrowserTabs
             // with no displayable page. Other input addresses the displayed frame.
             if (input.Action == "close")
             {
-                await CloseTabAsync(tab);
+                await CloseTabAsync(tab, remember: true);
                 return;
             }
             tab.RequireViewTarget(target);
             switch (input.Action)
             {
+                case "fit-panel" when input.X is >= 200 and <= 2048 && input.Y is >= 200 and <= 2048:
+                    await tab.FitPanelAsync(input.X, input.Y);
+                    break;
                 case "click" or "scroll" when input.X >= 0 && input.X < target.Width && input.Y >= 0 && input.Y < target.Height:
                     if (input.Action == "click") await tab.Page.Mouse.ClickAsync(input.X, input.Y);
                     else

@@ -53,6 +53,7 @@ public sealed class AgentLocalStoreDurableRunTests
         var receipt = Submit(store, "follow up");
         using var reopened = new AgentLocalStore(scope.Context);
         Assert.Equal(receipt, Submit(reopened, "follow up"));
+        Assert.Empty(reopened.GetInputStatus(session.SessionId)!.PendingMessages!);
         Assert.Throws<AgentUserTurnConflictException>(() => Submit(reopened, "different"));
         Assert.Null(reopened.AdmitNextQueuedInput());
         var active = store.TryTransitionRun(first.Key, first.Epoch, AgentRunStatus.Running, "started")!;
@@ -146,11 +147,19 @@ public sealed class AgentLocalStoreDurableRunTests
         var steer = Submit(AgentInputMode.Steer, "check the other file");
         var queue = Submit(AgentInputMode.Queue, "next");
         Assert.Null(store.GetTurn(steer.RequestId));
+        using (var reopened = new AgentLocalStore(scope.Context))
+        {
+            Assert.Collection(reopened.GetInputStatus(session.SessionId)!.PendingMessages!,
+                pending => Assert.Equal((steer.RequestId, "check the other file"), (pending.UserTurnId, pending.Text)),
+                pending => Assert.Equal((queue.RequestId, "next"), (pending.UserTurnId, pending.Text)));
+        }
         Assert.Equal(steer.RequestId, Assert.Single(store.DeliverSteers(run.Key, run.Epoch, completing: false)).TurnId);
+        Assert.Equal(queue.RequestId, Assert.Single(store.GetInputStatus(session.SessionId)!.PendingMessages!).UserTurnId);
         Assert.Empty(store.DeliverSteers(run.Key, run.Epoch, completing: true));
         Assert.Throws<AgentUserTurnAdmissionException>(() => Submit(AgentInputMode.Steer, "too late"));
         Assert.NotNull(store.TryStopRunAndActivePermissions(run.Key, run.Epoch, "stopped"));
         Assert.Equal(AgentInputState.Cancelled, store.GetInputReceipt(AgentLocalStore.HumanCaller, queue.RequestId)!.State);
+        Assert.Empty(store.GetInputStatus(session.SessionId)!.PendingMessages!);
         Assert.Null(store.AdmitNextQueuedInput());
         Assert.Equal(AgentInputState.Delivered, store.GetInputReceipt(AgentLocalStore.HumanCaller, steer.RequestId)!.State);
     }

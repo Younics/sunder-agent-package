@@ -18,6 +18,10 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     private volatile bool _ready;
     private volatile bool _retired;
     internal bool IsOpen => _ready && !_retired && !Page.IsClosed;
+    private bool _fixedViewport;
+    internal string? ReopenUrl => preview is null && IsOpen && Page.Url is { Length: <= 8192 } url
+        && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+        && uri.UserInfo.Length == 0 && uri.Host.Length != 0 ? url : null;
     internal void MarkReady() => _ready = true;
     internal void Retire() => _retired = true;
     private long _document;
@@ -48,6 +52,12 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     }
 
     internal BrowserViewTarget ViewTarget() => new(SessionId, Id, DocumentReference, Page.Viewport.Width, Page.Viewport.Height);
+
+    internal async Task FitPanelAsync(int width, int height)
+    {
+        if (!_fixedViewport && (Page.Viewport.Width != width || Page.Viewport.Height != height))
+            await Page.SetViewportAsync(new() { Width = width, Height = height });
+    }
 
     internal void RequireViewTarget(BrowserViewTarget target)
     {
@@ -86,7 +96,10 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
             case "show": await Page.BringToFrontAsync(); break;
             case "click":
             case "fill": await InteractAsync(command, approvedDocument, token); break;
-            case "viewport": await Page.SetViewportAsync(new() { Width = command.Width!.Value, Height = command.Height!.Value }); break;
+            case "viewport":
+                await Page.SetViewportAsync(new() { Width = command.Width!.Value, Height = command.Height!.Value });
+                _fixedViewport = true;
+                break;
             case "read": break;
             case "logs":
                 lock (_logGate)
@@ -206,6 +219,6 @@ internal sealed class BrowserTab(Guid sessionId, IBrowserContext context, IPage 
     private sealed record DocumentTitle(string Document, string Text);
 }
 
-internal sealed record BrowserOutput(string Summary, string Content, string? Attachment = null);
+internal sealed record BrowserOutput(string Summary, string Content, string? Attachment = null, BrowserViewTarget? Target = null);
 
 internal sealed class BrowserTabUnavailableException(string message) : InvalidOperationException(message);

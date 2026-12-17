@@ -7,8 +7,21 @@ public sealed partial class BrowserTabs : IAsyncDisposable
 {
     private readonly SemaphoreSlim _registry = new(1);
     private readonly Dictionary<Guid, BrowserTab> _tabs = [];
+    // User-clicked links never inherit a tool session supplied by a navigation caller.
+    private readonly Guid _userTabs = Guid.NewGuid();
+    // Kept only in memory. A closed page has no surviving context or approval.
+    private readonly List<ClosedPage> _closed = [];
+    private sealed record ClosedPage(Guid Session, Guid Id, string Url, string Reference);
     private IBrowser? _browser;
     private bool _disposed;
+
+    internal async Task<BrowserViewTarget> OpenLinkAsync(string url, CancellationToken token)
+    {
+        var command = new BrowserCommand("open", Url: url);
+        command.Validate();
+        var result = await ExecuteAsync(_userTabs, command, null, [], token);
+        return result.Target!;
+    }
 
     internal static string? InstalledBrowser()
     {
@@ -22,10 +35,17 @@ public sealed partial class BrowserTabs : IAsyncDisposable
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    internal async Task<string?> TryGetDocumentReferenceAsync(Guid session, Guid id, CancellationToken token)
+    internal async Task<(string? Reference, string? ReopenOrigin)> ResolveTargetAsync(
+        Guid session, Guid id, bool allowReopen, CancellationToken token)
     {
         await _registry.WaitAsync(token);
-        try { return FindOpenTab(session, id)?.DocumentReference; }
+        try
+        {
+            if (FindOpenTab(session, id) is { } open) return (open.DocumentReference, null);
+            if (allowReopen && _closed.Find(page => page.Session == session && page.Id == id) is { } closed)
+                return (closed.Reference, new Uri(closed.Url).GetLeftPart(UriPartial.Authority));
+            return default;
+        }
         finally { _registry.Release(); }
     }
 
@@ -40,6 +60,7 @@ public sealed partial class BrowserTabs : IAsyncDisposable
     {
         if (session == Guid.Empty) throw new ArgumentException("A current session is required.");
         BrowserTab tab;
+        ClosedPage? reopening = null;
         var creating = command.Action is "open" or "preview";
         await _registry.WaitAsync(token);
         try
@@ -48,8 +69,20 @@ public sealed partial class BrowserTabs : IAsyncDisposable
             if (command.Action == "tabs")
                 return new("Browser tabs in this session", JsonSerializer.Serialize(_tabs.Values
                     .Where(item => item.SessionId == session && item.IsOpen).Select(item => item.Describe())));
+            if (command.Action == "show" && FindOpenTab(session, command.TabId!.Value) is null)
+            {
+                reopening = _closed.Find(page => page.Session == session && page.Id == command.TabId);
+                if (reopening is null || !approvedReferences.Contains(reopening.Reference, StringComparer.Ordinal))
+                    throw new BrowserTabUnavailableException("That tab is no longer available. Use open with the original URL, or preview for a workspace file.");
+                command = new("open", Url: reopening.Url);
+                command.Validate();
+                creating = true;
+            }
             if (creating)
+            {
                 tab = await CreateTabAsync(session, preview, token);
+                if (reopening is not null) _closed.Remove(reopening);
+            }
             else tab = Find(session, command.TabId!.Value);
         }
         finally { _registry.Release(); }
@@ -65,7 +98,7 @@ public sealed partial class BrowserTabs : IAsyncDisposable
                 throw new InvalidOperationException("The tab navigated since permission was checked. Request this action again.");
             if (command.Action == "close")
             {
-                await CloseTabAsync(tab);
+                await CloseTabAsync(tab, remember: true);
                 return new("Closed the browser tab", tab.Id.ToString("D"));
             }
             var operation = VisitAsync(document);
@@ -93,6 +126,9 @@ public sealed partial class BrowserTabs : IAsyncDisposable
             // page. Publish it only after the first authorized snapshot succeeds.
             token.ThrowIfCancellationRequested();
             if (creating) tab.MarkReady();
+            // A user link is already being opened by its panel. Return the
+            // selection directly so a second navigation cannot supersede it.
+            if (session == _userTabs) return result with { Target = tab.ViewTarget() };
             if (creating || command.Action == "show") RequestPanel(tab);
             return result;
         }
@@ -155,12 +191,17 @@ public sealed partial class BrowserTabs : IAsyncDisposable
         try { await popup.CloseAsync(); } catch (PuppeteerException) when (popup.IsClosed || !popup.Browser.IsConnected) { }
     }
 
-    private async Task CloseTabAsync(BrowserTab tab)
+    private async Task CloseTabAsync(BrowserTab tab, bool remember = false)
     {
         await _registry.WaitAsync();
         try
         {
             if (!_tabs.Remove(tab.Id)) return;
+            if (remember && tab.SessionId != _userTabs && tab.ReopenUrl is { } url)
+            {
+                if (_closed.Count == 32) _closed.RemoveAt(0);
+                _closed.Add(new(tab.SessionId, tab.Id, url, $"browser:reopen:{Guid.NewGuid():N}"));
+            }
             ForgetPanel(tab);
         }
         finally { _registry.Release(); }
@@ -178,6 +219,7 @@ public sealed partial class BrowserTabs : IAsyncDisposable
         try
         {
             var owned = _tabs.Values.Where(tab => tab.SessionId == session).ToArray();
+            _closed.RemoveAll(page => page.Session == session);
             foreach (var tab in owned)
             {
                 _tabs.Remove(tab.Id);
@@ -197,6 +239,7 @@ public sealed partial class BrowserTabs : IAsyncDisposable
             _disposed = true;
             foreach (var tab in _tabs.Values) ForgetPanel(tab);
             _tabs.Clear();
+            _closed.Clear();
             lock (_panelGate) _panelRequested.TrySetCanceled();
             if (_browser is not null) await _browser.DisposeAsync();
         }

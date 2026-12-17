@@ -57,6 +57,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = deadline.Token;
         var (command, attempts, release) = await PrepareGatedExitAsync(root, "live", token);
+        // Exercise the journal beyond the old 512-character cut-off on both
+        // cmd.exe and POSIX shells without changing the launch or its output.
+        command = command.Insert(command.IndexOf(' '), new string(' ', 540));
         var context = ShellRunContext(execution, "live-shell-call", shell.PackageId);
         var args = new { command, foregroundWaitSeconds = 0, timeoutSeconds = 30 };
         var gate = target.BlockCommandStart = new FilesCallGate();
@@ -68,6 +71,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var pending = Assert.Single((await Query(owner, "list", new { })).EnumerateArray());
             var id = pending.GetProperty("commandId").GetGuid();
             Assert.Equal("starting", pending.GetProperty("state").GetString());
+            Assert.Equal(command[..160] + "…", pending.GetProperty("command").GetString());
             Assert.Equal(context.SessionId, pending.GetProperty("sessionId").GetGuid());
             Assert.False(File.Exists(attempts));
             var reservation = Assert.Single(target.Calls, item => item.Method == "reserve-command").Response;
@@ -83,6 +87,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var detail = await ReadUntil(owner, id, "output before exit",
                 item => item.GetProperty("output").GetString()!.Contains("pre-exit", StringComparison.Ordinal));
             Assert.Equal("running", detail.GetProperty("item").GetProperty("state").GetString());
+            Assert.Equal(command, detail.GetProperty("item").GetProperty("command").GetString());
             Assert.DoesNotContain("finished", detail.GetProperty("output").GetString()!);
             // A new panel client and a retried tool call must join the original job.
             var reattached = new RegressionTestRpcClient(state, shell.PackageId);

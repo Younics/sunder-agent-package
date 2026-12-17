@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Sunder.Package.Agent.Contracts.Models;
@@ -10,7 +11,7 @@ internal sealed record ShellCommandRecord(
     ShellCommandListItem Item, Guid RunId, long Revision, string RequestHash, DateTimeOffset CreatedAt,
     Guid? TicketId = null, string? BindingId = null, string? TargetPackage = null, string? TargetProvider = null,
     string? TargetVersion = null, Guid? TargetActivation = null, long TargetEpoch = 0, long TargetGeneration = 0,
-    string Output = "", long NextOffset = 0, bool WasTruncated = false)
+    string Output = "", long NextOffset = 0, bool WasTruncated = false, bool HasCommandFile = false)
 {
     internal bool IsFinal => Item.State is "completed" or "failed" or "canceled" or "timed-out" or "unavailable";
 }
@@ -20,7 +21,9 @@ internal sealed class ShellCommandJournal(IPackageContext package)
     private const string Prefix = "shell.command.v1.";
     private const int FinishedLimit = 32;
     private const int PendingLimit = 32;
+    private const int InlineCommandLimit = 512;
     internal const int OutputLimit = 51_200;
+    private string CommandDirectory => package.Storage.RoleLocalWorkspace.GetLocalPath("shell-commands");
 
     internal static ShellCommandRecord Create(AgentToolExecutionContext context, string arguments, string command)
     {
@@ -32,7 +35,7 @@ internal sealed class ShellCommandJournal(IPackageContext package)
             context.ExecutionTargetConfigurationGeneration,
         })));
         var item = new ShellCommandListItem(id, context.SessionId!.Value, context.Workspace.WorkspaceId,
-            command.Length > 512 ? command[..512] + "…" : command, "starting", null);
+            command, "starting", null);
         return new(item, context.RunId!.Value, context.RunRevision!.Value, hash, DateTimeOffset.UtcNow);
     }
 
@@ -56,10 +59,55 @@ internal sealed class ShellCommandJournal(IPackageContext package)
         var rows = await RowsAsync(token).ConfigureAwait(false);
         if (rows.Count(row => !row.IsFinal) >= PendingLimit)
             throw new InvalidOperationException("There are too many commands without a confirmed outcome.");
-        foreach (var old in rows.Where(row => row.IsFinal).OrderByDescending(row => row.CreatedAt).Skip(FinishedLimit - 1))
+        var expired = rows.Where(row => row.IsFinal).OrderByDescending(row => row.CreatedAt).Skip(FinishedLimit - 1).ToArray();
+        foreach (var old in expired)
             await package.Storage.State.DeleteValueAsync(Key(old.Item.CommandId), token).ConfigureAwait(false);
+        PruneCommandFiles(rows.Except(expired).Where(row => row.HasCommandFile).Select(row => row.Item.CommandId).ToHashSet());
+        if (request.Item.Command.Length > InlineCommandLimit)
+        {
+            // Commit the text before publishing the row. Large commands must
+            // not fill the state value or be read with every list refresh.
+            Directory.CreateDirectory(CommandDirectory);
+            var file = CommandFile(request.Item.CommandId);
+            await File.WriteAllTextAsync(file + ".tmp", request.Item.Command, token).ConfigureAwait(false);
+            File.Move(file + ".tmp", file, overwrite: true);
+            request = request with { Item = request.Item with { Command = Preview(request.Item.Command) }, HasCommandFile = true };
+        }
         await WriteAsync(request, token).ConfigureAwait(false);
         return (request, true);
+    }
+
+    internal async Task<string?> ReadCommandAsync(ShellCommandRecord row, CancellationToken token)
+    {
+        if (!row.HasCommandFile) return row.Item.Command;
+        try { return Encoding.UTF8.GetString(await File.ReadAllBytesAsync(CommandFile(row.Item.CommandId), token).ConfigureAwait(false)); }
+        catch (FileNotFoundException) { return null; } // The journal can expire the row during a detail read.
+    }
+
+    private void PruneCommandFiles(HashSet<Guid> retained)
+    {
+        if (!Directory.Exists(CommandDirectory)) return;
+        foreach (var file in Directory.EnumerateFiles(CommandDirectory, "*.txt*"))
+        {
+            var name = Path.GetFileName(file);
+            if (name.Length < 32 || !Guid.TryParseExact(name.AsSpan(0, 32), "N", out var id)) continue;
+            var canonical = CommandFile(id);
+            if (file != canonical + ".tmp" && (file != canonical || retained.Contains(id))) continue;
+            try { File.Delete(file); }
+            catch (IOException) { } // Retry on the next admission if a detail reader still holds the file.
+        }
+    }
+
+    private string CommandFile(Guid id) => Path.Combine(CommandDirectory, $"{id:N}.txt");
+
+    internal static string Preview(string command)
+    {
+        var text = command.AsSpan().TrimStart();
+        var end = text.IndexOfAny('\r', '\n');
+        if (end < 0) end = text.Length;
+        end = Math.Min(end, 160);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end].ToString() + (end < text.Length ? "…" : "");
     }
 
     internal async Task<ShellCommandRecord> UpdateAsync(Guid id, Func<ShellCommandRecord, ShellCommandRecord> update, CancellationToken token)

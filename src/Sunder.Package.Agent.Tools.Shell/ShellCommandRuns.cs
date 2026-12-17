@@ -68,7 +68,8 @@ internal sealed partial class ShellCommandRuns
         var row = await _journal.FindAsync(id, token).ConfigureAwait(false);
         if (row is null) return null;
         row = await RefreshAsync(row, token).ConfigureAwait(false);
-        return new(row.Item, row.Output, row.WasTruncated);
+        var command = await _journal.ReadCommandAsync(row, token).ConfigureAwait(false);
+        return command is null ? null : new(row.Item with { Command = command }, row.Output, row.WasTruncated);
     }
 
     internal async Task<IReadOnlyList<ShellCommandListItem>> ListAsync(CancellationToken token)
@@ -88,7 +89,8 @@ internal sealed partial class ShellCommandRuns
             }
         }
 #endif
-        return rows.OrderByDescending(row => row.CreatedAt).Select(row => row.Item).ToArray();
+        return rows.OrderByDescending(row => row.CreatedAt)
+            .Select(row => row.Item with { Command = ShellCommandJournal.Preview(row.Item.Command) }).ToArray();
     }
 
     private Task<ShellCommandRecord> RefreshAsync(ShellCommandRecord row, CancellationToken token)
