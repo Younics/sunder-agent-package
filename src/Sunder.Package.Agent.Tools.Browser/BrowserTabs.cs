@@ -1,10 +1,14 @@
+using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using PuppeteerSharp;
+using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-public sealed partial class BrowserTabs : IAsyncDisposable
+public sealed partial class BrowserTabs(IPackageContext packageContext) : IAsyncDisposable
 {
+    private readonly ILogger<BrowserTabs> _logger = packageContext.Logging.LoggerFactory.CreateLogger<BrowserTabs>();
     private readonly SemaphoreSlim _registry = new(1);
     private readonly Dictionary<Guid, BrowserTab> _tabs = [];
     // User-clicked links never inherit a tool session supplied by a navigation caller.
@@ -143,14 +147,7 @@ public sealed partial class BrowserTabs : IAsyncDisposable
             var disconnected = _browser;
             _browser = null;
             if (disconnected is not null) await disconnected.DisposeAsync();
-            _browser = await Puppeteer.LaunchAsync(new LaunchOptions
-            {
-                ExecutablePath = InstalledBrowser() ?? throw new InvalidOperationException("Desktop Chrome or Chromium was not found."),
-                Headless = true, Pipe = true, Timeout = 20_000, ProtocolTimeout = 20_000,
-                IgnoredDefaultArgs = ["--disable-popup-blocking", "--no-sandbox"],
-                DefaultViewport = new() { Width = 1000, Height = 740 },
-                DownloadBehavior = new() { Policy = DownloadPolicy.Deny },
-            });
+            _browser = await LaunchBrowserAsync(token);
         }
         token.ThrowIfCancellationRequested();
         // Each context is fresh and non-persistent, including its permissions,
@@ -183,6 +180,48 @@ public sealed partial class BrowserTabs : IAsyncDisposable
         {
             await context.CloseAsync();
             throw;
+        }
+    }
+
+    private async Task<IBrowser> LaunchBrowserAsync(CancellationToken token)
+    {
+        var executable = InstalledBrowser() ?? throw new InvalidOperationException("Desktop Chrome or Chromium was not found.");
+        for (var attempt = 1; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            var launcher = new Launcher();
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                return await launcher.LaunchAsync(new LaunchOptions
+                {
+                    ExecutablePath = executable,
+                    Headless = true,
+                    Pipe = true,
+                    Timeout = 20_000,
+                    ProtocolTimeout = 20_000,
+                    // We create the first page ourselves in an isolated context.
+                    WaitForInitialPage = false,
+                    IgnoredDefaultArgs = ["--disable-popup-blocking", "--no-sandbox"],
+                    DefaultViewport = new() { Width = 1000, Height = 740 },
+                    DownloadBehavior = new() { Policy = DownloadPolicy.Deny },
+                });
+            }
+            catch (ProcessException error)
+            {
+                // LaunchAsync already stopped the failed process and cleaned its profile.
+                // Release its pipe handles before attempting a fresh launch.
+                launcher.Process?.Dispose();
+                token.ThrowIfCancellationRequested();
+                var cause = error.GetBaseException();
+                _logger.LogWarning(
+                    "Chrome startup attempt {Attempt} failed after {ElapsedMilliseconds:F0} ms ({FailureType}, 0x{FailureCode:X8}).",
+                    attempt, Stopwatch.GetElapsedTime(started).TotalMilliseconds, cause.GetType().Name, cause.HResult);
+                // Only retry startup: no page, navigation, or user input has been sent.
+                if (attempt == 2 || cause is not (ProcessException or TimeoutException or TargetClosedException or IOException))
+                    throw;
+                await Task.Delay(TimeSpan.FromMilliseconds(250), token);
+            }
         }
     }
 

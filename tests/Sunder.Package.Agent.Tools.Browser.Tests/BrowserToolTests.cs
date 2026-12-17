@@ -150,10 +150,8 @@ public sealed class BrowserToolTests
         await using var fixture = await BrowserFixture.CreateAsync();
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var token = deadline.Token;
         var url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/page?q=private#part";
-        async Task ReplyAsync()
+        async Task ReplyAsync(CancellationToken token)
         {
             using var client = await listener.AcceptTcpClientAsync(token);
             var stream = client.GetStream();
@@ -162,9 +160,14 @@ public sealed class BrowserToolTests
             while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Reopened</title><link rel='icon' href='data:,'>Ready"u8.ToArray(), token);
         }
-        var reply = ReplyAsync();
+        // The first request includes a cold Chrome launch. Keep that budget
+        // separate from the assertions about reopening and ownership below.
+        using var startup = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var reply = ReplyAsync(startup.Token);
         var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "open", url }));
         await reply;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
         var show = new { action = "show", tabId };
         var original = await fixture.PlanAsync(show);
         await fixture.InvokeAsync(new { action = "close", tabId });
@@ -173,7 +176,7 @@ public sealed class BrowserToolTests
         Assert.DoesNotContain("private", reopen.Permission.Summary);
         Assert.NotEqual(original.Permission.ResourceReference, reopen.Permission.ResourceReference);
         Assert.True((await fixture.Source.ExecuteAsync(reopen.Context with { SessionId = Guid.NewGuid() }, reopen.Request, token)).IsError);
-        reply = ReplyAsync();
+        reply = ReplyAsync(token);
         var fresh = BrowserFixture.TabId(await fixture.Source.ExecuteAsync(reopen.Context, reopen.Request, token));
         await reply;
         Assert.NotEqual(tabId, fresh);
@@ -183,7 +186,7 @@ public sealed class BrowserToolTests
 
         var rpc = fixture.ViewRpc;
         var panel = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers);
-        reply = ReplyAsync();
+        reply = ReplyAsync(token);
         var opened = await rpc.InvokeAsync(panel.Endpoint, "browser-surface", "open-link",
             JsonSerializer.SerializeToElement(url), cancellationToken: token);
         await reply;
