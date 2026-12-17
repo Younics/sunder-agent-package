@@ -69,6 +69,15 @@ class StagedSourceTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             staged.qualification(self.producer, package)
+        retry = dict(run, run_attempt=2, run_started_at="20")
+        retry_job = dict(job, id=30, run_attempt=2, started_at="21", completed_at="23")
+        retry_artifact = dict(artifact, id=32, name=f"qualified-{package}-2", created_at="22")
+        with patch.dict(os.environ, GITHUB_REPOSITORY_ID="17"), \
+                patch.object(staged.hosted, "entries", side_effect=[[retry], [artifact, retry_artifact]]), \
+                patch.object(staged.hosted, "api_json", side_effect=[run, retry]), \
+                patch.object(staged.hosted, "attempt_jobs", side_effect=[[dict(job, conclusion="failure")], [retry_job]]):
+            result = staged.qualification(self.producer, package)
+        self.assertEqual((23, 2, 30, 32), tuple(result[key] for key in ("runId", "runAttempt", "jobId", "artifactId")))
 
     def test_interrupted_draft_reads_plan_and_all_payloads_from_the_original_artifact(self):
         context = self.directory / "context"
