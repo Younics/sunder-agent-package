@@ -23,7 +23,7 @@
   </ItemGroup>
   <Target Name="BuildAgentNativeAppRpcStartupHook" AfterTargets="Build" DependsOnTargets="ResolveReferences"
           Condition="'$(SunderAgentNativeReleaseTestSource)' != '' and '$(MSBuildProjectName)' == 'Sunder.Runtime.Host.Tests'"
-          Inputs="$(MSBuildThisFileFullPath);@(_AgentNativeAppHookSource);@(_AgentNativeAppTargetPath);$(SunderAgentNativeAppLaunchPath);@(ReferencePathWithRefAssemblies)"
+          Inputs="$(MSBuildThisFileFullPath);@(_AgentNativeAppHookSource);@(_AgentNativeAppTargetPath);$(SunderAgentNativeAppLaunchPath);@(ReferencePathWithRefAssemblies);@(_QualifiedAppHook)"
           Outputs="$(TargetDir)agent-native-app-hook/Sunder.App.Tests.dll">
     <Error Condition="'@(_AgentNativeAppTargetPath->Count())' != '1'" Text="Native App RPC requires one explicit Sunder.App target." />
     <MakeDir Directories="$(TargetDir)agent-native-app-hook" />
@@ -31,8 +31,13 @@
       <_AgentNativeHookConstants Condition="'$(SunderAgentNativeQualificationMode)' == 'published'">INSTALLED_ACCEPTANCE</_AgentNativeHookConstants>
       <_AgentNativeHookConstants Condition="'$(SUNDER_AGENT_RELEASE_PACKAGE)' == '' or '$(SUNDER_AGENT_RELEASE_PACKAGE)' == 'younics.ai.agent.tools.browser'">$(_AgentNativeHookConstants);BROWSER_ACCEPTANCE</_AgentNativeHookConstants>
     </PropertyGroup>
+    <ItemGroup>
+      <_AgentNativeHookReferences Include="@(ReferencePathWithRefAssemblies)" />
+      <_AgentNativeHookReferences Remove="@(_QualifiedHost);@(_QualifiedAppHook)" MatchOnMetadata="Filename" />
+      <_AgentNativeHookReferences Include="@(_QualifiedAppHook)" />
+    </ItemGroup>
     <Csc Sources="@(_AgentNativeAppHookSource)"
-         References="@(ReferencePathWithRefAssemblies)" OutputAssembly="$(TargetDir)agent-native-app-hook/Sunder.App.Tests.dll"
+         References="@(_AgentNativeHookReferences)" OutputAssembly="$(TargetDir)agent-native-app-hook/Sunder.App.Tests.dll"
           TargetType="Library" TargetFramework="$(TargetFramework)" LangVersion="$(LangVersion)" Nullable="$(Nullable)" DefineConstants="$(_AgentNativeHookConstants)"
          NoConfig="true" NoLogo="true" NoStandardLib="true" Deterministic="true" TreatWarningsAsErrors="true"
          ToolExe="$(CscToolExe)" ToolPath="$(CscToolPath)" />

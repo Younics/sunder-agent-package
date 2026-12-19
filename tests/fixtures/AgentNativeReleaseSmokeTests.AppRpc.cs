@@ -41,7 +41,11 @@ public sealed partial class AgentNativeReleaseSmokeTests
     private static ProcessStartInfo CreateNativeAppStartInfo(string assembly, string workingDirectory)
     {
         Assert.True(File.Exists(assembly), "The exact qualified App entry point is required.");
-        var executable = Path.Combine(Path.GetDirectoryName(assembly)!, OperatingSystem.IsWindows() ? "Sunder.App.exe" : "Sunder.App");
+        var directory = new DirectoryInfo(Path.GetDirectoryName(assembly)!);
+        var launcherDirectory = OperatingSystem.IsMacOS() && directory.Name == "Resources"
+            && directory.Parent is { Name: "Contents" } contents && contents.Parent?.Extension == ".app"
+            ? Path.Combine(contents.FullName, "MacOS") : directory.FullName;
+        var executable = Path.Combine(launcherDirectory, OperatingSystem.IsWindows() ? "Sunder.App.exe" : "Sunder.App");
         Assert.True(File.Exists(executable), "The exact qualified App launcher is required.");
         return new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = workingDirectory };
     }

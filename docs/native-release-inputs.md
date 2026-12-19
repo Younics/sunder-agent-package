@@ -164,9 +164,13 @@ catalog and, in development mode, the authoring packages restored from
 [`maker-nuget.lock.json`](../eng/ci/maker-nuget.lock.json). Maker's template pins
 its own toolset; Agent's Build dependency does not replace it. `inputs.json`
 records the App release asset, catalog and actual Maker test inputs. Existing
-outputs and failed reports are never replaced. The test-only RPC and snapshot hooks
-runs inside the actual native App and retains OS-peer admission, load permits,
-role permissions, and scoped content checks.
+outputs and failed reports are never replaced. The test-only RPC and snapshot
+hooks compile against the App's own assemblies and run inside the actual native
+App. The fixture uses the bundled Host's copies of shared assemblies. These can
+have different versions. OS-peer admission, load permits, role permissions and
+scoped content checks still apply. On macOS the launcher stays in `Contents/MacOS`;
+qualification requires a single managed entry point, either in `Contents/Resources`
+or beside the launcher for older images.
 
 Schema 6 adds `execution` to each RID run: exact TRX method identities, development
 scope, archive hashes, Maker jobs/journey and preparation/catalog records. `finalize`

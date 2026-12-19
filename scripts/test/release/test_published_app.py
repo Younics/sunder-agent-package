@@ -85,6 +85,26 @@ class PublishedAppTests(unittest.TestCase):
             self.assertEqual(b"bundled Host", (root / "app" / host).read_bytes())
             self.assertFalse((root / "app/other").exists())
 
+    def test_mac_qualification_requires_one_managed_entry_and_the_bundle_launcher(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary).resolve() / "Sunder.app"
+            native = bundle / "Contents/MacOS"
+            managed = bundle / "Contents/Resources"
+            native.mkdir(parents=True)
+            managed.mkdir()
+            launcher = native / "Sunder.App"
+            launcher.touch()
+            (native / "Sunder.App.dll").touch()
+            self.assertEqual(native, app.macos_app_directory(bundle))
+            (managed / "Sunder.App.dll").touch()
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                app.macos_app_directory(bundle)
+            (native / "Sunder.App.dll").unlink()
+            self.assertEqual(managed, app.macos_app_directory(bundle))
+            launcher.unlink()
+            with self.assertRaisesRegex(ValueError, "Not a regular input"):
+                app.macos_app_directory(bundle)
+
     def test_ambiguous_or_linked_windows_payload_cannot_create_partial_projection(self):
         for path, mode in (("sunder.App.dll", stat.S_IFREG), ("Linked.dll", stat.S_IFLNK)):
             with self.subTest(path=path), tempfile.TemporaryDirectory() as temporary:

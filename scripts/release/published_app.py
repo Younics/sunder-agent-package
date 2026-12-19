@@ -136,9 +136,19 @@ def extract_full(archive, destination):
                 target.chmod(0o755)
 
 
+def macos_app_directory(bundle):
+    contents = bundle / "Contents"
+    inputs.regular(contents / "MacOS/Sunder.App")
+    # The launcher stays in MacOS. Newer bundles seal their managed payload
+    # under Resources; older published images kept it beside the launcher.
+    candidates = [contents / name / "Sunder.App.dll" for name in ("Resources", "MacOS")]
+    assemblies = [path for path in candidates if path.exists() or path.is_symlink()]
+    inputs.require(len(assemblies) == 1, "Missing or ambiguous macOS App assembly")
+    return inputs.regular(assemblies[0]).parent
+
+
 def extract_macos(archive, destination):
-    # The DMG preserves the signed bundle layout and extended attributes.
-    # Reconstructing the bundle from its updater ZIP does not.
+    # Use the verified distribution as installed from the DMG.
     mount = destination / "mount"
     mount.mkdir()
     subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(archive)],
@@ -150,7 +160,7 @@ def extract_macos(archive, destination):
         subprocess.run(["codesign", "--verify", "--strict", "-R=anchor apple generic and certificate leaf[subject.OU] = KLL23H4DRP",
                         str(target)], check=True, timeout=90)
         subprocess.run(["spctl", "--assess", "--type", "execute", str(target)], check=True, timeout=90)
-        return target / "Contents/MacOS"
+        return macos_app_directory(target)
     finally:
         subprocess.run(["hdiutil", "detach", str(mount)], check=True, timeout=60)
 
