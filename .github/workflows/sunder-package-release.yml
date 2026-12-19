@@ -64,21 +64,23 @@ jobs:
     environment:
       name: sunder-agent-release-approval
       url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-    permissions: { actions: read }
+    permissions: { contents: read, actions: read }
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Record the reviewed scope
         env: { GH_TOKEN: '${{ github.token }}', PLAN: '${{ needs.select.outputs.plan }}' }
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
             jq -e 'any(.[]; .state == "approved" and any(.environments[]; .name == "sunder-agent-release-approval"))'
-          jq -cn --argjson plan "$PLAN" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{plan:$plan, attempt:$attempt}' > "$RUNNER_TEMP/review.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          mkdir "$RUNNER_TEMP/review"
+          jq -cn --argjson plan "$PLAN" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{plan:$plan, attempt:$attempt}' > "$RUNNER_TEMP/review/review.json"
+      - uses: ./.github/actions/retain-release-artifact
         with:
           name: reviewed-release-plan
-          path: ${{ runner.temp }}/review.json
-          if-no-files-found: error
-          retention-days: 90
+          path: ${{ runner.temp }}/review
 
   approve:
     name: Use the reviewed release plan

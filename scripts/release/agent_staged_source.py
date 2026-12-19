@@ -62,10 +62,14 @@ def qualification(producer, package):
                       == (run_id, attempt, producer, repo_id), "Wrong qualified artifact producer")
             jobs = [job for job in hosted.attempt_jobs(run_id, attempt)
                     if job["name"] == prefix + " / Verify six native receipts" and job["status"] == "completed"
-                    and job["conclusion"] == "success" and (job["run_id"], job["run_attempt"], job["head_sha"])
+                    and (job["run_id"], job["run_attempt"], job["head_sha"])
                     == (run_id, attempt, producer) and run["run_started_at"] <= job["started_at"]
                     <= artifact["created_at"] <= job["completed_at"]]
-            r.require(len(jobs) == 1, "Archive has no unique successful qualification job")
+            r.require(len(jobs) == 1, "Archive has no unique qualification job")
+            if jobs[0]["conclusion"] != "success":
+                # A failed job can leave a finalized upload behind. Only a
+                # later successful execution can qualify a draft's inputs.
+                continue
             receipt = hosted.artifact_receipt(run, artifact, artifact["name"], 896 * 1024**2)
             matches.append(dict(receipt, runId=run_id, runAttempt=attempt, jobId=jobs[0]["id"], event=run["event"]))
     r.require(len(matches) == 1, "Missing or ambiguous original qualified artifact for " + package)

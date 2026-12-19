@@ -203,6 +203,9 @@ class ReleaseWaveTests(unittest.TestCase):
         directory = self.context / "handoff"
         directory.mkdir()
         (directory / "plan.json").write_bytes(b"approved")
+        inputs = directory / "inputs"
+        inputs.mkdir()
+        (inputs / "locked.json").write_bytes(b"original")
         origin = dict(id=12, head_sha=self.source, head_branch="main", repository_id=34, head_repository_id=34)
         artifact = dict(name="hub-ready-test", id=7, expired=False, size_in_bytes=1024, digest="sha256:" + "a" * 64,
                         workflow_run=origin)
@@ -211,6 +214,7 @@ class ReleaseWaveTests(unittest.TestCase):
         def download(_, path):
             with ZipFile(path, "w") as archive:
                 archive.writestr("plan.json", content)
+                archive.writestr("inputs/locked.json", b"original")
 
         with patch.dict(os.environ, GITHUB_REF_NAME="main"), patch.object(wave.hosted, "entries", return_value=[]):
             self.assertIsNone(wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=True))
@@ -225,6 +229,22 @@ class ReleaseWaveTests(unittest.TestCase):
             origin["head_sha"] = "b" * 40
             with self.assertRaisesRegex(r.Invalid, "another run or repository"):
                 wave.hosted.reconcile_upload(artifact["name"], directory, allow_absent=True)
+
+    def test_required_release_handoffs_use_byte_verified_upload_recovery(self):
+        workflows = ROOT / ".github/workflows"
+        for workflow, names in {
+            "release": ("reviewed-release-plan",),
+            "ship": ("context-", "tested-leaf-", "verifier-", "inspected-", "runtime-${{ needs.",
+                     "qualified-", "hub-ready-"),
+            "accept": ("installed-${{ matrix.",),
+        }.items():
+            text = (workflows / f"sunder-package-{workflow}.yml").read_text()
+            for name in names:
+                with self.subTest(workflow=workflow, name=name):
+                    before, found, _ = text.partition("\n          name: " + name)
+                    self.assertTrue(found)
+                    step = before.rsplit("\n      - ", 1)[1]
+                    self.assertIn(".github/actions/retain-release-artifact", step)
 
     def test_failed_job_rerun_can_have_unassigned_copies_of_the_successful_matrix_job(self):
         name = "Accept extensions / Install from Hub · test.package · linux-x64"

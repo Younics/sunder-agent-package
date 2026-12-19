@@ -44,7 +44,9 @@ jobs:
     needs: uploaded
     if: &has-uploads ${{ !cancelled() && needs.uploaded.outputs.packages != '' && needs.uploaded.outputs.packages != '[]' }}
     runs-on: ${{ matrix.target.runner }}
-    permissions: { contents: write } # Required to read unpublished GitHub drafts.
+    permissions:
+      contents: write # Required to read unpublished GitHub drafts.
+      actions: read # Verify an existing receipt if GitHub loses the upload acknowledgement.
     timeout-minutes: 240
     # The production Hub admits one plan query at a time.
     concurrency:
@@ -93,12 +95,10 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: python3 -B scripts/ci/package_release.py live-shell-inputs
       - run: python3 -B scripts/ci/package_release.py installed
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: installed-${{ matrix.subject.package }}-${{ matrix.target.rid }}-${{ github.run_attempt }}
           path: sunder-agent-package/artifacts/installed-native
-          if-no-files-found: error
-          retention-days: 90
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

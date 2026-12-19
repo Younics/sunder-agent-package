@@ -60,12 +60,10 @@ jobs:
         run: python3 -B scripts/ci/package_release.py inputs
       - id: context
         if: steps.plan.outputs.resume != 'complete'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: context-${{ inputs.package }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/context
-          if-no-files-found: error
-          compression-level: 0
 
   test:
     name: Owned tests · ${{ matrix.rid }}
@@ -144,18 +142,16 @@ jobs:
       - id: compose
         run: python3 -B scripts/ci/package_release.py compose
       - id: verifier
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: verifier-${{ inputs.package }}-${{ github.run_attempt }}
           path: sunder-agent-package/artifacts/package-test-binaries
-          if-no-files-found: error
+          compression-level: 6
       - id: archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: inspected-${{ inputs.package }}-${{ github.run_attempt }}
           path: sunder-agent-package/artifacts/release/
-          if-no-files-found: error
-          compression-level: 0
       - if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -172,6 +168,7 @@ jobs:
       group: exercise-${{ github.run_id }}-${{ matrix.rid }}-${{ matrix.rid == 'osx-arm64' && 'shared' || inputs.package }}
       queue: max
     timeout-minutes: 240
+    permissions: { contents: read, actions: read }
     strategy: *six
     env:
       RID: ${{ matrix.rid }}
@@ -192,12 +189,10 @@ jobs:
           name: tested-leaf-${{ needs.prepare.outputs.context }}-${{ matrix.rid }}
           path: sunder-agent-package/artifacts/leaves
       - run: python3 -B scripts/ci/package_release.py development
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: runtime-${{ needs.compose.outputs.archive }}-${{ matrix.rid }}
           path: sunder-agent-package/artifacts/native
-          if-no-files-found: error
-          compression-level: 0
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -212,6 +207,7 @@ jobs:
     needs: [prepare, compose, runtime]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions: { contents: read, actions: read }
     env:
       PLAN_SHA: ${{ needs.prepare.outputs.plan }}
       INDEX_SHA: ${{ needs.compose.outputs.index }}
@@ -233,6 +229,9 @@ jobs:
           path: sunder-agent-package/artifacts/native
           merge-multiple: true
       - run: python3 -B scripts/ci/package_release.py assemble
+      # The inspection index is consumed by assemble. Draft recovery expects
+      # only the qualified payloads, plan and evidence in the artifact.
+      - run: rm -- artifacts/release/archive-set.json
       - if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -241,15 +240,10 @@ jobs:
           path: sunder-agent-package/artifacts/budget-results
           if-no-files-found: ignore
       - id: qualified
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./sunder-agent-package/.github/actions/retain-release-artifact
         with:
           name: qualified-${{ inputs.package }}-${{ github.run_attempt }}
-          path: |
-            sunder-agent-package/artifacts/release/*
-            !sunder-agent-package/artifacts/release/archive-set.json
-          if-no-files-found: error
-          retention-days: 90
-          compression-level: 0
+          path: sunder-agent-package/artifacts/release
 
   stage:
     name: Store the tested archive in its GitHub release

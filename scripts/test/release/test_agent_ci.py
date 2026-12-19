@@ -472,6 +472,19 @@ class AgentCiTests(unittest.TestCase):
         self.assertEqual(primary.partition("      uses: ")[2].strip(), retry.partition("      uses: ")[2].strip())
         self.assertIn("global-json-file: sunder-agent-package/global.json", retry)
 
+    def test_node_provisioning_retry_keeps_the_same_version_pin_and_fails_closed(self):
+        setup = (SCRIPTS.parent / ".github/actions/setup/action.yml").read_text()
+        primary = setup.split("    - name: Install the pinned Node.js toolchain\n", 1)[1]
+        primary, retry = primary.split("    - name: Retry pinned Node.js provisioning once\n", 1)
+        retry, npm = retry.split("    - name: Install npm from the public registry\n", 1)
+        self.assertIn("id: node", primary)
+        self.assertIn("continue-on-error: true", primary)
+        self.assertIn("if: inputs.node == 'true' && steps.node.outcome == 'failure'", retry)
+        self.assertNotIn("continue-on-error", retry)
+        self.assertEqual(primary.partition("      uses: ")[2].strip(), retry.partition("      uses: ")[2].strip())
+        self.assertIn("node-version-file: sunder-agent-package/.node-version", retry)
+        self.assertIn('test "$(node --version)" = "v$node_version"', npm)
+
     def test_platform_matrices_preserve_native_coverage_and_validate_runner_overrides(self):
         value = ci_platforms.matrices({"SUNDER_AGENT_RUNNER_LINUX_ARM64": '["self-hosted","linux","ARM64"]'})
         self.assertEqual(set(ci_platforms.RIDS), {row["rid"] for row in value["native"]["include"]})

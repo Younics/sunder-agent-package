@@ -212,7 +212,7 @@
       "settings-navigation.v1", "shell-view.v1", "stacks.rpc.v1", "stacks.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "views.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.tools.browser": [
-      "app-activation-services.v1", "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1",
+      "app-activation-services.v1", "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1",
       "packaging.v1", "rpc.consumer-requirements.v1", "rpc.extended-deadline.v1", "rpc.v1", "shell-view.v1",
       "theming.v1", "views.v1", "worker-protocol.v2"
     ],
