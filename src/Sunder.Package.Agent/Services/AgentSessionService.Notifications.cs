@@ -35,7 +35,7 @@ public sealed partial class AgentSessionService
         }
     }
 
-    private void NotifyTurnChanged(
+    internal void NotifyTurnChanged(
         Guid sessionId,
         AgentTurnRecord turn,
         AgentTurnMutation? mutation = null)
