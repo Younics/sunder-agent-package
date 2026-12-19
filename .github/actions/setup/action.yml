@@ -30,14 +30,24 @@ runs:
       uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
       with:
         global-json-file: sunder-agent-package/global.json
-    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+    - name: Install the pinned Node.js toolchain
+      id: node
       if: inputs.node == 'true'
+      continue-on-error: true
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version-file: sunder-agent-package/.node-version
+    - name: Retry pinned Node.js provisioning once
+      if: inputs.node == 'true' && steps.node.outcome == 'failure'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version-file: sunder-agent-package/.node-version
     - name: Install npm from the public registry
       if: inputs.node == 'true'
       shell: bash
       run: |
+        node_version="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/sunder-agent-package/.node-version")"
+        test "$(node --version)" = "v$node_version"
         version="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/sunder-agent-package/.npm-version")"
         if [[ "$(npm --version)" != "$version" ]]; then
           npm install --global "npm@$version" --registry=https://registry.npmjs.org

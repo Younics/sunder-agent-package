@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
+using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
@@ -56,16 +57,29 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal("Completed", Property<string>(job, "Status"));
         Assert.Equal(new[] { sessionId, sessionId }, cleaned.ToArray());
 
+        var retry = new LifecycleRetryLogGate();
         var dispatcher = AgentRoleBoundary.Create(owner.GetType("Sunder.Package.Agent.Services.AgentLifecycleDispatcher", true)!, store,
-            observers, null);
+            observers, retry);
         await using var dispatcherLifetime = (IAsyncDisposable)dispatcher;
         var subscription = (string)storeType.GetMethod("BuildLifecycleSubscriptionId", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, ["younics.ai.agent.memory.semantic", observer.ObserverId, "Durable"])!;
-        await Flush(dispatcher);
-        var delivery = Call(store, "GetLifecycleDeliveryState", subscription, envelope.Sequence)!;
-        Assert.Equal("Pending", Property<string>(delivery, "Status")); Assert.Equal(1, Property<int>(delivery, "AttemptCount"));
-        Assert.DoesNotContain("private-cleanup-failure", Property<string>(delivery, "LastError"), StringComparison.Ordinal);
-        await WaitUntilDue(delivery);
+        var firstPass = Flush(dispatcher);
+        object delivery;
+        try
+        {
+            // Inspect the persisted failure before this pass can claim it again
+            // on a runner where processing outlasts the initial retry delay.
+            await retry.Persisted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            delivery = Call(store, "GetLifecycleDeliveryState", subscription, envelope.Sequence)!;
+            Assert.Equal("Pending", Property<string>(delivery, "Status")); Assert.Equal(1, Property<int>(delivery, "AttemptCount"));
+            Assert.DoesNotContain("private-cleanup-failure", Property<string>(delivery, "LastError"), StringComparison.Ordinal);
+            await WaitUntilDue(delivery);
+        }
+        finally
+        {
+            retry.Continue.TrySetResult();
+            await firstPass;
+        }
         await Flush(dispatcher);
         Assert.Equal("Delivered", Property<string>(Call(store, "GetLifecycleDeliveryState", subscription, envelope.Sequence)!, "Status"));
         Assert.Equal(2, observer.Events.Count);
@@ -121,6 +135,21 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var delay = Property<DateTimeOffset>(value, "NextAttemptAtUtc") - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(20);
             Assert.True(delay < TimeSpan.FromSeconds(5));
             if (delay > TimeSpan.Zero) await Task.Delay(delay);
+        }
+    }
+
+    private sealed class LifecycleRetryLogGate : IPackageEventLogger
+    {
+        internal TaskCompletionSource Persisted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask WriteAsync(PackageLogLevel level, string eventName, string message,
+            IReadOnlyDictionary<string, object?>? attributes = null, Exception? exception = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventName != "lifecycle.delivery.retry") return;
+            Persisted.TrySetResult();
+            await Continue.Task.WaitAsync(cancellationToken);
         }
     }
 }
