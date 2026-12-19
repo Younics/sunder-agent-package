@@ -10,6 +10,9 @@ inputs:
   retention-days:
     description: Retention for the artifact.
     default: '90'
+  compression-level:
+    description: ZIP compression level for either upload attempt.
+    default: '0'
 outputs:
   artifact-id:
     description: The ID of the successful or byte-verified upload.
@@ -25,7 +28,7 @@ runs:
         path: ${{ inputs.path }}
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
-        compression-level: 0
+        compression-level: ${{ inputs.compression-level }}
     - name: Reconcile the first upload against the original files
       id: existing
       if: steps.first.outcome == 'failure'
@@ -45,7 +48,7 @@ runs:
         path: ${{ inputs.path }}
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
-        compression-level: 0
+        compression-level: ${{ inputs.compression-level }}
     - name: Require the original files after the upload retry
       id: recovered
       if: steps.second.outcome == 'failure'

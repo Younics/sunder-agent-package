@@ -3,7 +3,6 @@ extern alias AgentCore;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Contracts;
@@ -255,7 +254,7 @@ public sealed class HistorySearchHardeningTests
         var runtimeState = services.GetRequiredService<HistorySearchRuntimeState>();
         var search = services.GetRequiredService<HistorySearchService>();
         await indexer.StartAsync();
-        await WaitForSearchReadinessAsync(
+        await HistorySearchTestReadiness.WaitAsync(
             projection,
             runtimeState,
             search,
@@ -344,7 +343,7 @@ public sealed class HistorySearchHardeningTests
         var runtimeState = services.GetRequiredService<HistorySearchRuntimeState>();
         var search = services.GetRequiredService<HistorySearchService>();
         await indexer.StartAsync();
-        await WaitForSearchReadinessAsync(
+        await HistorySearchTestReadiness.WaitAsync(
             projection,
             runtimeState,
             search,
@@ -2285,80 +2284,6 @@ public sealed class HistorySearchHardeningTests
         => Assert.False(
             DatabaseFilesContain(databasePath, canary),
             $"Database files retained plaintext canary '{canary}'.");
-
-    private static async Task WaitForSearchReadinessAsync(
-        HistorySearchStore projection,
-        HistorySearchRuntimeState runtimeState,
-        HistorySearchService search,
-        string query,
-        int expectedDocumentCount,
-        TimeSpan? timeout = null)
-    {
-        var deadline = timeout ?? TimeSpan.FromSeconds(30);
-        using var deadlineCancellation = new CancellationTokenSource(deadline);
-        var changes = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropOldest,
-        });
-        void OnStatusChanged(HistorySearchStatus _) => changes.Writer.TryWrite(true);
-
-        var lastResultCount = -1;
-        runtimeState.Changed += OnStatusChanged;
-        try
-        {
-            while (true)
-            {
-                var snapshot = projection.GetSnapshot();
-                var pin = projection.TryPinActiveProjection();
-                var status = runtimeState.Current;
-                if (snapshot.ActiveTextGenerationId is { } activeGeneration
-                    && pin?.TextGenerationId == activeGeneration
-                    && snapshot.DocumentCount == expectedDocumentCount
-                    && snapshot.LastReconciledAtUtc is not null
-                    && status.Availability == HistorySearchAvailability.Ready
-                    && status.TextGeneration == activeGeneration
-                    && status.IndexedDocuments == expectedDocumentCount
-                    && status.PendingChanges == 0
-                    && status.LastReconciledAtUtc == snapshot.LastReconciledAtUtc)
-                {
-                    var response = await search.SearchAsync(
-                        new HistorySearchRequest(query),
-                        deadlineCancellation.Token);
-                    lastResultCount = response.Results.Count;
-                    if (!response.IsPartial
-                        && response.Status.Availability == HistorySearchAvailability.Ready
-                        && response.Status.TextGeneration == activeGeneration
-                        && response.Results.Count == 1)
-                    {
-                        return;
-                    }
-                }
-
-                await changes.Reader.ReadAsync(deadlineCancellation.Token);
-            }
-        }
-        catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested)
-        {
-            var snapshot = projection.GetSnapshot();
-            var status = runtimeState.Current;
-            throw new TimeoutException(
-                $"History Search did not become ready within {deadline}. "
-                + $"Projection generation={snapshot.ActiveTextGenerationId?.ToString() ?? "none"}, "
-                + $"status generation={status.TextGeneration?.ToString() ?? "none"}, "
-                + $"availability={status.Availability}, projection documents={snapshot.DocumentCount}, "
-                + $"status documents={status.IndexedDocuments}, pending={status.PendingChanges}, "
-                + $"projection reconciled={snapshot.LastReconciledAtUtc?.ToString("O") ?? "never"}, "
-                + $"status reconciled={status.LastReconciledAtUtc?.ToString("O") ?? "never"}, "
-                + $"last search results={lastResultCount}.");
-        }
-        finally
-        {
-            runtimeState.Changed -= OnStatusChanged;
-            changes.Writer.TryComplete();
-        }
-    }
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
