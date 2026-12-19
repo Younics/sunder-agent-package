@@ -13,14 +13,13 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
 {
     internal const int MaxLifecycleDispatchesPerPass = 256;
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly AgentLocalStore _store;
     private readonly IServiceProviders<AgentServices.IDurableLifecycleObserverService> _observers;
     private readonly IPackageEventLogger _eventLogger;
     private readonly object _syncRoot = new();
     private readonly SemaphoreSlim _dispatchGate = new(1, 1);
-    private readonly SemaphoreSlim _wakeSignal = new(0, 1);
+    private readonly AgentDispatcherSignal _wakeSignal = new();
 
     private IReadOnlyDictionary<string, ActiveLifecycleSubscription> _activeSubscriptions =
         new Dictionary<string, ActiveLifecycleSubscription>(StringComparer.Ordinal);
@@ -166,7 +165,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
             {
                 try
                 {
-                    await _wakeSignal.WaitAsync(PollInterval, cancellationToken).ConfigureAwait(false);
+                    await _wakeSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
                     await FlushAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -222,6 +221,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
                     continue;
                 }
                 madeProgress = true;
+                _wakeSignal.RecordActivity();
                 dispatchCount++;
 
                 try
@@ -514,22 +514,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
             ? "rpc.unknown"
             : value[..Math.Min(value.Length, maximumLength)];
 
-    private void Wake()
-    {
-        try
-        {
-            if (_wakeSignal.CurrentCount == 0)
-            {
-                _wakeSignal.Release();
-            }
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch (SemaphoreFullException)
-        {
-        }
-    }
+    private void Wake() => _wakeSignal.Wake();
 
     private sealed record ActiveLifecycleSubscription(
         AgentLifecycleSubscription Subscription,

@@ -25,6 +25,37 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class AgentRuntimeStartupServiceTests
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public async Task IdleDispatcher_BoundsRecoveryScansAndWakesForWorkOrShutdown()
+    {
+        var clock = new MutableTimeProvider(DateTimeOffset.UnixEpoch);
+        using var signal = new AgentDispatcherSignal(clock);
+        using var stop = new CancellationTokenSource();
+        var active = TimeSpan.FromMilliseconds(250);
+        Assert.Equal(active, signal.Interval);
+        clock.Advance(TimeSpan.FromDays(1));
+        Assert.Equal(TimeSpan.FromSeconds(4), signal.Interval);
+        var waiting = signal.WaitAsync(stop.Token);
+        Assert.False(waiting.IsCompleted);
+        signal.Wake();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(active, signal.Interval);
+
+        clock.Advance(TimeSpan.FromSeconds(8));
+        Assert.Equal(TimeSpan.FromSeconds(2), signal.Interval);
+        signal.RecordActivity();
+        Assert.Equal(active, signal.Interval);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        signal.Wake();
+        signal.Wake();
+        await signal.WaitAsync(stop.Token);
+        var blocked = signal.WaitAsync(stop.Token);
+        Assert.False(blocked.IsCompleted);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked);
+    }
+
     [Fact]
     public async Task WorkerActivation_PersistedNonImageToolPayloadsDoNotPreventGenerationCommit()
     {
@@ -1272,6 +1303,9 @@ public sealed class AgentRuntimeStartupServiceTests
 
         public override DateTimeOffset GetUtcNow()
             => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _utcTicks);
 
         internal void Advance(TimeSpan duration)
             => Interlocked.Add(ref _utcTicks, duration.Ticks);
