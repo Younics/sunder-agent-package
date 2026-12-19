@@ -98,7 +98,7 @@ public sealed class BrowserPackageViewTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await File.WriteAllTextAsync(Path.Combine(fixture.Root, "counter.html"), """
-            <button id="count" onclick="this.textContent='clicked'">Waiting</button>
+            <button id="count" onclick="this.textContent=this.textContent==='Waiting'?'clicked':'repeated'">Waiting</button>
             """);
         await File.WriteAllTextAsync(Path.Combine(fixture.Root, "next.html"), """
             <button id="count" onclick="this.textContent='replayed'">New document</button>
@@ -136,7 +136,24 @@ public sealed class BrowserPackageViewTests
         await native.NavigateHistoryAsync(PackageBrowserHistoryAction.Reload);
         Assert.True((await fixture.Source.ExecuteAsync(beforeReload.Context, beforeReload.Request)).IsError);
         Assert.Contains("Waiting", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
-        Assert.Contains("clicked", (await fixture.InvokeAsync(new { action = "click", tabId, selector = "#count" })).Content);
+        // Taking control during native input restoration must still invalidate
+        // queued approvals. The completed click itself must keep its receipt.
+        var afterReload = await fixture.PlanAsync(new { action = "click", tabId, selector = "#count" });
+        var restore = native.HoldInputRestore = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var clicked = fixture.InvokeAsync(new { action = "click", tabId, selector = "#count" });
+            await native.RestoringInput.Task.WaitAsync(deadline.Token);
+            var next = fixture.Source.ExecuteAsync(afterReload.Context, afterReload.Request).AsTask();
+            Assert.True(release.IsEffectivelyVisible);
+            release.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(release.IsEnabled);
+            restore.SetResult();
+            Assert.Contains("clicked", (await clicked).Content);
+            Assert.True((await next.WaitAsync(deadline.Token)).IsError);
+            Assert.Contains("clicked", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
+        }
+        finally { restore.TrySetResult(); }
         native.NavigateAfterEvaluation = new Uri(native.Address!, "next.html");
         var navigating = await fixture.InvokeAsync(new { action = "click", tabId, selector = "#count" });
         Assert.Contains("navigated", navigating.Summary);

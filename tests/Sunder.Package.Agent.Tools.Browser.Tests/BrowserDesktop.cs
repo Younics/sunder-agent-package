@@ -110,6 +110,8 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
         private CancellationTokenSource? _control;
         private TaskCompletionSource? _released;
         internal TaskCompletionSource? HoldEvaluation;
+        internal TaskCompletionSource? HoldInputRestore;
+        internal TaskCompletionSource RestoringInput { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Uri? NavigateAfterEvaluation;
         internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal IPage Page => page;
@@ -157,6 +159,14 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
             }
             finally
             {
+                // Native input restoration can finish asynchronously after
+                // the callback has produced its result.
+                if (HoldInputRestore is { } restore)
+                {
+                    HoldInputRestore = null;
+                    RestoringInput.TrySetResult();
+                    await restore.Task;
+                }
                 _control = null;
                 _released.TrySetResult();
                 StateChanged?.Invoke(this, EventArgs.Empty);

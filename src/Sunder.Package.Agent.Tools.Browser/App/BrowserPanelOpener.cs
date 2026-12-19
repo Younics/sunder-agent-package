@@ -194,8 +194,7 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
         catch (Exception)
         {
             // Native errors can contain addresses, input values and document content.
-            reply = new(request.RequestId, page?.State ?? new(target, "", preview, null), null, null,
-                Revoked: token.IsCancellationRequested);
+            reply = new(request.RequestId, page?.State ?? new(target, "", preview, null), null, null);
         }
         finally { _pending.Remove(request.RequestId); }
 
@@ -203,6 +202,9 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
         try
         {
             if (_connection != connection) return;
+            // Take Back can arrive while native input is being restored, after
+            // the action succeeded. Keep its result and revoke queued approvals.
+            if (token.IsCancellationRequested) reply = reply with { Revoked = true };
             await using var content = BrowserContent.Encode(reply);
             accepted = await surface.CompleteAsync(connection, content, lifetime);
         }
