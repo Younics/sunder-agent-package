@@ -1,287 +1,306 @@
-using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
-using PuppeteerSharp;
-using Sunder.Sdk.Abstractions;
+using System.Threading.Channels;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-public sealed partial class BrowserTabs(IPackageContext packageContext) : IAsyncDisposable
+// The Worker owns permission references and the bounded reopen list. The App
+// owns the native documents. Never replay a command across an App connection.
+public sealed class BrowserTabs : IAsyncDisposable
 {
-    private readonly ILogger<BrowserTabs> _logger = packageContext.Logging.LoggerFactory.CreateLogger<BrowserTabs>();
-    private readonly SemaphoreSlim _registry = new(1);
-    private readonly Dictionary<Guid, BrowserTab> _tabs = [];
-    // User-clicked links never inherit a tool session supplied by a navigation caller.
-    private readonly Guid _userTabs = Guid.NewGuid();
-    // Kept only in memory. A closed page has no surviving context or approval.
+    private readonly object _gate = new();
+    private readonly Dictionary<Guid, Tab> _tabs = [];
     private readonly List<ClosedPage> _closed = [];
-    private sealed record ClosedPage(Guid Session, Guid Id, string Url, string Reference);
-    private IBrowser? _browser;
+    private readonly Guid _userTabs = Guid.NewGuid();
+    private Connection? _connection;
     private bool _disposed;
+
+    private sealed record ClosedPage(Guid Session, Guid Id, string Url, string Reference);
+    private sealed class Connection(Guid id)
+    {
+        internal Guid Id { get; } = id;
+        internal Channel<BrowserRequest> Requests { get; } = Channel.CreateBounded<BrowserRequest>(128);
+    }
+
+    private sealed class Tab(BrowserViewTab view)
+    {
+        internal BrowserViewTab View = view;
+        internal bool Ready;
+        internal Pending? Running;
+        internal long ControlGeneration;
+        internal readonly SemaphoreSlim Actions = new(1, 1);
+        internal string Reference => $"browser:{View.Target.TabId:D}:{View.Target.Revision}:{ControlGeneration}";
+    }
+
+    private sealed class Pending(BrowserRequest request, BrowserLocalContent? preview, CancellationToken caller)
+    {
+        internal BrowserRequest Request { get; } = request;
+        internal BrowserLocalContent? Preview { get; } = preview;
+        internal CancellationToken Caller { get; } = caller;
+        internal bool Dispatched;
+        internal TaskCompletionSource<BrowserReply?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    internal bool IsConnected { get { lock (_gate) return _connection is not null; } }
+
+    internal async IAsyncEnumerable<BrowserRequest> WatchAsync(Guid connectionId, [EnumeratorCancellation] CancellationToken token)
+    {
+        var connection = new Connection(connectionId);
+        lock (_gate)
+        {
+            if (_disposed || _connection is not null || connectionId == Guid.Empty) throw BrowserSurfaceService.Unavailable();
+            _connection = connection;
+        }
+        try
+        {
+            yield return new(connectionId, new(Guid.Empty, Guid.Empty, 0), "connected", false);
+            await foreach (var request in connection.Requests.Reader.ReadAllAsync(token))
+            {
+                token.ThrowIfCancellationRequested();
+                // Completing a channel still permits draining its buffer. Never
+                // deliver queued work after disconnect, cancellation or removal.
+                lock (_gate)
+                {
+                    if (_connection != connection) yield break;
+                    if (request.Action is not ("cancel" or "retire"))
+                    {
+                        if (!_tabs.TryGetValue(request.Target.TabId, out var tab) || tab.Running is not { } pending
+                            || pending.Request != request || pending.Result.Task.IsCompleted || pending.Caller.IsCancellationRequested) continue;
+                        pending.Dispatched = true;
+                    }
+                }
+                yield return request;
+            }
+        }
+        finally
+        {
+            lock (_gate)
+                if (_connection == connection) Disconnect();
+        }
+    }
+
+    private void Disconnect()
+    {
+        _connection?.Requests.Writer.TryComplete();
+        _connection = null;
+        foreach (var tab in _tabs.Values) tab.Running?.Result.TrySetResult(null);
+        _tabs.Clear();
+    }
+
+    private void Send(BrowserRequest request)
+    {
+        if (_connection?.Requests.Writer.TryWrite(request) == true) return;
+        Disconnect();
+        throw new InvalidOperationException("Open the Browser view in the Sunder desktop app and try again.");
+    }
+
+    internal IReadOnlyList<BrowserViewTab> ListViewTabs()
+    {
+        lock (_gate) return _tabs.Values.Where(tab => tab.Ready).Select(tab => tab.View with
+            { Address = BrowserContent.PublicAddress(tab.View.Address) }).ToArray();
+    }
+
+    internal BrowserLocalContent? Preview(Guid connectionId, Guid requestId)
+    {
+        lock (_gate) return _connection?.Id == connectionId
+            ? _tabs.Values.FirstOrDefault(tab => tab.Running?.Request.RequestId == requestId)?.Running?.Preview : null;
+    }
+
+    internal bool Complete(Guid connectionId, BrowserReply reply)
+    {
+        lock (_gate)
+        {
+            if (_connection?.Id != connectionId || !Matches(reply.Tab, out var tab)
+                || tab.Running is not { Dispatched: true } pending || pending.Request.RequestId != reply.RequestId) return false;
+            if (!pending.Result.TrySetResult(reply)) return false;
+            // A cancelled caller still needs the document revision established
+            // while draining. Later approvals must bind to that document.
+            if (reply.Tab.Target.Revision >= tab.View.Target.Revision) tab.View = reply.Tab;
+            // A hand-back can leave the exact same document displayed. Fence
+            // commands already waiting on Actions as well as deferred approvals.
+            if (reply.Revoked) tab.ControlGeneration++;
+            // A successful close has already destroyed the native control, even
+            // if the original caller stopped waiting just before completion.
+            if (pending.Request.Action == "close" && reply is { Summary: not null, Content: not null })
+                Remove(tab, remember: true);
+            return true;
+        }
+    }
+
+    internal bool Report(Guid connectionId, BrowserViewTab view, bool closed)
+    {
+        lock (_gate)
+        {
+            if (_connection?.Id != connectionId || !Matches(view, out var tab)) return false;
+            if (!closed && ((!tab.Ready && tab.Running?.Result.Task.IsCompleted != true)
+                || view.Target.Revision < tab.View.Target.Revision)) return false;
+            if (view.Target.Revision >= tab.View.Target.Revision) tab.View = view;
+            if (closed) Remove(tab, remember: tab.Ready);
+            return true;
+        }
+    }
+
+    private bool Matches(BrowserViewTab view, out Tab tab)
+        => _tabs.TryGetValue(view.Target.TabId, out tab!) && tab.View.Target.SessionId == view.Target.SessionId
+            && view.IsPreview == tab.View.IsPreview;
 
     internal async Task<BrowserViewTarget> OpenLinkAsync(string url, CancellationToken token)
     {
         var command = new BrowserCommand("open", Url: url);
         command.Validate();
-        var result = await ExecuteAsync(_userTabs, command, null, [], token);
-        return result.Target!;
+        return (await ExecuteAsync(_userTabs, command, null, [], token)).Target!;
     }
 
-    internal static string? InstalledBrowser()
+    internal Task<(string? Reference, string? ReopenOrigin)> ResolveTargetAsync(Guid session, Guid id, bool allowReopen, CancellationToken token)
     {
-        IEnumerable<string> candidates = OperatingSystem.IsWindows()
-            ? new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.LocalApplicationData }
-                .Select(Environment.GetFolderPath).Where(Path.IsPathFullyQualified)
-                .Select(root => Path.Combine(root, "Google", "Chrome", "Application", "chrome.exe"))
-            : OperatingSystem.IsMacOS()
-                ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
-                : ["/opt/google/chrome/chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
-        return candidates.FirstOrDefault(File.Exists);
-    }
-
-    internal async Task<(string? Reference, string? ReopenOrigin)> ResolveTargetAsync(
-        Guid session, Guid id, bool allowReopen, CancellationToken token)
-    {
-        await _registry.WaitAsync(token);
-        try
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
         {
-            if (FindOpenTab(session, id) is { } open) return (open.DocumentReference, null);
-            if (allowReopen && _closed.Find(page => page.Session == session && page.Id == id) is { } closed)
-                return (closed.Reference, new Uri(closed.Url).GetLeftPart(UriPartial.Authority));
-            return default;
+            (string?, string?) result = default;
+            if (Find(session, id) is { } open) result = (open.Reference, null);
+            else if (allowReopen && _closed.Find(page => page.Session == session && page.Id == id) is { } closed)
+                result = (closed.Reference, new Uri(closed.Url).GetLeftPart(UriPartial.Authority));
+            return Task.FromResult(result);
         }
-        finally { _registry.Release(); }
     }
 
-    private BrowserTab Find(Guid session, Guid id)
-        => FindOpenTab(session, id) ?? throw new BrowserTabUnavailableException("That browser tab is not open in this session.");
-
-    private BrowserTab? FindOpenTab(Guid session, Guid id)
-        => _tabs.TryGetValue(id, out var tab) && tab.SessionId == session && tab.IsOpen ? tab : null;
+    private Tab? Find(Guid session, Guid id) => _tabs.TryGetValue(id, out var tab) && tab.Ready
+        && tab.View.Target.SessionId == session ? tab : null;
 
     internal async Task<BrowserOutput> ExecuteAsync(Guid session, BrowserCommand command, BrowserPreview? preview,
         IReadOnlyList<string> approvedReferences, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (session == Guid.Empty) throw new ArgumentException("A current session is required.");
-        BrowserTab tab;
-        ClosedPage? reopening = null;
-        var creating = command.Action is "open" or "preview";
-        await _registry.WaitAsync(token);
-        try
+        Tab tab;
+        bool creating;
+        lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (command.Action == "tabs")
                 return new("Browser tabs in this session", JsonSerializer.Serialize(_tabs.Values
-                    .Where(item => item.SessionId == session && item.IsOpen).Select(item => item.Describe())));
-            if (command.Action == "show" && FindOpenTab(session, command.TabId!.Value) is null)
+                    .Where(t => t.Ready && t.View.Target.SessionId == session).Select(t => new
+                    {
+                        tabId = t.View.Target.TabId, url = BrowserContent.PublicAddress(t.View.Address), preview = t.View.IsPreview,
+                    })));
+            var current = command.TabId is { } id ? Find(session, id) : null;
+            ClosedPage? reopening = null;
+            if (command.Action == "show" && current is null)
             {
                 reopening = _closed.Find(page => page.Session == session && page.Id == command.TabId);
                 if (reopening is null || !approvedReferences.Contains(reopening.Reference, StringComparer.Ordinal))
-                    throw new BrowserTabUnavailableException("That tab is no longer available. Use open with the original URL, or preview for a workspace file.");
+                    throw new InvalidOperationException("That tab is no longer available. Use open with the original URL, or preview for a workspace file.");
                 command = new("open", Url: reopening.Url);
                 command.Validate();
-                creating = true;
             }
+            creating = command.Action is "open" or "preview";
             if (creating)
             {
-                tab = await CreateTabAsync(session, preview, token);
+                if (_tabs.Count >= 32 || _tabs.Values.Count(t => t.View.Target.SessionId == session) >= 8)
+                    throw new InvalidOperationException("Close an existing browser tab before opening another.");
+                tab = new(new(new(session, Guid.NewGuid(), 0), "", preview is not null, null));
+                _tabs.Add(tab.View.Target.TabId, tab);
                 if (reopening is not null) _closed.Remove(reopening);
             }
-            else tab = Find(session, command.TabId!.Value);
+            else tab = current ?? throw new InvalidOperationException("That browser tab is not open in this session.");
         }
-        finally { _registry.Release(); }
 
-        // Independent tabs can run concurrently; an interaction never follows
-        // the user's focus to a different tab.
         await tab.Actions.WaitAsync(creating ? CancellationToken.None : token);
         try
         {
-            token.ThrowIfCancellationRequested();
-            var document = tab.DocumentReference;
-            if (!creating && !approvedReferences.Contains(document, StringComparer.Ordinal))
-                throw new InvalidOperationException("The tab navigated since permission was checked. Request this action again.");
-            if (command.Action == "close")
+            Pending pending;
+            lock (_gate)
             {
-                await CloseTabAsync(tab, remember: true);
-                return new("Closed the browser tab", tab.Id.ToString("D"));
+                token.ThrowIfCancellationRequested();
+                if (!Matches(tab.View, out _) || !creating && !approvedReferences.Contains(tab.Reference, StringComparer.Ordinal))
+                    throw new InvalidOperationException("The page or control of the tab changed. Request this action again.");
+                if (tab.View.IsPreview && command.Action == "navigate")
+                    throw new InvalidOperationException("Open another tab to navigate outside a workspace preview.");
+                pending = tab.Running = new(new(Guid.NewGuid(), tab.View.Target, command.Action, session == _userTabs,
+                    command.Url, command.Selector, command.Text, command.Width, command.Height), preview?.Snapshot, token);
+                Send(pending.Request);
             }
-            var operation = VisitAsync(document);
-            try { return await operation.WaitAsync(token); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+
+            BrowserReply? reply;
+            try { reply = await pending.Result.Task.WaitAsync(TimeSpan.FromSeconds(35), token); }
+            catch (Exception error) when (error is OperationCanceledException or TimeoutException)
             {
-                // Input actions can auto-wait. Retire this exact page
-                // before releasing the call so a late click cannot fire on it.
-                await CloseTabAsync(tab);
-                try { await operation; } catch (Exception e) when (e is PuppeteerException or TimeoutException or InvalidOperationException) { }
+                lock (_gate)
+                {
+                    if (!pending.Dispatched) pending.Result.TrySetResult(null);
+                    else if (Matches(tab.View, out _)) Send(pending.Request with { Action = "cancel", Text = null, Selector = null, Url = null });
+                }
+                // Do not admit the next operation until the App has drained its native callbacks.
+                try { await pending.Result.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (TimeoutException) { lock (_gate) Retire(tab); }
                 throw;
             }
-        }
-        catch when (creating)
-        {
-            await CloseTabAsync(tab);
-            throw;
-        }
-        finally { tab.Actions.Release(); }
-
-        async Task<BrowserOutput> VisitAsync(string document)
-        {
-            var result = await tab.ApplyAsync(command, document, token);
-            // Registration reserves capacity and lets session cleanup find the
-            // page. Publish it only after the first authorized snapshot succeeds.
-            token.ThrowIfCancellationRequested();
-            if (creating) tab.MarkReady();
-            // A user link is already being opened by its panel. Return the
-            // selection directly so a second navigation cannot supersede it.
-            if (session == _userTabs) return result with { Target = tab.ViewTarget() };
-            if (creating || command.Action == "show") RequestPanel(tab);
-            return result;
-        }
-    }
-
-    private async Task<BrowserTab> CreateTabAsync(Guid session, BrowserPreview? preview, CancellationToken token)
-    {
-        if (_tabs.Count >= 32 || _tabs.Values.Count(item => item.SessionId == session) >= 8)
-            throw new InvalidOperationException("Close an existing browser tab before opening another.");
-        if (_browser is not { IsConnected: true })
-        {
-            var disconnected = _browser;
-            _browser = null;
-            if (disconnected is not null) await disconnected.DisposeAsync();
-            _browser = await LaunchBrowserAsync(token);
-        }
-        token.ThrowIfCancellationRequested();
-        // Each context is fresh and non-persistent, including its permissions,
-        // cookies, and storage. No Sunder bridge is installed in any page.
-        var context = await _browser.CreateBrowserContextAsync(new()
-        {
-            DownloadBehavior = new() { Policy = DownloadPolicy.Deny },
-        });
-        try
-        {
-            var page = await context.NewPageAsync();
-            page.DefaultTimeout = 10_000;
-            page.DefaultNavigationTimeout = 15_000;
-            if (preview is not null)
+            lock (_gate)
             {
-                await page.SetBypassServiceWorkerAsync(true);
-                await page.SetOfflineModeAsync(true);
-                page.AddRequestInterceptor(preview.RespondAsync);
-                await page.SetRequestInterceptionAsync(true);
+                if (reply is null || command.Action != "close" && (!Matches(tab.View, out _) || reply.Tab.Target.Revision < tab.View.Target.Revision))
+                    throw new InvalidOperationException("The browser tab changed before the operation completed.");
+                if (reply.Summary is null || reply.Content is null)
+                    throw new InvalidOperationException("The Browser action stopped. Check the current tab and selector before trying again.");
+                if (command.Action != "close") tab.Ready = true;
+                return new(reply.Summary, reply.Content, reply.Attachment, tab.View.Target);
             }
-            token.ThrowIfCancellationRequested();
-            var tab = new BrowserTab(session, context, page, preview);
-            tab.Observe();
-            page.Popup += (_, args) => _ = ClosePopupAsync(args.PopupPage);
-            page.Close += (_, _) => _ = CloseTabAsync(tab);
-            _tabs.Add(tab.Id, tab);
-            return tab;
         }
         catch
         {
-            await context.CloseAsync();
+            if (creating) lock (_gate)
+            {
+                if (tab.Running is { Dispatched: true }) Retire(tab);
+                else Remove(tab, remember: false);
+            }
             throw;
         }
-    }
-
-    private async Task<IBrowser> LaunchBrowserAsync(CancellationToken token)
-    {
-        var executable = InstalledBrowser() ?? throw new InvalidOperationException("Desktop Chrome or Chromium was not found.");
-        for (var attempt = 1; ; attempt++)
+        finally
         {
-            token.ThrowIfCancellationRequested();
-            var launcher = new Launcher();
-            var started = Stopwatch.GetTimestamp();
-            try
-            {
-                return await launcher.LaunchAsync(new LaunchOptions
-                {
-                    ExecutablePath = executable,
-                    Headless = true,
-                    Pipe = true,
-                    Timeout = 20_000,
-                    ProtocolTimeout = 20_000,
-                    // We create the first page ourselves in an isolated context.
-                    WaitForInitialPage = false,
-                    IgnoredDefaultArgs = ["--disable-popup-blocking", "--no-sandbox"],
-                    DefaultViewport = new() { Width = 1000, Height = 740 },
-                    DownloadBehavior = new() { Policy = DownloadPolicy.Deny },
-                });
-            }
-            catch (ProcessException error)
-            {
-                // LaunchAsync already stopped the failed process and cleaned its profile.
-                // Release its pipe handles before attempting a fresh launch.
-                launcher.Process?.Dispose();
-                token.ThrowIfCancellationRequested();
-                var cause = error.GetBaseException();
-                _logger.LogWarning(
-                    "Chrome startup attempt {Attempt} failed after {ElapsedMilliseconds:F0} ms ({FailureType}, 0x{FailureCode:X8}).",
-                    attempt, Stopwatch.GetElapsedTime(started).TotalMilliseconds, cause.GetType().Name, cause.HResult);
-                // Only retry startup: no page, navigation, or user input has been sent.
-                if (attempt == 2 || cause is not (ProcessException or TimeoutException or TargetClosedException or IOException))
-                    throw;
-                await Task.Delay(TimeSpan.FromMilliseconds(250), token);
-            }
+            lock (_gate) tab.Running = null;
+            tab.Actions.Release();
         }
     }
 
-    private static async Task ClosePopupAsync(IPage popup)
+    private void Remove(Tab tab, bool remember)
     {
-        try { await popup.CloseAsync(); } catch (PuppeteerException) when (popup.IsClosed || !popup.Browser.IsConnected) { }
-    }
-
-    private async Task CloseTabAsync(BrowserTab tab, bool remember = false)
-    {
-        await _registry.WaitAsync();
-        try
+        var target = tab.View.Target;
+        _tabs.Remove(target.TabId);
+        tab.Running?.Result.TrySetResult(null);
+        if (remember && target.SessionId != _userTabs && !tab.View.IsPreview && BrowserContent.IsWebsite(tab.View.Address))
         {
-            if (!_tabs.Remove(tab.Id)) return;
-            if (remember && tab.SessionId != _userTabs && tab.ReopenUrl is { } url)
-            {
-                if (_closed.Count == 32) _closed.RemoveAt(0);
-                _closed.Add(new(tab.SessionId, tab.Id, url, $"browser:reopen:{Guid.NewGuid():N}"));
-            }
-            ForgetPanel(tab);
+            if (_closed.Count == 32) _closed.RemoveAt(0);
+            _closed.Add(new(target.SessionId, target.TabId, tab.View.Address, $"browser:reopen:{Guid.NewGuid():N}"));
         }
-        finally { _registry.Release(); }
-        await CloseContextAsync(tab);
     }
 
-    private static async Task CloseContextAsync(BrowserTab tab)
+    private void Retire(Tab tab)
     {
-        try { await tab.Context.CloseAsync(); } catch (PuppeteerException) when (tab.Context.IsClosed || !tab.Context.Browser.IsConnected) { }
+        if (!Matches(tab.View, out _)) return;
+        Remove(tab, remember: false);
+        Send(new(Guid.NewGuid(), tab.View.Target, "retire", false));
     }
 
-    internal async Task DeleteSessionAsync(Guid session, CancellationToken token)
+    internal Task DeleteSessionAsync(Guid session, CancellationToken token)
     {
-        await _registry.WaitAsync(token);
-        try
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
         {
-            var owned = _tabs.Values.Where(tab => tab.SessionId == session).ToArray();
             _closed.RemoveAll(page => page.Session == session);
-            foreach (var tab in owned)
-            {
-                _tabs.Remove(tab.Id);
-                ForgetPanel(tab);
-            }
-            await Task.WhenAll(owned.Select(CloseContextAsync));
+            foreach (var tab in _tabs.Values.Where(t => t.View.Target.SessionId == session).ToArray()) Retire(tab);
         }
-        finally { _registry.Release(); }
+        return Task.CompletedTask;
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        await _registry.WaitAsync();
-        try
+        lock (_gate)
         {
-            if (_disposed) return;
             _disposed = true;
-            foreach (var tab in _tabs.Values) ForgetPanel(tab);
-            _tabs.Clear();
+            Disconnect();
             _closed.Clear();
-            lock (_panelGate) _panelRequested.TrySetCanceled();
-            if (_browser is not null) await _browser.DisposeAsync();
         }
-        finally { _registry.Release(); }
+        return ValueTask.CompletedTask;
     }
 }
+
+internal sealed record BrowserOutput(string Summary, string Content, string? Attachment = null, BrowserViewTarget? Target = null);

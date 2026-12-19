@@ -1,10 +1,9 @@
-using PuppeteerSharp;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-// The package App consumes this private service; no web document receives a reference.
+// Only this package's managed App can subscribe or complete an operation.
 [SunderService(Key = "browser-surface", ContractId = "younics.ai.agent.tools.browser.surface", ServiceId = "browser-surface")]
 [SunderServiceProvider(ProviderId = "browser.surface", Audience = SunderServiceAudience.Owner)]
 [SunderServiceError("browser.surface.unavailable")]
@@ -14,56 +13,57 @@ internal sealed partial class BrowserSurfaceService(BrowserTabs tabs)
     public ValueTask<IReadOnlyList<BrowserViewTab>> ListTabsAsync(SunderRpcInvocationContext context, CancellationToken token = default)
     {
         RequireOwner(context);
-        return new(tabs.ListViewTabsAsync(token));
-    }
-
-    [SunderMethod(TimeoutSeconds = 15, Idempotency = SunderServiceIdempotency.Idempotent)]
-    public ValueTask<BrowserPanelRequest?> WaitForPanelAsync(Guid? after, SunderRpcInvocationContext context, CancellationToken token = default)
-    {
-        RequireOwner(context);
-        return new(tabs.WaitForPanelAsync(after, token));
-    }
-
-    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["browser.surface.unavailable"])]
-    public async ValueTask<SunderContent?> ReadFrameAsync(BrowserViewTarget target, string? previousHash,
-        SunderRpcInvocationContext context, CancellationToken token = default)
-    {
-        RequireOwner(context);
-        try { return await tabs.ReadFrameAsync(target, previousHash, token); }
-        catch (Exception error) when (IsTabFailure(error)) { throw Unavailable(token); }
+        return ValueTask.FromResult(tabs.ListViewTabs());
     }
 
     [SunderMethod(Errors = ["browser.surface.unavailable"])]
+    public IAsyncEnumerable<BrowserRequest> WatchAsync(Guid connectionId, SunderRpcInvocationContext context, CancellationToken token = default)
+    {
+        RequireOwner(context);
+        return tabs.WatchAsync(connectionId, token);
+    }
+
+    [SunderMethod(Errors = ["browser.surface.unavailable"])]
+    public ValueTask<SunderContent> ReadPreviewAsync(Guid connectionId, Guid requestId, SunderRpcInvocationContext context,
+        CancellationToken token = default)
+    {
+        RequireOwner(context);
+        var preview = tabs.Preview(connectionId, requestId) ?? throw Unavailable();
+        return ValueTask.FromResult(BrowserContent.Encode(preview));
+    }
+
+    [SunderMethod(Errors = ["browser.surface.unavailable"])]
+    public async ValueTask<bool> CompleteAsync(Guid connectionId, SunderContent result, SunderRpcInvocationContext context,
+        CancellationToken token = default)
+    {
+        RequireOwner(context);
+        try { return tabs.Complete(connectionId, await BrowserContent.ReadAsync<BrowserReply>(result, token)); }
+        catch (Exception error) when (error is IOException or InvalidDataException or System.Text.Json.JsonException)
+        { throw Unavailable(); }
+    }
+
+    [SunderMethod]
+    public ValueTask<bool> ReportAsync(Guid connectionId, BrowserViewTab tab, bool closed, SunderRpcInvocationContext context,
+        CancellationToken token = default)
+    {
+        RequireOwner(context);
+        return ValueTask.FromResult(tabs.Report(connectionId, tab, closed));
+    }
+
+    [SunderMethod(TimeoutSeconds = 45, Errors = ["browser.surface.unavailable"])]
     public async ValueTask<BrowserViewTarget> OpenLinkAsync(string url, SunderRpcInvocationContext context, CancellationToken token = default)
     {
         RequireOwner(context);
         try { return await tabs.OpenLinkAsync(url, token); }
-        catch (Exception error) when (IsTabFailure(error) || error is ArgumentException or InvalidOperationException or ProcessException)
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or TimeoutException)
         {
-            throw Unavailable(token);
+            token.ThrowIfCancellationRequested();
+            throw Unavailable();
         }
     }
 
-    [SunderMethod(Errors = ["browser.surface.unavailable"])]
-    public async ValueTask SendInputAsync(BrowserViewInput input, SunderRpcInvocationContext context, CancellationToken token = default)
-    {
-        RequireOwner(context);
-        try { await tabs.SendViewInputAsync(input, token); }
-        catch (Exception error) when (IsTabFailure(error)) { throw Unavailable(token); }
-    }
-
-    // The selected tab can change between listing it and acquiring its action
-    // lock. Reject that request without faulting the provider or retargeting input.
-    private static bool IsTabFailure(Exception error)
-        => error is BrowserTabUnavailableException or PuppeteerException or TimeoutException;
-
-    private static SunderRpcException Unavailable(CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        // Driver diagnostics can contain page contents and user input.
-        return new(new(SunderRpcErrorKind.Domain, "browser.surface.unavailable",
-            "The browser could not confirm this operation on the displayed page."));
-    }
+    internal static SunderRpcException Unavailable() => new(new(SunderRpcErrorKind.Domain, "browser.surface.unavailable",
+        "The browser could not confirm this operation on the displayed page."));
 
     private static void RequireOwner(SunderRpcInvocationContext context)
     {

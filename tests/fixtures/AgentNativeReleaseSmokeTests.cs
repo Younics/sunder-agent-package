@@ -65,7 +65,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
 
         var root = Path.Combine(
             ResolvePhysicalDirectory(Path.GetTempPath()),
-            "sunder-agent-native-release",
+            "sunder-n",
             Guid.NewGuid().ToString("N"));
         var paths = new RuntimePackagePaths(Path.Combine(root, "runtime"));
         RuntimeLocalState.EnsureInitialized(paths.RootPath);
@@ -188,7 +188,8 @@ public sealed partial class AgentNativeReleaseSmokeTests
             if (TestsPackage(AgentPackageId))
                 await VerifyOwnerUnaryAndStreamAsync(provider, sessionOwner, rid, appConnection, root);
             var liveShell = companions.Count == 0 ? null : await VerifyLiveShellAsync(provider, rid, appConnection, root);
-            if (TestsPackage(BrowserPackageId)) await VerifyBrowserPanelAsync(provider, appConnection, rid, root);
+            if (TestsPackage(BrowserPackageId))
+                await VerifyBrowserPanelAsync(provider, paths, appConnection, rid, root, PackageSourceKind.Installed);
             if (TestsPackage(McpPackageId)) await VerifyMcpCallbackAsync(provider, sessionOwner);
             if (TestsPackage(OpenAiPackageId)) await VerifyOpenAiAuthAsync(provider);
             ExecutionRuntimeProcessObservation? crashedShellProcess = TestsPackage(ShellPackageId)
@@ -912,12 +913,46 @@ public sealed partial class AgentNativeReleaseSmokeTests
         }
     }
 
-    private static async Task VerifyBrowserPanelAsync(IServiceProvider services, RuntimeConnectionInfo connection, string rid, string root)
+    private static async Task VerifyBrowserPanelAsync(IServiceProvider services, RuntimePackagePaths paths,
+        RuntimeConnectionInfo connection, string rid, string root, PackageSourceKind sourceKind)
     {
-        await using var app = await NativeAppRpcProxy.CreateAsync(services, BrowserPackageId, rid, connection, Path.Combine(root, "browser-app"));
-        var tabs = await app.InvokeAsync("younics.ai.agent.tools.browser.surface", "browser-surface", "list-tabs",
-            JsonSerializer.SerializeToElement(new { }), content: false);
-        Assert.Empty(tabs.EnumerateArray());
+        // Keep the nested WebView2 profile within the App's Windows path budget.
+        var directory = Path.Combine(root, "br");
+        await using (var app = await NativeAppRpcProxy.CreateAsync(services, BrowserPackageId, rid, connection, directory))
+        {
+            var tabs = await app.InvokeAsync("younics.ai.agent.tools.browser.surface", "browser-surface", "list-tabs",
+                JsonSerializer.SerializeToElement(new { }), content: false);
+            Assert.Empty(tabs.EnumerateArray());
+        }
+
+        var snapshot = Assert.Single(services.GetRequiredService<RuntimePackageUiService>().GetActiveSnapshots(rid),
+            row => row.PackageId == BrowserPackageId);
+        Assert.Equal(sourceKind, snapshot.SourceKind);
+        var config = Path.Combine(directory, "panel.json");
+        await File.WriteAllBytesAsync(config, JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            connectionPath = Path.Combine(directory, "connection.json"), snapshot,
+            runtimeInstanceId = services.GetRequiredService<RuntimeSessionOwner>().Stamp.RuntimeInstanceId,
+            sessionRoot = Path.Combine(directory, "session"), runtimeRoot = paths.RootPath,
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var assembly = (await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "sunder-agent-native-app-target-path.txt"))).Trim();
+        var start = CreateNativeAppStartInfo(assembly, directory);
+        foreach (var key in start.Environment.Keys.Where(key => key.StartsWith("SUNDER_", StringComparison.OrdinalIgnoreCase)
+            || key is "GH_TOKEN" or "GITHUB_TOKEN" || key.StartsWith("DOTNET_STARTUP_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(key);
+        start.Environment["DOTNET_STARTUP_HOOKS"] = Path.Combine(AppContext.BaseDirectory, "agent-native-app-hook", "Sunder.App.Tests.dll");
+        start.Environment["SUNDER_TEST_NATIVE_BROWSER_CONFIG"] = config;
+        start.Environment["SUNDER_APP_STATE_ROOT"] = Path.Combine(directory, "v");
+        start.Environment[RuntimeLocalState.StateRootEnvironmentVariable] = paths.RootPath;
+        start.Environment["DOTNET_DbgEnableMiniDump"] = "0";
+        var logs = Path.Combine(RequiredMakerPath("SUNDER_AGENT_NATIVE_METRICS_DIR", directory: true), "apps", "browser-panel");
+        await using var child = CapturedProcess.Start(start, 256 * 1024, logs);
+        try
+        {
+            var result = await child.EnsureSuccessAsync(TimeSpan.FromSeconds(135));
+            Assert.Contains("browser-panel: owner-stream; native-document; hand-back; reattached; retired", result.StandardOutput, StringComparison.Ordinal);
+        }
+        finally { await File.WriteAllTextAsync(Path.Combine(logs, "process.txt"), child.Diagnostics); }
     }
 
     private static SunderRpcContentReference ReadContentReference(JsonElement value)

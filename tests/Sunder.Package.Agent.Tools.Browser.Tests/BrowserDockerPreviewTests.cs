@@ -11,9 +11,8 @@ public sealed class BrowserDockerPreviewTests
     [Trait("Category", "System")]
     [Trait("Capability", "Docker")]
     [Trait("Size", "Large")]
-    public async Task NestedPreviewUsesSelectedLocalAndDockerWorkspaces()
+    public Task NestedPreviewUsesSelectedLocalAndDockerWorkspaces() => BrowserDesktop.RunAsync(async (fixture, _) =>
     {
-        await using var fixture = await BrowserFixture.CreateAsync();
         using var lifecycle = new DockerContainerLifecycleService();
         var state = Path.Combine(fixture.Root, "docker-state");
         var dockerContext = TestPackageContext.CreateFileBacked(BrowserFixture.DockerPackage, state);
@@ -62,7 +61,7 @@ public sealed class BrowserDockerPreviewTests
                 Assert.True(removed.ExitCode == 0 && !removed.TimedOut, removed.Output);
             }
         }
-    }
+    });
 
     private static async Task WritePreviewAsync(string root, string label)
     {

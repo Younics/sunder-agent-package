@@ -1,0 +1,12 @@
+name: Native Browser prerequisites
+description: Install the Linux desktop libraries used by the published App in the Browser acceptance test.
+runs:
+  using: composite
+  steps:
+    - name: Provision WebKitGTK and a private desktop
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get -o Acquire::Retries=2 update
+        sudo apt-get -o Acquire::Retries=2 install -y dbus xvfb xauth libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0 fonts-dejavu-core
