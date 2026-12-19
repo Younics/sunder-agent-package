@@ -44,7 +44,7 @@ folders. Local API selection uses exact candidates and a Core catalog without a 
 | LM Studio | `younics.ai.agent.provider.lmstudio` | Local chat and embeddings |
 | Local Execution | `younics.ai.agent.execution.local` | Host-user execution |
 | Docker Execution | `younics.ai.agent.execution.docker` | Docker-backed execution |
-| Browser | `younics.ai.agent.tools.browser` | Shared Browser tabs and offline workspace previews; requires Chrome or Chromium |
+| Browser | `younics.ai.agent.tools.browser` | Interactive native tabs and offline workspace previews in the Sunder desktop app |
 | Files | `younics.ai.agent.tools.files` | Structured filesystem tools and permission surface |
 | Shell | `younics.ai.agent.tools.shell` | Shell tools and permission surface |
 | Web | `younics.ai.agent.tools.web` | Fetch and search |
@@ -112,7 +112,16 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 
 ## 2.x Compatibility Policy
 
-Each package has its own version. Browser joins the Agent 2.x family at `0.1.0`.
+Each package has its own version. Browser `0.2.0` requires a desktop App with
+`native-browser-tabs.v1`. You and the Agent use the same live page. **Take back
+control** stops automation and waits for work already accepted by the tab.
+Pending actions need fresh approval after you take back control.
+Closing the panel keeps tabs available; closing a tab discards its page. Chat
+links stay separate from Agent sessions. Workspace previews serve only the
+approved files from an offline snapshot. The `logs` action reports diagnostics
+from the current page. Console capture starts on the first page read and can
+miss messages printed while the page loads.
+
 Public APIs owned by `younics.ai.agent` retain their independent reviewed versions
 and frozen history; private contracts follow their owning package's version.
 The platform-owned `sunder.stack.contributor` stays

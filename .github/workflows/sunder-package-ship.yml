@@ -191,6 +191,8 @@ jobs:
         with:
           name: tested-leaf-${{ needs.prepare.outputs.context }}-${{ matrix.rid }}
           path: sunder-agent-package/artifacts/leaves
+      - uses: ./sunder-agent-package/.github/actions/native-browser
+        if: inputs.package == 'younics.ai.agent.tools.browser'
       - run: python3 -B scripts/ci/package_release.py development
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

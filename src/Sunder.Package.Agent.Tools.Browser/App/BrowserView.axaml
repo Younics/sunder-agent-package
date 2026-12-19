@@ -48,7 +48,7 @@
     <Border Background="{DynamicResource Sunder.Brush.Surface.Base}"
             BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="0,0,0,1"
             CornerRadius="7,7,0,0">
-      <Grid RowDefinitions="Auto,Auto">
+      <Grid RowDefinitions="Auto,Auto,Auto">
         <Border BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="0,0,0,1">
           <Grid MinHeight="38" Margin="8,4,8,0">
             <ListBox x:Name="TabStrip" AutomationProperties.Name="Browser tabs"
@@ -133,12 +133,19 @@
             <Path Classes="browser-icon" Data="{StaticResource BrowserForwardIcon}" />
           </Button>
         </Grid>
+        <Grid Grid.Row="2" x:Name="ControlNotice" IsVisible="False" Margin="10,0,8,6" ColumnDefinitions="*,Auto">
+          <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}"
+                     x:Name="ControlStatus" Text="Agent is using this tab" TextTrimming="CharacterEllipsis" />
+          <Button Grid.Column="1" x:Name="TakeBackButton" Content="Take back control" Click="OnTakeBack" />
+        </Grid>
       </Grid>
     </Border>
-    <Grid Grid.Row="1" x:Name="ViewportHost" Background="Transparent" Focusable="True" ClipToBounds="True"
-          AutomationProperties.Name="Live browser viewport"
-          PointerPressed="OnPagePressed" PointerWheelChanged="OnPageWheel" KeyDown="OnPageKey" TextInput="OnPageText">
-      <Image x:Name="ViewportImage" Stretch="Uniform" IsHitTestVisible="False" />
+    <Grid Grid.Row="1" x:Name="ViewportHost" Background="Transparent" ClipToBounds="True"
+          AutomationProperties.Name="Live browser viewport">
+      <ScrollViewer x:Name="ViewportScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+        <Border x:Name="NativePage" />
+      </ScrollViewer>
       <TextBlock x:Name="EmptyMessage" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
                  Margin="16" TextAlignment="Center" Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}"
                  Text="Open a page or preview from an Agent session to see its tab here." />

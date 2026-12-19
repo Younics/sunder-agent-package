@@ -1,5 +1,4 @@
 using System.Text.Json;
-using PuppeteerSharp;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
@@ -60,11 +59,11 @@ public sealed partial class BrowserToolSource(BrowserTabs tabs) : IToolSourceSer
     public ValueTask<AgentToolReadiness?> GetReadinessAsync(CYounics_Ai_Agent_Tool_Source_ToolSourceGetReadinessRequest request, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var available = BrowserTabs.InstalledBrowser() is not null;
+        var available = tabs.IsConnected;
         return ValueTask.FromResult<AgentToolReadiness?>(request.ToolId != Tool.ToolId ? null : new()
         {
             ToolId = Tool.ToolId, Status = available ? AgentToolReadinessStatus.Ready : AgentToolReadinessStatus.Failed,
-            Message = available ? "Tabs appear in Sunder's Browser view." : "Install Chrome or Chromium to render tabs in Sunder's Browser view.",
+            Message = available ? "Tabs appear in Sunder's Browser view." : "Open the Sunder desktop app to use Browser.",
         });
     }
 
@@ -144,17 +143,11 @@ public sealed partial class BrowserToolSource(BrowserTabs tabs) : IToolSourceSer
         { return Failure("browser-action-rejected", error.Message); }
         catch (Exception error) when (IsPreviewTargetFailure(error, request.Context, token))
         { return Failure("browser-preview-target-failed", "The selected workspace execution target could not read the preview files."); }
-        catch (ProcessException error)
-        {
-            token.ThrowIfCancellationRequested();
-            return Failure("browser-start-failed",
-                $"Could not start or connect to desktop Chrome or Chromium ({error.GetBaseException().GetType().Name}). Check the installation and try opening the tab again.");
-        }
-        catch (Exception error) when (error is PuppeteerException or TimeoutException)
+        catch (Exception error) when (error is TimeoutException or IOException)
         {
             token.ThrowIfCancellationRequested();
             // Driver messages can contain full URLs, field values and excerpts of page HTML.
-            return Failure("browser-action-failed", "The browser operation could not be confirmed. Check the visible tab, selector and desktop Chrome installation.");
+            return Failure("browser-action-failed", "The browser operation could not be confirmed. Check the visible tab and selector.");
         }
     }
 

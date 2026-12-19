@@ -92,6 +92,8 @@ jobs:
         if: matrix.subject.package == 'younics.ai.agent.tools.shell'
         env: { GH_TOKEN: '${{ github.token }}' }
         run: python3 -B scripts/ci/package_release.py live-shell-inputs
+      - uses: ./sunder-agent-package/.github/actions/native-browser
+        if: matrix.subject.package == 'younics.ai.agent.tools.browser'
       - run: python3 -B scripts/ci/package_release.py installed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
