@@ -110,6 +110,42 @@ def native_documents(records, rid, core, mode="development", registry="https://r
 
 @patch.object(published_app, "release_provenance", fixture_app_release)
 class NativeRuntimeEvidenceTests(unittest.TestCase):
+    def test_browser_requires_native_hand_back_and_retirement_in_both_phases(self):
+        from native_release_inputs import digest
+        rid, package = "win-arm64", evidence.BROWSER
+        for mode in ("development", "published"):
+            with self.subTest(mode=mode):
+                records = [dict(packageId=key, archive=f"{key}.2.0.0.sunderpkg", size=1, sha256="b" * 64)
+                           for key in sorted(evidence.execution_ids(package))]
+                app = published_app.selection(rid, installed=mode == "published")
+                records[1]["archive"] = package + ".0.1.4.sunderpkg"
+                receipt, docs = native_documents(records, rid, None, mode, package=package)
+                evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+                evidence.verify_reports(receipt, docs.__getitem__)
+                records[1]["archive"] = package + ".0.2.0.sunderpkg"
+                receipt, docs = native_documents(records, rid, None, mode, package=package)
+                with self.assertRaisesRegex(ValueError, "lacks its exact original reports"):
+                    evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+                log = dict(path=evidence.BROWSER_REPORT)
+                receipt["reports"].append(log)
+                receipt["reports"].sort(key=lambda item: item["path"])
+                marker = b"browser-panel: owner-stream; native-document; hand-back; reattached; retired"
+                def replace(data):
+                    docs[log["path"]] = data
+                    log.update(size=len(data), sha256=digest(data))
+                replace(b"stdout:\r\n" + marker + b"\r\nstderr:\r\n")
+                evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+                evidence.verify_reports(receipt, docs.__getitem__)
+                docs[log["path"]] += b"changed"
+                with self.assertRaisesRegex(ValueError, "report bytes differ"):
+                    evidence.verify_reports(receipt, docs.__getitem__)
+                for invalid in (b"stdout:\n" + marker.removesuffix(b"; retired") + b"\nstderr:",
+                                b"stdout:\nstderr:\n" + marker,
+                                b"stdout:\n" + marker + b"\n" + marker + b"\nstderr:"):
+                    replace(invalid)
+                    with self.assertRaisesRegex(ValueError, "hand-back and retirement"):
+                        evidence.verify_reports(receipt, docs.__getitem__)
+
     def test_live_shell_release_requires_the_loopback_journey_on_top_of_the_original_install(self):
         from native_release_inputs import digest
         rid, package = "linux-arm64", evidence.SHELL

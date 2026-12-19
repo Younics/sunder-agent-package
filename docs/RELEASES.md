@@ -65,10 +65,12 @@ requesting a tracked load. `process.txt` records startup timing and the TRX
 records session-open and permit timing. Release repeats the exercise with
 the composed universal archive on every RID.
 
-Browser requires its Chromium-backed view and tool tests on each RID before
-retaining the tested leaf. Development and installed archive checks load its
-native panel through the shipped App and bundled Host. They verify a live
-document survives the hand-back and a panel close and reopen.
+Each Browser PR job runs the Chromium-backed view and tool tests, then loads
+the tested current-RID archive with the Agent version from Browser's contract
+lock in the published App. Release repeats the native panel check with the
+universal archive during development and after installation from Hub. From
+Browser 0.2.0, both receipts retain `apps/browser-panel/process.txt` to verify
+the owner stream, live document, hand-back, panel reattachment and retirement.
 MCP tests its projected native library; OpenAI tests its auth flow; Memory
 tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds
