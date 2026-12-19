@@ -8,13 +8,12 @@ namespace Sunder.Package.Agent.Services;
 internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
 {
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly AgentLocalStore _store;
     private readonly IServiceProviders<AgentServices.ISessionCleanerService> _cleaners;
     private readonly object _syncRoot = new();
     private readonly SemaphoreSlim _dispatchGate = new(1, 1);
-    private readonly SemaphoreSlim _wakeSignal = new(0, 1);
+    private readonly AgentDispatcherSignal _wakeSignal = new();
 
     private IReadOnlyDictionary<AgentSessionDataCleanerIdentity, ServiceProvider<AgentServices.ISessionCleanerService>>
         _activeCleaners = new Dictionary<AgentSessionDataCleanerIdentity, ServiceProvider<AgentServices.ISessionCleanerService>>();
@@ -150,7 +149,7 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
         {
             try
             {
-                await _wakeSignal.WaitAsync(PollInterval, cancellationToken).ConfigureAwait(false);
+                await _wakeSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
                 await FlushAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -198,6 +197,7 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
                     continue;
                 }
                 madeProgress = true;
+                _wakeSignal.RecordActivity();
                 dispatchCount++;
 
                 try
@@ -268,20 +268,5 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
         }
     }
 
-    private void Wake()
-    {
-        try
-        {
-            if (_wakeSignal.CurrentCount == 0)
-            {
-                _wakeSignal.Release();
-            }
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch (SemaphoreFullException)
-        {
-        }
-    }
+    private void Wake() => _wakeSignal.Wake();
 }
