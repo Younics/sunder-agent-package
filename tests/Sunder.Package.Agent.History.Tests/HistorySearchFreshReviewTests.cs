@@ -6,6 +6,7 @@ using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.HistorySearch;
 using Sunder.Package.Agent.Services;
+using Sunder.Package.Agent.Storage;
 using Sunder.Sdk.Abstractions;
 using Xunit;
 
@@ -117,11 +118,9 @@ public sealed class HistorySearchFreshReviewTests
         var projection = services.GetRequiredService<HistorySearchStore>();
         var runtimeState = services.GetRequiredService<HistorySearchRuntimeState>();
         var search = services.GetRequiredService<HistorySearchService>();
-        // Keep these real databases in use during the burst. Closing the last WAL
-        // connection after every mutation checkpoints/deletes its WAL on Windows.
-        // No transaction is held by these connections; all service writes still commit.
+        // Keep both WALs open while the replacement generation is paused.
         using var authoritativeConnection = new SqliteConnection(
-            $"Data Source={services.GetRequiredService<Sunder.Package.Agent.Storage.AgentLocalStore>().DatabasePath};Pooling=False");
+            $"Data Source={services.GetRequiredService<AgentLocalStore>().DatabasePath};Pooling=False");
         using var projectionConnection = new SqliteConnection($"Data Source={projection.DatabasePath};Pooling=False");
         authoritativeConnection.Open();
         projectionConnection.Open();
@@ -149,14 +148,30 @@ public sealed class HistorySearchFreshReviewTests
             indexer.RequestRebuild();
             await scanned.Task.WaitAsync(mutationDeadline.Token);
             phase = "appending distinct turns";
-            for (; inserted < 4_097; inserted++)
+            // Fill the queue after the scan with 4,096 real committed turns, without
+            // paying for thousands of separate WAL flushes on hosted Windows disks.
+            var burst = new AgentTurnRecord[4_096];
+            var template = Assert.Single(updateTurn.Items);
+            using (var transaction = authoritativeConnection.BeginTransaction())
             {
-                mutationDeadline.Token.ThrowIfCancellationRequested();
-                sessions.AppendTextTurn(
-                    createdSessions[0].SessionId,
-                    AgentMessageRole.Assistant,
-                    $"overflowunique{inserted:D4}");
+                for (; inserted < burst.Length; inserted++)
+                {
+                    mutationDeadline.Token.ThrowIfCancellationRequested();
+                    var id = Guid.NewGuid();
+                    var now = DateTimeOffset.UtcNow;
+                    var item = template with { ItemId = id, TurnId = id, TextContent = $"overflowunique{inserted:D4}" };
+                    burst[inserted] = AgentLocalStore.InsertTurn(authoritativeConnection, transaction,
+                        new AgentTurnRecord(id, updateTurn.SessionId, AgentMessageRole.Assistant, AgentTurnKind.Message,
+                            [item], now, now));
+                }
+                transaction.Commit();
             }
+            foreach (var turn in burst)
+                sessions.NotifyTurnChanged(turn.SessionId, turn);
+            Assert.Equal(4_096, runtimeState.Current.PendingChanges);
+            phase = "overflowing the full queue";
+            sessions.AppendTextTurn(updateTurn.SessionId, AgentMessageRole.Assistant, "overflowunique4096");
+            inserted++;
             Assert.Equal(4_096, runtimeState.Current.PendingChanges);
             Assert.Equal(2, runtimeState.Current.ProgressCompleted);
             phase = "updating and rolling back already-scanned sessions";

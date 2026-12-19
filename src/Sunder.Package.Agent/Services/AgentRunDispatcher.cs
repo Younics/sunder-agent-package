@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Services;
 internal sealed class AgentRunDispatcher : IAsyncDisposable
 {
     private const int MaximumConcurrency = 4;
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly AgentSessionService _sessionService;
     private readonly AgentRunPreparationService _preparationService;
@@ -20,7 +19,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
     private readonly AgentSessionDeletionFence _deletionFence;
     private readonly AgentParentRunContinuationService? _parentContinuations;
     private readonly object _syncRoot = new();
-    private readonly SemaphoreSlim _wakeSignal = new(0, 1);
+    private readonly AgentDispatcherSignal _wakeSignal = new();
     private readonly SemaphoreSlim _concurrency = new(MaximumConcurrency, MaximumConcurrency);
     private readonly HashSet<Guid> _dispatchingRuns = [];
     private readonly HashSet<Guid> _dispatchingSessions = [];
@@ -109,22 +108,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
     internal Task SignalStopAsync()
         => AgentRuntimeWorkerCancellation.SignalAsync(Volatile.Read(ref _lifetime));
 
-    internal void Signal()
-    {
-        try
-        {
-            if (_wakeSignal.CurrentCount == 0)
-            {
-                _wakeSignal.Release();
-            }
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch (SemaphoreFullException)
-        {
-        }
-    }
+    internal void Signal() => _wakeSignal.Wake();
 
     internal async Task<AgentRunCheckpointRecord> DispatchAndWaitAsync(
         Guid runId,
@@ -208,7 +192,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         {
             try
             {
-                await _wakeSignal.WaitAsync(PollInterval, cancellationToken).ConfigureAwait(false);
+                await _wakeSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
                 DispatchAvailable(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -228,6 +212,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         var parents = _parentContinuations is null ? [] : _sessionService.Store.ListParentsWithFinishedChildren();
         foreach (var run in parents.Concat(_sessionService.Store.ListPreparingAdmissions(64)))
         {
+            _wakeSignal.RecordActivity();
             if (_concurrency.CurrentCount == 0 || !TryReserve(run))
             {
                 continue;
