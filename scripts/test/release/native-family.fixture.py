@@ -77,7 +77,8 @@ def create_producer(root):
             directory = repository / Path(project).parent
             has_app = name == "P0"
             target = {"role": "runtime", "rid": rid, "kind": "worker", "entryPoint": "lib/" + name + ".dll",
-                      "sdkVersion": "1.2.3", "requiredHostCapabilities": ["execution-runtime.v1", "rpc.v1", "worker-protocol.v2"],
+                      "sdkVersion": "1.3.0", "requiredHostCapabilities": [
+                          "execution-runtime.v1", "rpc.v1", "worker-framework-selection.v1", "worker-protocol.v2"],
                       "targetFramework": "net11.0", "executionRuntime": {"id": "sunder.runtime.dotnet",
                       "versionRange": ">=11.0.0 <12.0.0", "moduleAbi": "sunder.dotnet-worker-module.v1"}}
             manifest = {"archiveFormatVersion": 1, "manifestVersion": 1, "id": package_id, "version": VERSION, "targets": [target]}
@@ -90,7 +91,8 @@ def create_producer(root):
             # Force the bounded POSIX path-extension round trip, not just short tar names.
             files["payload/runtime/" + rid + "/" + "/".join(["long-segment" * 3] * 5) + "/asset.bin"] = b"long path bytes"
             if has_app:
-                manifest["targets"].append({"role": "app", "rid": rid, "kind": "dotnet", "targetFramework": "net11.0"})
+                manifest["targets"].append({"role": "app", "rid": rid, "kind": "avalonia", "targetFramework": "net11.0",
+                                            "requiredHostCapabilities": ["app-bridge.v1"]})
                 files["payload/app/shared/lib/P0.App.dll"] = b"retained App bytes " + rid.encode()
             files["manifest/sunder-package.json"] = inputs.compact(manifest)
             files["manifest/content-index.json"] = inputs.compact({"schemaVersion": 1, "files": [
@@ -288,6 +290,11 @@ class NativeFamilyFixture(unittest.TestCase):
         report = json.loads(audit.read_bytes())
         self.assertEqual(set(family.FAMILY_PACKAGE_IDS), {row["packageId"] for row in report["packages"]})
         self.assertTrue(all({row["rid"] for row in package["rids"]} == set(inputs.RIDS) for package in report["packages"]))
+        for package in report["packages"]:
+            for row in package["rids"]:
+                self.assertEqual("1.3.0", row["sdkVersion"])
+                self.assertIn("worker-framework-selection.v1", row["requiredHostCapabilities"])
+                self.assertEqual(row["layers"]["projected"]["files"] + 2, row["installedProjection"]["files"])
         self.assertTrue(all(row["installedProjection"]["bytes"] == 160000 and row["meetsInstalledProjectionGate"]
             for row in report["family"]["rids"]))
 

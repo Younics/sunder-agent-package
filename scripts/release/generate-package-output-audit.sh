@@ -106,39 +106,32 @@ while IFS= read -r package_id; do
     --argjson bytes "$(file_size "$archive")" \
     --argjson files "$(( $(jq '.files | length' "$index") + 1 ))" \
     '{path: $path, sha256: $sha256, files: $files, bytes: $bytes}')"
+  # Validate the complete matrix once. App targets are either absent or present on every RID.
+  jq -e --argjson rids "$rid_policy" --arg tfm "$target_framework" --argjson runtime "$runtime_requirement" '
+    ([.targets[] | select(.role == "runtime") | .rid] | sort) == ($rids | sort)
+    and all(.targets[] | select(.role == "runtime");
+      .kind == "worker"
+      and .targetFramework == $tfm
+      and (.sdkVersion | type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]+)?$"))
+      and .executionRuntime == $runtime
+      and (.requiredHostCapabilities | index("execution-runtime.v1") != null)
+      and (.requiredHostCapabilities | index("worker-framework-selection.v1") != null)
+      and (.requiredHostCapabilities | index("rpc.v1") != null)
+      and all(.requiredHostCapabilities[]; startswith("sdk-baseline-") | not)
+      and ([.requiredHostCapabilities[] | select(startswith("worker-protocol."))] == ["worker-protocol.v2"])
+      and all(.requiredHostCapabilities[]; . != "rpc.v2" and . != "rpc.v3"))
+    and all(.targets[] | select(.role == "app");
+      .targetFramework == $tfm and (.requiredHostCapabilities | index("worker-framework-selection.v1") == null))
+    and (([.targets[] | select(.role == "app") | .rid] | sort) as $app_rids
+      | ($app_rids == [] or $app_rids == ($rids | sort)))
+  ' "$manifest" >/dev/null || {
+    printf 'Package output audit found an invalid V1 target matrix for %s.\n' "$package_id" >&2; exit 1
+  }
+  has_app="$(jq -r 'any(.targets[]; .role == "app")' "$manifest")"
   rid_audits="$work/$package_id.rids.jsonl"
   : > "$rid_audits"
   for rid in "${rids[@]}"; do
-    runtime_target="$(jq -ce --arg rid "$rid" '
-      [.targets[] | select(.role == "runtime" and .rid == $rid)]
-      | if length == 1 then .[0] else error("expected one Runtime target") end
-    ' "$manifest")" || {
-      printf 'Package output audit requires one Runtime target for %s/%s.\n' "$package_id" "$rid" >&2
-      exit 1
-    }
-    jq -e --argjson rids "$rid_policy" --arg tfm "$target_framework" --argjson runtime "$runtime_requirement" '
-      ([.targets[] | select(.role == "runtime") | .rid] | sort)
-        == ($rids | sort)
-      and all(.targets[] | select(.role == "runtime");
-        .kind == "worker"
-        and .targetFramework == $tfm
-        and (.sdkVersion | type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]+)?$"))
-        and .executionRuntime == $runtime
-        and (.requiredHostCapabilities | index("execution-runtime.v1") != null)
-        and (.requiredHostCapabilities | index("rpc.v1") != null)
-        and all(.requiredHostCapabilities[]; startswith("sdk-baseline-") | not)
-        and ([.requiredHostCapabilities[] | select(startswith("worker-protocol."))] == ["worker-protocol.v2"])
-        and all(.requiredHostCapabilities[];
-          . != "rpc.v2" and . != "rpc.v3"))
-      and (([.targets[] | select(.role == "app") | .rid] | sort) as $app_rids
-        | ($app_rids == [] or $app_rids == ($rids | sort)))
-    ' "$manifest" >/dev/null || {
-      printf 'Package output audit found an invalid V1 target matrix for %s/%s.\n' "$package_id" "$rid" >&2
-      exit 1
-    }
-    has_app="$(jq -r --arg rid "$rid" '[.targets[] | select(.role == "app" and .rid == $rid)] | length == 1' "$manifest")"
-    [[ "$has_app" == true || "$(jq --arg rid "$rid" '[.targets[] | select(.role == "app" and .rid == $rid)] | length' "$manifest")" == 0 ]] \
-      || { printf 'Package output audit found duplicate App targets for %s/%s.\n' "$package_id" "$rid" >&2; exit 1; }
+    runtime_target="$(jq -ce --arg rid "$rid" '.targets[] | select(.role == "runtime" and .rid == $rid)' "$manifest")"
 
     entry_point="$(jq -er '.entryPoint' <<< "$runtime_target")"
     [[ "$entry_point" == lib/*.dll ]] \
@@ -225,26 +218,22 @@ while IFS= read -r package_id; do
       printf 'Package output audit is missing measured installed bytes for %s/%s.\n' "$package_id" "$rid" >&2
       exit 1
     }
-    projected_files="$(jq -r '.projected.files' <<< "$layers")"
     jq -n \
       --arg rid "$rid" \
       --arg entryPoint "$entry_point" \
-      --arg sdkVersion "$(jq -er '.sdkVersion' <<< "$runtime_target")" \
-      --argjson executionRuntime "$(jq -c '.executionRuntime' <<< "$runtime_target")" \
-      --argjson requiredHostCapabilities "$(jq -c '.requiredHostCapabilities | sort' <<< "$runtime_target")" \
+      --argjson worker "$runtime_target" \
       --argjson framework "$framework" \
       --argjson layers "$layers" \
-      --argjson installedFiles "$((projected_files + 2))" \
       --argjson installedBytes "$installed_bytes" '
         {
           rid: $rid,
           entryPoint: $entryPoint,
-          sdkVersion: $sdkVersion,
+          sdkVersion: $worker.sdkVersion,
           runtimeConfigFramework: $framework,
-          executionRuntime: $executionRuntime,
-          requiredHostCapabilities: $requiredHostCapabilities,
+          executionRuntime: $worker.executionRuntime,
+          requiredHostCapabilities: ($worker.requiredHostCapabilities | sort),
           layers: ($layers | del(.largest25)),
-          installedProjection: {files: $installedFiles, bytes: $installedBytes},
+          installedProjection: {files: ($layers.projected.files + 2), bytes: $installedBytes},
           largest25: $layers.largest25
         }
       ' >> "$rid_audits"

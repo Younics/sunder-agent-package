@@ -72,6 +72,7 @@ public sealed class MemorySemanticWorkerTopologyTests
                 "settings.schema.v1",
                 "settings.v1",
                 "storage.v1",
+                "worker-framework-selection.v1",
                 "worker-protocol.v2",
             ],
             workerTarget.GetProperty("requiredHostCapabilities")
