@@ -50,11 +50,25 @@ public sealed class BuilderLocalNuGetTests
     {
         using var fixture = new Fixture();
         fixture.CreateFeed();
+        fixture.WritePackage("Sunder.Sdk.Worker", dependencyVersion: "1.1.0");
         fixture.WritePackage("Sunder.Sdk.Avalonia", dependencyVersion: range);
         fixture.WritePackage("Sunder.Sdk.Stacks", dependencyVersion: range);
         var options = await fixture.SelectAsync();
         Assert.NotNull(options.DotnetTemplatePackagePath);
         Assert.NotNull(options.NuGetConfigPath);
+    }
+
+    [Fact]
+    public async Task WorkerMinimumDoesNotSelectAnUnpinnedLocalSdk()
+    {
+        using var fixture = new Fixture();
+        fixture.CreateFeed();
+        fixture.WritePackage("Sunder.Sdk.Worker", dependencyVersion: "1.1.0");
+        var selected = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options,
+            new Dictionary<string, string> { ["Sunder.Sdk.Worker"] = "1.1.0" },
+            isUnpublished: (_, _, _) => throw new InvalidOperationException("Minimum treated as an exact pin."));
+        var feed = Path.Combine(Path.GetDirectoryName(selected.NuGetConfigPath!)!, "feed");
+        Assert.Equal("Sunder.Sdk.Worker.1.1.0.nupkg", Path.GetFileName(Assert.Single(Directory.GetFiles(feed))));
     }
 
     [Fact]

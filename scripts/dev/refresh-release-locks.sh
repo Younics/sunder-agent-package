@@ -20,11 +20,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-dotnet restore "$repository_root/Sunder.AgentPackage.slnx" \
-  --force-evaluate \
-  --no-http-cache \
-  --artifacts-path "$work_directory/artifacts" \
-  --packages "$work_directory/packages" \
-  --configfile "$repository_root/NuGet.Config" \
-  -p:RestoreLockedMode=false \
-  -p:RestorePackagesWithLockFile=true
+# The published App qualification project is intentionally outside the solution.
+for graph in Sunder.AgentPackage.slnx tests/fixtures/NativeQualification/Sunder.Runtime.Host.Tests.csproj; do
+  dotnet restore "$repository_root/$graph" \
+    --force-evaluate \
+    --no-http-cache \
+    --artifacts-path "$work_directory/artifacts" \
+    --packages "$work_directory/packages" \
+    --configfile "$repository_root/NuGet.Config" \
+    -p:Configuration=Release \
+    -p:SunderRestoreContracts=false \
+    -p:RestoreLockedMode=false \
+    -p:RestorePackagesWithLockFile=true
+done

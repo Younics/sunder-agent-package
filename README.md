@@ -139,7 +139,7 @@ oracles remain inert history, outside normal test/build/release inputs. See the
 
 ## Build From Source
 
-Agent builds against released SDK and Build packages on NuGet.org. You do not
+Agent targets .NET 11 and builds against released SDK and Build packages on NuGet.org. You do not
 need a Core checkout. For unpublished imports, supply the exact Agent archive
 selected by the contract locks and the matching platform catalog from the
 public Sunder Registry.
@@ -161,7 +161,7 @@ and enable `--watch` when loading its output in Sunder.
 ## Tests
 
 The published App/Host qualification lanes are documented in
-[Releases](docs/RELEASES.md#public-feed-builds-and-qualification).
+[Releases](docs/RELEASES.md#ordinary-ci-inputs).
 
 Start with the changed class, then the affected project:
 
@@ -175,13 +175,14 @@ missing required inputs fail those lanes. See [testing](docs/testing-extensions.
 
 ## Releases
 
-Each canonical project owns its `<Version>`. Protected-main/manual release CI selects
-only versions newer than their published GitHub releases and creates package-key tags
-automatically, such as `agent-provider-openai/v2.1.0`. No newer version means no release.
+Each canonical project owns its `<Version>`. A push to protected `main` checks
+only the versions increased by that push against published GitHub releases.
+Manual dispatch checks all projects and can resume unfinished drafts. Releases
+create package-key tags automatically, such as `agent-provider-openai/v2.1.0`.
 Agent ships first. Each extension tests, stages and publishes independently using
 its exact published Agent dependency. Its six native jobs exercise the composed
-archive; six installed receipts are required before that version is listed on
-Hub. A sibling's failed tests do not block it. See [Releases](docs/RELEASES.md).
+archive; six installed receipts are required before Hub promotes the version
+to `latest` or `preview`. See [Releases](docs/RELEASES.md).
 
 ## Contributing And License
 
