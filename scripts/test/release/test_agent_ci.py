@@ -502,7 +502,9 @@ class AgentCiTests(unittest.TestCase):
                          {(row["rid"], row["package"], row["lane"]) for row in targets})
         full = ci_platforms.validation_targets([package], True)["include"]
         self.assertEqual(12, len(full))
-        self.assertEqual({"component", "family"}, {row["lane"] for row in full})
+        self.assertEqual({(rid, "", "family") for rid in ci_platforms.RIDS},
+                         {(row["rid"], row["package"], row["lane"]) for row in full[:6]})
+        self.assertEqual(targets, full[6:])
         self.assertEqual([], ci_platforms.validation_targets([], False)["include"])
 
     def test_scoped_source_archives_preserve_tested_payloads_and_reject_rebuilt_bytes(self):

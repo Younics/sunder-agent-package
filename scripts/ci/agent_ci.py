@@ -126,8 +126,13 @@ def stage_browser_probe(state_path, rid, destination):
 
 def test_dependency_scope(source, selected, *, integration=False):
     import project_scope
+    from family_policy import FAMILY_PACKAGE_IDS
     from version_selection import INTEGRATION_PROJECT
     source = Path(source).resolve(strict=True)
+    # Test references can only add packages from this family. Each native job
+    # still discovers and validates its tests against its own evaluated graph.
+    if selected is None or len(selected) == len(FAMILY_PACKAGE_IDS):
+        return inputs.package_scope(source, selected)
     inventory = inputs.load(generate_inventory(source, selected))
     roots = project_scope.projects(source, selected, inventory, "source")
     if integration and INTEGRATION_PROJECT not in roots:
