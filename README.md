@@ -11,14 +11,21 @@ the desktop shell, local Host, CLI and package tooling.
 
 ## Install
 
-Install published packages through your configured Registry:
+Use Sunder `1.3.0` or later for these .NET 11 packages. Preview each install
+through your configured Registry, then replace `--dry-run` with `--yes` to
+apply it. Install Agent before its extensions.
 
 ```sh
-sunder package install younics.ai.agent
-sunder package install younics.ai.agent.provider.openai
-sunder package install younics.ai.agent.execution.local
-sunder package install younics.ai.agent.tools.files
+sunder package install younics.ai.agent --dry-run
+sunder package install younics.ai.agent.provider.openai --dry-run
+sunder package install younics.ai.agent.execution.local --dry-run
+sunder package install younics.ai.agent.tools.files --dry-run
 ```
+
+Upgrading an existing installation? In **Packages**, use **Update All** for
+packages following `latest`. For pinned packages, update Agent to `2.4.0`
+first, then update each extension (`0.3.0` for Browser, `2.4.0` for the others).
+Older .NET 10 packages stay installed and inactive until you update them.
 
 For unpublished development, build archives or load the generated `sunder-dev`
 folders. Local API selection uses exact candidates and a Core catalog without a Registry.
