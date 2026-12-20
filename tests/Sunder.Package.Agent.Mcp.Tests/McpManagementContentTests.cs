@@ -60,7 +60,7 @@ public sealed class McpManagementContentTests
         Assert.True(request.IsRepeatable);
         Assert.Null(request.ExpiresAtUtc);
 
-        var response = await provider.ImportDocumentAsync(request);
+        var response = await provider.PreviewDocumentAsync(request);
         Assert.True(response.Length > 1024 * 1024);
         Assert.True(response.IsRepeatable);
         Assert.Null(response.ExpiresAtUtc);
@@ -111,11 +111,15 @@ public sealed class McpManagementContentTests
             CancellationToken cancellationToken = default)
             => Unavailable();
 
-        public ValueTask<SunderContent> ImportCommonAsync(
+        public ValueTask<SunderContent> PreviewCommonAsync(
             CancellationToken cancellationToken = default)
             => Unavailable();
 
-        public async ValueTask<SunderContent> ImportDocumentAsync(
+        public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => Unavailable();
+        public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+        public async ValueTask<SunderContent> PreviewDocumentAsync(
             SunderContent document,
             CancellationToken cancellationToken = default)
         {

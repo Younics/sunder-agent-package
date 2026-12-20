@@ -4,6 +4,7 @@ using SkillsApp::Sunder.Package.Agent.Skills.PackageViews;
 using SkillsApp::Sunder.Package.Agent.Skills.Runtime;
 using SkillsApp::Sunder.Package.Agent.Skills.Services;
 using SkillsApp::Sunder.Package.Agent.Shared.Presentation;
+using SkillsApp::Sunder.Package.Agent.Shared.Importing;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -29,17 +30,30 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
         Assert.Null(viewModel.SelectedSkill);
         Assert.True(viewModel.IsBusy);
         Assert.True(viewModel.HasStatus);
-        Assert.Contains("Importing", viewModel.StatusText, StringComparison.Ordinal);
+        Assert.Contains("Scanning", viewModel.StatusText, StringComparison.Ordinal);
 
         if (fail) gateway.Release.SetException(new IOException("Common folders unavailable."));
         else gateway.Release.SetResult(Enumerable.Range(0, count).Select(index => Skill($"imported-{index}", $"Imported {index}")).ToArray());
         await import.WaitAsync(TimeSpan.FromSeconds(2));
 
+        Assert.Empty(viewModel.Skills);
+        if (count > 0)
+        {
+            var review = viewModel.Review!;
+            Assert.Equal(count, review.Items.Count);
+            review.UnselectAllCommand.Execute(null);
+            Assert.False(review.ConfirmCommand.CanExecute(null));
+            review.SelectAllCommand.Execute(null);
+            Assert.True(review.ConfirmCommand.CanExecute(null));
+            review.Items[0].IsSelected = false;
+            await review.ConfirmCommand.ExecuteAsync(null);
+            Assert.Equal("imported-1", Assert.Single(viewModel.Skills).SkillId);
+            Assert.Null(viewModel.Review);
+        }
         Assert.True(viewModel.IsListActive);
         Assert.Null(viewModel.SelectedSkill);
         Assert.False(viewModel.IsBusy);
         Assert.True(viewModel.HasStatus);
-        Assert.Equal(count, viewModel.Skills.Count);
         if (fail) Assert.True(viewModel.IsStatusError);
         else if (count == 0) Assert.True(viewModel.IsStatusWarning);
         else Assert.True(viewModel.IsStatusSuccess);
@@ -60,24 +74,27 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
         Assert.True(viewModel.IsDetailActive);
         Assert.Equal(status, viewModel.StatusText);
         Assert.Empty(viewModel.Skills);
+        Assert.Null(viewModel.Review);
+        Assert.Equal(1, gateway.Discards);
     }
 
     [Fact]
-    public async Task CommonImportFailureShowsEarlierCommittedSkillsWithoutLosingTheError()
+    public async Task CancellingCommonImportDiscardsTheReviewAndPreventsLateConfirmation()
     {
         var gateway = new CommonImportGateway();
         using var viewModel = new SkillSettingsViewModel(gateway) { IsCompactLayout = true };
         await viewModel.InitializeAsync();
         var import = viewModel.ImportCommonSkillFoldersCommand.ExecuteAsync(null);
         await gateway.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        gateway.PublishCommittedSkills([Skill("committed", "Committed")]);
-        const string failure = "Imported 1 skill(s) before the failure. The second root is inaccessible.";
-        gateway.Release.SetException(new IOException(failure));
+        gateway.Release.SetResult([Skill("one", "First")]);
         await import.WaitAsync(TimeSpan.FromSeconds(2));
 
-        Assert.Equal("committed", Assert.Single(viewModel.Skills).SkillId);
-        Assert.Equal(failure, viewModel.StatusText);
-        Assert.True(viewModel.IsStatusError);
+        var review = viewModel.Review!;
+        await review.CancelCommand.ExecuteAsync(null);
+        await review.ConfirmCommand.ExecuteAsync(null);
+        Assert.Equal(1, gateway.Discards);
+        Assert.Empty(await gateway.ListAsync());
+        Assert.Null(viewModel.Review);
         Assert.True(viewModel.IsListActive);
         Assert.False(viewModel.IsBusy);
     }
@@ -88,15 +105,22 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
         public event Action? SkillsChanged { add { } remove { } }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<IReadOnlyList<InstalledSkillRecord>> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public void PublishCommittedSkills(IReadOnlyList<InstalledSkillRecord> skills) => _skills = skills;
+        public int Discards { get; private set; }
         public Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default) => Task.FromResult(_skills);
-        public async Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonAsync(CancellationToken cancellationToken = default)
+        public async Task<ImportPreview> PreviewCommonAsync(CancellationToken cancellationToken = default)
         {
             Started.TrySetResult();
-            return _skills = await Release.Task;
+            return new(Guid.NewGuid(), (await Release.Task).Select(skill =>
+                new ImportCandidate(skill.SkillId, skill.Name!, "Common folder", false)).ToArray());
         }
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(string url, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalAsync(string path, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public async Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+        {
+            var found = await Release.Task;
+            return _skills = indexes.Select(i => found[i]).ToArray();
+        }
+        public Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default) { Discards++; return Task.CompletedTask; }
+        public Task<ImportPreview> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ImportPreview> PreviewLocalAsync(string path, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteAsync(string skillId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
@@ -142,6 +166,7 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
         await gateway.DelayedDeleteSnapshotStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         await viewModel.ImportLocalFolderAsync("/ignored");
+        await viewModel.Review!.ConfirmCommand.ExecuteAsync(null);
         var created = Assert.Single(viewModel.Skills);
         Assert.Equal("created", created.SkillId);
         Assert.Same(created, viewModel.SelectedSkill);
@@ -284,20 +309,23 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
             return await pending.Response.Task;
         }
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(
+        public Task<ImportPreview> PreviewGitHubAsync(
             string url,
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonAsync(
+        public Task<ImportPreview> PreviewCommonAsync(
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalAsync(
+        public Task<ImportPreview> PreviewLocalAsync(
             string folderPath,
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
+        public Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task DeleteAsync(string skillId, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
@@ -359,18 +387,19 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
             return snapshot;
         }
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(
+        public Task<ImportPreview> PreviewGitHubAsync(
             string url,
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonAsync(
+        public Task<ImportPreview> PreviewCommonAsync(
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalAsync(
-            string folderPath,
-            CancellationToken cancellationToken = default)
+        public Task<ImportPreview> PreviewLocalAsync(string folderPath, CancellationToken cancellationToken = default)
+            => Task.FromResult(new ImportPreview(Guid.NewGuid(), [new("created", "Created skill", "Folder", false)]));
+        public Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
         {
             IReadOnlyList<InstalledSkillRecord> created = [Skill("created", "Created skill")];
             lock (_syncRoot)
@@ -414,23 +443,26 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
             CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<InstalledSkillRecord>>([]);
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(
+        public Task<ImportPreview> PreviewGitHubAsync(
             string url,
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonAsync(
+        public Task<ImportPreview> PreviewCommonAsync(
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public async Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalAsync(
+        public Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public async Task<ImportPreview> PreviewLocalAsync(
             string folderPath,
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _importCount);
             ImportStarted.TrySetResult();
             await ReleaseImport.Task;
-            return [Skill("late", "Late skill")];
+            return new(Guid.NewGuid(), [new("late", "Late skill", "Folder", false)]);
         }
 
         public Task DeleteAsync(string skillId, CancellationToken cancellationToken = default)

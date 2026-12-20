@@ -25,8 +25,7 @@ Compact pagination added `read-compact-transcript` and `read-activity-members` t
 runtime-catalog `2.0.0`; its frozen evidence remains retained. The Agent
 owner and Subagents owner each gain the corresponding two App reads. These are
 read-only, session-scoped projections: no new provider, grant, execution authority
-or package identity is introduced. All fourteen consumers explicitly select the
-reviewed local Agent candidate through Core's package-API tooling.
+or package identity is introduced.
 
 Provider recovery advances `chat-provider` to `3.0.0` (typed failure categories,
 HTTP status and minimum retry timing), `run-control` to `2.0.0` (the same stream
@@ -61,12 +60,35 @@ No new invocation authority or permission to replay mutations is introduced.
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
 | Capabilities | Exact authored sets in `packages.json`, compared to the union of actual target capabilities |
 
-Local and Docker can implement `execution-commands` `1.0.0` alongside
-`execution-target` `2.0.0`. The fixture selects the fresh owner offline, keeping
-every existing contract pin and adding the commands provider import only on those
-two targets. Builds with the checked-in locks still use unary execution. Shell's
-owner-only `shell.commands` provider supplies list and detail reads to the Commands
-view in both builds; live tickets add bounded output reads before process exit.
+The .NET 11 release uses Agent and 2.x extensions at `2.4.0`, Browser at `0.3.0`
+and the published App and SDK at `1.3.0`. All fifteen consumers select the same
+Agent archive, with App and Worker targets for each of the six RIDs. Each lock records
+the exact content identity and 21 inventory entries: 20 public Agent contracts
+and `sunder.stack.contributor`. A lock's inventory describes the owner; the
+consumer's explicit imports determine what it can use or provide.
+
+Every Worker requires `worker-framework-selection.v1`. Earlier Hosts accepted any
+Worker framework during Registry selection. This requirement keeps .NET 11 releases
+out of their update plans, including Files and Web, which have no App target.
+
+Skills and MCP replace the immediate manual import operations in their private
+services with `preview-common` and source-specific previews (`preview-git-hub`,
+`preview-transfer` or `preview-document`). A preview contains display metadata
+and a single-use ID. Only `apply-import` can commit the selected indices from
+that review. `discard-import` is idempotent. The Worker expires a pending review
+after 15 minutes and rechecks existing entries before replacement. MCP parses
+uploaded documents in memory, so it no longer requires `role-local-workspace.v1`.
+Sunder-managed MCP synchronization remains separate. No public API or provider
+audience changes.
+
+Only the Local execution App role adds `system-permissions.v1`. The App Management
+guide requires an explicit user action in the settings view. Completing the guide
+records an acknowledgement; macOS still decides access when a command runs.
+
+Local and Docker implement `execution-commands` `1.0.0` alongside
+`execution-target` `2.0.0`. Only those two targets import the commands provider.
+Shell's owner-only `shell.commands` provider supplies list and detail reads to the
+Commands view; live tickets add bounded output reads before process exit.
 The Agent Worker checks the issuing provider's exact persisted command ticket
 after an uncertain Start reply. A still-reserved ticket is cleaned up; recovery
 never sends another Start. The Shell App uses `theming.v1` for the shared panel
@@ -79,11 +101,8 @@ current run revision. Only a completed queued submission exposes response text.
 While a queued submission waits for an answer, its public state is
 `waiting-for-approval`. An accepted answer moves it to `preparing` until the
 dispatcher resumes the same run.
-The existing locks still select 18 Agent contracts plus `sunder.stack.contributor`.
-The fresh-candidate lane selects all 21 entries and checks the original tuples
-and model projection alongside both additive APIs.
 
-Browser's private panel contract at `0.2.0` retains `list-tabs` and `open-link`.
+Browser's private panel contract at `0.3.0` retains `list-tabs` and `open-link`.
 `watch` streams commands and cancellations to the Browser App; `read-preview`
 delivers only the approved files for an active request. `complete` and `report`
 bind results and tab changes to the current connection. App and Worker check
@@ -99,13 +118,10 @@ omits `role-local-workspace.v1`, confirmed by its generated role closure after t
 storage-validation cleanup. SDK freeze and native/release acceptance remain separate.
 
 Agent and Subagents explicitly opt into `rpc.call-ownership.v1` for activation-owned work.
-The reviewed `packages.json` capability union includes that declaration; the shared
-current-output/archive oracle also requires it on both Worker targets, not merely
-somewhere in the package union. Other families' capability sets, all 31 descriptor/ABI
-records, the fifteen project/package pairs and the 12 App / 15 Worker role counts are
-unchanged. This capability authorizes independent roots while preserving named-parent
-deadlines and the process-wide active depth floor; it does not add service grants or
-resource authority.
+The shared output and archive checks require the capability in `packages.json`
+and on both Worker targets. It authorizes independent roots while preserving
+named-parent deadlines, the process-wide active depth floor and the existing
+service grants and resource authority.
 
 Package Maker's local-project refactor updates only its reviewed private descriptor
 and consumer intent. The dated `qualificationInputs` in the contract record retain
@@ -115,12 +131,11 @@ the refactored package against the reviewed current descriptor. Earlier captures
 are not relabeled as evidence for the refactor.
 
 Builder's reviewed private API retains its original seven methods, including the
-idempotent
-`get-backend-id` read. Start carries that exact backend identity in its job request;
+idempotent `get-backend-id` read. Start carries that exact backend identity in its job request;
 read/cancel require both `jobId` and `expectedBackendId`. A replacement rejects the
 old identity with `agent.builder.backend-changed` rather than acknowledging or
 replaying an old job. Its private descriptor/ABI changes do not alter any of the
-18 public or other 12 private contract records. Its three additional relay methods
+public or other private contract records. Its three additional relay methods
 are `connect-development-app`, `read-development-command`, and
 `complete-development-command`. Connect/complete are idempotent; read is not.
 All three declare only `agent.builder.development-unavailable`; completion carries
@@ -143,7 +158,7 @@ registration ID, account choices and the account's ordered model choices; access
 refresh and identity tokens stay in Worker-owned secrets. The OpenAI Worker uses
 `storage.v1` and `role-local-workspace.v1` for an empty cross-process rotation
 lock. Both services retain their existing methods, audiences and grants. The
-other eleven private and all eighteen public descriptor records are unchanged.
+other private and all public descriptor records are unchanged.
 
 OpenAI Settings adds three owner-only management operations: `get-saved-auth-status`
 reads registrations without refreshing tokens or discovering models; `select-account`
@@ -174,8 +189,8 @@ does not prove that an older App implements these members. Maker's Worker relays
 portable query data; it never references the App-only SDK query type.
 Feedback separately gates semantic view discovery/query, explicit opening and
 native-inclusive scoped capture. Legacy view inspection alone does not advertise
-these implementations. Its addition changes Maker's reviewed capability union,
-not the 18 public or 13 private Agent contract identities/descriptors.
+these implementations. Its addition changes Maker's reviewed capability union
+while preserving the existing contract identities and descriptors.
 
 Removed API: `younics.ai.agent.workspace.path.migrator`, including Local/Docker
 providers and test-only generated providers. No predecessor identity translation
@@ -254,7 +269,7 @@ The verifier consumes a complete index with this shape (all sixteen rows require
     {
       "packageId": "younics.ai.agent",
       "qualification": { "path": "artifacts/current/agent/role-inputs.v1.json", "sha256": "<exact SHA-256>" },
-      "archive": { "path": "artifacts/current/younics.ai.agent.2.0.0.sunderpkg", "sha256": "<exact SHA-256>" }
+      "archive": { "path": "artifacts/current/younics.ai.agent.2.4.0.sunderpkg", "sha256": "<exact SHA-256>" }
     }
   ]
 }
@@ -269,10 +284,12 @@ contact a Registry. Local evidence does not grant native or publication authorit
 Fresh source qualification can select the current Agent archive in a Core-generated
 `obj` lock when its authored version satisfies the reviewed range and prerelease
 policy. The verifier checks that every consumer selects that archive's exact version,
-content identity and public inventory. It checks the `execution-commands` and
-`session-submissions` entries against their reviewed projections. Removing those entries and restoring the locked
-package version must reproduce the original projection byte-for-byte. Only Local and
-Docker add the corresponding provider import.
+content identity and public inventory. Restoring the locked version label in the
+candidate's model projection must reproduce the reviewed bytes. For earlier locks
+that lack `execution-commands` or `session-submissions`, the verifier first checks
+the additional entries against their frozen projections and removes only those
+entries for this comparison. The fixture preserves each consumer's package,
+provider and platform imports.
 
 `--propose` prints `schemaVersion`, `inventorySha256`, all 35 canonical descriptor
 records and qualified-input hashes. Review this output against the authored

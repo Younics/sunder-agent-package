@@ -7,7 +7,6 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using System.Reflection;
 using Sunder.Package.Agent.Tests;
 using Sunder.App.Services;
 using Sunder.Sdk.Abstractions;
@@ -67,10 +66,7 @@ public sealed partial class SettingsLayoutTests
         Control view;
         if (package == "local")
         {
-            var constructor = typeof(LocalExecutionSettingsViewModel).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
-            var model = (LocalExecutionSettingsViewModel)constructor.Invoke([
-                DispatchProxy.Create(constructor.GetParameters()[0].ParameterType, typeof(LocalSettingsObserver))]);
-            view = new LocalExecutionSettingsView(model);
+            view = new LocalExecutionSettingsView(CreateLocalModel());
         }
         else if (package == "mcp")
             view = new AgentMcpSettingsView(new AgentMcpSettingsViewModel(new SettingsLayoutFixtures.McpGateway(), new(new SettingsTaskQueueFixture())));
@@ -114,13 +110,4 @@ public sealed partial class SettingsLayoutTests
         }
     }
 
-    public class LocalSettingsObserver : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? method, object?[]? args)
-            => method?.Name == "GetSettingsAsync"
-                ? ValueTask.FromResult(new LocalExecutionOperationResponse("300",
-                    [new("detected", "POSIX sh", "/synthetic/bin/sh", "posix-sh", true)],
-                    [new("custom", "Custom shell", "/synthetic/bin/custom", "custom", false)], 1))
-                : throw new NotSupportedException("The layout fixture cannot mutate or execute anything.");
-    }
 }

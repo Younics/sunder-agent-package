@@ -1359,8 +1359,7 @@ public sealed class McpRefactorTests
             editor,
             configuration: null!,
             connectionService,
-            oauth: null!,
-            context);
+            oauth: null!);
         using var appGateway = new McpAppRuntimeGateway(
             new McpManagementClient(management),
             NullPackageCallbackClient.Instance);
@@ -2008,7 +2007,7 @@ public sealed class McpRefactorTests
             using var cancellation = new CancellationTokenSource();
             await cancellation.CancelAsync();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => importer.ImportFileAsync(path, cancellation.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => importer.PreviewFilesAsync([path], cancellation.Token));
             Assert.Empty(await catalog.ListServersAsync());
         }
         finally
@@ -2223,8 +2222,7 @@ public sealed class McpRefactorTests
             new McpSettingsEditorService(catalog),
             configuration,
             new McpServerConnectionService(catalog, connections, oauthService: null),
-            new McpOAuthCoordinator(oauthService: null, connections),
-            context);
+            new McpOAuthCoordinator(oauthService: null, connections));
         var gateway = new McpAppRuntimeGateway(
             new McpManagementClient(management),
             NullPackageCallbackClient.Instance);
@@ -2509,14 +2507,19 @@ public sealed class McpRefactorTests
             CancellationToken cancellationToken = default)
             => service.DeleteAsync(serverId, cancellationToken);
 
-        public ValueTask<SunderContent> ImportCommonAsync(
+        public ValueTask<SunderContent> PreviewCommonAsync(
             CancellationToken cancellationToken = default)
-            => service.ImportCommonAsync(cancellationToken);
+            => service.PreviewCommonAsync(cancellationToken);
 
-        public ValueTask<SunderContent> ImportDocumentAsync(
+        public ValueTask<SunderContent> PreviewDocumentAsync(
             SunderContent document,
             CancellationToken cancellationToken = default)
-            => service.ImportDocumentAsync(document, cancellationToken);
+            => service.PreviewDocumentAsync(document, cancellationToken);
+
+        public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => service.ApplyImportAsync(id, indexes, cancellationToken);
+        public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+            => service.DiscardImportAsync(id, cancellationToken);
 
         public ValueTask<SunderContent> DiscoverAsync(
             string serverId,

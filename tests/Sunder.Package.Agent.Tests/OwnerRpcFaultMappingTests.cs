@@ -124,8 +124,7 @@ public sealed class OwnerRpcFaultMappingTests
             mcpEditor,
             mcpConfiguration,
             mcpConnectionService,
-            new McpOAuthCoordinator(oauthService: null, mcpConnections),
-            package.Context);
+            new McpOAuthCoordinator(oauthService: null, mcpConnections));
         var mcpFailure = await Assert.ThrowsAsync<SunderRpcException>(() => InvokeAsync(
             "younics.ai.agent.mcp",
             mcp,

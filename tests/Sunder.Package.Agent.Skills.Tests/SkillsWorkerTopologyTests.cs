@@ -185,19 +185,23 @@ public sealed class SkillsWorkerTopologyTests
         return root;
     }
 
-    private sealed class NullOwnerClient : ISkillsManagementService
+    private class NullOwnerClient : ISkillsManagementService
     {
         public ValueTask<SunderContent> QueryAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
-        public ValueTask<SunderContent> ImportGitHubAsync(string url, CancellationToken cancellationToken = default)
+        public ValueTask<SunderContent> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
-        public ValueTask<SunderContent> ImportCommonAsync(CancellationToken cancellationToken = default)
+        public ValueTask<SunderContent> PreviewCommonAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
-        public ValueTask<SunderContent> ImportTransferAsync(string transferId, CancellationToken cancellationToken = default)
+        public ValueTask<SunderContent> PreviewTransferAsync(string transferId, CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
+        public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => QueryAsync(cancellationToken);
+        public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
         public ValueTask DeleteAsync(string skillId, CancellationToken cancellationToken = default)
             => ValueTask.FromException(new InvalidOperationException("Runtime is unavailable."));
-        public async IAsyncEnumerable<long> ChangesAsync(
+        public virtual async IAsyncEnumerable<long> ChangesAsync(
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
@@ -205,7 +209,7 @@ public sealed class SkillsWorkerTopologyTests
         }
     }
 
-    private sealed class ReconnectingOwnerClient : ISkillsManagementService
+    private sealed class ReconnectingOwnerClient : NullOwnerClient
     {
         private int _subscriptionCount;
 
@@ -213,17 +217,7 @@ public sealed class SkillsWorkerTopologyTests
         internal TaskCompletionSource SecondSubscriptionStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<SunderContent> QueryAsync(CancellationToken cancellationToken = default)
-            => ValueTask.FromException<SunderContent>(new NotSupportedException());
-        public ValueTask<SunderContent> ImportGitHubAsync(string url, CancellationToken cancellationToken = default)
-            => ValueTask.FromException<SunderContent>(new NotSupportedException());
-        public ValueTask<SunderContent> ImportCommonAsync(CancellationToken cancellationToken = default)
-            => ValueTask.FromException<SunderContent>(new NotSupportedException());
-        public ValueTask<SunderContent> ImportTransferAsync(string transferId, CancellationToken cancellationToken = default)
-            => ValueTask.FromException<SunderContent>(new NotSupportedException());
-        public ValueTask DeleteAsync(string skillId, CancellationToken cancellationToken = default)
-            => ValueTask.FromException(new NotSupportedException());
-        public async IAsyncEnumerable<long> ChangesAsync(
+        public override async IAsyncEnumerable<long> ChangesAsync(
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var subscription = Interlocked.Increment(ref _subscriptionCount);

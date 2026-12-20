@@ -1,4 +1,5 @@
 using Sunder.Package.Agent.Mcp.Services;
+using Sunder.Package.Agent.Shared.Importing;
 
 namespace Sunder.Package.Agent.Mcp.Runtime;
 
@@ -13,8 +14,10 @@ internal interface IMcpManagementGateway
     Task<McpEditorDocument> SaveAsync(ParsedMcpServerConfiguration parsed, CancellationToken cancellationToken = default);
     Task DeleteAsync(string serverId, CancellationToken cancellationToken = default);
     Task<McpConfigurationImportResult> InitializeAsync(CancellationToken cancellationToken = default);
-    Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default);
-    Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default);
+    Task<ImportPreview> PreviewCommonAsync(CancellationToken cancellationToken = default);
+    Task<ImportPreview> PreviewFileAsync(string filePath, CancellationToken cancellationToken = default);
+    Task<McpConfigurationImportResult> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default);
+    Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default);
     Task<McpConnectionPresentation> DiscoverAsync(ConfiguredMcpServerRecord server, bool reconnect, CancellationToken cancellationToken);
     Task<McpConnectionPresentation> DisconnectAsync(string serverId, CancellationToken cancellationToken = default);
     Task<McpConnectionPresentation> GetPresentationAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken = default);
@@ -35,7 +38,8 @@ internal sealed record McpProjection(
     McpEditorDocument? Document = null,
     McpConnectionPresentation? Presentation = null,
     McpConfigurationImportResult? ImportResult = null,
-    IReadOnlyList<string>? ToolNames = null);
+    IReadOnlyList<string>? ToolNames = null,
+    ImportPreview? Preview = null);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum McpChangeKind

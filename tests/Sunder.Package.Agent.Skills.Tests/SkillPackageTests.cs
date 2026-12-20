@@ -154,6 +154,12 @@ public sealed class SkillPackageTests
         Assert.Equal("docs-skill", record.SkillId);
         Assert.Equal("main", record.SourceRef);
         Assert.True(File.Exists(Path.Combine(store.GetSkillRootPath(record), "references", "guide.md")));
+
+        var review = await importer.PreviewGitHubAsync("https://github.com/acme/repo/blob/main/skills/docs/SKILL.md?token=private#section", default);
+        var replacement = Assert.Single(review.Items);
+        Assert.True(replacement.ReplacesExisting);
+        Assert.Equal(record.SkillId, replacement.Key);
+        Assert.Equal(record.SourceUri, Assert.Single(await importer.ApplyImportAsync(review.Id, [0], default)).SourceUri);
     }
 
     [Fact]
@@ -175,7 +181,7 @@ public sealed class SkillPackageTests
     }
 
     [Fact]
-    public async Task ImportLocalSkillsAsync_ImportsNestedSkillFolders()
+    public async Task LocalSkillReview_ImportsOnlySelectedNestedFolders()
     {
         var root = CreateTempRoot();
         try
@@ -201,11 +207,14 @@ public sealed class SkillPackageTests
             var store = new SkillStore(context);
             var importer = new SkillImportService(store, new TestGitHubSkillClient(), context);
 
-            var imported = await importer.ImportLocalSkillsAsync(source);
-
-            Assert.Equal(2, imported.Count);
-            Assert.NotNull(store.GetSkill("one"));
+            var preview = await importer.PreviewTransferAsync(importer.BeginTransfer(default), source, default);
+            Assert.Equal(["one", "two"], preview.Items.Select(item => item.Key));
+            Assert.Empty(store.ListSkills());
+            var imported = await importer.ApplyImportAsync(preview.Id, [1], default);
+            Assert.Equal("two", Assert.Single(imported).SkillId);
+            Assert.Null(store.GetSkill("one"));
             Assert.NotNull(store.GetSkill("two"));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(store.ImportStagingRootPath));
         }
         finally
         {
@@ -226,6 +235,8 @@ public sealed class SkillPackageTests
             {
                 ["skills/meshy-3d-generation/SKILL.md"] = "---\nname: meshy-3d-generation\ndescription: Generate 3D assets.\n---\n# Meshy 3D Generation",
                 ["skills/meshy-openclaw/SKILL.md"] = "---\nname: meshy-openclaw\ndescription: OpenClaw workflows.\n---\n# Meshy OpenClaw",
+                ["skills/meshy-openclaw/references/guide.md"] = "chosen guide",
+                ["skills/meshy-openclaw-extra/sibling.md"] = "outside the skill",
             });
             gitHub.AddFolder("meshy-dev", "meshy-3d-agent", "main", "skills/meshy-3d-generation", "abc123", new Dictionary<string, string>
             {
@@ -234,15 +245,24 @@ public sealed class SkillPackageTests
             gitHub.AddFolder("meshy-dev", "meshy-3d-agent", "main", "skills/meshy-openclaw", "abc123", new Dictionary<string, string>
             {
                 ["SKILL.md"] = "---\nname: meshy-openclaw\ndescription: OpenClaw workflows.\n---\n# Meshy OpenClaw",
+                ["references/guide.md"] = "chosen guide",
             });
             var importer = new SkillImportService(store, gitHub, context);
 
-            var imported = await importer.ImportGitHubAsync("https://github.com/meshy-dev/meshy-3d-agent");
+            var preview = await importer.PreviewGitHubAsync("https://github.com/meshy-dev/meshy-3d-agent", default);
+            Assert.Empty(store.ListSkills());
+            Assert.Equal(2, preview.Items.Count);
+            Assert.Equal(1, gitHub.Listings);
+            var imported = await importer.ApplyImportAsync(preview.Id, [0, 1], default);
 
             Assert.Equal(2, imported.Count);
             Assert.NotNull(store.GetSkill("meshy-3d-generation"));
             Assert.NotNull(store.GetSkill("meshy-openclaw"));
             Assert.All(imported, skill => Assert.Equal("github", skill.SourceKind));
+            Assert.All(imported, skill => Assert.Equal("abc123", skill.ResolvedCommitSha));
+            var path = store.GetSkillRootPath(store.GetSkill("meshy-openclaw")!);
+            Assert.Equal("chosen guide", await File.ReadAllTextAsync(Path.Combine(path, "references", "guide.md")));
+            Assert.Equal(2, Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Count());
         }
         finally
         {
@@ -343,10 +363,12 @@ public sealed class SkillPackageTests
             await viewModel.InitializeAsync();
 
             await viewModel.ImportLocalFolderAsync(source);
+            Assert.Empty(store.ListSkills());
+            await viewModel.Review!.ConfirmCommand.ExecuteAsync(null);
 
             Assert.True(viewModel.IsDetailActive);
             Assert.Equal("docs-skill", viewModel.SelectedSkill?.SkillId);
-            Assert.Equal("Imported local skill folder.", viewModel.StatusText);
+            Assert.Equal("Imported skill.", viewModel.StatusText);
             Assert.True(viewModel.IsStatusSuccess);
             Assert.False(viewModel.IsStatusWarning);
             Assert.False(viewModel.IsStatusError);
@@ -391,6 +413,7 @@ public sealed class SkillPackageTests
             viewModel.NewSkillCommand.Execute(null);
 
             await viewModel.ImportLocalFolderAsync(source);
+            await viewModel.Review!.ConfirmCommand.ExecuteAsync(null);
 
             Assert.False(viewModel.IsDetailActive);
             Assert.Null(viewModel.SelectedSkill);
@@ -521,7 +544,7 @@ public sealed class SkillPackageTests
             var context = new TestPackageContext(Path.Combine(root, "install"));
             var store = new SkillStore(context);
             var importer = new SkillImportService(store, githubClient, context);
-            await importer.ImportGitHubFolderAsync(githubUrl);
+            await importer.ImportGitHubFolderAsync(githubUrl + "?token=private#fragment");
             var contributor = new SkillStackContributor(store, importer, context);
 
             var item = Assert.Single(await contributor.ListExportItemsAsync(
@@ -535,6 +558,7 @@ public sealed class SkillPackageTests
             Assert.Equal("github-skill.docs-skill", fragment.FragmentId);
             Assert.Null(fragment.Files);
             Assert.Contains(githubUrl, fragment.JsonPayload, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("private", fragment.JsonPayload, StringComparison.Ordinal);
             Assert.DoesNotContain("references/guide.md", fragment.JsonPayload, StringComparison.OrdinalIgnoreCase);
         }
         finally
@@ -858,6 +882,7 @@ public sealed class SkillPackageTests
     {
         private readonly Dictionary<string, TestGitHubFolder> _folders = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _defaultBranches = new(StringComparer.OrdinalIgnoreCase);
+        public int Listings { get; private set; }
 
         public void AddFolder(
             string owner,
@@ -887,6 +912,7 @@ public sealed class SkillPackageTests
 
         public Task<IReadOnlyList<GitHubSkillFile>> ListFilesAsync(GitHubSkillFolder folder, CancellationToken cancellationToken = default)
         {
+            Listings++;
             var testFolder = FindFolder(folder);
             return Task.FromResult<IReadOnlyList<GitHubSkillFile>>(testFolder.Files
                 .Select(pair => new GitHubSkillFile(pair.Key, CombineGitHubPath(folder.FolderPath, pair.Key), pair.Value.Length))
@@ -894,7 +920,12 @@ public sealed class SkillPackageTests
         }
 
         public Task<byte[]> ReadFileAsync(GitHubSkillFolder folder, GitHubSkillFile file, CancellationToken cancellationToken = default)
-            => Task.FromResult(FindFolder(folder).Files[file.RelativePath]);
+        {
+            var original = FindFolder(folder);
+            Assert.Equal(original.Folder.CommitSha, folder.CommitSha);
+            Assert.Equal(CombineGitHubPath(folder.FolderPath, file.RelativePath), file.RepositoryPath);
+            return Task.FromResult(original.Files[file.RelativePath]);
+        }
 
         private TestGitHubFolder? FindFolder(GitHubSkillFolderRequest request)
             => _folders.GetValueOrDefault(Key(request.Owner, request.Repo, request.Ref, request.FolderPath))

@@ -180,7 +180,7 @@ public sealed class GitHubSkillClientTests
         });
         using var client = new GitHubSkillClient(httpClient);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<SkillsWorker::Sunder.Package.Agent.Skills.Runtime.SkillOwnerOperationException>(() =>
             client.TryGetDefaultBranchAsync("owner", "repo"));
 
         Assert.Contains("rate limit", exception.Message, StringComparison.OrdinalIgnoreCase);

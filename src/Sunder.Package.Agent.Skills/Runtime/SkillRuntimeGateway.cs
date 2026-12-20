@@ -69,13 +69,13 @@ internal sealed partial class SkillAppRuntimeGateway :
     public async Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default)
         => (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
 
-    public async Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(string url, CancellationToken cancellationToken = default)
-        => await ReadImportedAsync(_client.ImportGitHubAsync(url, cancellationToken), cancellationToken);
+    public Task<ImportPreview> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default)
+        => ReadPreviewAsync(_client.PreviewGitHubAsync(url, cancellationToken), cancellationToken);
 
-    public async Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonAsync(CancellationToken cancellationToken = default)
-        => await ReadImportedAsync(_client.ImportCommonAsync(cancellationToken), cancellationToken);
+    public Task<ImportPreview> PreviewCommonAsync(CancellationToken cancellationToken = default)
+        => ReadPreviewAsync(_client.PreviewCommonAsync(cancellationToken), cancellationToken);
 
-    public async Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalAsync(
+    public async Task<ImportPreview> PreviewLocalAsync(
         string folderPath,
         CancellationToken cancellationToken = default)
     {
@@ -121,8 +121,8 @@ internal sealed partial class SkillAppRuntimeGateway :
                 hash));
             uploadedPaths.Add(manifestPath);
             await _context.Storage.Files.WriteAsync(manifestPath, manifest, cancellationToken).ConfigureAwait(false);
-            return await ReadImportedAsync(
-                _client.ImportTransferAsync(transferId, cancellationToken),
+            return await ReadPreviewAsync(
+                _client.PreviewTransferAsync(transferId, cancellationToken),
                 cancellationToken);
         }
         finally
@@ -143,15 +143,21 @@ internal sealed partial class SkillAppRuntimeGateway :
     public async Task DeleteAsync(string skillId, CancellationToken cancellationToken = default)
         => await _client.DeleteAsync(skillId, cancellationToken).ConfigureAwait(false);
 
-    private static async Task<IReadOnlyList<InstalledSkillRecord>> ReadImportedAsync(
-        ValueTask<SunderContent> result,
-        CancellationToken cancellationToken)
+    private static async Task<ImportPreview> ReadPreviewAsync(ValueTask<SunderContent> result, CancellationToken token)
+        => (await SkillProjectionContent.ReadAsync(result, token).ConfigureAwait(false)).Preview
+            ?? throw new InvalidDataException("The Skills runtime returned no import review.");
+
+    public async Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+        => await _client.DiscardImportAsync(id, cancellationToken).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(
+        Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
     {
+        var result = _client.ApplyImportAsync(id, indexes, cancellationToken);
         var projection = await SkillProjectionContent.ReadAsync(result, cancellationToken)
             .ConfigureAwait(false);
-        return projection.Skills
-            .Where(skill => projection.ImportedSkillIds.Contains(skill.SkillId, StringComparer.OrdinalIgnoreCase))
-            .ToArray();
+        var importedIds = projection.ImportedSkillIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return projection.Skills.Where(skill => importedIds.Contains(skill.SkillId)).ToArray();
     }
 
     private static async Task CreateBoundedArchiveAsync(
@@ -251,30 +257,45 @@ internal sealed partial class SkillRuntimeHandler(
     }
 
     [SunderMethod(Errors = ["skills.owner.operation-failed"])]
-    public ValueTask<SunderContent> ImportGitHubAsync(string url, CancellationToken token = default)
-        => ImportAsync(() => importer.ImportGitHubAsync(Require(url), token));
+    public ValueTask<SunderContent> PreviewGitHubAsync(string url, CancellationToken token = default)
+        => ProjectAsync(async () => new([], [], await importer.PreviewGitHubAsync(Require(url), token).ConfigureAwait(false)));
 
     [SunderMethod(Errors = ["skills.owner.operation-failed"])]
-    public ValueTask<SunderContent> ImportCommonAsync(CancellationToken token = default)
-        => ImportAsync(() => importer.ImportCommonSkillFoldersAsync(token));
+    public ValueTask<SunderContent> PreviewCommonAsync(CancellationToken token = default)
+        => ProjectAsync(async () => new([], [], await importer.PreviewCommonAsync(token).ConfigureAwait(false)));
 
     [SunderMethod(Errors = ["skills.owner.operation-failed"])]
-    public ValueTask<SunderContent> ImportTransferAsync(string transferId, CancellationToken token = default)
-        => ImportAsync(() => ImportTransferCoreAsync(Require(transferId), token));
+    public ValueTask<SunderContent> PreviewTransferAsync(string transferId, CancellationToken token = default)
+        => ProjectAsync(async () => new([], [], await PreviewTransferCoreAsync(Require(transferId), token).ConfigureAwait(false)));
 
-    private async ValueTask<SunderContent> ImportAsync(Func<Task<IReadOnlyList<InstalledSkillRecord>>> import)
+    [SunderMethod(Errors = ["skills.owner.operation-failed"])]
+    public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token = default)
+        => ProjectAsync(async () =>
+        {
+            var imported = await importer.ApplyImportAsync(id, indexes, token).ConfigureAwait(false);
+            return Project(imported.Select(skill => skill.SkillId).ToArray());
+        });
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public ValueTask DiscardImportAsync(Guid id, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        importer.DiscardImport(id);
+        return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask<SunderContent> ProjectAsync(Func<Task<SkillProjection>> operation)
     {
         try
         {
-            var imported = await import().ConfigureAwait(false);
-            return SkillProjectionContent.Create(Project(imported.Select(skill => skill.SkillId).ToArray()));
+            return SkillProjectionContent.Create(await operation().ConfigureAwait(false));
         }
         catch (SkillOwnerOperationException error)
         {
             if (error is SkillImportOperationException importError)
                 _logger.LogWarning("Skill import failed: phase={ImportPhase}; path={ImportPath}; exceptionType={ExceptionType}; completedCount={CompletedCount}; nativeError={NativeError}; reason={FailureMessage}",
                     importError.Phase, importError.SourcePath, importError.InnerException?.GetType().FullName,
-                    importError.CompletedCount, (importError.InnerException?.InnerException as System.ComponentModel.Win32Exception)?.NativeErrorCode,
+                    0, (importError.InnerException?.InnerException as System.ComponentModel.Win32Exception)?.NativeErrorCode,
                     importError.FailureMessage);
             throw OwnerJson.Map(error);
         }
@@ -306,7 +327,7 @@ internal sealed partial class SkillRuntimeHandler(
         finally { store.SkillsChanged -= Changed; channel.Writer.TryComplete(); }
     }
 
-    private async Task<IReadOnlyList<InstalledSkillRecord>> ImportTransferCoreAsync(
+    private async Task<ImportPreview> PreviewTransferCoreAsync(
         string transferId,
         CancellationToken cancellationToken)
     {
@@ -315,6 +336,8 @@ internal sealed partial class SkillRuntimeHandler(
             throw new SkillOwnerOperationException("The skill transfer id is invalid.");
         }
 
+        // Reading and unpacking a transfer can outlive a later settings scan.
+        var scan = importer.BeginTransfer(cancellationToken);
         await OrphanedTransferCleanup.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         var root = $"skill-import-transfers/{transferId}";
@@ -357,7 +380,7 @@ internal sealed partial class SkillRuntimeHandler(
 
                 await ExtractBoundedArchiveAsync(archivePath, stagingRoot, cancellationToken)
                     .ConfigureAwait(false);
-                return await importer.ImportTransferredSkillsAsync(stagingRoot, cancellationToken).ConfigureAwait(false);
+                return await importer.PreviewTransferAsync(scan, stagingRoot, cancellationToken).ConfigureAwait(false);
             }
             finally
             {

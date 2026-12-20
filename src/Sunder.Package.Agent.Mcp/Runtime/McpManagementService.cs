@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Sunder.Package.Agent.Mcp.Services;
-using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
@@ -15,8 +14,7 @@ internal sealed partial class McpManagementService(
     McpSettingsEditorService editor,
     McpConfigurationCoordinator configuration,
     McpServerConnectionService connections,
-    McpOAuthCoordinator oauth,
-    IPackageContext context)
+    McpOAuthCoordinator oauth)
 {
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> CatalogAsync(CancellationToken token = default)
@@ -55,30 +53,33 @@ internal sealed partial class McpManagementService(
         });
 
     [SunderMethod(Errors = ["mcp.management.failed"])]
-    public ValueTask<SunderContent> ImportCommonAsync(CancellationToken token = default)
-        => ProjectAsync(async () => new McpProjection(ImportResult: await configuration.ImportCommonAsync(token)));
+    public ValueTask<SunderContent> PreviewCommonAsync(CancellationToken token = default)
+        => ProjectAsync(async () => new McpProjection(Preview: await configuration.Imports.PreviewCommonAsync(token)));
 
     [SunderMethod(Errors = ["mcp.management.failed"])]
-    public ValueTask<SunderContent> ImportDocumentAsync(SunderContent document, CancellationToken token = default)
+    public ValueTask<SunderContent> PreviewDocumentAsync(SunderContent document, CancellationToken token = default)
         => ProjectAsync(async () =>
         {
-            var text = await McpManagementContent.ReadDocumentAsync(document, token).ConfigureAwait(false);
-            if (text.Length > 1024 * 1024)
+            if (document.Length > McpManagementContent.MaxImportBytes)
                 throw new McpManagementOperationException("The MCP configuration document exceeds the 1 MB import limit.");
-            var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(document.FileName) ? "mcp-import.json" : document.FileName);
-            var path = context.Storage.RoleLocalWorkspace.GetLocalPath($"mcp-import/{Guid.NewGuid():N}/{safeName}");
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            try
-            {
-                await File.WriteAllTextAsync(path, text, token).ConfigureAwait(false);
-                return new McpProjection(ImportResult: await configuration.ImportFileAsync(path, token).ConfigureAwait(false));
-            }
-            finally
-            {
-                try { Directory.Delete(Path.GetDirectoryName(path)!, recursive: true); }
-                catch { /* Temporary import cleanup must not replace the operation outcome. */ }
-            }
+            var name = Path.GetFileName(document.FileName?.Replace('\\', '/'));
+            if (string.IsNullOrWhiteSpace(name)) name = "mcp-import.json";
+            return new McpProjection(Preview: await configuration.Imports.PreviewDocumentAsync(
+                name, ct => McpManagementContent.ReadDocumentAsync(document, ct), token).ConfigureAwait(false));
         });
+
+    [SunderMethod(Errors = ["mcp.management.failed"])]
+    public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token = default)
+        => ProjectAsync(async () => new McpProjection(ImportResult:
+            await configuration.Imports.ApplyImportAsync(id, indexes, token).ConfigureAwait(false)));
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public ValueTask DiscardImportAsync(Guid id, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        configuration.Imports.DiscardImport(id);
+        return ValueTask.CompletedTask;
+    }
 
     [SunderMethod(Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> DiscoverAsync(string serverId, bool reconnect, CancellationToken token = default)

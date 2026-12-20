@@ -1,5 +1,6 @@
 extern alias SkillsWorker;
 
+using SkillsWorker::Sunder.Package.Agent.Shared.Importing;
 using SkillsWorker::Sunder.Package.Agent.Skills.Services;
 using Sunder.Package.Agent.TestSupport;
 using Sunder.Sdk.Abstractions;
@@ -377,8 +378,10 @@ public sealed class SkillImportReplacementTests
         }
     }
 
-    [Fact]
-    public async Task GitHubImport_UsesOneAbsoluteDeadlineAcrossClientCalls()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GitHubImport_UsesOneAbsoluteDeadlineAcrossClientCalls(bool review)
     {
         var root = Path.Combine(Path.GetTempPath(), "sunder-skill-github-deadline-tests", Guid.NewGuid().ToString("N"));
         try
@@ -394,7 +397,10 @@ public sealed class SkillImportReplacementTests
                 gitHubImportTimeout: TimeSpan.FromMilliseconds(100),
                 gitHubImportTimeProvider: clock);
             using var caller = new CancellationTokenSource();
-            var import = importer.ImportGitHubFolderAsync("https://github.com/owner/repo/tree/main/skill", caller.Token);
+            const string url = "https://github.com/owner/repo/tree/main/skill";
+            Task import = review
+                ? importer.PreviewGitHubAsync(url, caller.Token)
+                : importer.ImportGitHubFolderAsync(url, caller.Token);
             var watchdog = TimeSpan.FromSeconds(2);
             try
             {
@@ -407,7 +413,16 @@ public sealed class SkillImportReplacementTests
 
                 // Listing has had only 30 ms when the original 100 ms expires.
                 clock.Advance(TimeSpan.FromMilliseconds(1));
-                await Assert.ThrowsAsync<TimeoutException>(() => import).WaitAsync(watchdog);
+                if (review)
+                {
+                    var error = await Assert.ThrowsAsync<SkillsWorker::Sunder.Package.Agent.Skills.Runtime.SkillOwnerOperationException>(
+                        () => import).WaitAsync(watchdog);
+                    Assert.IsType<TimeoutException>(error.InnerException);
+                }
+                else
+                {
+                    await Assert.ThrowsAsync<TimeoutException>(() => import).WaitAsync(watchdog);
+                }
                 Assert.True(client.ListStarted.Task.IsCompletedSuccessfully);
             }
             finally
@@ -692,7 +707,9 @@ public sealed class SkillImportReplacementTests
                 }
             });
 
-            await Assert.ThrowsAsync<IOException>(() => faulting.ImportLocalSkillsAsync(batch));
+            var preview = await faulting.PreviewTransferAsync(faulting.BeginTransfer(default), batch, default);
+            Assert.All(preview.Items, item => Assert.True(item.ReplacesExisting));
+            await Assert.ThrowsAsync<IOException>(() => faulting.ApplyImportAsync(preview.Id, [0, 1], default));
 
             Assert.Equal("old one", await ReadResourceAsync(store, "one"));
             Assert.Equal("old two", await ReadResourceAsync(store, "two"));
@@ -702,6 +719,71 @@ public sealed class SkillImportReplacementTests
         {
             TryDeleteDirectory(root);
         }
+    }
+
+    [Fact]
+    public async Task ReviewExpiresAndInvalidOrCancelledSelectionsCannotBeReplayed()
+    {
+        var clock = new ManualTimeProvider();
+        var cleaned = new List<int>();
+        using var pending = new PendingImport<int>(message => new InvalidOperationException(message), cleaned.Add, clock);
+        Guid Scan() => pending.Publish(pending.BeginScan(default), [(new("One", "One", "A", false), 1), (new("one", "One", "B", false), 2)]).Id;
+        Task<int> Import(Guid id, int[] indexes, CancellationToken token = default)
+            => pending.ApplyAsync(id, indexes, (selected, _) => Task.FromResult(selected[0]), token);
+
+        var expires = Scan();
+        clock.Advance(TimeSpan.FromMinutes(15));
+        Assert.Equal([1, 2], cleaned);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Import(expires, [0]));
+        foreach (var indexes in new int[][] { [], [-1], [2], [0, 0], [0, 1] })
+        {
+            var id = Scan();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Import(id, indexes));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Import(id, [1]));
+            Assert.Null(clock.TimeUntilNextTimer);
+        }
+        var cancelled = Scan();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Import(cancelled, [0], new CancellationToken(true)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Import(cancelled, [0]));
+        var slow = pending.BeginScan(default);
+        var current = Scan();
+        Assert.Throws<InvalidOperationException>(() => pending.Publish(slow, []));
+        pending.Discard(cancelled);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Import(Guid.Empty, [0]));
+        Assert.Equal(2, await Import(current, [1]));
+        Scan();
+        pending.Dispose();
+        Assert.Null(clock.TimeUntilNextTimer);
+        Assert.Equal(Enumerable.Repeat(new[] { 1, 2 }, 9).SelectMany(pair => pair), cleaned);
+    }
+
+    [Fact]
+    public async Task ReviewRejectsStaleInstalledStateAndStagedChangesAndReleasesEveryDirectory()
+    {
+        var root = Directory.CreateTempSubdirectory("sunder-skills-review-").FullName;
+        try
+        {
+            var context = new TestPackageContext(Path.Combine(root, "install"));
+            var store = new SkillStore(context);
+            using var importer = new SkillImportService(store, new UnusedGitHubSkillClient(), context);
+            var source = CreateSkillSource(root, "new", "2.0.0", "reviewed", "one");
+            Task<ImportPreview> Scan() => importer.PreviewTransferAsync(importer.BeginTransfer(default), source, default);
+            var preview = await Scan();
+            await importer.ImportLocalFolderAsync(CreateSkillSource(root, "other", "1.0.0", "concurrent", "one"));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => importer.ApplyImportAsync(preview.Id, [0], default));
+            var second = await Scan();
+            var stage = Assert.Single(Directory.EnumerateDirectories(store.ImportStagingRootPath));
+            await File.AppendAllTextAsync(Path.Combine(stage, "SKILL.md"), "tampered");
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => importer.ApplyImportAsync(second.Id, [0], default));
+            var abandoned = await Scan();
+            var replacement = await Scan();
+            Assert.Single(Directory.EnumerateDirectories(store.ImportStagingRootPath));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => importer.ApplyImportAsync(abandoned.Id, [0], default));
+            importer.DiscardImport(replacement.Id);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(store.ImportStagingRootPath));
+            Assert.Equal("concurrent", await ReadResourceAsync(store, "one"));
+        }
+        finally { TryDeleteDirectory(root); }
     }
 
     [Fact]
@@ -1058,7 +1140,7 @@ public sealed class SkillImportReplacementTests
         public Task<GitHubSkillFolder?> TryGetFolderAsync(
             GitHubSkillFolderRequest request,
             CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
+            => TryGetSkillFolderAsync(request, cancellationToken);
 
         public async Task<GitHubSkillFolder?> TryGetSkillFolderAsync(
             GitHubSkillFolderRequest request,

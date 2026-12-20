@@ -37,7 +37,7 @@ public sealed class McpManagementSourceMigrationTests
             new McpEcosystemConfigurationImporter(catalog),
             syncService: null);
         var oauth = new McpOAuthCoordinator(oauthService: null, connections);
-        var service = new McpManagementService(catalog, editor, configuration, connectionService, oauth, package.Context);
+        var service = new McpManagementService(catalog, editor, configuration, connectionService, oauth);
         var registration = service.CreateSunderRpcProviderRegistration();
         Assert.Equal("mcp.management", registration.ProviderId);
         using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
@@ -54,7 +54,7 @@ public sealed class McpManagementSourceMigrationTests
         Assert.Empty(await gateway.ListAsync());
         var oversizedImport = Path.Combine(package.RootPath, "oversized-mcp.json");
         await File.WriteAllTextAsync(oversizedImport, new string('x', McpManagementContent.MaximumPayloadBytes + 1));
-        await Assert.ThrowsAsync<InvalidDataException>(() => gateway.ImportFileAsync(oversizedImport));
+        await Assert.ThrowsAsync<InvalidDataException>(() => gateway.PreviewFileAsync(oversizedImport));
         state.FailNextResponseContentRegistration(new IOException("private MCP content failure"));
         var contentFailure = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ListAsync());
         Assert.Equal(SunderRpcErrorKind.ProviderFaulted, contentFailure.Error.Kind);
@@ -79,6 +79,25 @@ public sealed class McpManagementSourceMigrationTests
         }
         await gateway.DeleteAsync("source-server");
         Assert.Empty(await gateway.ListAsync());
+        var configPath = Path.Combine(package.RootPath, "review.json");
+        await File.WriteAllTextAsync(configPath, """
+            {"mcpServers":{
+              "first":{"command":"unselected-command"},
+              "second":{"command":"selected-command","env":{"TOKEN":"private-value"}}
+            }}
+            """);
+        var preview = await gateway.PreviewFileAsync(configPath);
+        Assert.Equal(["first", "second"], preview.Items.Select(i => i.Name));
+        Assert.DoesNotContain("private-value", System.Text.Json.JsonSerializer.Serialize(preview), StringComparison.Ordinal);
+        Assert.Empty(await gateway.ListAsync());
+        File.Delete(configPath);
+        var result = await gateway.ApplyImportAsync(preview.Id, [1]);
+        Assert.Equal(1, result.ImportedCount);
+        var installed = Assert.Single(await catalog.ListServersAsync());
+        Assert.Equal("second", installed.Name);
+        Assert.Equal("private-value", (await catalog.GetEnvironmentVariablesAsync(installed))["TOKEN"]);
+        var replay = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ApplyImportAsync(preview.Id, [0]));
+        Assert.Equal("mcp.management.failed", replay.Error.Code);
         var retirementObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var retirementSubscription = selected.RetirementToken.Register(() => retirementObserved.TrySetResult());
         await state.RetireAsync(service);

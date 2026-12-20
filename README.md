@@ -88,6 +88,19 @@ if **Send with Enter** is on.
 Changing the selector sends nothing. Between queued turns only **Queue** is
 available. **Stop** remains a separate action.
 
+## Import skills and MCP servers
+
+In **Skills**, scan the common folders, choose a local folder or enter a GitHub
+URL. In **MCP**, expand **Import servers** and choose a file or **From other
+apps**. Review the names, sources and replacements before importing. You can
+change individual checkboxes, **Select all** or **Unselect all**. If two
+sources provide the same item, choose one.
+
+**Import selected** saves only the checked items. **Cancel** leaves the installed
+items alone. Reviews expire after 15 minutes. If a selected item changes in
+Sunder while you review it, scan again. Sunder-managed MCP configuration files
+continue to sync automatically.
+
 ## How It Fits Together
 
 Each family has one authored Library project. Core generates isolated exact-RID
@@ -112,6 +125,10 @@ operations retain no-follow filesystem authority, reject links/hard links/device
 transitions and enforce exact scope/approval claims. General shell/process execution
 is outside that guarantee.
 
+On macOS, use **Set up App Management** in Local Execution settings if you
+intend to run commands that modify other apps. Completing the guide records
+that you reviewed setup. macOS controls the actual permission.
+
 Docker accepts local daemon endpoints, binds reuse to daemon/image/mount identity,
 drops capabilities, enables no-new-privileges, bounds CPU/memory/PIDs and disables
 networking by default. Writable mounts, trusted image code and daemon access mean it
@@ -133,6 +150,12 @@ links stay separate from Agent sessions. Workspace previews serve only the
 approved files from an offline snapshot. The `logs` action reports diagnostics
 from the current page. Console capture starts on the first page read and can
 miss messages printed while the page loads.
+
+Browser `0.3.0` adds `press` for pages that handle keyboard events. Pass
+`key` (for example, `ArrowLeft`) or up to 16 `keys`. The events stay in the
+approved document. Some pages ignore synthetic input. When a screenshot is
+unavailable, the Agent can still read the same tab and check the visible text,
+controls and positions of numbers.
 
 Public APIs owned by `younics.ai.agent` retain their independent reviewed versions
 and frozen history; private contracts follow their owning package's version.

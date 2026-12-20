@@ -535,7 +535,7 @@ public sealed partial class AgentRunCoordinatorTests
         var configuration = new McpConfigurationCoordinator(new McpEcosystemConfigurationImporter(catalog), syncService: null);
         var service = new McpManagementService(catalog, new McpSettingsEditorService(catalog), configuration,
             new McpServerConnectionService(catalog, connections, oauthService: null),
-            new McpOAuthCoordinator(oauthService: null, connections), new TestPackageContext(Path.GetTempPath()));
+            new McpOAuthCoordinator(oauthService: null, connections));
         var extensions = new RegressionTestExtensionCatalog();
         extensions.AddGeneratedProvider("younics.ai.agent.mcp", service, service.CreateSunderRpcProviderRegistration());
         var receiver = new GeneratedServiceTestScope(extensions.RpcForCaller("younics.ai.agent.mcp"));

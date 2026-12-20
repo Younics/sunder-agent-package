@@ -2,12 +2,15 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Sunder.Package.Agent.Shared.Importing;
+using Sunder.Package.Agent.Skills.Runtime;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Skills.Services;
 
 internal sealed record StagedSkillSource(
     string RootPath,
+    int FileCount,
+    long TotalBytes,
     IReadOnlyList<string> Warnings) : IDisposable
 {
     public void Dispose() => SkillImportFileSystem.TryDeleteDirectory(RootPath);
@@ -45,6 +48,7 @@ internal sealed class SkillSourceAcquirer(
             _ = BoundedImportIO.ValidateTree(stagingRoot, Limits, cancellationToken);
             return new StagedSkillSource(
                 stagingRoot,
+                selected.Length, selected.Sum(file => file.Length),
                 selected.Length == files.Count ? [] : ["Skipped source-control metadata while staging the skill."]);
         }
         catch (Exception error)
@@ -58,12 +62,13 @@ internal sealed class SkillSourceAcquirer(
 
     public async Task<StagedSkillSource> AcquireGitHubAsync(
         GitHubSkillFolder folder,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<GitHubSkillFile>? listedFiles = null)
     {
         string? stagingRoot = null;
         try
         {
-            var remoteFiles = await gitHubClient.ListFilesAsync(folder, cancellationToken).ConfigureAwait(false);
+            var remoteFiles = listedFiles ?? await gitHubClient.ListFilesAsync(folder, cancellationToken).ConfigureAwait(false);
             var selected = ValidateRemoteFiles(remoteFiles);
             EnsureRootManifest(selected.Select(file => file.RelativePath));
             stagingRoot = CreateStagingRoot();
@@ -92,6 +97,7 @@ internal sealed class SkillSourceAcquirer(
             _ = BoundedImportIO.ValidateTree(stagingRoot, Limits, cancellationToken);
             return new StagedSkillSource(
                 stagingRoot,
+                selected.Count, totalBytes,
                 selected.Count == remoteFiles.Count ? [] : ["Skipped source-control metadata while staging the skill."]);
         }
         catch (Exception error)
@@ -184,7 +190,8 @@ internal static class SkillManifestReader
 internal sealed record PreparedSkillReplacement(
     string StagingRoot,
     string TargetRoot,
-    InstalledSkillRecord Record);
+    InstalledSkillRecord Record,
+    DateTimeOffset? ExpectedUpdate);
 
 internal sealed class SkillBatchReplacementCommitter(
     SkillStore store,
@@ -193,7 +200,8 @@ internal sealed class SkillBatchReplacementCommitter(
     private const int MaxJournalBytes = 16 * 1024 * 1024;
     private static readonly JsonSerializerOptions JournalJsonOptions = new() { WriteIndented = true };
 
-    public IReadOnlyList<InstalledSkillRecord> Commit(IReadOnlyList<PreparedSkillReplacement> replacements)
+    public IReadOnlyList<InstalledSkillRecord> Commit(IReadOnlyList<PreparedSkillReplacement> replacements,
+        bool reviewed = false, CancellationToken token = default)
     {
         if (replacements.Count == 0)
         {
@@ -210,6 +218,13 @@ internal sealed class SkillBatchReplacementCommitter(
 
         using var importTransaction = store.EnterImportTransaction();
         RecoverInterruptedBatch(store);
+        if (reviewed)
+        {
+            var installed = store.ListSkills().ToDictionary(item => item.SkillId, StringComparer.OrdinalIgnoreCase);
+            if (replacements.Any(item => installed.GetValueOrDefault(item.Record.SkillId)?.UpdatedAtUtc != item.ExpectedUpdate))
+                throw new SkillOwnerOperationException("An installed skill changed after the scan. Review the skills again.");
+        }
+        token.ThrowIfCancellationRequested();
         var indexSnapshot = store.CaptureIndexSnapshot();
         var journal = new SkillImportJournal(
             "Prepared",
@@ -226,6 +241,7 @@ internal sealed class SkillBatchReplacementCommitter(
         {
             for (var index = 0; index < replacements.Count; index++)
             {
+                token.ThrowIfCancellationRequested();
                 var entry = journal.Entries[index];
                 BoundedImportIO.ValidateDirectoryPath(entry.StagingRoot);
                 BoundedImportIO.ValidateDirectoryOrMissing(entry.TargetRoot);
@@ -247,6 +263,7 @@ internal sealed class SkillBatchReplacementCommitter(
                 faultInjector?.Invoke(SkillImportFaultPoint.AfterStagedMove);
             }
 
+            token.ThrowIfCancellationRequested();
             store.SaveSkills(replacements.Select(replacement => replacement.Record).ToArray());
             var committedJournal = journal with { Phase = "Committed" };
             WriteJournal(store.ImportJournalPath, committedJournal);

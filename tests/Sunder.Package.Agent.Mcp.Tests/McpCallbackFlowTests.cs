@@ -125,7 +125,7 @@ public sealed class McpCallbackFlowTests
                 new FakeCallbackClient());
 
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                gateway.ImportFileAsync(link, CancellationToken.None));
+                gateway.PreviewFileAsync(link, CancellationToken.None));
         }
         finally
         {
@@ -327,11 +327,15 @@ public sealed class McpCallbackFlowTests
             CancellationToken cancellationToken = default)
             => Unavailable();
 
-        public virtual ValueTask<SunderContent> ImportCommonAsync(
+        public virtual ValueTask<SunderContent> PreviewCommonAsync(
             CancellationToken cancellationToken = default)
             => Unavailable();
 
-        public virtual ValueTask<SunderContent> ImportDocumentAsync(
+        public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => Unavailable();
+        public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+        public virtual ValueTask<SunderContent> PreviewDocumentAsync(
             SunderContent document,
             CancellationToken cancellationToken = default)
             => Unavailable();
