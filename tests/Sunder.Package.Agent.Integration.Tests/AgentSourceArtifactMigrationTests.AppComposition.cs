@@ -57,7 +57,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
                 {{(family == "Mcp" ? "<PackageReference Include=\"Avalonia.AvaloniaEdit\" Version=\"12.0.0\" /><PackageReference Include=\"AvaloniaEdit.TextMate\" Version=\"12.0.0\" />" : "")}}
                 {{(family is "Subagents" or "Agent" ? "<PackageReference Include=\"Avalonia.Controls.ItemsRepeater\" Version=\"12.0.0\" /><PackageReference Include=\"LiveMarkdown.Avalonia\" Version=\"3.2.0\" />" : "")}}
-                {{string.Join("", new[] { name, "Sunder.Sdk", "Sunder.Sdk.Avalonia", "Microsoft.Extensions.Logging.Abstractions" }
+                {{string.Join("", new[] { name, "Sunder.Sdk", "Sunder.Sdk.Avalonia" }
                     .Select(reference => $"<Reference Include=\"{reference}\" HintPath=\"{Escape(Path.Combine(output, reference + ".dll"))}\" />"))}}
               </ItemGroup>
             </Project>

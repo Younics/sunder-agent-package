@@ -187,8 +187,9 @@ public sealed class AgentCatalogSourceMigrationTests
             File.WriteAllText(Path.Combine(root, "Catalog.csproj"), $$"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup><TargetFramework>net11.0</TargetFramework><AssemblyName>AgentCatalogSource</AssemblyName><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><LangVersion>15</LangVersion><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-                  <ItemGroup><Reference Include="Sunder.Sdk" HintPath="{{SecurityElement.Escape(typeof(ISunderRpcClient).Assembly.Location)}}" />
-                    <Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions" HintPath="{{SecurityElement.Escape(typeof(Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructorAttribute).Assembly.Location)}}" /></ItemGroup>
+                  <ItemGroup>
+                    <Reference Include="Sunder.Sdk" HintPath="{{SecurityElement.Escape(typeof(ISunderRpcClient).Assembly.Location)}}" />
+                  </ItemGroup>
                 </Project>
                 """);
             await BuilderSourceMigrationTests.Run(root, "restore", "Catalog.csproj", "--disable-parallel");
