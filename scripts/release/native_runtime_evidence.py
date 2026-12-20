@@ -22,33 +22,36 @@ MAKER_ID = "younics.sunder.package.maker"
 SHELL = "younics.ai.agent.tools.shell"
 LIVE_SHELL_REPORT = "scope/live-shell.json"
 LIVE_SHELL_COMMAND_PROVIDERS = ["younics.ai.agent.execution.docker", "younics.ai.agent.execution.local"]
-LIVE_SHELL_COMPANIONS = {
+LEGACY_SHELL_COMPANIONS = {
     "younics.ai.agent.execution.docker": ("agent-execution-docker", "2.2.1"),
     "younics.ai.agent.execution.local": ("agent-execution-local", "2.2.1"),
     "younics.ai.agent.provider.lmstudio": ("agent-provider-lmstudio", "2.1.1"),
 }
 
 
-def requires_live_shell(package, version):
+def live_shell_companions(package, version):
+    """Bind both staging and retained evidence to the Shell release under test."""
     from agent_release import version as semver
-    return package == SHELL and semver(version) >= semver("2.2.1")
+    if package != SHELL or semver(version) < semver("2.2.1"):
+        return {}
+    if semver(version) < semver("2.4.0-0"):
+        return LEGACY_SHELL_COMPANIONS
+    return {key: (tag, "2.4.0") for key, (tag, _) in LEGACY_SHELL_COMPANIONS.items()}
 
 
-def live_shell_receipt_required(package, records):
-    if package != SHELL:
-        return False
-    row, = (item for item in records if item["packageId"] == SHELL)
-    return requires_live_shell(package, row["archive"].removeprefix(SHELL + ".").removesuffix(".sunderpkg"))
+def archive_version(package, records):
+    row, = (item for item in records if item["packageId"] == package)
+    return row["archive"].removeprefix(package + ".").removesuffix(".sunderpkg")
+
+
+def shell_receipt_companions(package, records):
+    return live_shell_companions(package, archive_version(package, records)) if package == SHELL else {}
 
 
 def browser_panel_required(package, records):
     # Preserve the original report set of releases before Browser had a native panel.
     from agent_release import version as semver
-    if package != BROWSER:
-        return False
-    row, = (item for item in records if item["packageId"] == BROWSER)
-    version = row["archive"].removeprefix(BROWSER + ".").removesuffix(".sunderpkg")
-    return semver(version) >= semver("0.2.0-0")
+    return package == BROWSER and semver(archive_version(package, records)) >= semver("0.2.0-0")
 
 
 def execution_ids(package=None):
@@ -101,7 +104,7 @@ def report_names(mode, rid=None, *, published_app=False, package=None, records=(
             names.append("apps/agent-snapshot/process.txt")
     else:
         names.append("scope/published-registry.json")
-        if live_shell_receipt_required(package, records):
+        if shell_receipt_companions(package, records):
             names.append(LIVE_SHELL_REPORT)
         if package == OWNER:
             names.append("apps/agent-uninstall/process.txt")
@@ -174,7 +177,8 @@ def verify_reports(value, loader):
     else:
         records = value["archives"]
         companions = []
-        if live_shell_receipt_required(package, records):
+        expected_companions = shell_receipt_companions(package, records)
+        if expected_companions:
             report = parse(documents[LIVE_SHELL_REPORT])
             keys(report, "schemaVersion companionArchives journey")
             journey = report["journey"]
@@ -188,10 +192,10 @@ def verify_reports(value, loader):
                     and 900 <= journey["elapsedMilliseconds"] <= 30000 and journey["finalState"] == "canceled",
                     "The installed Shell did not detach, serve, and stop one command")
             companions = report["companionArchives"]
-            require([row["packageId"] for row in companions] == sorted(LIVE_SHELL_COMPANIONS), "Wrong Live Shell companion package set")
+            require([row["packageId"] for row in companions] == sorted(expected_companions), "Wrong Live Shell companion package set")
             for row in companions:
                 keys(row, "packageId archive size sha256")
-                _, version = LIVE_SHELL_COMPANIONS[row["packageId"]]
+                _, version = expected_companions[row["packageId"]]
                 require(row["archive"] == f"{row['packageId']}.{version}.sunderpkg", "Wrong Live Shell companion release")
                 integer(row["size"], 256 * 1024**2, 1)
                 sha(row["sha256"])

@@ -112,7 +112,12 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 
 ## 2.x Compatibility Policy
 
-Each package has its own version. Browser `0.2.0` requires a desktop App with
+Agent and its 2.x extensions move to .NET 11 at `2.4.0`, and Browser at `0.3.0`.
+Use App `1.3.0` or later and update all installed Agent packages together.
+Earlier .NET 10 Workers cannot run on the new Host. Keep your existing package
+data when updating.
+
+Each package has its own version. Browser `0.2.0` and later require a desktop App with
 `native-browser-tabs.v1`. You and the Agent use the same live page. **Take back
 control** stops automation and waits for work already accepted by the tab.
 Pending actions need fresh approval after you take back control.

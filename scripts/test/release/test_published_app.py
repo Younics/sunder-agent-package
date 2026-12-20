@@ -56,6 +56,7 @@ class PublishedAppTests(unittest.TestCase):
             self.assertFalse((target / "app-input.json").exists())
             self.assertFalse((target / approved["name"]).exists())
 
+    @patch.object(app, "release_provenance", fixture_app_release)
     def test_dns_failure_cannot_select_a_different_api_asset(self):
         import subprocess
         with tempfile.TemporaryDirectory() as temporary:

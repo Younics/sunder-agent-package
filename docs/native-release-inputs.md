@@ -207,6 +207,10 @@ The report binds the exact Local and Docker archives and the published
 chat-provider fixture to the same Hub install evidence as the Shell and Agent
 archives. It records that both installed execution targets registered their
 Live Commands providers in that session.
+Shell 2.4.0 and later use the .NET 11 releases of Local, Docker and LM Studio
+at 2.4.0. Earlier receipts retain Local and Docker 2.2.1 and LM Studio 2.1.1.
+All three archives must match their Listed Hub versions and canonical GitHub
+assets, including when staged together in a single approved release.
 
 Each RID exports `native-installed-<rid>.json` and `.tar.gz`. Strict raw-tar membership,
 report hashes, policy authority, metric identities/budgets and exact source/archive/

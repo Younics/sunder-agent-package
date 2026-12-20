@@ -62,7 +62,8 @@ def native_documents(records, rid, core, mode="development", registry="https://r
     elif mode == "published":
         installed = sorted([*records, *companions], key=lambda row: row["packageId"])
         versions = {row["packageId"]: "2.0.0" for row in records}
-        versions.update({key: evidence.LIVE_SHELL_COMPANIONS[key][1] for key in (row["packageId"] for row in companions)})
+        versions.update({row["packageId"]: row["archive"].removeprefix(row["packageId"] + ".").removesuffix(".sunderpkg")
+                         for row in companions})
         if package == evidence.OWNER:
             documents["apps/agent-uninstall/process.txt"] = (
                 b"agent-family-app: materialized-and-activated\nagent-family-app: uninstall-applied\nagent-family-app: retired\n")
@@ -147,18 +148,26 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
                         evidence.verify_reports(receipt, docs.__getitem__)
 
     def test_live_shell_release_requires_the_loopback_journey_on_top_of_the_original_install(self):
+        for shell, owner, executor, model in (("2.2.1", "2.2.0", "2.2.1", "2.1.1"),
+                                               ("2.4.0", "2.4.0", "2.4.0", "2.4.0")):
+            with self.subTest(shell=shell):
+                self.check_live_shell(shell, owner, executor, model)
+
+    def check_live_shell(self, shell, owner, executor, model):
         from native_release_inputs import digest
         rid, package = "linux-arm64", evidence.SHELL
         records = [
-            dict(packageId=evidence.OWNER, archive=evidence.OWNER + ".2.2.0.sunderpkg", size=1, sha256="a" * 64),
-            dict(packageId=package, archive=package + ".2.2.1.sunderpkg", size=1, sha256="b" * 64),
+            dict(packageId=evidence.OWNER, archive=f"{evidence.OWNER}.{owner}.sunderpkg", size=1, sha256="a" * 64),
+            dict(packageId=package, archive=f"{package}.{shell}.sunderpkg", size=1, sha256="b" * 64),
         ]
         receipt, _ = native_documents(records, rid, None, "published", package=package)
         app = published_app.selection(rid, installed=True)
         with self.assertRaisesRegex(ValueError, "lacks its exact original reports"):
             evidence.validate_receipt(receipt, "published", records, app, rid, package=package)
         companions = [dict(packageId=key, archive=f"{key}.{version}.sunderpkg", size=1, sha256="c" * 64)
-                      for key, (_, version) in sorted(evidence.LIVE_SHELL_COMPANIONS.items())]
+                      for key, version in (("younics.ai.agent.execution.docker", executor),
+                                           ("younics.ai.agent.execution.local", executor),
+                                           ("younics.ai.agent.provider.lmstudio", model))]
         receipt, documents = native_documents(records, rid, None, "published", package=package, companions=companions)
         journey = dict(commandId="c" * 32, sessionId="d" * 32, launches=1, foregroundWaitSeconds=1, elapsedMilliseconds=1200,
                        turnCompleted=True, loopbackReached=True, finalState="canceled",
@@ -188,10 +197,19 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Wrong Live Shell companion package set"):
             evidence.verify_reports(receipt, documents.__getitem__)
         report["companionArchives"] = companions
+        original = docker["archive"]
+        other = "2.4.0" if executor == "2.2.1" else "2.2.1"
+        docker["archive"] = f"{docker['packageId']}.{other}.sunderpkg"
+        write_report()
+        with self.assertRaisesRegex(ValueError, "Wrong Live Shell companion release"):
+            evidence.verify_reports(receipt, documents.__getitem__)
+        docker["archive"] = original
         docker["sha256"] = "d" * 64
         write_report()
         with self.assertRaisesRegex(ValueError, "exact downloaded archives"):
             evidence.verify_reports(receipt, documents.__getitem__)
+        if shell != "2.2.1":
+            return
         # Receipts from before Live Commands still use the original report set.
         records[1]["archive"] = package + ".2.2.0.sunderpkg"
         receipt, documents = native_documents(records, rid, None, "published", package=package)
