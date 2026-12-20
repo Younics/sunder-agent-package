@@ -29,6 +29,9 @@ internal static class BrowserContent
 {
     private const int MaxBytes = 8 * 1024 * 1024;
 
+    internal static bool IsPageKey(string? key) => key is "ArrowUp" or "ArrowDown" or "ArrowLeft" or "ArrowRight"
+        or "Enter" or "Escape" or "Space" or [>= 'a' and <= 'z' or >= '0' and <= '9'];
+
     internal static SunderContent Encode<T>(T data)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(data);

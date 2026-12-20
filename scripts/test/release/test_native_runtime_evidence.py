@@ -130,7 +130,7 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
                 log = dict(path=evidence.BROWSER_REPORT)
                 receipt["reports"].append(log)
                 receipt["reports"].sort(key=lambda item: item["path"])
-                marker = b"browser-panel: owner-stream; native-document; hand-back; reattached; retired"
+                marker = b"browser-panel: owner-stream; native-document; hand-back; reattached; screenshot; page-keys; retired"
                 def replace(data):
                     docs[log["path"]] = data
                     log.update(size=len(data), sha256=digest(data))

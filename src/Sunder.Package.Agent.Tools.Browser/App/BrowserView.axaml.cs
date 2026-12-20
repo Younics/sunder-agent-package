@@ -104,7 +104,10 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         NativePage.Height = size?.Height ?? double.NaN;
         EmptyMessage.IsVisible = NoTabs.IsVisible = selected is null;
         var busy = selected?.Native.IsAutomating == true;
-        ControlNotice.IsVisible = busy && !selected!.UserLink;
+        // Reuse the navigation row so taking control won't reflow a page
+        // between observing it and sending an input.
+        ControlNotice.IsVisible = TakeBackButton.IsVisible = busy && !selected!.UserLink;
+        HistoryButtons.IsVisible = GoButton.IsVisible = !ControlNotice.IsVisible;
         var canNavigate = selected is { Ready: true, Native.IsNavigating: false } && !busy;
         BackButton.IsEnabled = ForwardButton.IsEnabled = ReloadButton.IsEnabled = canNavigate;
         Address.IsReadOnly = !canNavigate || selected!.State.IsPreview;
@@ -135,11 +138,11 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     private async Task ReturnControlAsync(BrowserPanelOpener panel, BrowserPage page)
     {
         TakeBackButton.IsEnabled = false;
-        ControlStatus.Text = "Returning control…";
+        TakeBackButton.Content = "Returning control…";
         try { await RunAsync(() => panel.TakeBackAsync(page)); }
         finally
         {
-            ControlStatus.Text = "Agent is using this tab";
+            TakeBackButton.Content = "Take back control";
             TakeBackButton.IsEnabled = true;
         }
     }

@@ -16,6 +16,7 @@ using Sunder.App.Services;
 using Sunder.Runtime.Client;
 using Sunder.Runtime.Contracts;
 using Sunder.Runtime.LocalState;
+using Sunder.Sdk.Abstractions;
 
 // Run on the published App's entry thread. Load the exact Browser projection
 // through normal supervision, without starting the user's shell or updater.
@@ -29,6 +30,23 @@ internal static class NativeBrowserPanelProbe
         public override void OnFrameworkInitializationCompleted() { }
     }
 
+    // The probe window already hosts exactly one package panel. All native
+    // tabs, document state and permission references still belong to Browser.
+    private sealed class ProbeShell : IPackageShellViewService
+    {
+        public ValueTask<bool> OpenViewPanelAsync(string viewId, IReadOnlyDictionary<string, string?>? parameters = null,
+            CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(viewId == Browser && parameters?.ContainsKey("sessionId") == true && parameters.ContainsKey("tabId"));
+        public IReadOnlyList<PackageHotbarView> ListHotbarViews() => [];
+        public bool IsViewInHotbar(string viewId) => false;
+        public ValueTask<bool> AddViewToDefaultHotbarAsync(string viewId, bool openPanel, IReadOnlyDictionary<string, string?>? parameters, CancellationToken token)
+            => throw new NotSupportedException();
+        public ValueTask<bool> AddViewToHotbarAsync(string viewId, PackageViewPlacement placement, int? index, bool openPanel,
+            IReadOnlyDictionary<string, string?>? parameters, CancellationToken token) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveViewFromHotbarAsync(string viewId, CancellationToken token) => throw new NotSupportedException();
+        public ValueTask<bool> CloseViewPanelAsync(string viewId, CancellationToken token) => throw new NotSupportedException();
+    }
+
     internal static int Start(string config) => AppBuilder.Configure<ProbeApplication>().UsePlatformDetect().AfterSetup(builder =>
     {
         var desktop = (IClassicDesktopStyleApplicationLifetime)builder.Instance!.ApplicationLifetime!;
@@ -38,7 +56,7 @@ internal static class NativeBrowserPanelProbe
             try
             {
                 await RunAsync(config, desktop).WaitAsync(TimeSpan.FromSeconds(120));
-                Console.WriteLine("browser-panel: owner-stream; native-document; hand-back; reattached; retired");
+                Console.WriteLine("browser-panel: owner-stream; native-document; hand-back; reattached; screenshot; page-keys; retired");
                 desktop.Shutdown(0);
             }
             catch (Exception error)
@@ -66,6 +84,7 @@ internal static class NativeBrowserPanelProbe
         using var runtime = new RuntimeApiClientFactory(gateway).CreateClient<IRuntimeStartupClient>();
         var active = await NativeAppSnapshotProbe.ReadReadyPackageAsync(runtime, direct, config.GetProperty("runtimeInstanceId").GetGuid(), snapshot, token);
         var host = new PackageViewHostService(new AppPackageViewRegistry(), [], [], [], Read("sessionRoot"),
+            shellViewService: new ProbeShell(),
             getRuntimeConnectionInfo: direct.Transport.GetConnectionInfo, downloadPackageUiSnapshotAsync: runtime.DownloadPackageUiSnapshotAsync,
             packagePolicy: policy, runtimeStateRootPath: Read("runtimeRoot"));
         await using (host)
@@ -75,7 +94,14 @@ internal static class NativeBrowserPanelProbe
             var window = new Window { Content = view, Width = 720, Height = 520 };
             desktop.MainWindow = window;
             window.Show();
-            try { await ExerciseAsync(host, view, window, token); }
+            try
+            {
+                await ExerciseAsync(host, view, window, token);
+                var original = ShownTab(view);
+                Console.WriteLine("browser-panel: ready for Agent");
+                while (!File.Exists(path + ".done")) await Task.Delay(25, token);
+                Require(ShownTab(view) == original && !original.IsAutomating, "The Agent changed or closed the user's tab.");
+            }
             finally { window.Content = null; window.Close(); }
         }
         Require(host.BrowserSessionCount == 0 && host.RetirementFailureCount == 0, "Browser retirement left a live native profile or failed cleanup.");

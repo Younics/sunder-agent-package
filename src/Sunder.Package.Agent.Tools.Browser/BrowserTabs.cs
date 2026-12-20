@@ -216,8 +216,9 @@ public sealed class BrowserTabs : IAsyncDisposable
                     throw new InvalidOperationException("The page or control of the tab changed. Request this action again.");
                 if (tab.View.IsPreview && command.Action == "navigate")
                     throw new InvalidOperationException("Open another tab to navigate outside a workspace preview.");
+                var input = command.Action == "press" ? command.Key ?? string.Join(' ', command.Keys!) : command.Text;
                 pending = tab.Running = new(new(Guid.NewGuid(), tab.View.Target, command.Action, session == _userTabs,
-                    command.Url, command.Selector, command.Text, command.Width, command.Height), preview?.Snapshot, token);
+                    command.Url, command.Selector, input, command.Width, command.Height), preview?.Snapshot, token);
                 Send(pending.Request);
             }
 
@@ -240,7 +241,15 @@ public sealed class BrowserTabs : IAsyncDisposable
                 if (reply is null || command.Action != "close" && (!Matches(tab.View, out _) || reply.Tab.Target.Revision < tab.View.Target.Revision))
                     throw new InvalidOperationException("The browser tab changed before the operation completed.");
                 if (reply.Summary is null || reply.Content is null)
-                    throw new InvalidOperationException("The Browser action stopped. Check the current tab and selector before trying again.");
+                    throw new InvalidOperationException(reply.Revoked
+                        ? "Control of the Sunder tab ended. Stop and wait for the user before continuing."
+                        : command.Action switch
+                        {
+                            "screenshot" => "Sunder could not capture the visible tab. Use read on the same tab, or set a smaller viewport and retry the screenshot.",
+                            "press" => "Key input stopped. Use read to check the current page before sending any more keys.",
+                            "click" or "fill" => "Use read to check the current tab and choose one visible, enabled element.",
+                            _ => "The Browser action stopped. Check tabs in Sunder and read the current page.",
+                        });
                 if (command.Action != "close") tab.Ready = true;
                 return new(reply.Summary, reply.Content, reply.Attachment, tab.View.Target);
             }

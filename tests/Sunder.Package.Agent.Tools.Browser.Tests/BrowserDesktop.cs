@@ -241,8 +241,21 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
             return result;
         }
 
-        public Task<byte[]> CaptureAsync(long expectedDocumentRevision, int maximumEdge = 1600)
-            => page.ScreenshotDataAsync(new() { Type = ScreenshotType.Png, FullPage = false });
+        internal List<int> CaptureEdges { get; } = [];
+        internal int MaxCaptureEdge { get; set; } = 2048;
+        internal bool ViewportChangedDuringCapture { get; private set; }
+
+        public async Task<byte[]> CaptureAsync(long expectedDocumentRevision, int maximumEdge = 1600)
+        {
+            if (!IsAutomating || DocumentRevision != expectedDocumentRevision) throw new InvalidOperationException();
+            CaptureEdges.Add(maximumEdge);
+            // Record any reflow introduced by the package's control indicator.
+            var bounds = View.Bounds;
+            View.UpdateLayout();
+            ViewportChangedDuringCapture |= bounds != View.Bounds;
+            if (maximumEdge > MaxCaptureEdge) throw new InvalidDataException("private native image error");
+            return await page.ScreenshotDataAsync(new() { Type = ScreenshotType.Png, FullPage = false });
+        }
 
         public async ValueTask DisposeAsync()
         {

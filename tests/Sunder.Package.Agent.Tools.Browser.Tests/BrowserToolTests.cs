@@ -26,6 +26,12 @@ public sealed class BrowserToolTests
     [InlineData("""{"action":"tabs","assetPathBase":"workspace"}""")]
     [InlineData("""{"action":"tabs","tabId":"00000000-0000-0000-0000-000000000001"}""")]
     [InlineData("""{"action":"read"}""")]
+    [InlineData("""{"action":"press","tabId":"00000000-0000-0000-0000-000000000001"}""")]
+    [InlineData("""{"action":"press","tabId":"00000000-0000-0000-0000-000000000001","key":"Meta+Tab"}""")]
+    [InlineData("""{"action":"press","tabId":"00000000-0000-0000-0000-000000000001","key":"a","keys":["b"]}""")]
+    [InlineData("""{"action":"press","tabId":"00000000-0000-0000-0000-000000000001","keys":["a",null]}""")]
+    [InlineData("""{"action":"press","tabId":"00000000-0000-0000-0000-000000000001","keys":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]}""")]
+    [InlineData("""{"action":"read","tabId":"00000000-0000-0000-0000-000000000001","key":"ArrowDown"}""")]
     [InlineData("""{"action":"tabs","action":"open"}""")]
     [InlineData("""{"action":"tabs","Action":"tabs"}""")]
     public async Task InvalidArgumentsAreRejectedBeforeBrowserOrFileAccess(string json)
@@ -142,6 +148,68 @@ public sealed class BrowserToolTests
         Assert.DoesNotContain("Waiting", stale.Content);
         await fixture.Cleaner.DeleteSessionAsync(context.SessionId!.Value);
         Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
+    });
+
+    [DesktopBrowserFact]
+    public Task TakingControlKeepsTheDefaultViewportStableAndCaptureCanRecoverFromLargeFrames() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
+    {
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "index.html"), "<title>Board</title>Ready");
+        var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "index.html" }));
+        var native = Assert.Single(desktop.Tabs);
+        var plan = await fixture.PlanAsync(new { action = "screenshot", tabId });
+        var capture = await fixture.Source.ExecuteAsync(plan.Context, plan.Request);
+        Assert.False(native.ViewportChangedDuringCapture);
+        Assert.False(capture.IsError, capture.Content);
+        Assert.Single(native.CaptureEdges);
+        native.MaxCaptureEdge = 640;
+        var small = await fixture.InvokeAsync(new { action = "screenshot", tabId });
+        Assert.Equal([1600, 1600, 640], native.CaptureEdges);
+        using var image = JsonDocument.Parse(small.StructuredPayloadJson!);
+        var bytes = image.RootElement.GetProperty("bytes").GetBytesFromBase64();
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), image.RootElement.GetProperty("sha256").GetString());
+        native.MaxCaptureEdge = 0;
+        var failed = await fixture.Source.ExecuteAsync(plan.Context, plan.Request);
+        Assert.True(failed.IsError);
+        Assert.Contains("read", failed.Content);
+        Assert.DoesNotContain("private", failed.Content);
+        Assert.Contains("Ready", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
+    });
+
+    [DesktopBrowserFact]
+    public Task PageKeysAreBoundToTheApprovedDocumentAndReportTheResultingBoard() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
+    {
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "keys.html"), """
+            <div id="board" tabindex="0">2</div><p id="events"></p>
+            <script>
+              document.addEventListener('keydown', event => {
+                if (event.which === 37 && event.keyCode === 37 && event.key === 'ArrowLeft')
+                  requestAnimationFrame(() => board.textContent = Number(board.textContent) * 2);
+              });
+              window.addEventListener('keyup', event => events.textContent += event.target.id + ':' + event.code + ';');
+            </script>
+            """);
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "after.html"), """
+            <p id="state">New page</p><script>document.onkeydown = () => state.textContent = 'replayed';</script>
+            """);
+        var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "keys.html", assets = new[] { "after.html" } }));
+        var plan = await fixture.PlanAsync(new { action = "press", tabId, key = "ArrowLeft" });
+        Assert.True(plan.Permission.IsMutation);
+        Assert.Contains("ArrowLeft", plan.Permission.Summary);
+        Assert.True((await fixture.Source.ExecuteAsync(plan.Context with { SessionId = Guid.NewGuid() }, plan.Request)).IsError);
+        var single = await fixture.Source.ExecuteAsync(plan.Context, plan.Request);
+        Assert.Contains(":ArrowLeft;", single.Content);
+        var keys = new { action = "press", tabId, selector = "#board", keys = new[] { "ArrowDown", "ArrowLeft" } };
+        var result = await fixture.InvokeAsync(keys);
+        Assert.Contains("board:ArrowDown;board:ArrowLeft;", result.Content);
+        using var state = JsonDocument.Parse(result.Content!);
+        Assert.Equal("8", Assert.Single(state.RootElement.GetProperty("page").GetProperty("numbers").EnumerateArray()).GetProperty("value").GetString());
+
+        var native = Assert.Single(desktop.Tabs);
+        native.NavigateAfterEvaluation = new Uri(native.Address!, "after.html");
+        var changed = await fixture.InvokeAsync(keys);
+        Assert.Contains("navigated", changed.Summary);
+        Assert.True((await fixture.Source.ExecuteAsync(plan.Context, plan.Request)).IsError);
+        Assert.Contains("New page", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
     });
 
     [DesktopBrowserFact]
