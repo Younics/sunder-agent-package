@@ -80,8 +80,8 @@ evidence and separate review against source intent.
 
 ## Current Compatibility
 
-All 20 public APIs start at `1.0.0`, independently of the package version; the 15 private
-APIs follow package SemVer. Qualified current receipts propose byte records, while
+The 20 public APIs have [independent versions](current-test-baseline.md);
+the 15 private APIs follow package SemVer. Qualified current receipts propose byte records, while
 the independent test inventory and functional suites constrain expected methods,
 values, errors, deadlines, authority and role grants. Historical captures remain
 inert and are never reconstructed by normal tests or release. The

@@ -7,7 +7,11 @@ for the current authoring boundary and compatibility policy.
 
 ## 1. Create One Package Project
 
+Use the .NET 11 SDK and Sunder's `1.3.0` templates. For a local install,
+use App `1.3.0` or later and the .NET 11 Agent (`2.4.0` or later in 2.x).
+
 ```sh
+dotnet new install Sunder.Package.Templates@1.3.0
 dotnet new sunder-package --name Acme.SessionNotes --packageId com.acme.sessionnotes --packageName "Acme Session Notes" --output Acme.SessionNotes
 dotnet restore Acme.SessionNotes/Acme.SessionNotes.csproj
 ```
@@ -124,10 +128,10 @@ Replayable content watches can opt into provider-local
 `CompleteOnResponseContentRetirement = true`, with consumers resnapshotting/resuming.
 Compiled model JSON metadata and empty completion need no authored resolver or Unit.
 
-The AI Agent package remains `2.0.0`; its 19 new public API identities each start
-at `1.0.0`. Private contracts follow package `2.0.0`, and the platform-owned
-`sunder.stack.contributor` remains `2.0.0`. Use the selected archive's reviewed
-tuples rather than overriding every imported contract version.
+The Agent's 20 public contracts have independent versions. Keep the exact
+versions and hashes selected from the reviewed archive. Private contracts
+follow their package version, and the platform-owned `sunder.stack.contributor`
+remains at `2.0.0`.
 
 See the [contract catalog](extension-points.md), [chat/embedding providers](providers.md)
 and [Core ordinary-service guide](https://github.com/Younics/sunder-core/blob/main/docs/package-development/ORDINARY-SERVICES.md).
