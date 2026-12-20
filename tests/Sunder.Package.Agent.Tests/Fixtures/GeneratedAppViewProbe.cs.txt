@@ -54,6 +54,7 @@ var registrations = new ServiceCollection();
 module.ConfigureAppServices(registrations, context);
 if (registrations.Any(value => value.ServiceType == typeof(IPackageContext) || value.ServiceType == typeof(ISunderRpcClient)
     || value.ServiceType == typeof(IPackageNotificationService) || value.ServiceType == typeof(IBackgroundTaskQueue)
+    || value.ServiceType == typeof(IPackageSystemPermissions)
     || value.ServiceType == typeof(IPackageSettingsNavigationService) || value.ServiceType == typeof(IPackageShellViewService)
     || value.ServiceType == typeof(IPackageDevelopmentService) || value.ServiceType == typeof(IPackageLogNavigationService)
     || value.ServiceType == typeof(IPackageAppStateUpdates) || value.ServiceType == typeof(IPackageWorkerExecutionObservations)))
@@ -62,6 +63,7 @@ registrations.AddSingleton(context); registrations.AddSingleton(rpc);
 registrations.AddSingleton(notifications); registrations.AddSingleton<IBackgroundTaskQueue>(background);
 registrations.AddSingleton<IPackageSettingsNavigationService>(navigationService);
 registrations.AddSingleton(shellService);
+registrations.AddSingleton(DispatchProxy.Create<IPackageSystemPermissions, MetadataHost>());
 registrations.AddSingleton(DispatchProxy.Create<IPackageDevelopmentService, MetadataHost>());
 registrations.AddSingleton(DispatchProxy.Create<IPackageLogNavigationService, MetadataHost>());
 registrations.AddSingleton<IPackageAppStateUpdates>(stateUpdates);
