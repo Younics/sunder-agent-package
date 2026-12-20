@@ -46,10 +46,13 @@ public sealed partial class AgentNativeReleaseSmokeTests
             await installed.InitializeAsync();
             initialized = true;
             var runtime = await ProvisionWorkerRuntimeAsync(services);
-            // LM Studio was authored against Agent 2.1.0. Local archive install
-            // needs its original inventory, even though it runs with Agent 2.2.0.
+            // Earlier LM Studio releases selected a different Agent inventory.
+            // Current releases share the owner already supplied for installation.
+            const string modelOwner = "SUNDER_AGENT_NATIVE_MODEL_OWNER_ARCHIVE";
             await PrepareNativeDevelopmentPackageAsync(services, archives[LmStudioPackageId], Path.Combine(root, "model-authority"),
-                [RequiredMakerPath("SUNDER_AGENT_NATIVE_MODEL_OWNER_ARCHIVE", directory: false)]);
+                [Environment.GetEnvironmentVariable(modelOwner) is null
+                    ? archives[AgentPackageId]
+                    : RequiredMakerPath(modelOwner, directory: false)]);
             var result = await installed.ExecutePreparedMutationsAsync(archives.Select(pair =>
                 new PackageStoreMutation(PackageStoreMutationKind.Install, pair.Key, pair.Value,
                     CapabilityConsent: ReadCapabilityConsent(pair.Value, rid))).ToArray(), CancellationToken.None);

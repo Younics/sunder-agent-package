@@ -65,11 +65,8 @@ internal static partial class BuilderLocalNuGet
                 .Select(dependency => (string?)dependency.Attribute("version")).Distinct().ToArray();
             if (constraints.Length == 0) throw new InvalidDataException($"{id} must declare its Sunder.Sdk dependency.");
             var sdk = constraints.Length == 1 ? ExactPin(constraints[0]) : null;
-            // dotnet pack emits a bare minimum for the Worker's project reference.
-            // Only an exact dependency can add another archive to the local feed.
-            if (id == "Sunder.Sdk.Worker" && sdk is null &&
-                (constraints.Length != 1 || !SemanticVersion.TryParse(constraints[0], out _)))
-                throw new InvalidDataException("Sunder.Sdk.Worker must declare a single Sunder.Sdk version or exact pin.");
+            if (id == "Sunder.Sdk.Worker" && sdk is null)
+                throw new InvalidDataException("Sunder.Sdk.Worker must pin its exact Sunder.Sdk dependency.");
             return sdk;
         }
         else if (id == "Sunder.Package.Build")

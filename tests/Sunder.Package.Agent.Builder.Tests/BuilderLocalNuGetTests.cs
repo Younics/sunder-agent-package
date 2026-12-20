@@ -50,25 +50,11 @@ public sealed class BuilderLocalNuGetTests
     {
         using var fixture = new Fixture();
         fixture.CreateFeed();
-        fixture.WritePackage("Sunder.Sdk.Worker", dependencyVersion: "1.1.0");
         fixture.WritePackage("Sunder.Sdk.Avalonia", dependencyVersion: range);
         fixture.WritePackage("Sunder.Sdk.Stacks", dependencyVersion: range);
         var options = await fixture.SelectAsync();
         Assert.NotNull(options.DotnetTemplatePackagePath);
         Assert.NotNull(options.NuGetConfigPath);
-    }
-
-    [Fact]
-    public async Task WorkerMinimumDoesNotSelectAnUnpinnedLocalSdk()
-    {
-        using var fixture = new Fixture();
-        fixture.CreateFeed();
-        fixture.WritePackage("Sunder.Sdk.Worker", dependencyVersion: "1.1.0");
-        var selected = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options,
-            new Dictionary<string, string> { ["Sunder.Sdk.Worker"] = "1.1.0" },
-            isUnpublished: (_, _, _) => throw new InvalidOperationException("Minimum treated as an exact pin."));
-        var feed = Path.Combine(Path.GetDirectoryName(selected.NuGetConfigPath!)!, "feed");
-        Assert.Equal("Sunder.Sdk.Worker.1.1.0.nupkg", Path.GetFileName(Assert.Single(Directory.GetFiles(feed))));
     }
 
     [Fact]
@@ -174,6 +160,7 @@ public sealed class BuilderLocalNuGetTests
     [InlineData("wrong-id")]
     [InlineData("wrong-version")]
     [InlineData("sdk-constraint")]
+    [InlineData("sdk-minimum")]
     [InlineData("required-artifact")]
     [InlineData("template-dependency")]
     [InlineData("template-framework")]
@@ -608,7 +595,12 @@ public sealed class BuilderLocalNuGetTests
             {
                 using var writer = new StreamWriter(zip.CreateEntry(path).Open(), new UTF8Encoding(false)); writer.Write(text);
             }
-            var sdkRange = failure == "sdk-constraint" ? "[2.0.0]" : dependencyVersion ?? "[" + Versions.GetValueOrDefault("Sunder.Sdk", "1.1.0") + "]";
+            var sdkRange = failure switch
+            {
+                "sdk-constraint" => "[2.0.0]",
+                "sdk-minimum" => "1.1.0",
+                _ => dependencyVersion ?? "[" + Versions.GetValueOrDefault("Sunder.Sdk", "1.1.0") + "]",
+            };
             var dependency = id.StartsWith("Sunder.Sdk.", StringComparison.Ordinal)
                 ? $"<dependencies><group targetFramework=\"net11.0\"><dependency id=\"Sunder.Sdk\" version=\"{sdkRange}\" /></group></dependencies>" : "";
             Add(id + ".nuspec", $"<package><metadata><id>{(failure == "wrong-id" ? "Wrong.Id" : id)}</id><version>{(failure == "wrong-version" ? "9.9.9" : Versions.GetValueOrDefault(id, "1.1.0"))}</version>{dependency}" +
