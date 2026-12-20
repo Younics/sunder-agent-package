@@ -167,7 +167,7 @@
     "younics.ai.agent.execution.local": [
       "app-bridge.v1", "contributions.v1", "core.v1", "execution-runtime.v1", "logging.v1", "notifications.v1",
       "packaging.v1", "rpc.v1", "settings-views.v1",
-      "settings.schema.v1", "settings.v1", "shell-view.v1", "storage.v1", "theming.v1", "view-navigation-preparation.v1", "worker-framework-selection.v1", "worker-protocol.v2"
+      "settings.schema.v1", "settings.v1", "shell-view.v1", "storage.v1", "system-permissions.v1", "theming.v1", "view-navigation-preparation.v1", "worker-framework-selection.v1", "worker-protocol.v2"
     ],
     "younics.ai.agent.mcp": [
       "app-bridge.v1", "background-processes.v1", "background-services.v1", "callbacks.v1", "contributions.v1", "core.v1", "execution-runtime.v1",
