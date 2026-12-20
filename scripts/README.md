@@ -89,10 +89,14 @@ behavior job evaluates its own test inventory when it needs it. Both `preflight`
 and `validate` accept `--packages '[]'` to stop before tool execution when no
 packages are selected.
 
-`validate` discovers tests, resolves and hydrates
-exact inputs, builds the selected projects and their provider dependencies, executes the selected suites and
-verifies combined evidence. Its temporary cache is cleaned on success or
-failure. Supply `--inputs` or `--candidate`/`--catalog` to use existing reviewed
+`validate` discovers tests, resolves and hydrates exact inputs, builds the selected
+projects and their provider dependencies, executes the selected suites and
+verifies combined evidence. Full source and `--shared` runs prepare the published
+App selected by `eng/ci/app-release.json` for hosted presentation tests. Pass
+`--published-app` to reuse the assembly directory of that verified distribution.
+Component, focused integration and Builder diagnostic runs skip this download.
+Temporary inputs are cleaned on success or failure. Supply `--inputs` or
+`--candidate`/`--catalog` to use existing reviewed
 local inputs. The required all-family artifact producer uses the same built
 test graph as the other family tests. Required cases are checked against current
 reports in their owning native job. `--stress` adds the

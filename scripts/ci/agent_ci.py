@@ -431,7 +431,7 @@ def validate(args):
     import project_scope
     if focus or getattr(args, "shared", False):
         inputs.require(selected is None, "Shared family validation is an explicit full-validation lane")
-        inputs.require(focus or getattr(args, "published_app", None), "Shared Agent validation requires the published App")
+        inputs.require(args.mode == "source" and not builder_diagnostics, "Shared Agent validation requires a source job")
         inventory = inputs.load(inventory_path)
         inventory["projects"] = [row for row in inventory["projects"] if row["owner"] == "agent-family"
                                  and (not focus or row["path"] == version_selection.INTEGRATION_PROJECT)]
@@ -449,6 +449,11 @@ def validate(args):
             if scope:
                 resolve(source, root / "inputs", scope)
             args.inputs = root / "inputs"
+        # Both the full solution and the shared family lane require the hosted
+        # presentation tests. Their references must be present at restore time.
+        if selected is None and args.mode == "source" and not focus and not builder_diagnostics and not args.published_app:
+            import published_app
+            args.published_app = published_app.prepare(root / "app", root=source)
         args.work = root / "prepared"
         prepare(args)
         state = args.work / "ci-state.json"

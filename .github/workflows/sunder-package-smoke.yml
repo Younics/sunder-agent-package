@@ -250,10 +250,7 @@ jobs:
               args+=(--integration "$INTEGRATION")
               ;;
             family)
-              app_input="$RUNNER_TEMP/agent-app"
-              python3 -B scripts/release/published_app.py "$app_input"
-              app="$(python3 -B -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(p / json.loads((p / "app-input.json").read_text())["app"])' "$app_input")"
-              args+=(--shared --published-app "$app")
+              args+=(--shared)
               ;;
             *) exit 2 ;;
           esac

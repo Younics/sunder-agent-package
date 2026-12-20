@@ -27,6 +27,7 @@ import ci_platforms
 import bash_runtime
 import test_filesystems
 import project_scope
+import published_app
 
 fixture_setup = runpy.run_path(str(Path(__file__).with_name("release-inputs.fixture.py")))["ColdInputsTests"].setUp
 public_manifest = runpy.run_path(str(Path(__file__).with_name("release-inputs.fixture.py")))["ColdInputsTests"].public_manifest
@@ -136,17 +137,34 @@ class AgentCiTests(unittest.TestCase):
                 inventory.assert_not_called()
                 self.assertEqual(groups, [call.args[0][-1] for call in run.call_args_list])
 
-    def test_preparation_failure_cleans_temporary_state_and_does_not_report_unstarted_tests(self):
-        work = []
-        def fail(args):
-            work.append(args.work.parent)
-            raise ValueError("preparation failed")
-        args = argparse.Namespace(source=self.source, core=self.root / "sunder-core", mode="source", inputs=self.root, candidate=None)
-        with patch.object(ci, "generate_inventory"), patch.object(ci, "prepare", side_effect=fail), \
-                patch.object(test_lanes, "validate") as tests:
-            with self.assertRaisesRegex(ValueError, "preparation failed"): ci.validate(args)
-            tests.assert_not_called()
-        self.assertFalse(work[0].exists())
+    def test_family_validation_prepares_the_published_app_before_restore_and_cleans_up_on_failure(self):
+        inventory = self.source / "artifacts/reports/test-inventory.json"
+        inventory.parent.mkdir(parents=True)
+        project = "tests/Presentation.Tests.csproj"
+        inventory.write_text(json.dumps(dict(projects=[dict(path=project, owner="agent-family", modes=["source"])])))
+        def stage(destination, *, root):
+            self.assertEqual(self.source.resolve(), root)
+            app = destination / "published app"
+            app.mkdir(parents=True)
+            return app
+        for options in ([], ["--shared"], ["--published-app", str(self.root)], ["--builder-diagnostics"]):
+            argv = ["agent_ci.py", "validate", "--source", str(self.source), "--inputs", str(self.root), *options]
+            with self.subTest(options=options), patch.object(sys, "argv", argv), \
+                 patch.object(ci, "generate_inventory", return_value=inventory), \
+                 patch.object(published_app, "prepare", side_effect=stage) as download, \
+                 patch.object(ci, "prepare", side_effect=ValueError("preparation failed")) as prepare, \
+                 patch.object(test_lanes, "validate") as tests:
+                with self.assertRaisesRegex(ValueError, "preparation failed"): ci.main()
+                tests.assert_not_called()
+                args, = prepare.call_args.args
+                self.assertEqual([project] if "--shared" in options else ["Sunder.AgentPackage.slnx"], args.project)
+                if "--published-app" in options or "--builder-diagnostics" in options:
+                    download.assert_not_called()
+                    self.assertEqual(str(self.root) if "--published-app" in options else None, args.published_app)
+                else:
+                    download.assert_called_once()
+                    self.assertEqual(args.work.parent / "app" / "published app", args.published_app)
+                self.assertFalse(args.work.parent.exists())
 
     def test_native_smoke_passes_exact_preparation_arguments_under_bash_nounset(self):
         launcher = (SCRIPTS / "release/run-native-runtime-smoke.sh").read_text()
