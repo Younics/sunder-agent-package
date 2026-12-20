@@ -107,25 +107,38 @@ internal static class BuilderProjectDriverOutputs
         if (manifest.GetProperty("archiveFormatVersion").GetInt32() != 1 || manifest.GetProperty("manifestVersion").GetInt32() != 1 ||
             manifest.GetProperty("id").GetString() != project.PackageId || string.IsNullOrEmpty(manifest.GetProperty("version").GetString()))
             throw new InvalidDataException("Output manifest does not describe the selected canonical Sunder package.");
-        var targets = manifest.GetProperty("targets").EnumerateArray().ToArray();
-        if (project.Kind == BuilderProjectKind.Dotnet && project.TargetFramework is { } framework
-            && targets.Where(target => target.GetProperty("role").GetString() == "runtime").Any(target =>
-                !target.TryGetProperty("targetFramework", out var actual) || actual.GetString() != framework))
-            throw new InvalidDataException("The built Worker target framework differs from the evaluated project. Inspect and rebuild the current source.");
-        if (targets.Length is < 1 or > 32 || !targets.Any(target => target.GetProperty("rid").GetString() == rid &&
-            target.GetProperty("role").GetString() == "runtime" && target.GetProperty("kind").GetString() == "worker") ||
-            requireApp && !targets.Any(target => target.GetProperty("rid").GetString() == rid && target.GetProperty("role").GetString() == "app"))
-            throw new InvalidDataException($"Output manifest has no complete current-RID ({rid}) development target.");
-        var result = targets.Select(target => new OutputTarget(target.GetProperty("role").GetString() ?? "",
-            target.GetProperty("rid").GetString() ?? "", target.GetProperty("entryPoint").GetString() ?? "")).ToArray();
+        var targets = manifest.GetProperty("targets");
+        if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() is < 1 or > 32)
+            throw new InvalidDataException("Output manifest must contain 1–32 targets.");
+        if (project.Kind == BuilderProjectKind.Dotnet && project.TargetFramework is not (null or SupportedFramework))
+            throw new InvalidDataException($"Package Maker requires a single {SupportedFramework} target.");
+        var workerFramework = project.Kind == BuilderProjectKind.Dotnet ? SupportedFramework : "node24";
+        var result = new OutputTarget[targets.GetArrayLength()];
         var keys = new HashSet<(string, string)>();
-        foreach (var target in result)
+        var index = 0;
+        foreach (var item in targets.EnumerateArray())
         {
+            var target = new OutputTarget(item.GetProperty("role").GetString() ?? "",
+                item.GetProperty("rid").GetString() ?? "", item.GetProperty("entryPoint").GetString() ?? "");
             if (target.Role is not ("app" or "runtime") || target.Rid.Length is < 1 or > 40 ||
                 target.Rid.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '-') || !keys.Add((target.Role, target.Rid)))
                 throw new InvalidDataException("Output manifest contains an invalid or duplicate target key.");
+            // Shell-built output can be applied without evaluating the project.
+            var framework = (target.Role, item.GetProperty("kind").GetString()) switch
+            {
+                ("runtime", "worker") => workerFramework,
+                ("app", "avalonia") => SupportedFramework,
+                ("app", "web") => null,
+                _ => throw new InvalidDataException("Output manifest contains an unsupported target kind."),
+            };
+            if (framework is not null && (!item.TryGetProperty("targetFramework", out var actual)
+                || actual.ValueKind != JsonValueKind.String || actual.GetString() != framework))
+                throw new InvalidDataException($"Rebuild the {target.Role} target for {target.Rid} with {framework} before applying this output.");
             ValidateRelativePath(target.EntryPoint);
+            result[index++] = target;
         }
+        if (!keys.Contains(("runtime", rid)) || requireApp && !keys.Contains(("app", rid)))
+            throw new InvalidDataException($"Output manifest has no complete current-RID ({rid}) development target.");
         return result;
     }
 

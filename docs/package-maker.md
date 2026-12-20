@@ -291,7 +291,10 @@ Package Maker builds .NET projects targeting `net11.0` only. For an existing
 `net10.0` project, retarget the project, update the Sunder SDK and build package
 references to the .NET 11 line (starting at `1.3.0`), update any SDK pin, and
 refresh the NuGet lock before building. Rebuild and republish the package
-under a new version. Maker can remove a previously managed .NET 10 SDK.
+under a new version. Applying or reloading an existing development folder
+also requires `net11.0` for the .NET Worker and any Avalonia App targets.
+Node projects require a `node24` Worker.
+Maker can remove a previously managed .NET 10 SDK.
 
 ### Build SDKs and execution runtimes are different
 
