@@ -149,9 +149,12 @@ not Maker view/UI, a desktop install/update or published-installed acceptance.
 The development smoke separately projects MCP's exact App target and tokenizes JSON
 in a fresh App process using the normal package load context. Highlighting must use
 the projected native library; a host or cache fallback is not acceptance. The
-Browser release also invokes the exact Worker panel service from a supervised App
-process in development and installed acceptance. The six leaf jobs run the owned
-desktop-browser suite against the role bytes retained for composition. The
+Browser release opens a loopback page through the owner-only Worker stream in a
+supervised App process. Development and installed acceptance both check the
+selected source, the live native document, input hand-back, reattachment and
+profile retirement. Linux runs this probe under D-Bus and Xvfb with WebKitGTK.
+The six leaf jobs separately run the Chromium-backed tool and view tests against
+the role bytes retained for composition. The
 Worker runtime under test and the installed-size ceiling are pinned in
 [`eng/ci/native-release.json`](../eng/ci/native-release.json), independently of
 package versions and the build SDK.
@@ -161,9 +164,13 @@ catalog and, in development mode, the authoring packages restored from
 [`maker-nuget.lock.json`](../eng/ci/maker-nuget.lock.json). Maker's template pins
 its own toolset; Agent's Build dependency does not replace it. `inputs.json`
 records the App release asset, catalog and actual Maker test inputs. Existing
-outputs and failed reports are never replaced. The test-only RPC and snapshot hooks
-runs inside the actual native App and retains OS-peer admission, load permits,
-role permissions, and scoped content checks.
+outputs and failed reports are never replaced. The test-only RPC and snapshot
+hooks compile against the App's own assemblies and run inside the actual native
+App. The fixture uses the bundled Host's copies of shared assemblies. These can
+have different versions. OS-peer admission, load permits, role permissions and
+scoped content checks still apply. On macOS the launcher stays in `Contents/MacOS`;
+qualification requires a single managed entry point, either in `Contents/Resources`
+or beside the launcher for older images.
 
 Schema 6 adds `execution` to each RID run: exact TRX method identities, development
 scope, archive hashes, Maker jobs/journey and preparation/catalog records. `finalize`

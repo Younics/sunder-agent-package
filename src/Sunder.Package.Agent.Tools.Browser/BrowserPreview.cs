@@ -1,6 +1,4 @@
-using System.Net;
 using System.Text;
-using PuppeteerSharp;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 
 namespace Sunder.Package.Agent.Tools.Browser;
@@ -10,10 +8,8 @@ namespace Sunder.Package.Agent.Tools.Browser;
 internal sealed class BrowserPreview
 {
     private const int MaxBytes = 1024 * 1024;
-    private readonly Dictionary<string, (string Type, string Content)> _files = new(StringComparer.Ordinal);
-    private readonly Uri _origin = new($"https://{Guid.NewGuid():N}.preview.invalid/");
-    internal string EntryUrl { get; private set; } = "";
-    internal bool ContainsDocument(Uri uri) => _files.TryGetValue(uri.GetLeftPart(UriPartial.Query), out var file) && file.Type == "text/html";
+    private readonly Dictionary<string, string> _files = new(StringComparer.Ordinal);
+    internal BrowserLocalContent Snapshot => new(_files.Keys.First(), _files);
 
     internal static IReadOnlyList<(string Name, string Path)> NormalizeFiles(string entry, IReadOnlyList<string> assets, string? assetPathBase)
     {
@@ -119,27 +115,10 @@ internal sealed class BrowserPreview
                 throw new InvalidOperationException($"Could not read the complete preview file '{path}' within the workspace.");
             size += Encoding.UTF8.GetByteCount(file.Content);
             if (size > MaxBytes) throw new InvalidOperationException("Preview files together exceed 1 MiB.");
-            var url = new Uri(preview._origin, string.Join('/', name.Split('/').Select(Uri.EscapeDataString))).AbsoluteUri;
-            preview._files.Add(url, (ContentType(name)!, file.Content));
-            if (preview.EntryUrl.Length == 0) preview.EntryUrl = url;
+            preview._files.Add(name, file.Content);
         }
         await target.EnsureCurrentAsync(linked.Token);
         return preview;
-    }
-
-    internal Task RespondAsync(IRequest request)
-    {
-        if (request.Method != HttpMethod.Get || !_files.TryGetValue(request.Url, out var file))
-            return request.AbortAsync();
-        return request.RespondAsync(new()
-        {
-            Status = HttpStatusCode.OK, Body = file.Content, ContentType = file.Type + "; charset=utf-8",
-            Headers = new Dictionary<string, object>
-            {
-                ["Content-Security-Policy"] = "sandbox allow-scripts allow-same-origin; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-                ["X-Content-Type-Options"] = "nosniff", ["Referrer-Policy"] = "no-referrer", ["Cache-Control"] = "no-store",
-            },
-        });
     }
 
     private static bool IsRelativePath(string? path) => path is { Length: > 0 and <= 512 }

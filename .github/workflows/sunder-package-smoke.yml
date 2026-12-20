@@ -217,6 +217,8 @@ jobs:
           path: ${{ runner.temp }}/agent-inputs
       - uses: ./sunder-agent-package/.github/actions/browser-tests
         if: matrix.package == 'younics.ai.agent.tools.browser'
+      - uses: ./sunder-agent-package/.github/actions/native-browser
+        if: matrix.package == 'younics.ai.agent.tools.browser'
       - name: Run Windows script transport checks
         if: matrix.lane == 'family' && runner.os == 'Windows'
         run: |
@@ -240,6 +242,9 @@ jobs:
             component)
               packages="$(python3 -B -c 'import json,os; print(json.dumps([os.environ["PACKAGE"]]))')"
               args+=(--packages "$packages")
+              if [[ "$PACKAGE" == younics.ai.agent.tools.browser ]]; then
+                args+=(--browser-probe-inputs "$RUNNER_TEMP/browser-probe")
+              fi
               ;;
             integration)
               args+=(--integration "$INTEGRATION")
@@ -259,6 +264,13 @@ jobs:
         run: |
           "$BASH" scripts/release/run-native-runtime-smoke.sh artifacts/source-components \
             artifacts/native-probe/win-x64 development younics.ai.agent
+      - name: Exercise native Browser control, hand-back and retirement
+        if: matrix.package == 'younics.ai.agent.tools.browser'
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          "$BASH" scripts/release/run-native-runtime-smoke.sh "$RUNNER_TEMP/browser-probe" \
+            "artifacts/native-probe/$RID" development younics.ai.agent.tools.browser
       - name: Retain test and build diagnostics
         if: always() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure' || steps.tests.outcome == 'cancelled')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -271,11 +283,11 @@ jobs:
             sunder-agent-package/artifacts/source-components
             sunder-agent-package/artifacts/source-family
             sunder-agent-package/artifacts/source-commands
-            sunder-agent-package/artifacts/native-probe/win-x64/native-family.trx
-            sunder-agent-package/artifacts/native-probe/win-x64/apps/**/process.txt
-            sunder-agent-package/artifacts/native-probe/win-x64/scope/qualification.json
-            sunder-agent-package/artifacts/native-probe/win-x64/maker-inputs/*.json
-            sunder-agent-package/artifacts/native-probe/win-x64/native-runtime-qualification.json
+            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/native-family.trx
+            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/apps/**/process.txt
+            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/scope/qualification.json
+            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/maker-inputs/*.json
+            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/native-runtime-qualification.json
           if-no-files-found: ignore
           retention-days: 14
 

@@ -23,6 +23,16 @@ internal static class StartupHook
 
     public static void Initialize()
     {
+        var browserConfig = Environment.GetEnvironmentVariable("SUNDER_TEST_NATIVE_BROWSER_CONFIG");
+        if (!string.IsNullOrWhiteSpace(browserConfig))
+        {
+            Environment.SetEnvironmentVariable("SUNDER_TEST_NATIVE_BROWSER_CONFIG", null);
+#if BROWSER_ACCEPTANCE
+            Environment.Exit(NativeBrowserPanelProbe.Start(browserConfig));
+#else
+            throw new InvalidOperationException("The native Browser probe requires Browser qualification.");
+#endif
+        }
         var snapshotConfig = Environment.GetEnvironmentVariable("SUNDER_TEST_AGENT_FAMILY_APP_CONFIG");
         if (!string.IsNullOrWhiteSpace(snapshotConfig))
         {

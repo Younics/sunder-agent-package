@@ -4,9 +4,9 @@
     "net10.0": {
       "Sunder.Sdk": {
         "type": "Direct",
-        "requested": "[1.0.4, )",
-        "resolved": "1.0.4",
-        "contentHash": "rkQibEF/SF1BaNZJxUIJ80NJlM4Nwb9kcHQLFn0ekUNsBh6sM1hjmUomKizW4F5VQF0IjYVK31cwUiChrwsNyg==",
+        "requested": "[1.0.5, )",
+        "resolved": "1.0.5",
+        "contentHash": "nLaqK0hIQkKxso5RD9FTAcM3KwiOixDOCEaV72gUxyyhG4Qya1CAXe5nZj0cMv/vQob2ciCmsrbMEgwFfQmovw==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.13",
           "Microsoft.Extensions.Logging.Abstractions": "10.0.13"

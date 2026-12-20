@@ -15,6 +15,9 @@ OPERATIONS = ["create", "author", "build", "archive", "validate-extract", "activ
 RECEIPT = "native-runtime-qualification.json"
 INSTALLED = "installed-native-test-evidence.json"
 OWNER = "younics.ai.agent"
+BROWSER = "younics.ai.agent.tools.browser"
+BROWSER_REPORT = "apps/browser-panel/process.txt"
+BROWSER_COMPLETED = b"browser-panel: owner-stream; native-document; hand-back; reattached; retired"
 MAKER_ID = "younics.sunder.package.maker"
 SHELL = "younics.ai.agent.tools.shell"
 LIVE_SHELL_REPORT = "scope/live-shell.json"
@@ -36,6 +39,16 @@ def live_shell_receipt_required(package, records):
         return False
     row, = (item for item in records if item["packageId"] == SHELL)
     return requires_live_shell(package, row["archive"].removeprefix(SHELL + ".").removesuffix(".sunderpkg"))
+
+
+def browser_panel_required(package, records):
+    # Preserve the original report set of releases before Browser had a native panel.
+    from agent_release import version as semver
+    if package != BROWSER:
+        return False
+    row, = (item for item in records if item["packageId"] == BROWSER)
+    version = row["archive"].removeprefix(BROWSER + ".").removesuffix(".sunderpkg")
+    return semver(version) >= semver("0.2.0-0")
 
 
 def execution_ids(package=None):
@@ -77,8 +90,10 @@ def validate_metrics(package, rid):
                 and math.isfinite(maximum) and 0 < actual <= maximum, "Core native metric budget failed: " + field)
 
 
-def report_names(mode, rid=None, *, published_app=False, package=None, live_shell=False):
+def report_names(mode, rid=None, *, published_app=False, package=None, records=()):
     names = ["native-family.trx", "scope/qualification.json", "maker-inputs/inputs.json", "maker-inputs/sunder-platform-contracts.v1.json"]
+    if browser_panel_required(package, records):
+        names.append(BROWSER_REPORT)
     if mode == "development":
         if package in (None, MAKER_ID):
             names += ["maker/journey.json", "maker/create.json", "maker/build.json", "maker/archive.json"]
@@ -86,7 +101,7 @@ def report_names(mode, rid=None, *, published_app=False, package=None, live_shel
             names.append("apps/agent-snapshot/process.txt")
     else:
         names.append("scope/published-registry.json")
-        if live_shell:
+        if live_shell_receipt_required(package, records):
             names.append(LIVE_SHELL_REPORT)
         if package == OWNER:
             names.append("apps/agent-uninstall/process.txt")
@@ -110,9 +125,8 @@ def validate_receipt(value, mode, records, material, rid, *, package=None):
     require(type(value["schemaVersion"]) is int and value["schemaVersion"] == (4 if installed_lane else 3 if package else 1 if historical else 2) and value[field] == material
         and value["rid"] == rid and value["profile"] == PROFILES[mode] and value["installedAcceptance"] is (mode == "published")
         and value["archives"] == records and value["tests"] == tests(mode, package), "Native execution receipt differs from its exact source, archives or phase")
-    live_shell = mode == "published" and live_shell_receipt_required(package, records)
     require(type(value["reports"]) is list and [row["path"] for row in value["reports"]]
-            == report_names(mode, rid, published_app=not historical, package=package, live_shell=live_shell),
+            == report_names(mode, rid, published_app=not historical, package=package, records=records),
             "Native execution receipt lacks its exact original reports")
     for row in value["reports"]:
         keys(row, "path size sha256")
@@ -129,6 +143,11 @@ def verify_reports(value, loader):
         require(len(data) == row["size"] and digest(data) == row["sha256"], "Native execution report bytes differ from the retained receipt")
         documents[row["path"]] = data
     package = value.get("releasePackage")
+    if browser_panel_required(package, value["archives"]):
+        lines = documents.get(BROWSER_REPORT, b"").splitlines()
+        require(lines.count(b"stdout:") == lines.count(b"stderr:") == 1
+                and lines[lines.index(b"stdout:") + 1:lines.index(b"stderr:")].count(BROWSER_COMPLETED) == 1,
+                "Browser native panel hand-back and retirement evidence is missing or ambiguous")
     validate_trx(documents["native-family.trx"], mode, package)
     scope = parse(documents["scope/qualification.json"])
     validate_scope(scope, mode, value["archives"], value["rid"])
@@ -329,8 +348,7 @@ def record(metrics, archives, mode, package=None):
     require(file_record(archive, maximum=384 * 1024**2) ==
             {key: app[value] for key, value in (("path", "name"), ("size", "size"), ("sha256", "sha256"))},
             "Native App distribution changed after preparation")
-    reports = report_names(mode, rid, published_app=True, package=package,
-                           live_shell=mode == "published" and live_shell_receipt_required(package, records))
+    reports = report_names(mode, rid, published_app=True, package=package, records=records)
     if mode == "development" and package in (None, MAKER_ID):
         journey = json_file(metrics / "maker/journey.json")
         validate_maker(journey, inputs, records, rid)

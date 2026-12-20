@@ -24,7 +24,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
         var metrics = RequiredMakerPath("SUNDER_AGENT_NATIVE_METRICS_DIR", directory: true);
         var rid = PackageTargetSelection.GetCurrentRuntimeIdentifier();
         if (TestsPackage(McpPackageId)) await VerifyMcpAppJsonHighlightingAsync(archives[McpPackageId], rid, metrics);
-        var root = Path.Combine(ResolvePhysicalDirectory(Path.GetTempPath()), "sunder-native-development-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(ResolvePhysicalDirectory(Path.GetTempPath()), "sunder-d-" + Guid.NewGuid().ToString("N"));
         var paths = new RuntimePackagePaths(Path.Combine(root, "runtime"));
         RuntimeLocalState.EnsureInitialized(paths.RootPath);
         var runtimeHost = CreateNativeRuntimeHost(paths, out var diagnostics, out var appConnection);
@@ -113,7 +113,8 @@ public sealed partial class AgentNativeReleaseSmokeTests
                 await VerifyOwnerUnaryAndStreamAsync(services, owner, rid, appConnection, root);
             }
             if (TestsPackage(BuilderPackageId)) await VerifyMakerToolsWithAgentAsync(services, owner, root);
-            if (TestsPackage(BrowserPackageId)) await VerifyBrowserPanelAsync(services, appConnection, rid, root);
+            if (TestsPackage(BrowserPackageId))
+                await VerifyBrowserPanelAsync(services, paths, appConnection, rid, root, PackageSourceKind.Dev);
             if (TestsPackage(McpPackageId)) await VerifyMcpCallbackAsync(services, owner);
             if (TestsPackage(OpenAiPackageId)) await VerifyOpenAiAuthAsync(services);
             ExecutionRuntimeProcessObservation? crashed = TestsPackage(ShellPackageId) ? await VerifyCrashIsolationAsync(owner, observed, temporary) : null;

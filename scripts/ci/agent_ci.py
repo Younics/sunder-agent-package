@@ -93,6 +93,37 @@ def scoped_candidates(source, candidates, packages):
     return result
 
 
+def stage_browser_probe(state_path, rid, destination):
+    """Pair the tested current-RID Browser archive with its reviewed Agent dependency."""
+    import native_release_inputs as native
+    from native_runtime_evidence import BROWSER, OWNER
+    state, _ = context(state_path)
+    source = Path(state["source"])
+    inputs.require(state["selectedPackages"] == [BROWSER] and rid in native.RIDS,
+                   "Browser panel qualification requires a single native Browser job")
+    (row, lock), = inputs.lock_documents(source, [BROWSER])
+    inputs.require(set(lock["packageArtifacts"]) == {OWNER}, "Expected one Browser owner dependency")
+    version = lock["packageArtifacts"][OWNER]["selectedPackageVersion"]
+    # A shared job input bundle may contain several different Agent versions.
+    owner, = scoped_candidates(source, state["candidates"], [BROWSER])
+    owner_name = f"{OWNER}.{version}.sunderpkg"
+    owner_record = native.file_record(owner, owner_name)
+    inputs.require(owner_record["sha256"] == state["inputHashes"][str(owner)], "Browser owner bytes changed")
+
+    directory = source / "artifacts/source-components"
+    browser = directory / f"{BROWSER}.{row['version']}.sunderpkg"
+    record = native.file_record(browser)
+    tested = dict(packageId=BROWSER, version=row["version"], runtimeIdentifier=rid, archive=record)
+    inputs.require(native.json_file(directory / "source-artifact-evidence.json") ==
+                   dict(schemaVersion=1, packageIds=[BROWSER], packages=[tested]),
+                   "Browser probe must run the exact tested native archive")
+    output = new_directory(destination)
+    for path, expected in ((browser, record), (owner, owner_record)):
+        staged = output / expected["path"]
+        shutil.copyfile(path, staged)
+        inputs.require(native.file_record(staged) == expected, "Native Browser probe input changed during staging")
+
+
 def test_dependency_scope(source, selected, *, integration=False):
     import project_scope
     from version_selection import INTEGRATION_PROJECT
@@ -361,6 +392,12 @@ def validate(args):
                        and not args.release_leaf and not args.builder_diagnostics,
                        "Focused integration requires known cases and an independent source job")
     leaf = getattr(args, "release_leaf", None)
+    browser_inputs = getattr(args, "browser_probe_inputs", None)
+    if browser_inputs:
+        from native_runtime_evidence import BROWSER
+        inputs.require(selected == [BROWSER] and args.mode == "source" and not leaf
+                       and not args.shared and not args.builder_diagnostics,
+                       "Browser probe inputs require the Browser source validation job")
     if leaf:
         inputs.require(selected and len(selected) == 1 and args.mode == "source"
                        and not args.shared and not args.builder_diagnostics, "One owned source job produces one release leaf")
@@ -436,6 +473,8 @@ def validate(args):
             native["collect_component"](source, leaf, args.rid, expected)
         else:
             test_lanes.validate(state, args.mode, args.stress, rid=getattr(args, "rid", None), focus=focus)
+            if browser_inputs:
+                stage_browser_probe(state, args.rid, browser_inputs)
 
 
 def main():
@@ -486,6 +525,7 @@ def main():
     validate_parser.add_argument("--integration", help="JSON list of explicitly selected integration cases")
     validate_parser.add_argument("--rid", help="Verify this native job's required test cases")
     validate_parser.add_argument("--release-leaf", type=Path, help="Retain this package's tested native leaf for one prebuilt composition")
+    validate_parser.add_argument("--browser-probe-inputs", type=Path, help="Stage the tested Browser and its locked Agent for native validation")
     validate_parser.add_argument("--packages", help="JSON version-selected package IDs; omitted means full validation")
     validate_parser.add_argument("--published-app", help="Prepared published App directory for hosted presentation tests")
     run_parser = commands.add_parser("run")

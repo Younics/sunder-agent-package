@@ -21,6 +21,9 @@
   <ItemGroup Condition="'$(SunderPublishedHostDirectory)' != '' and '$(SunderPublishedAppDirectory)' != ''">
     <_QualifiedHost Include="$(SunderPublishedHostDirectory)/Sunder.*.dll" />
     <_QualifiedApp Include="$(SunderPublishedAppDirectory)/Sunder.*.dll;$(SunderPublishedAppDirectory)/Avalonia*.dll;$(SunderPublishedAppDirectory)/Velopack.dll" />
+    <!-- The hook executes in the App. Shared assemblies in the nested Host
+         can have a different assembly version even in the same release. -->
+    <_QualifiedAppHook Include="@(_QualifiedApp)" />
     <_QualifiedApp Remove="@(_QualifiedHost->'$(SunderPublishedAppDirectory)/%(Filename)%(Extension)');$(SunderAgentNativeAppTargetPath)" />
     <Reference Include="@(_QualifiedHost);@(_QualifiedApp)" />
   </ItemGroup>

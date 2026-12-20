@@ -55,7 +55,7 @@ No new invocation authority or permission to replay mutations is introduced.
 | Providers | 73 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
 | Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Browser, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
-| Browser | Owner-only App surface for listing tabs, receiving panel requests, reading frames, and sending input. The Worker preserves the pinned Agent selection and provides tools, permissions and session cleanup. |
+| Browser | The App displays native tabs and watches an owner-only stream of authorized requests. The Worker retains the pinned Agent selection, tools, permissions and session cleanup. |
 | Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
@@ -83,11 +83,13 @@ The existing locks still select 18 Agent contracts plus `sunder.stack.contributo
 The fresh-candidate lane selects all 21 entries and checks the original tuples
 and model projection alongside both additive APIs.
 
-Browser's private panel contract at `0.1.2` declares `browser.surface.unavailable`
-only for `read-frame` and `send-input`. A stale frame must clear, and input is
-never replayed against a new document. A null frame still means the image is
-unchanged. The four methods, their schemas and idempotency, owner-only audience
-and required App discovery/invocation policy are retained.
+Browser's private panel contract at `0.2.0` retains `list-tabs` and `open-link`.
+`watch` streams commands and cancellations to the Browser App; `read-preview`
+delivers only the approved files for an active request. `complete` and `report`
+bind results and tab changes to the current connection. App and Worker check
+the session, tab and document revision. Disconnecting cancels pending work.
+Only the App opts into `native-browser-tabs.v1`. The desktop test adapter uses
+Chromium to exercise page scripts; the package uses the host's native tab.
 
 The initial `agent-current-contracts.json` is now populated from qualified current
 artifacts and separate source/intent review. Only Agent owns a public baseline file;

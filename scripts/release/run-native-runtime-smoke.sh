@@ -116,6 +116,10 @@ while IFS= read -r name; do
   grep -Fqx "    $name" <<< "$discovered" || { printf 'Missing native test: %s\n' "$name" >&2; exit 1; }
 done <<< "$expected"
 
+test_command=(dotnet)
+if [[ "$OSTYPE" == linux* && ( -z "$subject" || "$subject" == younics.ai.agent.tools.browser ) ]]; then
+  test_command=(dbus-run-session -- xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" dotnet)
+fi
 SUNDER_AGENT_NATIVE_ARCHIVE_DIR="$(native_path "$archive_directory")" \
 SUNDER_AGENT_REPOSITORY_ROOT="$(native_path "$script_dir/../..")" \
 SUNDER_AGENT_NATIVE_METRICS_DIR="$(native_path "$metrics_directory")" \
@@ -125,7 +129,7 @@ SUNDER_AGENT_TEST_WORKER_DOTNET_VERSION="$dotnet_runtime_version" \
 SUNDER_AGENT_BUILDER_SDK_VERSION="$builder_sdk_version" \
 SUNDER_AGENT_BUILDER_DOTNET_PATH="$(native_path "$builder_dotnet_path")" \
 SUNDER_AGENT_BUILDER_NUGET_FEED="$(native_path "$metrics_directory/maker-inputs/feed")" \
-  dotnet test "$test_project" "${test_artifacts[@]}" -c Release --no-build --no-restore \
+  "${test_command[@]}" test "$test_project" "${test_artifacts[@]}" -c Release --no-build --no-restore \
     --settings "$test_settings" --filter "$test_filter" \
     --logger 'trx;LogFileName=native-family.trx' --results-directory "$(native_path "$metrics_directory")"
 

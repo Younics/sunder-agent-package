@@ -4,6 +4,7 @@ extern alias LocalWorker;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Avalonia.Controls;
 using BrowserWorker::Sunder.Package.Agent.Tools.Browser;
 using LocalWorker::Sunder.Package.Agent.Execution.Local;
 using Sunder.Package.Agent.Contracts.Models;
@@ -105,9 +106,8 @@ public sealed class BrowserToolTests
     }
 
     [DesktopBrowserFact]
-    public async Task DesktopTabStaysVisibleAddressableAndSessionOwned()
+    public Task DesktopTabStaysVisibleAddressableAndSessionOwned() => BrowserDesktop.RunAsync(async (fixture, _) =>
     {
-        await using var fixture = await BrowserFixture.CreateAsync();
         await File.WriteAllTextAsync(Path.Combine(fixture.Root, "index.html"), """
             <!doctype html><title>Preview</title><input id="name"><button id="choose">Choose</button>
             <p id="status">Waiting</p><script src="action.js"></script>
@@ -142,12 +142,11 @@ public sealed class BrowserToolTests
         Assert.DoesNotContain("Waiting", stale.Content);
         await fixture.Cleaner.DeleteSessionAsync(context.SessionId!.Value);
         Assert.Equal("[]", (await fixture.InvokeAsync(new { action = "tabs" })).Content);
-    }
+    });
 
     [DesktopBrowserFact]
-    public async Task ClosedSiteRequiresFreshSameSessionApprovalAndChatLinksStaySeparate()
+    public Task ClosedSiteRequiresFreshSameSessionApprovalAndChatLinksStaySeparate() => BrowserDesktop.RunAsync(async (fixture, _) =>
     {
-        await using var fixture = await BrowserFixture.CreateAsync();
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/page?q=private#part";
@@ -160,8 +159,7 @@ public sealed class BrowserToolTests
             while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Reopened</title><link rel='icon' href='data:,'>Ready"u8.ToArray(), token);
         }
-        // The first request includes a cold Chrome launch. Keep that budget
-        // separate from the assertions about reopening and ownership below.
+        // Keep fixture startup separate from the reopen and ownership budget.
         using var startup = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var reply = ReplyAsync(startup.Token);
         var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "open", url }));
@@ -196,14 +194,15 @@ public sealed class BrowserToolTests
         var tab = Assert.Single(tabs.EnumerateArray());
         Assert.Equal("Reopened", tab.GetProperty("title").GetString());
         Assert.Equal(opened.GetProperty("tabId").GetGuid(), tab.GetProperty("target").GetProperty("tabId").GetGuid());
-    }
+    });
 
     [DesktopBrowserFact]
-    public async Task CancellingNavigationClosesOnlyItsOwnTab()
+    public Task CancellingNavigationClosesOnlyItsOwnTab() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
     {
-        await using var fixture = await BrowserFixture.CreateAsync();
         await File.WriteAllTextAsync(Path.Combine(fixture.Root, "index.html"), "<title>Keep this tab</title>");
         var keep = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "index.html" }));
+        var other = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "index.html" }));
+        await fixture.InvokeAsync(new { action = "show", tabId = keep });
 
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -215,20 +214,21 @@ public sealed class BrowserToolTests
         using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
         // Wait for the request, then leave the response pending while the caller stops.
         Assert.Equal(1, await connection.GetStream().ReadAsync(new byte[1], deadline.Token));
-        // A panel that's already open can ask for a frame before the first
-        // navigation completes. It must never be given the initial blank page.
+        // No other request can obtain the initial blank document.
         var rpc = fixture.ViewRpc;
         var panel = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers);
         var visible = await rpc.InvokeAsync(panel.Endpoint, "browser-surface", "list-tabs",
             JsonSerializer.SerializeToElement(new { }), cancellationToken: deadline.Token);
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal(keep, Assert.Single(visible.EnumerateArray()).GetProperty("target").GetProperty("tabId").GetGuid());
+        Assert.Equal(new[] { keep, other }, visible.EnumerateArray().Select(tab => tab.GetProperty("target").GetProperty("tabId").GetGuid()));
 
         using var list = JsonDocument.Parse((await fixture.InvokeAsync(new { action = "tabs" })).Content!);
-        Assert.Equal(keep, Assert.Single(list.RootElement.EnumerateArray()).GetProperty("tabId").GetGuid());
+        Assert.Equal(new[] { keep, other }, list.RootElement.EnumerateArray().Select(tab => tab.GetProperty("tabId").GetGuid()));
+        var slot = desktop.View.FindControl<Border>("NativePage")!;
+        while (slot.Child != desktop.Tabs[0].View) await Task.Delay(20, deadline.Token);
         Assert.Contains("Keep this tab", (await fixture.InvokeAsync(new { action = "read", tabId = keep })).Content);
-    }
+    });
 }
 
 internal sealed class DesktopBrowserFactAttribute : FactAttribute

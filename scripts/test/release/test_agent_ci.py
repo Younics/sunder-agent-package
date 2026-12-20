@@ -555,6 +555,41 @@ class AgentCiTests(unittest.TestCase):
                     self.assertEqual([row["packageId"]], [item["packageId"] for item in value["packages"]])
                     self.assertEqual(1, len(list(output.glob("*.sunderpkg"))))
 
+    def test_browser_probe_uses_the_tested_archive_and_only_its_lock_selected_agent(self):
+        import native_release_inputs as native
+        from native_runtime_evidence import BROWSER, OWNER
+        source = self.source.resolve()
+        rid = "osx-arm64"
+        other = self.bundle / f"{OWNER}.2.3.3.sunderpkg"
+        fixture = runpy.run_path(str(Path(__file__).with_name("native-family.fixture.py")))
+        fixture["zip_bytes"](other, {"manifest/sunder-package.json": ci.inputs.canonical(dict(id=OWNER, version="2.3.3")),
+                                     "manifest/content-index.json": b"{}"})
+        candidates = [str(path.resolve()) for path in (other, self.archive)]
+        state = dict(source=str(source), selectedPackages=[BROWSER], candidates=candidates,
+                     inputHashes={path: ci.inputs.file_sha(path) for path in candidates})
+        output = source / "artifacts/source-components"
+        output.mkdir(parents=True)
+        browser = output / f"{BROWSER}.2.0.0.sunderpkg"
+        browser.write_bytes(b"tested native Browser")
+        test = dict(packageId=BROWSER, version="2.0.0", runtimeIdentifier=rid, archive=native.file_record(browser))
+        receipt = dict(schemaVersion=1, packageIds=[BROWSER], packages=[test])
+        (output / "source-artifact-evidence.json").write_bytes(native.compact(receipt))
+        with patch.object(ci, "context", return_value=(state, {})):
+            dest = self.root / "probe"
+            ci.stage_browser_probe("state", rid, dest)
+            self.assertEqual({p.name: p.read_bytes() for p in (self.archive, browser)},
+                             {p.name: p.read_bytes() for p in dest.iterdir()})
+            with self.assertRaisesRegex(ValueError, "new directory"):
+                ci.stage_browser_probe("state", rid, dest)
+            with self.assertRaisesRegex(ValueError, "exact tested"):
+                ci.stage_browser_probe("state", "linux-x64", self.root / "wrong-rid")
+            browser.write_bytes(b"rebuilt")
+            with self.assertRaisesRegex(ValueError, "exact tested"):
+                ci.stage_browser_probe("state", rid, self.root / "rebuilt")
+            state["inputHashes"][str(self.archive.resolve())] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "owner bytes changed"):
+                ci.stage_browser_probe("state", rid, self.root / "changed")
+
     def test_component_source_artifacts_follow_owned_required_and_stress_tests_only(self):
         self.write_test_inventory()
         selected = ["younics.ai.agent.tools.files"]
