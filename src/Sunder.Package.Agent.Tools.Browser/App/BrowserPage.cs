@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Sunder.Sdk.Avalonia;
 using Sunder.Sdk.Packaging;
@@ -12,6 +14,7 @@ internal sealed class BrowserPage : IAsyncDisposable
     private readonly BrowserViewTarget _target;
     private readonly bool _preview;
     private string? _title;
+    private string? _lastRead;
     private long _titleRevision;
     internal IPackageNativeBrowserTab Native { get; }
     internal Guid Id => _target.TabId;
@@ -109,7 +112,9 @@ internal sealed class BrowserPage : IAsyncDisposable
                     }));
                 case "screenshot":
                     var bytes = await CaptureAsync(owner, revision, stop);
-                    return new BrowserReply(request.RequestId, State, "Captured the visible browser tab", $"Viewport screenshot of tab {Id:D}.",
+                    var note = revision == _titleRevision && _lastRead is { Length: > 0 }
+                        ? $"Last page read: {_lastRead}" : "No page text recorded for this document.";
+                    return new BrowserReply(request.RequestId, State, "Captured the visible browser tab", note,
                         JsonSerializer.Serialize(new
                         {
                             type = "sunder.tool-image.v1", mediaType = "image/png",
@@ -142,9 +147,33 @@ internal sealed class BrowserPage : IAsyncDisposable
     {
         var page = await EvaluateAsync(owner, revision, UserLink ? "({title:document.title.slice(0,256)})" : Snapshot);
         _title = page.GetProperty("title").GetString();
+        _lastRead = UserLink ? null : PageNote(page.GetProperty("text").GetString(), _title);
         _titleRevision = revision;
         return new BrowserReply(requestId, State, "Visible browser tab",
             UserLink ? "" : JsonSerializer.Serialize(new { tab = Describe(), page }));
+    }
+
+    // Reuse the approved observation. A screenshot must not depend on another
+    // script round trip, and an earlier read need not describe every pixel.
+    private static string PageNote(string? text, string? title)
+    {
+        const int limit = 160;
+        var note = new StringBuilder(limit);
+        foreach (var c in (string.IsNullOrWhiteSpace(text) ? title : text) ?? "")
+        {
+            if (note.Length == limit)
+            {
+                note.Length--;
+                if (char.IsHighSurrogate(note[^1])) note.Length--;
+                return note.Append('…').ToString();
+            }
+            if (char.IsWhiteSpace(c))
+            {
+                if (note.Length > 0 && note[^1] != ' ') note.Append(' ');
+            }
+            else if (!char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format) note.Append(c);
+        }
+        return note.ToString().TrimEnd();
     }
 
     private object Describe() => new { tabId = Id, url = BrowserContent.PublicAddress(State.Address), preview = _preview };

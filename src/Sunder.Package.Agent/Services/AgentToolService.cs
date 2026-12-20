@@ -178,7 +178,11 @@ public sealed partial class AgentToolService(
                 return await shellCommands!.ExecuteReservedAsync(resolvedTool.Invocation, executionContext, result,
                     StartInWorkspace, cancellationToken).ConfigureAwait(false);
             }
-            try { return await AdoptToolImageAsync(result, context, cancellationToken).ConfigureAwait(false); }
+            try
+            {
+                return await AdoptToolImageAsync(result, context, cancellationToken, resolvedTool.Invocation.OwnerPackageId)
+                    .ConfigureAwait(false);
+            }
             catch (Exception error) when (error is InvalidDataException or JsonException or FormatException or InvalidOperationException)
             { return new(toolId, "Tool image rejected", Content: "The returned image could not be validated or stored. No image was sent to the model.", IsError: true, ErrorCode: "tool-image-invalid"); }
         }

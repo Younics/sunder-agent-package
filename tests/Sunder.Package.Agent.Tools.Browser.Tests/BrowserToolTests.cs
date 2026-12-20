@@ -135,6 +135,9 @@ public sealed class BrowserToolTests
         Assert.Contains("Selected Mallow", clicked.Content);
         Assert.Contains("button completed", (await fixture.InvokeAsync(new { action = "logs", tabId })).Content);
         var capture = await fixture.InvokeAsync(new { action = "screenshot", tabId });
+        Assert.Contains("Selected Mallow", capture.Content);
+        Assert.DoesNotContain("preview.invalid", capture.Content);
+        Assert.DoesNotContain("selector", capture.Content);
         using var image = JsonDocument.Parse(capture.StructuredPayloadJson!);
         Assert.Equal("sunder.tool-image.v1", image.RootElement.GetProperty("type").GetString());
         Assert.NotEmpty(image.RootElement.GetProperty("bytes").GetBytesFromBase64());
@@ -153,13 +156,19 @@ public sealed class BrowserToolTests
     [DesktopBrowserFact]
     public Task TakingControlKeepsTheDefaultViewportStableAndCaptureCanRecoverFromLargeFrames() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
     {
-        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "index.html"), "<title>Board</title>Ready");
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "index.html"),
+            "<title>Board</title>Ready\n  Score 12<input type='password' value='secret'><span hidden>private</span>" + new string('x', 2_000));
         var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "index.html" }));
         var native = Assert.Single(desktop.Tabs);
         var plan = await fixture.PlanAsync(new { action = "screenshot", tabId });
         var capture = await fixture.Source.ExecuteAsync(plan.Context, plan.Request);
         Assert.False(native.ViewportChangedDuringCapture);
         Assert.False(capture.IsError, capture.Content);
+        Assert.Contains("Ready Score 12", capture.Content);
+        Assert.DoesNotContain("secret", capture.Content);
+        Assert.DoesNotContain("private", capture.Content);
+        Assert.EndsWith("…", capture.Content);
+        Assert.InRange(capture.Content!.Length, 1, "Last page read: ".Length + 160);
         Assert.Single(native.CaptureEdges);
         native.MaxCaptureEdge = 640;
         var small = await fixture.InvokeAsync(new { action = "screenshot", tabId });
@@ -209,6 +218,8 @@ public sealed class BrowserToolTests
         var changed = await fixture.InvokeAsync(keys);
         Assert.Contains("navigated", changed.Summary);
         Assert.True((await fixture.Source.ExecuteAsync(plan.Context, plan.Request)).IsError);
+        var afterNavigation = await fixture.InvokeAsync(new { action = "screenshot", tabId });
+        Assert.DoesNotContain("ArrowLeft", afterNavigation.Content);
         Assert.Contains("New page", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
     });
 

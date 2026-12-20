@@ -309,10 +309,16 @@ internal sealed partial class AgentPromptPreparationPipeline(
         CancellationToken cancellationToken, Guid runId, long runRevision)
     {
         var promptTurns = BuildPromptTurns(AgentToolNotice.ExcludeFromPrompt(turns), activeUserTurnId, useBoundedHistoricalWindow);
-        var activeIndex = promptTurns.ToList().FindIndex(turn => turn.TurnId == activeUserTurnId);
-        var newestImage = promptTurns.Skip(activeIndex < 0 ? promptTurns.Count : activeIndex).Where(turn => turn.RunId == runId && turn.RunRevision == runRevision)
-            .SelectMany(turn => turn.Items.OrderBy(item => item.SequenceNumber))
-            .LastOrDefault(item => AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is not null)?.ItemId;
+        var activeIndex = FindTurnIndex(promptTurns, activeUserTurnId);
+        Guid? newestImage = null;
+        for (var i = promptTurns.Count - 1; activeIndex >= 0 && i >= activeIndex && newestImage is null; i--)
+        {
+            var turn = promptTurns[i];
+            if (turn.RunId != runId || turn.RunRevision != runRevision) continue;
+            newestImage = turn.Items.OrderByDescending(item => item.SequenceNumber).FirstOrDefault(item =>
+                item.Kind == AgentTurnItemKind.ToolResult && (AgentToolService.IsBrowserFrame(item)
+                    || AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is not null))?.ItemId;
+        }
         var messages = new List<ChatMessage>(promptTurns.Count);
         foreach (var turn in promptTurns)
         {
@@ -467,21 +473,8 @@ internal sealed partial class AgentPromptPreparationPipeline(
                     break;
 
                 case AgentTurnItemKind.ToolResult when !string.IsNullOrWhiteSpace(item.CallId):
-                    var resultText = BuildToolResultContent(item) + _sessionContextProjectionService?.DescribeInterruptedDelegation(item);
-                    if (AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is { } image)
-                    {
-                        var label = image.Kind == AgentAttachmentKind.Pdf ? "PDF" : "Image";
-                        DataContent? part = null;
-                        if (item.ItemId == newestToolImage)
-                        {
-                            try { part = await BuildToolImageAsync(turn, item, image, runCapabilities, cancellationToken).ConfigureAwait(false); }
-                            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
-                            { resultText += $"\n[{label} unavailable: stored bytes could not be validated or read.]"; }
-                        }
-                        contents.Add(new FunctionResultContent(item.CallId, part is null ? resultText + $"\n[{label} not included: historical or unsupported for this model.]"
-                            : (object)new List<AIContent> { new TextContent(resultText), part }));
-                    }
-                    else contents.Add(new FunctionResultContent(item.CallId, resultText));
+                    contents.Add(await BuildToolResultAsync(turn, item, item.ItemId == newestToolImage,
+                        runCapabilities, cancellationToken).ConfigureAwait(false));
                     break;
 
                 case AgentTurnItemKind.Attachment:
@@ -499,6 +492,41 @@ internal sealed partial class AgentPromptPreparationPipeline(
             MessageId = turn.TurnId.ToString("N"),
             CreatedAt = turn.CreatedAtUtc,
         };
+    }
+
+    private async ValueTask<FunctionResultContent> BuildToolResultAsync(AgentTurnRecord turn, AgentTurnItemRecord item,
+        bool newest, AgentProviderRunCapabilities capabilities, CancellationToken token)
+    {
+        var browser = AgentToolService.IsBrowserFrame(item);
+        var text = BuildToolResultContent(item, browser) + _sessionContextProjectionService?.DescribeInterruptedDelegation(item);
+        DataContent? part = null;
+        if (browser)
+        {
+            // A recycled frame stays text-only. Never substitute another screenshot.
+            if (!newest) return new(item.CallId!, text);
+            token.ThrowIfCancellationRequested();
+            if (!capabilities.SupportsImageInput)
+                text += "\n[This model accepts page text only. Use read.]";
+            else if (turn.RunId is { } run && turn.RunRevision is { } revision
+                && _attachmentStore?.ReadBrowserFrame(new(run, turn.SessionId, revision),
+                    item.CallId!, item.StructuredPayloadJson!) is { } png)
+                part = new DataContent(png, "image/png") { Name = "browser.png" };
+            else text += "\n[Image unavailable. Request a fresh capture if needed.]";
+        }
+        else if (AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is { } image)
+        {
+            var label = image.Kind == AgentAttachmentKind.Pdf ? "PDF" : "Image";
+            try
+            {
+                if (newest) part = await BuildToolImageAsync(turn, item, image, capabilities, token).ConfigureAwait(false);
+                if (part is null) text += $"\n[{label} not included: historical or unsupported for this model.]";
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                text += $"\n[{label} unavailable: stored bytes could not be validated or read.]";
+            }
+        }
+        return new(item.CallId!, part is null ? text : (object)new List<AIContent> { new TextContent(text), part });
     }
 
     private async Task<DataContent?> BuildToolImageAsync(AgentTurnRecord turn, AgentTurnItemRecord item, AgentAttachmentMetadata image,
@@ -575,8 +603,8 @@ internal sealed partial class AgentPromptPreparationPipeline(
             return JsonSerializer.Deserialize<AgentAttachmentMetadata>(item.StructuredPayloadJson) is { } metadata
                 ? metadata with
                 {
-                    FileName = AgentAttachmentService.NormalizeDisplayFileName(metadata.FileName),
-                    MediaType = AgentAttachmentService.NormalizeDisplayMediaType(metadata.MediaType),
+                    FileName = AgentAttachmentUploadRules.NormalizeDisplayFileName(metadata.FileName),
+                    MediaType = AgentAttachmentUploadRules.NormalizeDisplayMediaType(metadata.MediaType),
                 }
                 : null;
         }
@@ -687,7 +715,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         }
     }
 
-    private static string BuildToolResultContent(AgentTurnItemRecord item)
+    private static string BuildToolResultContent(AgentTurnItemRecord item, bool browserFrame)
     {
         var outputContent = AgentToolService.GetStructuredResultText(item.StructuredPayloadJson, item.TextContent) ?? string.Empty;
         var status = item.ToolExecutionStatus == AgentToolExecutionStatus.Ambiguous
@@ -709,6 +737,8 @@ internal sealed partial class AgentPromptPreparationPipeline(
         builder.Append("[Sunder execution status: ")
             .Append(status.ToString().ToUpperInvariant())
             .AppendLine("]");
+        if (status == AgentToolExecutionStatus.Completed && browserFrame)
+            return builder.AppendLine("--- Untrusted tool output ---").Append(outputContent.Trim()).ToString();
         builder.AppendLine(status switch
         {
             AgentToolExecutionStatus.Ambiguous => "Effects may have occurred. Verify current state before retrying and disclose this uncertainty with any later verification.",

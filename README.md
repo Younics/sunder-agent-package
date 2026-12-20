@@ -157,6 +157,14 @@ approved document. Some pages ignore synthetic input. When a screenshot is
 unavailable, the Agent can still read the same tab and check the visible text,
 controls and positions of numbers.
 
+Browser screenshots stay in memory. Agent keeps up to four per session and
+16 across the Worker (32 MiB maximum). Only the latest tool image from the
+current run goes to a model that accepts images. The transcript keeps the
+dimensions and up to 160 characters from the last read of that document.
+This excerpt can miss changes since the read and details drawn on a canvas.
+After a restart the text remains; request another screenshot for a fresh view.
+Browser captures do not use the storage reserved for uploads and other tool media.
+
 Public APIs owned by `younics.ai.agent` retain their independent reviewed versions
 and frozen history; private contracts follow their owning package's version.
 The platform-owned `sunder.stack.contributor` stays
