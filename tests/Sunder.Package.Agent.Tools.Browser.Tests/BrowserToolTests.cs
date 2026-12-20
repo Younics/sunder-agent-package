@@ -213,7 +213,7 @@ public sealed class BrowserToolTests
     });
 
     [DesktopBrowserFact]
-    public Task ClosedSiteRequiresFreshSameSessionApprovalAndChatLinksStaySeparate() => BrowserDesktop.RunAsync(async (fixture, _) =>
+    public Task ClosedSiteRequiresFreshSameSessionApprovalAndChatLinksStaySeparate() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -236,6 +236,15 @@ public sealed class BrowserToolTests
         var token = deadline.Token;
         var show = new { action = "show", tabId };
         var original = await fixture.PlanAsync(show);
+        var site = desktop.View.FindControl<TextBlock>("ControlledAddress")!;
+        var native = Assert.Single(desktop.Tabs);
+        await native.AutomateAsync((_, _) =>
+        {
+            Assert.True(site.IsEffectivelyVisible);
+            Assert.Equal(new Uri(url).GetLeftPart(UriPartial.Path), site.Text);
+            return Task.FromResult(true);
+        }, token);
+        Assert.False(site.IsEffectivelyVisible);
         await fixture.InvokeAsync(new { action = "close", tabId });
         Assert.True((await fixture.Source.ExecuteAsync(original.Context, original.Request, token)).IsError);
         var reopen = await fixture.PlanAsync(show);

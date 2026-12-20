@@ -109,6 +109,7 @@ public sealed class BrowserPackageViewTests
         var window = desktop.Window;
         var release = view.FindControl<Button>("TakeBackButton")!;
         var reload = view.FindControl<Button>("ReloadButton")!;
+        var address = view.FindControl<TextBox>("Address")!;
         var viewport = view.FindControl<Grid>("ViewportHost")!;
         window.UpdateLayout();
         var original = viewport.Bounds;
@@ -130,6 +131,8 @@ public sealed class BrowserPackageViewTests
             var end = release.TranslatePoint(new Point(release.Bounds.Width, release.Bounds.Height), window)!.Value;
             Assert.InRange(end.X, release.Bounds.Width, window.Bounds.Width);
             Assert.InRange(end.Y, release.Bounds.Height, viewport.Bounds.Top);
+            Assert.False(address.IsEffectivelyVisible);
+            Assert.False(view.FindControl<TextBlock>("ControlledAddress")!.IsEffectivelyVisible);
             UiCapture.Save(window, "browser-control-narrow");
             release.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.False(release.IsEnabled);
@@ -141,6 +144,7 @@ public sealed class BrowserPackageViewTests
             Assert.False(native.IsAutomating);
             Assert.False(release.IsEffectivelyVisible);
             Assert.True(reload.IsEnabled);
+            Assert.True(address.IsEffectivelyVisible);
             window.UpdateLayout();
             Assert.Equal(original.Height, viewport.Bounds.Height);
         }

@@ -134,6 +134,9 @@
           </Button>
           <TextBlock x:Name="ControlNotice" IsVisible="False" VerticalAlignment="Center" Text="Agent active"
                      Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+          <TextBlock Grid.Column="1" x:Name="ControlledAddress" IsVisible="False" VerticalAlignment="Center"
+                     FontSize="{DynamicResource Sunder.FontSize.Caption}" TextTrimming="CharacterEllipsis"
+                     Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
           <Button Grid.Column="2" x:Name="TakeBackButton" IsVisible="False" Content="Take back control" Click="OnTakeBack"
                   Padding="10,3" Height="30" MinHeight="28" ToolTip.Tip="Agent is using this tab" />
         </Grid>

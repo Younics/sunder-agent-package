@@ -152,7 +152,10 @@ the projected native library; a host or cache fallback is not acceptance. The
 Browser release opens a loopback page through the owner-only Worker stream in a
 supervised App process. Development and installed acceptance both check the
 selected source, the live native document, input hand-back, reattachment and
-profile retirement. Linux runs this probe under D-Bus and Xvfb with WebKitGTK.
+profile retirement. The probe also calls the Browser tool through Agent, verifies
+the screenshot bytes against the reported digest and sends an arrow key to a
+local test page. The page must report the resulting change, and closing it must
+restore the original tab. Linux runs this probe under D-Bus and Xvfb with WebKitGTK.
 The six leaf jobs separately run the Chromium-backed tool and view tests against
 the role bytes retained for composition. The
 Worker runtime under test and the installed-size ceiling are pinned in

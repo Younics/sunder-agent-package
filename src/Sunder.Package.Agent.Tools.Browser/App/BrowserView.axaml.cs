@@ -107,7 +107,10 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
         // Reuse the navigation row so taking control won't reflow a page
         // between observing it and sending an input.
         ControlNotice.IsVisible = TakeBackButton.IsVisible = busy && !selected!.UserLink;
-        HistoryButtons.IsVisible = GoButton.IsVisible = !ControlNotice.IsVisible;
+        HistoryButtons.IsVisible = GoButton.IsVisible = Address.IsVisible = !ControlNotice.IsVisible;
+        ControlledAddress.Text = ControlNotice.IsVisible && selected?.State is { IsPreview: false } site
+            ? BrowserContent.PublicAddress(site.Address) : null;
+        ControlledAddress.IsVisible = ControlledAddress.Text is not null;
         var canNavigate = selected is { Ready: true, Native.IsNavigating: false } && !busy;
         BackButton.IsEnabled = ForwardButton.IsEnabled = ReloadButton.IsEnabled = canNavigate;
         Address.IsReadOnly = !canNavigate || selected!.State.IsPreview;

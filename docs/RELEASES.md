@@ -71,6 +71,8 @@ lock in the published App. Release repeats the native panel check with the
 universal archive during development and after installation from Hub. From
 Browser 0.2.0, both receipts retain `apps/browser-panel/process.txt` to verify
 the owner stream, live document, hand-back, panel reattachment and retirement.
+Browser 0.3.0 also requires a screenshot and a visible response to a page key
+through the Agent tool in that same panel.
 MCP tests its projected native library; OpenAI tests its auth flow; Memory
 tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds
