@@ -24,7 +24,7 @@ class ReleaseWaveTests(unittest.TestCase):
         self.hub = "https://hub.sunderapp.io"
         self.owner = selection.OWNER
         self.extension = "younics.ai.agent.tools.web"
-        self.env = dict(GITHUB_RUN_ID="12", GITHUB_REPOSITORY_ID="34", GITHUB_SHA=self.source,
+        self.env = dict(GITHUB_RUN_ID="12", GITHUB_REPOSITORY_ID="34", GITHUB_SHA=self.source, GITHUB_EVENT_NAME="workflow_dispatch",
                         REGISTRY_API_URL=self.hub, PACKAGE=self.owner, GITHUB_ENV=str(self.context / "env"),
                         GITHUB_OUTPUT=str(self.context / "outputs"), GITHUB_STEP_SUMMARY=str(self.context / "summary"))
         environment = patch.dict(os.environ, self.env)
@@ -32,6 +32,30 @@ class ReleaseWaveTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         self.rows = r.inventory(ROOT)["packages"]
         self.scope = selection.release_scope(self.rows, [])
+
+    def test_push_does_not_resume_unrelated_drafts_or_release_unchanged_unpublished_versions(self):
+        event = self.context / "push.json"
+        event.write_bytes(r.canonical(dict(before="b" * 40)))
+        changed, unchanged = self.rows[:2]
+        rows = [dict(changed, version="2.0.0"), dict(unchanged, version="1.0.0")]
+        draft = dict(tag_name=unchanged["key"] + "/v1.0.0", draft=True, target_commitish="c" * 40)
+        def previous(args, **kwargs):
+            self.assertTrue(args[-1].startswith("b" * 40 + ":"))
+            if args[-1].endswith(":packages.json"):
+                return r.canonical(dict(packages=rows))
+            return b"<Project><PropertyGroup><Version>1.0.0</Version></PropertyGroup></Project>"
+        with patch.dict(os.environ, dict(GITHUB_EVENT_NAME="push", GITHUB_EVENT_PATH=str(event))), \
+             patch.object(r, "inventory", return_value=dict(packages=rows)), \
+             patch.object(selection.subprocess, "check_output", side_effect=previous), \
+             patch.object(selection, "releases", return_value=[draft]) as releases, \
+             patch.object(sys, "argv", ["agent_selection", "dispatch"]):
+            selection.main()
+            outputs = dict(line.split("=", 1) for line in (self.context / "outputs").read_text().splitlines())
+            self.assertEqual([changed["packageId"]], list(r.decode(outputs["plan"].encode())["packages"]))
+            rows[0]["version"] = "0.9.0"
+            selection.main()
+            releases.assert_called_once()
+            self.assertIn('"packages":{}', (self.context / "outputs").read_text())
 
     def test_dispatch_displays_exact_scope_before_review_and_skips_completed_versions(self):
         published = [dict(tag_name=row["key"] + "/v" + row["version"], draft=False, prerelease=False) for row in self.rows]

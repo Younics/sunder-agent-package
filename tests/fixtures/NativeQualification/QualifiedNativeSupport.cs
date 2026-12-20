@@ -21,7 +21,7 @@ internal static class CurrentRidRuntimeHostTestSupport
     internal static void AssertBindingMatches(InstalledPackageExecutionRuntimeBindingRecord actual, ExecutionRuntimeReceiptV1 receipt)
     {
         var expected = new InstalledPackageExecutionRuntimeBindingRecord("runtime", receipt.Identity.Rid,
-            new RuntimeExecutionRuntimeRequirement(receipt.Identity.RuntimeId, ">=10.0.0 <11.0.0", receipt.Identity.ModuleAbi),
+            new RuntimeExecutionRuntimeRequirement(receipt.Identity.RuntimeId, ">=11.0.0 <12.0.0", receipt.Identity.ModuleAbi),
             receipt.Identity.ToContract(), receipt.InstalledArtifact, actual.ResolvedAtUtc);
         Assert.Equal(expected, actual);
     }

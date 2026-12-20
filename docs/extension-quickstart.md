@@ -85,7 +85,7 @@ dotnet build Acme.SessionNotes/Acme.SessionNotes.csproj --no-restore
 dotnet msbuild Acme.SessionNotes/Acme.SessionNotes.csproj -t:PackSunderPackage -p:Configuration=Release
 ```
 
-Build composes the current-RID `bin/Debug/net10.0/sunder-dev`; Pack produces one
+Build composes the current-RID `bin/Debug/net11.0/sunder-dev`; Pack produces one
 universal `.sunderpkg` for the declared RIDs. Inspect the generated Agent dependency,
 session-cleaner bundle and `acme.session.notes.cleaner` Runtime provider. Private-only
 owned source needs no Accept/Freeze. Defining a new public API requires its own

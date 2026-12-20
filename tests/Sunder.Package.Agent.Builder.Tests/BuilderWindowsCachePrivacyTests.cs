@@ -125,7 +125,7 @@ public sealed class BuilderWindowsCachePrivacyTests
 
         internal async Task<string> HomeAsync()
         {
-            using var cache = await BuilderTemplateCache.AcquireAsync(Options, "10.0.403", default);
+            using var cache = await BuilderTemplateCache.AcquireAsync(Options, "11.0.101", default);
             await cache.MarkReadyAsync(default);
             return cache.HomePath;
         }

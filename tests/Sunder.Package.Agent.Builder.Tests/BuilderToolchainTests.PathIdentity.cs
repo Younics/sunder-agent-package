@@ -26,12 +26,12 @@ public sealed partial class BuilderToolchainTests
     public async Task RestartThroughAnExistingStorageAliasPreservesCapturedOwnershipAndSuccessfulRemoval()
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
         var installed = await service.EnsureAsync(BuilderProjectKind.Dotnet);
         var alternate = fixture.PathOf("PRIVATE-TOOLCHAINS");
         var candidate = Directory.Exists(alternate) ? alternate : fixture.ManagedRoot;
-        using var restarted = new BuilderToolchainService(candidate, new("10.0.402", "24.22.0", "11.19.1"),
+        using var restarted = new BuilderToolchainService(candidate, new("11.0.201", "24.22.0", "11.19.1"),
             fixture, fixture, fixture.Process, _ => [], platform: fixture.Platform);
         BuilderToolchainInstallation selected;
         using (var lease = await restarted.AcquireLeaseAsync(installed))
@@ -52,7 +52,7 @@ public sealed partial class BuilderToolchainTests
     public async Task CapturedStorageCoordinateCannotBeReboundByForgingItsNewPhysicalSpelling()
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
         var installed = await service.EnsureAsync(BuilderProjectKind.Dotnet);
         var newRoot = RenameDotnetKindFolder(installed);
@@ -92,7 +92,7 @@ public sealed partial class BuilderToolchainTests
     public async Task LeaseOrRemovalRechecksItsCapturedPhysicalCoordinateAfterWaitingForTheOperationLock(bool remove)
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
         var installed = await service.EnsureAsync(BuilderProjectKind.Dotnet);
         var before = System.IO.File.ReadAllBytes(installed.ExecutablePath);
@@ -119,7 +119,7 @@ public sealed partial class BuilderToolchainTests
     public async Task RepairNeverReplacesARenamedPhysicalTreeAfterTheArchiveDownloadAwait()
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
         var installed = await service.EnsureAsync(BuilderProjectKind.Dotnet);
         await System.IO.File.WriteAllTextAsync(Path.Combine(installed.RootPath, "keep"), "retained original installation");
@@ -158,10 +158,10 @@ public sealed partial class BuilderToolchainTests
     public async Task FirstInstallCannotReplaceNewCaseAliasStorageAfterItsDownloadAwait()
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
-        var expectedRoot = Path.Combine(service.RootPath, "installed", "dotnet-sdk", fixture.Platform.DotnetRid, "10.0.402");
-        var foreignRoot = Path.Combine(service.RootPath, "installed", "DOTNET-SDK", fixture.Platform.DotnetRid, "10.0.402");
+        var expectedRoot = Path.Combine(service.RootPath, "installed", "dotnet-sdk", fixture.Platform.DotnetRid, "11.0.201");
+        var foreignRoot = Path.Combine(service.RootPath, "installed", "DOTNET-SDK", fixture.Platform.DotnetRid, "11.0.201");
         var aliasStillExists = false;
         fixture.OnDownload = async token =>
         {
@@ -194,7 +194,7 @@ public sealed partial class BuilderToolchainTests
     public async Task LeaseCannotReturnHealthyAfterItsPhysicalDirectoryChangesDuringTheVersionProbe()
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
         var installed = await service.EnsureAsync(BuilderProjectKind.Dotnet);
         var bytes = System.IO.File.ReadAllBytes(installed.ExecutablePath);
@@ -262,7 +262,7 @@ public sealed partial class BuilderToolchainTests
     {
         using var fixture = new Fixture();
         TestFileSystemCapabilities.EnableCaseSensitiveDirectory(fixture.Root);
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.201");
         using var service = fixture.Service();
         var installed = await service.EnsureAsync(BuilderProjectKind.Dotnet);
         var foreignRoot = Path.Combine(fixture.PathOf("Private-toolchains"), Path.GetRelativePath(fixture.ManagedRoot, installed.RootPath));

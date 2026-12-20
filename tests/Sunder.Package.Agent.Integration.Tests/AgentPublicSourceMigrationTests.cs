@@ -45,7 +45,7 @@ public sealed partial class AgentPublicSourceMigrationTests
                 AssertFrozenBytes(reviewed.GetCanonicalAbiProjectionUtf8(), descriptor.GetCanonicalAbiProjectionUtf8(), descriptor.ContractId + " reviewed ABI");
                 descriptors.Add(descriptor.ContractId, descriptor);
             }
-            using (var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(sourceRoot, "obj", configuration, "net10.0/sunder-analysis",
+            using (var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(sourceRoot, "obj", configuration, "net11.0/sunder-analysis",
                 System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, "sunder-rpc/authoring-receipt.v1.json"))))
             {
                 Assert.Equal(23, receipt.RootElement.GetProperty("bundles").GetArrayLength());

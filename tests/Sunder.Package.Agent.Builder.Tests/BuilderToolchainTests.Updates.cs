@@ -8,17 +8,39 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed partial class BuilderToolchainTests
 {
+    [Fact]
+    public async Task RetiredDotnetSdkCanBeReplacedButCannotBeSelectedForBuilds()
+    {
+        using var fixture = new Fixture();
+        const string retired = "10.0.403";
+        fixture.AddDotnet(retired);
+        fixture.AddDotnet("11.0.201");
+        Assert.Throws<InvalidDataException>(() => fixture.Service(versions: new(retired, "24.22.0", "11.19.1")));
+
+        var path = Path.Combine(fixture.ManagedRoot, "installed", "dotnet-sdk", fixture.Platform.DotnetRid, retired);
+        fixture.ExternalDotnet(path, retired);
+        await BuilderToolchainFiles.WriteJsonAsync(Path.Combine(path, BuilderToolchainFiles.ReceiptName),
+            new { Schema = 1, Release = fixture.Releases.Single(item => item.Version == retired), InstalledAtUtc = DateTimeOffset.UtcNow }, default);
+        using var service = fixture.Service();
+        var old = Assert.Single(await service.ListInstalledAsync(BuilderProjectKind.Dotnet));
+        Assert.True(old.IsHealthy, old.HealthError);
+        await Assert.ThrowsAsync<BuilderToolchainException>(() => service.AcquireLeaseAsync(old));
+        await service.UpgradeManagedAsync(BuilderProjectKind.Dotnet);
+        Assert.False(Directory.Exists(path));
+        Assert.Equal("11.0.201", Assert.Single(await service.ListInstalledAsync(BuilderProjectKind.Dotnet)).Version);
+    }
+
     [Theory]
     [InlineData(BuilderProjectKind.Dotnet)]
     [InlineData(BuilderProjectKind.Node)]
     public async Task ManagedUpdateWaitsForOldBuildLeaseAndNeverTouchesExecutionRuntimeRoots(BuilderProjectKind kind)
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.100"); fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet("11.0.100"); fixture.AddDotnet("11.0.201");
         fixture.AddNode("24.18.1", "11.16.0"); fixture.AddNode("24.22.0", "11.19.1");
         var runtime = fixture.Project("execution-runtimes/older-major");
         await System.IO.File.WriteAllTextAsync(Path.Combine(runtime, "keep"), "installed package runtime");
-        using var previous = fixture.Service(versions: new("10.0.100", "24.18.1", "11.16.0"));
+        using var previous = fixture.Service(versions: new("11.0.100", "24.18.1", "11.16.0"));
         var old = await previous.EnsureAsync(kind);
         using var lease = await previous.AcquireLeaseAsync(old);
         using var current = fixture.Service();
@@ -58,8 +80,8 @@ public sealed partial class BuilderToolchainTests
     public async Task FailedSdkReplacementPreservesPreviousManagedInstallation()
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.100"); fixture.AddDotnet("10.0.402");
-        using var previous = fixture.Service(versions: new("10.0.100", "24.22.0", "11.19.1"));
+        fixture.AddDotnet("11.0.100"); fixture.AddDotnet("11.0.201");
+        using var previous = fixture.Service(versions: new("11.0.100", "24.22.0", "11.19.1"));
         var old = await previous.EnsureAsync(BuilderProjectKind.Dotnet);
         fixture.CorruptDownload = true;
         using var current = fixture.Service();
@@ -73,7 +95,7 @@ public sealed partial class BuilderToolchainTests
     {
         using var fixture = new Fixture();
         fixture.AddNode("24.22.0", "11.16.0"); fixture.AddNpm("11.19.1");
-        using var previous = fixture.Service(versions: new("10.0.402", "24.22.0", "11.16.0"));
+        using var previous = fixture.Service(versions: new("11.0.201", "24.22.0", "11.16.0"));
         var old = await previous.EnsureAsync(BuilderProjectKind.Node);
         using var lease = await previous.AcquireLeaseAsync(old);
         using var current = fixture.Service();

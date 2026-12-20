@@ -54,7 +54,7 @@ internal static partial class BuilderLocalNuGet
         }
         if (id.StartsWith("Sunder.Sdk", StringComparison.Ordinal))
         {
-            Require("lib/net10.0/" + id + ".dll");
+            Require($"lib/{BuilderProjectDriverOutputs.SupportedFramework}/{id}.dll");
             if (id == "Sunder.Sdk") return null;
             if (id == "Sunder.Sdk.Stacks")
             {
@@ -74,8 +74,9 @@ internal static partial class BuilderLocalNuGet
             foreach (var name in new[] { "props", "targets", "SourceLock.targets", "Authoring.targets", "Authoring.Outer.targets", "Authoring.Dispatch.targets",
                 "Authoring.References.targets", "Authoring.RoleInputs.targets", "Authoring.CrossTargeting.targets" })
                 Require("buildTransitive/Sunder.Package.Build." + name);
-            foreach (var name in new[] { "Sunder.Package.Build", "Sunder.Package.Format", "Sunder.Sdk", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp",
-                "Microsoft.Extensions.DependencyInjection.Abstractions", "Microsoft.Extensions.Logging.Abstractions" }) Require("tasks/net10.0/" + name + ".dll");
+            Require("buildTransitive/Sunder.Toolchains.props");
+            foreach (var name in new[] { "Sunder.Package.Build", "Sunder.Package.Format", "Sunder.Sdk", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" })
+                Require($"tasks/{BuilderProjectDriverOutputs.SupportedFramework}/{name}.dll");
             Require("analyzers/dotnet/cs/Sunder.Package.Build.Editor.dll");
         }
         else
@@ -92,9 +93,8 @@ internal static partial class BuilderLocalNuGet
             var legacyRange = Constant(symbols, "coordinatedPackageVersionRange");
             var project = ParseXml(await ReadEntryAsync(Require(TemplateProject + "Sunder.Package.Template.csproj"), token).ConfigureAwait(false));
             var frameworks = project.Descendants("TargetFramework").Select(element => element.Value).ToArray();
-            if (frameworks.Length != 1 || !System.Text.RegularExpressions.Regex.IsMatch(frameworks[0], @"^net[1-9][0-9]\.0$",
-                    System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
-                throw new InvalidDataException("Sunder template must declare one canonical .NET Worker target framework.");
+            if (frameworks is not [BuilderProjectDriverOutputs.SupportedFramework])
+                throw new InvalidDataException($"Sunder template must declare one canonical .NET Worker target framework: {BuilderProjectDriverOutputs.SupportedFramework}.");
             RequireReference(project, "Sunder.Sdk.Worker", versions, legacyRange);
             RequireBuildSdk(project, versions, legacyRange);
             foreach (var (folder, package) in new[] { ("Views/Avalonia", "Sunder.Sdk.Avalonia"), ("Stacks/Stacks", "Sunder.Sdk.Stacks") })

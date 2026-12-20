@@ -10,6 +10,10 @@ internal static partial class LocalUnixNative
     private const uint FileTypeMask = 0xf000;
     private const uint DirectoryType = 0x4000;
     private const uint RegularFileType = 0x8000;
+    private const int SetDescriptorFlags = 2; // F_SETFD
+    private const int GetStatusFlags = 3; // F_GETFL
+    private const int SetStatusFlags = 4; // F_SETFL
+    private const int DescriptorCloseOnExec = 1; // FD_CLOEXEC
 
     public const int ReadOnly = 0;
     public const int WriteOnly = 1;
@@ -203,6 +207,22 @@ internal static partial class LocalUnixNative
         }
     }
 
+    public static void EnablePositionalIO(int fileDescriptor)
+    {
+        // O_NONBLOCK protects the initial open against FIFOs. Once fstat has
+        // verified a regular file, clear it before .NET 11 inspects the handle:
+        // nonblocking I/O uses the shared descriptor position even for RandomAccess.
+        var flags = Fcntl(fileDescriptor, GetStatusFlags, 0);
+        if (flags < 0) throw Error("get file status flags");
+        if ((flags & NonBlockingFlag) != 0 && Fcntl(fileDescriptor, SetStatusFlags, flags & ~NonBlockingFlag) < 0)
+            throw Error("clear nonblocking flag on regular file");
+    }
+
+    private static int Fcntl(int fileDescriptor, int command, int argument)
+        => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? FcntlAppleArm64(fileDescriptor, command, 0, 0, 0, 0, 0, 0, argument)
+            : FcntlNative(fileDescriptor, command, argument);
+
     public static int Duplicate(int fileDescriptor)
     {
         var duplicate = Dup(fileDescriptor);
@@ -210,7 +230,7 @@ internal static partial class LocalUnixNative
         {
             throw Error("duplicate descriptor");
         }
-        if (Fcntl(duplicate, 2, 1) < 0)
+        if (Fcntl(duplicate, SetDescriptorFlags, DescriptorCloseOnExec) < 0)
         {
             var error = Marshal.GetLastPInvokeError();
             _ = Close(duplicate);
@@ -319,7 +339,7 @@ internal static partial class LocalUnixNative
     private static extern int FSync(int fileDescriptor);
 
     [DllImport(LibC, EntryPoint = "fcntl", SetLastError = true)]
-    private static extern int Fcntl(int fileDescriptor, int command, int argument);
+    private static extern int FcntlNative(int fileDescriptor, int command, int argument);
 
     [DllImport(LibC, EntryPoint = "geteuid")]
     private static extern uint GetEffectiveUserIdNative();

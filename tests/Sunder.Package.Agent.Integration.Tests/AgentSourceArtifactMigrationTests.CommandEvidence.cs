@@ -39,8 +39,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var paths = new List<string>
         {
             Path.Combine(source, "sunder-contracts.lock.json"), Path.Combine(source, "sunder-contracts.owned.json"),
-            Path.Combine(source, "bin", CanonicalPackageRoles.Configuration, "net10.0/sunder-targets", rid, "role-inputs.v1.json"),
-            Path.Combine(source, "bin", CanonicalPackageRoles.Configuration, "net10.0/sunder-targets", rid, "sunder-dev/manifest/sunder-package.json"),
+            Path.Combine(source, "bin", CanonicalPackageRoles.Configuration, "net11.0/sunder-targets", rid, "role-inputs.v1.json"),
+            Path.Combine(source, "bin", CanonicalPackageRoles.Configuration, "net11.0/sunder-targets", rid, "sunder-dev/manifest/sunder-package.json"),
             Path.Combine(CanonicalPackageRoles.Analysis(source), "authoring-receipt.v1.json"),
             Path.Combine(CanonicalPackageRoles.Output(source, "worker"), name + ".dll"),
             Path.Combine(CanonicalPackageRoles.Output(source, "app"), name + ".App.dll"),

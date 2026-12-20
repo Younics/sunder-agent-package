@@ -309,7 +309,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var requirement = new RuntimeExecutionRuntimeRequirement(SunderPackageFormat.DotNetExecutionRuntimeId,
-            ">=10.0.0 <11.0.0", SunderPackageFormat.DotNetWorkerModuleAbi);
+            ">=11.0.0 <12.0.0", SunderPackageFormat.DotNetWorkerModuleAbi);
         var artifact = await services.GetRequiredService<OfficialRuntimeResolver>().ResolveAsync(
             requirement, PackageTargetSelection.GetCurrentRuntimeIdentifier(), deadline.Token, WorkerRuntimeVersion);
         var installed = await services.GetRequiredService<ExecutionRuntimeArtifactDownloader>().DownloadAsync(artifact, deadline.Token);

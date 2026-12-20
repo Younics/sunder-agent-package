@@ -55,13 +55,13 @@
     <PackageReference Include="OpenAI" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
-    <Reference Include="Sunder.Package.Format" HintPath="$(PkgSunder_Package_Build)/tasks/net10.0/Sunder.Package.Format.dll" />
+    <Reference Include="Sunder.Package.Format" HintPath="$(PkgSunder_Package_Build)/tasks/net11.0/Sunder.Package.Format.dll" />
   </ItemGroup>
   <Import Project="../RegressionTestHarness.props" />
   <Import Project="../PackageContextFixtures.props" />
   <Target Name="RecordFixtureToolLocation" AfterTargets="Build">
     <WriteLinesToFile File="$(TargetDir)sunder-build-task-path.txt"
-                      Lines="$(PkgSunder_Package_Build)/tasks/net10.0/Sunder.Package.Build.dll"
+                      Lines="$(PkgSunder_Package_Build)/tasks/net11.0/Sunder.Package.Build.dll"
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 </Project>

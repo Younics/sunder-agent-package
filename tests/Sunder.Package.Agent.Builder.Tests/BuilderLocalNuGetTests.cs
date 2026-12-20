@@ -249,10 +249,10 @@ public sealed class BuilderLocalNuGetTests
         fixture.CreateFeed();
         var first = await fixture.SelectAsync();
         var retained = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(first.DotnetTemplatePackagePath)!, "Sunder.Sdk.1.1.0.nupkg"));
-        using var home1 = await BuilderTemplateCache.AcquireAsync(first, "10.0.402", default);
+        using var home1 = await BuilderTemplateCache.AcquireAsync(first, "11.0.201", default);
         fixture.WritePackage("Sunder.Sdk", marker: "changed source bytes at the same package version");
         var second = await fixture.SelectAsync();
-        using var home2 = await BuilderTemplateCache.AcquireAsync(second, "10.0.402", default);
+        using var home2 = await BuilderTemplateCache.AcquireAsync(second, "11.0.201", default);
         Assert.NotEqual(first.CacheRootPath, second.CacheRootPath);
         Assert.NotEqual(home1.HomePath, home2.HomePath);
         Assert.True(Encoding.UTF8.GetByteCount(home2.HomePath) <= BuilderTemplateCache.MaximumHomeUtf8Bytes);
@@ -568,7 +568,7 @@ public sealed class BuilderLocalNuGetTests
         {
             var folder = PathOf("existing"); Directory.CreateDirectory(folder);
             var entry = Path.Combine(folder, "Local.csproj");
-            File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><SunderPackageProject>true</SunderPackageProject></PropertyGroup><ItemGroup><PackageReference Include=\"Sunder.Sdk.Worker\" Version=\"[1.1.0]\" /></ItemGroup></Project>");
+            File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><SunderPackageProject>true</SunderPackageProject></PropertyGroup><ItemGroup><PackageReference Include=\"Sunder.Sdk.Worker\" Version=\"[1.1.0]\" /></ItemGroup></Project>");
             File.WriteAllText(Path.Combine(folder, "PackageMetadata.cs"), "using Sunder.Sdk.Packaging;\n[assembly: SunderPackage(Id = \"sample.local\", Name = \"Local\")]\n");
             return entry;
         }
@@ -582,7 +582,7 @@ public sealed class BuilderLocalNuGetTests
             return Proxy.Create<IPackageContext>((method, _) => method.Name switch
             {
                 "get_Storage" => storage,
-                "get_DevelopmentToolchain" => new SunderDevelopmentToolchain("10.0.402", "24.22.0", "11.19.1"),
+                "get_DevelopmentToolchain" => new SunderDevelopmentToolchain("11.0.201", "24.22.0", "11.19.1"),
                 _ => throw new NotSupportedException(method.Name),
             });
         }
@@ -596,18 +596,19 @@ public sealed class BuilderLocalNuGetTests
             }
             var sdkRange = failure == "sdk-constraint" ? "[2.0.0]" : dependencyVersion ?? "[" + Versions.GetValueOrDefault("Sunder.Sdk", "1.1.0") + "]";
             var dependency = id.StartsWith("Sunder.Sdk.", StringComparison.Ordinal)
-                ? $"<dependencies><group targetFramework=\"net10.0\"><dependency id=\"Sunder.Sdk\" version=\"{sdkRange}\" /></group></dependencies>" : "";
+                ? $"<dependencies><group targetFramework=\"net11.0\"><dependency id=\"Sunder.Sdk\" version=\"{sdkRange}\" /></group></dependencies>" : "";
             Add(id + ".nuspec", $"<package><metadata><id>{(failure == "wrong-id" ? "Wrong.Id" : id)}</id><version>{(failure == "wrong-version" ? "9.9.9" : Versions.GetValueOrDefault(id, "1.1.0"))}</version>{dependency}" +
                 (id == "Sunder.Package.Templates" ? "<packageTypes><packageType name=\"Template\" /></packageTypes>" : "") + "</metadata></package>");
             if (id.StartsWith("Sunder.Sdk", StringComparison.Ordinal))
             {
-                if (failure != "required-artifact") Add("lib/net10.0/" + id + ".dll");
+                if (failure != "required-artifact") Add("lib/net11.0/" + id + ".dll");
                 if (id == "Sunder.Sdk.Stacks") { Add("contracts/sunder.stack.contributor.rpc.json", "{}"); Add("buildTransitive/Sunder.Sdk.Stacks.props", "<Project />"); }
             }
             else if (id == "Sunder.Package.Build")
             {
                 foreach (var name in new[] { "props", "targets", "SourceLock.targets", "Authoring.targets", "Authoring.Outer.targets", "Authoring.Dispatch.targets", "Authoring.References.targets", "Authoring.RoleInputs.targets", "Authoring.CrossTargeting.targets" }) Add("buildTransitive/Sunder.Package.Build." + name, "<Project />");
-                foreach (var name in new[] { "Sunder.Package.Build", "Sunder.Package.Format", "Sunder.Sdk", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp", "Microsoft.Extensions.DependencyInjection.Abstractions", "Microsoft.Extensions.Logging.Abstractions" }) Add("tasks/net10.0/" + name + ".dll");
+                Add("buildTransitive/Sunder.Toolchains.props");
+                foreach (var name in new[] { "Sunder.Package.Build", "Sunder.Package.Format", "Sunder.Sdk", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" }) Add("tasks/net11.0/" + name + ".dll");
                 Add("analyzers/dotnet/cs/Sunder.Package.Build.Editor.dll");
             }
             else
@@ -616,7 +617,7 @@ public sealed class BuilderLocalNuGetTests
                 Add(root + ".template.config/template.json", JsonSerializer.Serialize(new { identity = "Sunder.Package", shortName = "sunder-package", symbols = new { } }));
                 string Reference(string package) => $"<PackageReference Include=\"{package}\" Version=\"{templateMinimum ?? "[" + (failure == "template-dependency" ? "99.0.0" : Versions.GetValueOrDefault(package, "1.1.0")) + "]"}\" />";
                 var sdk = buildSdkVersion is null ? "" : $" Sdk=\"Sunder.Package.Build/{buildSdkVersion}\"";
-                Add(project + "Sunder.Package.Template.csproj", "<Project" + sdk + "><PropertyGroup><TargetFramework>" + (failure == "template-framework" ? "net9.0" : "net10.0") + "</TargetFramework></PropertyGroup><ItemGroup>" + Reference("Sunder.Sdk.Worker") + (buildSdkVersion is null ? Reference("Sunder.Package.Build") : "") + "</ItemGroup></Project>");
+                Add(project + "Sunder.Package.Template.csproj", "<Project" + sdk + "><PropertyGroup><TargetFramework>" + (failure == "template-framework" ? "net9.0" : "net11.0") + "</TargetFramework></PropertyGroup><ItemGroup>" + Reference("Sunder.Sdk.Worker") + (buildSdkVersion is null ? Reference("Sunder.Package.Build") : "") + "</ItemGroup></Project>");
                 Add(project + "Views/Avalonia.PackageReferences.props", "<Project><ItemGroup>" + Reference("Sunder.Sdk.Avalonia") + "</ItemGroup></Project>");
                 Add(project + "Stacks/Stacks.PackageReferences.props", "<Project><ItemGroup>" + Reference("Sunder.Sdk.Stacks") + "</ItemGroup></Project>");
             }
@@ -648,7 +649,7 @@ public sealed class BuilderLocalNuGetTests
         internal int Selections;
         internal int ManagementCalls;
         internal Func<CancellationToken, Task>? BeforeSelect;
-        internal BuilderToolchainInstallation Installation(BuilderProjectKind kind) => new() { Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "10.0.402" : "24.22.0",
+        internal BuilderToolchainInstallation Installation(BuilderProjectKind kind) => new() { Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "11.0.201" : "24.22.0",
             RootPath = root, ExecutablePath = Path.Combine(root, kind == BuilderProjectKind.Dotnet ? "dotnet" : "node"), IsHealthy = true, IsManaged = true };
         public Task<BuilderToolchainStatus> GetStatusAsync(BuilderProjectKind kind, bool checkUpdates, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<BuilderToolchainInstallation> EnsureAsync(BuilderProjectKind kind, string? projectDirectory, IProgress<string>? progress, CancellationToken cancellationToken)
@@ -675,7 +676,7 @@ public sealed class BuilderLocalNuGetTests
         public async Task<BuilderLocalProcessResult> RunAsync(BuilderLocalProcessRequest request, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
         {
             if (request.Arguments.Contains("-getProperty:TargetFramework"))
-                return new(0, "net10.0\n", "");
+                return new(0, "net11.0\n", "");
             Requests.Enqueue(request);
             if (request.Arguments[0] == "restore") return new(0, "", "");
             if (InstallTemplate && request.Arguments[0] == "new" && request.Arguments[1] is "install" or "list") return new(0, "sunder-package", "");
@@ -690,7 +691,7 @@ public sealed class BuilderLocalNuGetTests
                 await File.WriteAllTextAsync(Path.Combine(root, "manifest/sunder-package.json"), JsonSerializer.Serialize(new
                 {
                     archiveFormatVersion = 1, manifestVersion = 1, id = "sample.local", version = "1.0.0",
-                    targets = new[] { new { role = "runtime", rid, kind = "worker", entryPoint = "worker.js", targetFramework = "net10.0" } },
+                    targets = new[] { new { role = "runtime", rid, kind = "worker", entryPoint = "worker.js", targetFramework = "net11.0" } },
                 }), cancellationToken);
                 var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != "content-index.json").Select(path => new
                 {

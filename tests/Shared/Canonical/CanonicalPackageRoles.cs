@@ -16,9 +16,9 @@ internal sealed class CanonicalPackageRoles : IDisposable
     internal static string Source(string family) => Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, "src",
         family == "Agent" ? "Sunder.Package.Agent" : "Sunder.Package.Agent." + family);
     internal static string Analysis(string root) => Path.Combine(root, "obj", Configuration,
-        "net10.0", "sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc");
+        "net11.0", "sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc");
     internal static string Output(string root, string role) => Path.Combine(root, "bin", Configuration,
-        "net10.0", "sunder-roles", role, RuntimeInformation.RuntimeIdentifier);
+        "net11.0", "sunder-roles", role, RuntimeInformation.RuntimeIdentifier);
 
     internal static byte[]? ReadOwnedBaseline(string root)
     {

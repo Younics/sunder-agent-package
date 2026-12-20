@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <_ProviderCandidate>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)agent.sunderpkg', '$(MSBuildProjectDirectory)'))</_ProviderCandidate>
-    <_ProviderTaskAssembly>$(PkgSunder_Package_Build)/tasks/net10.0/Sunder.Package.Build.dll</_ProviderTaskAssembly>
+    <_ProviderTaskAssembly>$(PkgSunder_Package_Build)/tasks/net11.0/Sunder.Package.Build.dll</_ProviderTaskAssembly>
   </PropertyGroup>
   <ItemGroup>
     <!-- Share the normal solution build before packing its qualified native output.

@@ -8,6 +8,8 @@ namespace Sunder.Package.Agent.Builder;
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal static class BuilderProjectDriverOutputs
 {
+    internal const string SupportedFramework = "net11.0";
+
     internal const string NodeDevelopmentScript = "sunder:dev:once";
     private const int MaximumMetadata = 1024 * 1024;
     private const string Manifest = "manifest/sunder-package.json";
@@ -169,12 +171,15 @@ internal static class BuilderProjectDriverOutputs
 
     private static string DotnetFramework(BuilderProjectInspection project)
     {
-        if (project.TargetFramework is { } evaluated) return evaluated;
-        var xml = System.Xml.Linq.XDocument.Load(project.EntryPoint);
-        var frameworks = xml.Descendants("TargetFramework").Select(element => element.Value.Trim()).Distinct().ToArray();
-        if (frameworks.Length == 1 && Regex.IsMatch(frameworks[0], @"^net[1-9][0-9]\.0$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
-            return frameworks[0];
-        throw new InvalidDataException("The project's target framework must be evaluated before locating its build output.");
+        var framework = project.TargetFramework;
+        if (framework is null)
+        {
+            var xml = System.Xml.Linq.XDocument.Load(project.EntryPoint);
+            var frameworks = xml.Descendants("TargetFramework").Select(element => element.Value.Trim()).Distinct().ToArray();
+            if (frameworks is [var declared]) framework = declared;
+        }
+        return framework == SupportedFramework ? framework
+            : throw new InvalidDataException($"Package Maker requires a single {SupportedFramework} target.");
     }
 
     internal static IReadOnlyList<string> BuiltOutputs(BuilderProjectInspection project)
@@ -186,12 +191,9 @@ internal static class BuilderProjectDriverOutputs
             var root = Path.Combine(project.ProjectFolder, "bin", configuration);
             BuilderProjectFiles.EnsureSafePath(project.ProjectFolder, root);
             if (!Directory.Exists(root)) continue;
-            foreach (var directory in Directory.EnumerateDirectories(root).Take(32))
-            {
-                BuilderProjectFiles.EnsureSafePath(project.ProjectFolder, directory);
-                if (Regex.IsMatch(Path.GetFileName(directory), @"^net[1-9][0-9]\.0$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
-                    outputs.Add(Path.Combine(directory, "sunder-dev"));
-            }
+            var directory = Path.Combine(root, SupportedFramework);
+            BuilderProjectFiles.EnsureSafePath(project.ProjectFolder, directory);
+            if (Directory.Exists(directory)) outputs.Add(Path.Combine(directory, "sunder-dev"));
         }
         return outputs;
     }

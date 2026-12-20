@@ -64,7 +64,7 @@ public sealed partial class BuilderLocalBackendTests
         await File.WriteAllTextAsync(entry, text.Replace("</Project>", "<Target Name=\"BeforeBuild\"><Error Text=\"Opening must never execute this target\" /></Target></Project>", StringComparison.Ordinal));
         var context = new BuilderInspectionOnlyContext();
         var pin = Path.Combine(Path.GetDirectoryName(entry)!, "global.json");
-        const string originalPin = "{\"sdk\":{\"version\":\"10.0.100\",\"rollForward\":\"disable\"}}";
+        const string originalPin = "{\"sdk\":{\"version\":\"11.0.100\",\"rollForward\":\"disable\"}}";
         await File.WriteAllTextAsync(pin, originalPin);
         await using var service = new BuilderRuntimeService(context); // backend/storage access still fails immediately
         await using var content = await service.InspectAsync(entry);
@@ -984,7 +984,7 @@ public sealed partial class BuilderLocalBackendTests
 
     private static BuilderToolchainInstallation Installation(BuilderProjectKind kind, string root) => new()
     {
-        Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "10.0.402" : "24.22.0", RootPath = root,
+        Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "11.0.201" : "24.22.0", RootPath = root,
         ExecutablePath = Path.Combine(root, kind == BuilderProjectKind.Dotnet ? "dotnet" : "node"),
         NpmCliPath = kind == BuilderProjectKind.Node ? Path.Combine(root, "npm-cli.js") : null,
         NpmVersion = kind == BuilderProjectKind.Node ? "11.19.1" : null, IsManaged = true, IsHealthy = true,
@@ -1049,7 +1049,7 @@ public sealed partial class BuilderLocalBackendTests
         {
             Directory.CreateDirectory(folder);
             var entry = Path.Combine(folder, filename);
-            File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><SunderPackageProject>true</SunderPackageProject><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Sunder.Sdk\" Version=\"1.1.0\" /></ItemGroup></Project>");
+            File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><SunderPackageProject>true</SunderPackageProject><TargetFramework>net11.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Sunder.Sdk\" Version=\"1.1.0\" /></ItemGroup></Project>");
             File.WriteAllText(Path.Combine(folder, "PackageMetadata.cs"), $"using Sunder.Sdk.Packaging;\n[assembly: SunderPackage(Id = {JsonSerializer.Serialize(id)}, Name = {JsonSerializer.Serialize(name)})]\n");
             return entry;
         }
@@ -1076,7 +1076,7 @@ public sealed partial class BuilderLocalBackendTests
     {
         internal ConcurrentQueue<BuilderLocalProcessRequest> Requests { get; } = new();
         internal ConcurrentQueue<BuilderLocalProcessRequest> Evaluations { get; } = new();
-        internal string EvaluationFramework = "net10.0";
+        internal string EvaluationFramework = "net11.0";
         internal ConcurrentDictionary<string, bool> PinSeen { get; } = new();
         internal bool FailRestore;
         internal bool FailBuild;

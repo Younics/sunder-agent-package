@@ -513,7 +513,7 @@ class AgentCiTests(unittest.TestCase):
         inventory["packages"] = [dict(row, version=fixture["VERSION"]) for row in inventory["packages"]]
         row = inventory["packages"][0]
         state = dict(source=str(source), selectedPackages=[row["packageId"]])
-        target = source / Path(row["projectPath"]).parent / "bin/Release/net10.0"
+        target = source / Path(row["projectPath"]).parent / "bin/Release/net11.0"
         leaf = target / "sunder-targets/osx-arm64/sunder-dev"
         output = source / "artifacts/source-components"
         payload = next(leaf.rglob("*.dll"))

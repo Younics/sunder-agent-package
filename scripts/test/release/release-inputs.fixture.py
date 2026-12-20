@@ -117,7 +117,7 @@ class ColdInputsTests(unittest.TestCase):
         if any(arg.startswith("-getProperty:") for arg in command):
             path = self.root / (Path(command[2]).stem + "-assets.json")
             rids = inputs.RIDS[:-1] if self.bad_graph else inputs.RIDS
-            write(path, {"targets": {"net10.0/" + rid: {} for rid in rids}})
+            write(path, {"targets": {"net11.0/" + rid: {} for rid in rids}})
             return subprocess.CompletedProcess(command, 0, release.encoded({"Properties": {
                 "Configuration": "Release", "Version": "2.0.0", "ContinuousIntegrationBuild": "true",
                 "RuntimeIdentifiers": ";".join(inputs.RIDS), "SunderPackageRuntimeIdentifiers": "", "ProjectAssetsFile": str(path)}}).decode())

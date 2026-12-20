@@ -254,7 +254,7 @@ No mock qualifies native execution, service approval or production release.
 
 `release/verify-execution-runtime-availability.sh` and its shell fixture are retired:
 Registry no longer publishes or resolves language-runtime artifacts. Host obtains
-official .NET 10 Runtime and Node 24 bytes directly. Native **package** role capture,
+official .NET 11 Runtime and Node 24 bytes directly. Native **package** role capture,
 fan-in and projection closure remain active. Agent acceptance consumes Host's current
 installed-runtime DTO and native launch checks, with no runtime lock/signing fields.
 Package cohort policy synchronization sends only `nonce`, exact `packages`, exact

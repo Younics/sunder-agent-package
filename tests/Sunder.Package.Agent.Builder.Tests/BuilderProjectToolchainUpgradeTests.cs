@@ -11,13 +11,13 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class BuilderProjectToolchainUpgradeTests : IDisposable
 {
     private readonly string root = Path.Combine(TemporaryDirectory.GetPhysicalTemporaryRoot(), "sunder-project-toolchain-upgrade", Guid.NewGuid().ToString("N"));
-    private static readonly SunderDevelopmentToolchain Versions = new("10.0.403", "24.22.1", "11.19.1");
+    private static readonly SunderDevelopmentToolchain Versions = new("11.0.101", "24.22.1", "11.19.1");
 
     [Fact]
     public async Task WorkerAssessmentSurvivesTheBoundedOpaqueContentBoundaryIntoTheAppRole()
     {
         var entry = Dotnet();
-        await File.WriteAllTextAsync(Path.Combine(root, "global.json"), "{\"sdk\":{\"version\":\"10.0.100\",\"rollForward\":\"disable\"}}");
+        await File.WriteAllTextAsync(Path.Combine(root, "global.json"), "{\"sdk\":{\"version\":\"11.0.100\",\"rollForward\":\"disable\"}}");
         var project = await new BuilderProjectDiscovery(Versions).InspectAsync(entry);
         var content = BuilderContent.Create(project);
         var presented = await BuilderApp::Sunder.Package.Agent.Builder.BuilderContent
@@ -30,9 +30,9 @@ public sealed class BuilderProjectToolchainUpgradeTests : IDisposable
     }
 
     [Theory]
-    [InlineData("{\"sdk\":{\"version\":\"10.0.100\",\"rollForward\":\"disable\"}}", true, true)]
-    [InlineData("{\"sdk\":{\"version\":\"10.0.100\",\"rollForward\":\"latestFeature\"}}", false, false)]
-    [InlineData("{\"sdk\":{\"version\":\"10.0.403\",\"rollForward\":\"disable\"}}", false, false)]
+    [InlineData("{\"sdk\":{\"version\":\"11.0.100\",\"rollForward\":\"disable\"}}", true, true)]
+    [InlineData("{\"sdk\":{\"version\":\"11.0.100\",\"rollForward\":\"latestFeature\"}}", false, false)]
+    [InlineData("{\"sdk\":{\"version\":\"11.0.101\",\"rollForward\":\"disable\"}}", false, false)]
     [InlineData("{\"sdk\":{\"version\":\"invalid\"}}", false, false)]
     public async Task DiscoveryAssessesActualDotnetRequirementsWithoutWritingOrClaimingUnknownPinsNeedUpgrade(string pin, bool needed, bool available)
     {
@@ -86,14 +86,14 @@ public sealed class BuilderProjectToolchainUpgradeTests : IDisposable
     public async Task DotnetUpgradeChangesOnlyDevelopmentPinsAndPreservesTargetAndLocks(bool bom)
     {
         var entry = Dotnet();
-        const string pin = "{\"sdk\":{\"version\":\"10.0.100\",\"rollForward\":\"disable\",\"paths\":[\"$host$\"]},\"unrelated\":true}";
+        const string pin = "{\"sdk\":{\"version\":\"11.0.100\",\"rollForward\":\"disable\",\"paths\":[\"$host$\"]},\"unrelated\":true}";
         await File.WriteAllTextAsync(Path.Combine(root, "global.json"), pin, new System.Text.UTF8Encoding(bom));
         await File.WriteAllTextAsync(Path.Combine(root, "sunder-contracts.lock.json"), "retained lock bytes");
         var projectBytes = await File.ReadAllBytesAsync(entry);
         var source = await new BuilderProjectDiscovery().InspectAsync(entry);
         await BuilderProjectToolchainUpgrade.UpgradeAsync(source, Tools(BuilderProjectKind.Dotnet), default);
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, "global.json")));
-        Assert.Equal("10.0.403", json.RootElement.GetProperty("sdk").GetProperty("version").GetString());
+        Assert.Equal("11.0.101", json.RootElement.GetProperty("sdk").GetProperty("version").GetString());
         Assert.Equal("disable", json.RootElement.GetProperty("sdk").GetProperty("rollForward").GetString());
         Assert.Equal("$host$", json.RootElement.GetProperty("sdk").GetProperty("paths")[0].GetString());
         Assert.True(json.RootElement.GetProperty("unrelated").GetBoolean());
@@ -163,7 +163,7 @@ public sealed class BuilderProjectToolchainUpgradeTests : IDisposable
     {
         var entry = Dotnet();
         var path = Path.Combine(root, "global.json");
-        await File.WriteAllTextAsync(path, "{\"sdk\":{\"version\":\"10.0.100\"}}");
+        await File.WriteAllTextAsync(path, "{\"sdk\":{\"version\":\"11.0.100\"}}");
         var expected = await new BuilderProjectDiscovery().InspectAsync(entry);
         const string edited = "{\"sdk\":{\"version\":\"10.0.200\"}}";
         await File.WriteAllTextAsync(path, edited);
@@ -182,7 +182,7 @@ public sealed class BuilderProjectToolchainUpgradeTests : IDisposable
     {
         Directory.CreateDirectory(root);
         var entry = Path.Combine(root, "Package.csproj");
-        File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><SunderPackageProject>true</SunderPackageProject></PropertyGroup></Project>");
+        File.WriteAllText(entry, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><SunderPackageProject>true</SunderPackageProject></PropertyGroup></Project>");
         File.WriteAllText(Path.Combine(root, "Package.cs"), "using Sunder.Sdk.Packaging; [assembly: SunderPackage(Id = \"test.package\", Name = \"Test\")] ");
         return entry;
     }
@@ -198,7 +198,7 @@ public sealed class BuilderProjectToolchainUpgradeTests : IDisposable
 
     private BuilderToolchainInstallation Tools(BuilderProjectKind kind) => new()
     {
-        Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "10.0.403" : "24.22.1", NpmVersion = "11.19.1",
+        Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "11.0.101" : "24.22.1", NpmVersion = "11.19.1",
         RootPath = root, ExecutablePath = Path.Combine(root, "unused"),
     };
 

@@ -22,7 +22,7 @@ public sealed partial class BuilderToolchainTests
         using var fixture = new Fixture();
         using var service = fixture.Service();
         var systemRoot = Environment.GetEnvironmentVariable("SystemRoot") ?? Environment.GetEnvironmentVariable("WINDIR");
-        var installation = new BuilderToolchainInstallation { Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "10.0.100" : "24.18.1",
+        var installation = new BuilderToolchainInstallation { Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "11.0.100" : "24.18.1",
             RootPath = fixture.PathOf("selected"), ExecutablePath = fixture.PathOf("selected/bin/" + (kind == BuilderProjectKind.Dotnet ? "dotnet" : "node")) };
         var variables = new Dictionary<string, string?>
         {
@@ -89,15 +89,15 @@ public sealed partial class BuilderToolchainTests
         var transport = new MetadataTransport();
         object File(string version) => new { name = "dotnet-sdk-linux-x64.tar.gz", rid = "linux-x64",
             url = $"https://builds.dotnet.microsoft.com/dotnet/Sdk/{version}/dotnet-sdk-{version}-linux-x64.tar.gz", hash = new string('a', 128) };
-        var versions = new SunderDevelopmentToolchain("10.0.402", "24.22.0", "11.19.1");
+        var versions = new SunderDevelopmentToolchain("11.0.201", "24.22.0", "11.19.1");
         transport.Add(BuilderToolchainPolicy.DotnetMetadataUri(versions), new Dictionary<string, object>
         {
-            ["channel-version"] = "10.0", ["release-type"] = "lts", ["support-phase"] = "active",
-            ["releases"] = new[] { new { runtime = new { version = "10.0.999" }, sdks = new[]
+            ["channel-version"] = "11.0", ["release-type"] = "sts", ["support-phase"] = "active",
+            ["releases"] = new[] { new { runtime = new { version = "11.0.999" }, sdks = new[]
             {
-                new { version = "10.0.113", files = new[] { File("10.0.113") } },
-                new { version = "10.0.402", files = new[] { File("10.0.402") } },
-                new { version = "10.0.500-preview.1", files = Array.Empty<object>() },
+                new { version = "11.0.113", files = new[] { File("11.0.113") } },
+                new { version = "11.0.201", files = new[] { File("11.0.201") } },
+                new { version = "11.0.500-preview.1", files = Array.Empty<object>() },
             } } },
         });
         object Node(string version, object lts, string npm = "11.19.1") => new { version = "v" + version, lts, npm, files = new[] { "linux-x64" } };
@@ -108,7 +108,7 @@ public sealed partial class BuilderToolchainTests
         });
         var catalog = new BuilderOfficialToolchainCatalog(transport, platform, versions);
         var dotnet = await catalog.GetReleasesAsync(BuilderProjectKind.Dotnet, default);
-        Assert.Equal(new[] { "10.0.402" }, dotnet.Select(item => item.Version));
+        Assert.Equal(new[] { "11.0.201" }, dotnet.Select(item => item.Version));
         Assert.All(dotnet, item => Assert.Equal("SHA512", item.HashAlgorithm));
         var node = await catalog.GetReleasesAsync(BuilderProjectKind.Node, default);
         Assert.Equal(new[] { "24.22.0" }, node.Select(item => item.Version));
@@ -178,7 +178,7 @@ public sealed partial class BuilderToolchainTests
         var project = fixture.Project("repo/child");
         await System.IO.File.WriteAllTextAsync(fixture.PathOf("repo/.nvmrc"), "v24.18.1\n");
         await System.IO.File.WriteAllTextAsync(Path.Combine(project, "package.json"), "{\"engines\":{\"node\":\">=24.18.1 <25\",\"npm\":\"^11\"}}");
-        using var previous = fixture.Service(versions: new("10.0.100", "24.18.1", "11.16.0"));
+        using var previous = fixture.Service(versions: new("11.0.100", "24.18.1", "11.16.0"));
         var pinned = await previous.EnsureAsync(BuilderProjectKind.Node, project);
         using var service = fixture.Service();
         await service.UpgradeManagedAsync(BuilderProjectKind.Node);
@@ -207,25 +207,27 @@ public sealed partial class BuilderToolchainTests
         Assert.Null(request.Environment["NODE_OPTIONS"]);
     }
 
-    [Fact]
-    public async Task OldExactProjectPinIsRejectedWithoutChangingItOrSelectingAnotherSdk()
+    [Theory]
+    [InlineData("10.0.403")]
+    [InlineData("11.0.100")]
+    public async Task OldExactProjectPinIsRejectedWithoutChangingItOrSelectingAnotherSdk(string oldVersion)
     {
         using var fixture = new Fixture();
-        fixture.AddDotnet("10.0.100");
-        fixture.AddDotnet("10.0.402");
+        fixture.AddDotnet(oldVersion);
+        fixture.AddDotnet("11.0.201");
         var project = fixture.Project("repo/child");
         var global = fixture.PathOf("repo/global.json");
-        const string json = "{\"sdk\":{\"version\":\"10.0.100\",\"rollForward\":\"disable\"}}";
+        var json = JsonSerializer.Serialize(new { sdk = new { version = oldVersion, rollForward = "disable" } });
         await System.IO.File.WriteAllTextAsync(global, json);
-        var external = fixture.ExternalDotnet("external", "10.0.100", "10.0.402");
+        var external = fixture.ExternalDotnet("external", oldVersion, "11.0.201");
         fixture.Process.ProjectDirectory = project;
-        fixture.Process.ExternalSelectedVersion[external] = "10.0.402";
+        fixture.Process.ExternalSelectedVersion[external] = "11.0.201";
         using var service = fixture.Service(_ => [external]);
         var error = await Assert.ThrowsAsync<BuilderToolchainException>(() => service.EnsureAsync(BuilderProjectKind.Dotnet, project));
         Assert.Contains("development pins", error.Message);
         Assert.Equal(json, await System.IO.File.ReadAllTextAsync(global));
         var latest = await service.EnsureAsync(BuilderProjectKind.Dotnet);
-        Assert.Equal("10.0.402", latest.Version);
+        Assert.Equal("11.0.201", latest.Version);
         Assert.Contains(fixture.Process.Requests, request => request.ExecutablePath == external && request.Arguments.SequenceEqual(["--list-sdks"]));
         Assert.DoesNotContain(fixture.Process.Requests, request => request.WorkingDirectory == project);
     }
@@ -234,15 +236,15 @@ public sealed partial class BuilderToolchainTests
     [InlineData("disable", null)]
     [InlineData("patch", null)]
     [InlineData("latestPatch", null)]
-    [InlineData("feature", "10.0.402")]
-    [InlineData("latestFeature", "10.0.402")]
+    [InlineData("feature", "11.0.201")]
+    [InlineData("latestFeature", "11.0.201")]
     public async Task ProjectRollForwardCanConstrainButCannotReplaceSundersSdk(string policy, string? expected)
     {
         using var fixture = new Fixture();
-        foreach (var version in new[] { "10.0.100", "10.0.113", "10.0.402" }) fixture.AddDotnet(version);
+        foreach (var version in new[] { "11.0.100", "11.0.113", "11.0.201" }) fixture.AddDotnet(version);
         var project = fixture.Project("project");
         await System.IO.File.WriteAllTextAsync(Path.Combine(project, "global.json"),
-            JsonSerializer.Serialize(new { sdk = new { version = "10.0.100", rollForward = policy } }));
+            JsonSerializer.Serialize(new { sdk = new { version = "11.0.100", rollForward = policy } }));
         fixture.Process.ProjectDirectory = project;
         foreach (var release in fixture.Releases)
         {
@@ -264,7 +266,7 @@ public sealed partial class BuilderToolchainTests
         var project = fixture.Project("repo/project");
         await System.IO.File.WriteAllTextAsync(fixture.PathOf("repo/.tool-versions"), "nodejs 24.18.1\n");
         await System.IO.File.WriteAllTextAsync(Path.Combine(project, ".tool-versions"), "python 3.14.0\n");
-        using var service = fixture.Service(versions: new("10.0.100", "24.18.1", "11.16.0"));
+        using var service = fixture.Service(versions: new("11.0.100", "24.18.1", "11.16.0"));
         Assert.Equal("24.18.1", (await service.EnsureAsync(BuilderProjectKind.Node, project)).Version);
     }
 
@@ -456,7 +458,7 @@ public sealed partial class BuilderToolchainTests
     public async Task ExternalToolchainsAndForgedOwnedPathsAreNeverModified()
     {
         using var fixture = new Fixture();
-        var external = fixture.ExternalDotnet("external", "10.0.402");
+        var external = fixture.ExternalDotnet("external", "11.0.201");
         using var service = fixture.Service(_ => [external]);
         var installation = Assert.Single(await service.ListInstalledAsync(BuilderProjectKind.Dotnet));
         Assert.False(installation.IsManaged);
@@ -548,7 +550,7 @@ public sealed partial class BuilderToolchainTests
         internal string PathOf(string path) => Path.GetFullPath(Path.Combine(Root, path));
         internal string Project(string path) { var full = PathOf(path); Directory.CreateDirectory(full); return full; }
         internal BuilderToolchainService Service(Func<BuilderProjectKind, IReadOnlyList<string>>? candidates = null, SunderDevelopmentToolchain? versions = null)
-            => new(ManagedRoot, versions ?? new("10.0.402", "24.22.0", "11.19.1"), this, this, Process, candidates ?? (_ => []), platform: Platform);
+            => new(ManagedRoot, versions ?? new("11.0.201", "24.22.0", "11.19.1"), this, this, Process, candidates ?? (_ => []), platform: Platform);
 
         internal void AddNode(string version, string npm)
         {

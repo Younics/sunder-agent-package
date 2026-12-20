@@ -42,7 +42,7 @@ internal sealed class RegressionTestProviderRoles : IDisposable
             var configuration = typeof(RegressionTestProviderRoles).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration
                 ?? throw new InvalidOperationException("The test assembly has no build configuration metadata.");
             var path = Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, "src", name, "bin", configuration,
-                "net10.0/sunder-roles/worker", RuntimeInformation.RuntimeIdentifier, name + ".dll");
+                "net11.0/sunder-roles/worker", RuntimeInformation.RuntimeIdentifier, name + ".dll");
             Assert.True(File.Exists(path), $"Build the canonical {family} Worker role before running this provider scenario: {path}");
             var context = new RoleLoadContext(path);
             try

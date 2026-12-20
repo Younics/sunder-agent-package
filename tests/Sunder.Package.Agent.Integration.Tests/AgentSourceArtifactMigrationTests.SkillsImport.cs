@@ -118,7 +118,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     {
         var repository = BuilderSourceMigrationTests.FindRepository();
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        var dev = Path.Combine(repository, "src/Sunder.Package.Agent.Skills/bin", configuration, "net10.0/sunder-dev");
+        var dev = Path.Combine(repository, "src/Sunder.Package.Agent.Skills/bin", configuration, "net11.0/sunder-dev");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dev, "manifest/sunder-package.json")));
         var payload = Path.Combine(root, "payload");
         CopyDirectory(Path.Combine(dev, "payload/shared"), payload);

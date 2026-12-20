@@ -52,7 +52,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             using var workerStream = File.OpenRead(Path.Combine(SingleProjectRoleOutput(worker, "worker"), "Sunder.Package.Agent.Execution.Docker.dll"));
             var runtime = load.LoadFromStream(workerStream);
             using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration,
-                "net10.0/sunder-dev/manifest/sunder-package.json")));
+                "net11.0/sunder-dev/manifest/sunder-package.json")));
             var liveCommands = manifest.RootElement.GetProperty("providerImports").EnumerateArray()
                 .Any(entry => entry.GetProperty("contractId").GetString() == "younics.ai.agent.execution.commands");
             await VerifyGeneratedDockerComposition(runtime, liveCommands);

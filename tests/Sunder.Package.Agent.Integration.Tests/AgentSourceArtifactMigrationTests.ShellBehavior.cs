@@ -24,7 +24,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     {
         var shell = CanonicalPackageRoles.Source("Tools.Shell");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(shell, "bin", CanonicalPackageRoles.Configuration,
-            "net10.0/sunder-dev/manifest/sunder-package.json")));
+            "net11.0/sunder-dev/manifest/sunder-package.json")));
         var live = manifest.RootElement.GetProperty("usesContracts").EnumerateArray()
             .Any(use => use.GetProperty("contractId").GetString() == "younics.ai.agent.execution.commands");
         await VerifyShellBehavior(shell, CanonicalPackageRoles.Source("Execution.Local"), live);

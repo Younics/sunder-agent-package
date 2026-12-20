@@ -2,9 +2,9 @@
 
 **The unit of release is one package.** Each of the 16 projects in
 `packages.json` owns its literal `<Version>`. A protected `main` push starts
-[Release](../.github/workflows/sunder-package-release.yml). It compares each
-project against published releases in its own major. An unchanged version
-doesn't build, create a tag or publish. Stable versions use `latest`; prereleases
+[Release](../.github/workflows/sunder-package-release.yml). It checks only
+versions increased by the merge against published releases in their own major.
+Manual dispatch checks every project and can resume earlier drafts. Stable versions use `latest`; prereleases
 use `preview`. Releasing a maintained major must not move either tag backwards.
 
 ### Review and release

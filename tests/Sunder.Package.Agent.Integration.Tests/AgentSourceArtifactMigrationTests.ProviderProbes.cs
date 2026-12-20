@@ -43,13 +43,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
         if (controlledComposition) WriteControlledWorkerEntry(worker, directory);
         var references = new[]
         {
-            Path.Combine(output ?? Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration, "net10.0", RuntimeInformation.RuntimeIdentifier), runtime.GetName().Name + ".dll"),
+            Path.Combine(output ?? Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration, "net11.0", RuntimeInformation.RuntimeIdentifier), runtime.GetName().Name + ".dll"),
             typeof(ISunderRpcClient).Assembly.Location,
         }.Concat(extraReferences ?? []).GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToArray();
         assemblyName ??= runtime.GetName().Name + ".SemanticProbes";
         await File.WriteAllTextAsync(Path.Combine(directory, "Probe.csproj"), $$"""
             <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>{{assemblyName}}</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework><AssemblyName>{{assemblyName}}</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
               <ItemGroup>{{string.Join("", references.Select(path => $"<Reference Include=\"{SecurityElement.Escape(Path.GetFileNameWithoutExtension(path))}\" HintPath=\"{SecurityElement.Escape(path)}\" />"))}}</ItemGroup>
             </Project>
             """);

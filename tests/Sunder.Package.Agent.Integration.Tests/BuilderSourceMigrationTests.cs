@@ -105,7 +105,7 @@ public sealed partial class BuilderSourceMigrationTests
 
     internal static string RequireProbeOutput(string directory, string assemblyName, string diagnostics)
     {
-        var path = Path.Combine(directory, "bin", FixtureConfiguration, "net10.0", assemblyName + ".dll");
+        var path = Path.Combine(directory, "bin", FixtureConfiguration, "net11.0", assemblyName + ".dll");
         Assert.True(File.Exists(path), $"Probe build host '{DotnetBuildHost}' did not emit '{path}'.{Environment.NewLine}"
             + diagnostics + Environment.NewLine + "Observed assemblies: "
             + string.Join(", ", Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories).Take(32)));

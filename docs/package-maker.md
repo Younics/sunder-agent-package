@@ -256,7 +256,7 @@ and the last check time. Checks happen when navigating to settings or choosing
 **Check for updates**, not merely when a view is constructed.
 
 Package Maker uses the running Host's exact development toolchain: currently
-**.NET SDK 10.0.403** and **Node.js 24.22.1 / npm 11.19.1**. Official release catalogs
+**.NET SDK 11.0.101** and **Node.js 24.22.1 / npm 11.19.1**. Official release catalogs
 locate those versions, never select a floating latest/LTS alias. Downloads use
 official distribution archives and their checksums.
 
@@ -287,6 +287,12 @@ projects. **Upgrade project tools** explicitly updates local development pins wi
 changing target frameworks, runtime requirements or package dependencies. Shared
 parent pins require manual review. New projects receive Sunder's exact pins.
 
+Package Maker builds .NET projects targeting `net11.0` only. For an existing
+`net10.0` project, retarget the project, update the Sunder SDK and build package
+references to the .NET 11 line (starting at `1.3.0`), update any SDK pin, and
+refresh the NuGet lock before building. Rebuild and republish the package
+under a new version. Maker can remove a previously managed .NET 10 SDK.
+
 ### Build SDKs and execution runtimes are different
 
 Package Maker manages **project build SDKs/toolchains** in its own storage. The
@@ -295,9 +301,9 @@ Package Maker's own .NET worker. A healthy build SDK does not establish runtime
 or App readiness, and an installed execution runtime is not necessarily a build
 SDK. Use Package Maker settings for project SDKs and the Host's runtime settings
 for execution runtimes; build SDKs do not belong in the Host runtime store.
-Execution runtimes may coexist across supported majors when packages require them.
-Their servicing updates stay within each package's compatible major; development-tool
-replacement never removes those execution-runtime roots.
+The Host can retain older execution runtimes for inspection and removal.
+It runs .NET 11 Workers only. Replacing a development tool leaves execution
+runtime storage untouched.
 
 SDK operations use the same backend as the creation wizard. Closing settings does
 not cancel an accepted job; reopen the settings or use background activity to
@@ -325,7 +331,7 @@ or repairing Node/npm or the .NET SDK does not read developer feeds.
 
 3. **Pin and build** in a scratch project. In `package.json`, for example, use
    `"@younics/sunder-sdk": "1.0.3"`. For .NET, pin the Worker package in the
-   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.1.0]"`; put its exact
+   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.3.0]"`; put its exact
    `Sunder.Sdk` dependency in the feed too if it is unpublished. If your Avalonia or
    Stacks package also requires that SDK build, pin its matching version in the
    starter's `Views/Avalonia.PackageReferences.props` or `Stacks/Stacks.PackageReferences.props`. Use **Setup**.

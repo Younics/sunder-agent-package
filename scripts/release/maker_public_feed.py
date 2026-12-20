@@ -37,7 +37,7 @@ def prepare(root, source=ROOT):
     cache = root / "nuget"
     project = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
     props = ET.SubElement(project, "PropertyGroup")
-    ET.SubElement(props, "TargetFramework").text = "net10.0"
+    ET.SubElement(props, "TargetFramework").text = "net11.0"
     packages = ET.SubElement(project, "ItemGroup")
     for row in records:
         ET.SubElement(packages, "PackageDownload", Include=row["packageId"], Version=f"[{row['version']}]")
