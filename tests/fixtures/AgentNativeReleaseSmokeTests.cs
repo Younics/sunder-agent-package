@@ -942,7 +942,18 @@ public sealed partial class AgentNativeReleaseSmokeTests
             start.Environment.Remove(key);
         start.Environment["DOTNET_STARTUP_HOOKS"] = Path.Combine(AppContext.BaseDirectory, "agent-native-app-hook", "Sunder.App.Tests.dll");
         start.Environment["SUNDER_TEST_NATIVE_BROWSER_CONFIG"] = config;
-        start.Environment["SUNDER_APP_STATE_ROOT"] = Path.Combine(directory, "v");
+        var appState = Path.Combine(directory, "v");
+        var engines = Path.Combine(appState, "webview-engines");
+        string? engineParentIdentity = null;
+        if (OperatingSystem.IsWindows())
+        {
+            // WebView2 can create its parent with a group owner on elevated runners.
+            // Give the fixture ownership of the parent; the App owns each engine below it.
+            RuntimeOwnedFileSystem.CreateDirectory(appState);
+            RuntimeOwnedFileSystem.CreateDirectory(engines);
+            engineParentIdentity = RuntimeOwnedFileSystem.GetMutableDirectoryIdentity(engines);
+        }
+        start.Environment["SUNDER_APP_STATE_ROOT"] = appState;
         start.Environment[RuntimeLocalState.StateRootEnvironmentVariable] = paths.RootPath;
         start.Environment["DOTNET_DbgEnableMiniDump"] = "0";
         var logs = Path.Combine(RequiredMakerPath("SUNDER_AGENT_NATIVE_METRICS_DIR", directory: true), "apps", "browser-panel");
@@ -951,6 +962,11 @@ public sealed partial class AgentNativeReleaseSmokeTests
         {
             var result = await child.EnsureSuccessAsync(TimeSpan.FromSeconds(135));
             Assert.Contains("browser-panel: owner-stream; native-document; hand-back; reattached; retired", result.StandardOutput, StringComparison.Ordinal);
+            if (engineParentIdentity is not null)
+            {
+                RuntimeOwnedFileSystem.ValidateMutableDirectoryIdentity(engines, engineParentIdentity);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(engines));
+            }
         }
         finally { await File.WriteAllTextAsync(Path.Combine(logs, "process.txt"), child.Diagnostics); }
     }

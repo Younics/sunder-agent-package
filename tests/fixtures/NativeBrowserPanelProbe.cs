@@ -81,19 +81,44 @@ internal static class NativeBrowserPanelProbe
         Require(host.BrowserSessionCount == 0 && host.RetirementFailureCount == 0, "Browser retirement left a live native profile or failed cleanup.");
     }
 
+    private static async Task<TcpClient> AcceptRequestAsync(TcpListener server, CancellationToken token)
+    {
+        // A browser can open a spare connection before sending the navigation
+        // on another socket. Only ignore connections that sent no request bytes.
+        var firstByte = new byte[1];
+        while (true)
+        {
+            var client = await server.AcceptTcpClientAsync(token);
+            try
+            {
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+                idle.CancelAfter(TimeSpan.FromSeconds(2));
+                if (await client.Client.ReceiveAsync(firstByte, SocketFlags.Peek, idle.Token) != 0)
+                    return client;
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset) { }
+            catch { client.Dispose(); throw; }
+            client.Dispose();
+        }
+    }
+
     private static async Task ExerciseAsync(PackageViewHostService host, Control view, Window window, CancellationToken token)
     {
         using var server = new TcpListener(IPAddress.Loopback, 0);
         server.Start();
-        var url = $"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/shared";
+        var endpoint = (IPEndPoint)server.LocalEndpoint;
+        var url = $"http://127.0.0.1:{endpoint.Port}/shared";
+        // Exercise an unused preconnection even when the engine opens only one socket.
+        using (var spare = new TcpClient()) await spare.ConnectAsync(endpoint, token);
         // A Chat link goes through open-link -> Worker watch -> App automation
         // -> complete. Hold the HTTP response until we observe input ownership.
         await host.NotifyViewNavigatedAsync(Browser, new Dictionary<string, string?> { ["openUrl"] = url }, token);
-        using var client = await server.AcceptTcpClientAsync(token);
+        using var client = await AcceptRequestAsync(server, token);
         var stream = client.GetStream();
         using var reader = new StreamReader(stream);
-        Require((await reader.ReadLineAsync(token))?.StartsWith("GET /shared ", StringComparison.Ordinal) == true, "Unexpected Browser navigation.");
-        while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+        Require(await reader.ReadLineAsync(token) is "GET /shared HTTP/1.1" or "GET /shared HTTP/1.0", "Expected a Browser GET for /shared.");
+        while ((await reader.ReadLineAsync(token) ?? throw new EndOfStreamException("Incomplete Browser request.")).Length != 0) { }
         var tab = ShownTab(view);
         var slot = view.FindControl<Border>("NativePage")!;
         var address = view.FindControl<TextBox>("Address")!;
