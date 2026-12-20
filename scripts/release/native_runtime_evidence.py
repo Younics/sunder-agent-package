@@ -17,6 +17,7 @@ INSTALLED = "installed-native-test-evidence.json"
 OWNER = "younics.ai.agent"
 BROWSER = "younics.ai.agent.tools.browser"
 BROWSER_REPORT = "apps/browser-panel/process.txt"
+LEGACY_BROWSER_COMPLETED = b"browser-panel: owner-stream; native-document; hand-back; reattached; retired"
 BROWSER_COMPLETED = b"browser-panel: owner-stream; native-document; hand-back; reattached; screenshot; page-keys; retired"
 MAKER_ID = "younics.sunder.package.maker"
 SHELL = "younics.ai.agent.tools.shell"
@@ -48,10 +49,15 @@ def shell_receipt_companions(package, records):
     return live_shell_companions(package, archive_version(package, records)) if package == SHELL else {}
 
 
-def browser_panel_required(package, records):
-    # Preserve the original report set of releases before Browser had a native panel.
+def browser_panel_marker(package, records):
+    """Require the native checks shipped with this Browser archive."""
     from agent_release import version as semver
-    return package == BROWSER and semver(archive_version(package, records)) >= semver("0.2.0-0")
+    if package != BROWSER:
+        return None
+    version = semver(archive_version(package, records))
+    if version < semver("0.2.0-0"):
+        return None
+    return LEGACY_BROWSER_COMPLETED if version < semver("0.3.0-0") else BROWSER_COMPLETED
 
 
 def execution_ids(package=None):
@@ -95,7 +101,7 @@ def validate_metrics(package, rid):
 
 def report_names(mode, rid=None, *, published_app=False, package=None, records=()):
     names = ["native-family.trx", "scope/qualification.json", "maker-inputs/inputs.json", "maker-inputs/sunder-platform-contracts.v1.json"]
-    if browser_panel_required(package, records):
+    if browser_panel_marker(package, records):
         names.append(BROWSER_REPORT)
     if mode == "development":
         if package in (None, MAKER_ID):
@@ -146,10 +152,12 @@ def verify_reports(value, loader):
         require(len(data) == row["size"] and digest(data) == row["sha256"], "Native execution report bytes differ from the retained receipt")
         documents[row["path"]] = data
     package = value.get("releasePackage")
-    if browser_panel_required(package, value["archives"]):
+    marker = browser_panel_marker(package, value["archives"])
+    if marker:
         lines = documents.get(BROWSER_REPORT, b"").splitlines()
         require(lines.count(b"stdout:") == lines.count(b"stderr:") == 1
-                and lines[lines.index(b"stdout:") + 1:lines.index(b"stderr:")].count(BROWSER_COMPLETED) == 1,
+                and [line for line in lines[lines.index(b"stdout:") + 1:lines.index(b"stderr:")]
+                     if line.startswith(b"browser-panel: owner-stream;")] == [marker],
                 "Browser native panel hand-back and retirement evidence is missing or ambiguous")
     validate_trx(documents["native-family.trx"], mode, package)
     scope = parse(documents["scope/qualification.json"])
