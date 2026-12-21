@@ -132,12 +132,30 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         cancellationToken.ThrowIfCancellationRequested();
         var (context, path) = (request.Context, request.Path);
         var config = await BuildRuntimeConfigAsync(context, cancellationToken);
-        return LocalResourceResolver.ResolveFileResource(
-            config,
-            path,
-            allowOutsideConfiguredScope: true,
-            context,
-            _resourceReferences);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(path) && !path.Contains('\0'))
+                return LocalResourceResolver.ResolveFileResource(
+                    config, path, allowOutsideConfiguredScope: true, context, _resourceReferences);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException
+            or ArgumentException { ParamName: "path" })
+        {
+            // A missing ancestor or a refused link is an expected resolution failure.
+            // Do not send host paths or exception text across the Worker boundary.
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        // A securely resolved, absent leaf has a canonical reference and a claim.
+        // This result has neither and must never be interpreted as permission to create.
+        return new AgentResolvedResource
+        {
+            ResourceKind = "unresolved", DisplayName = "Unresolved file path", CanonicalReference = string.Empty,
+            PermissionBoundaryId = AgentFileReadErrorCodes.PathCanonicalizationFailed, Exists = false,
+            ScopeClassificationBasis = AgentPermissionScopeClassificationBasis.Unresolved,
+            ResourceClaim = null, AuthorityReferences = [], DeleteCanonicalReference = null,
+            DeleteResourceClaim = null, DeleteAuthorityReferences = [], DeletePermissionBoundaryId = null,
+            IsScopedInstructionDocument = false,
+        };
     }
 
     public async ValueTask<AgentResourceAuthorityValidation> ValidateResourceAuthorityAsync(

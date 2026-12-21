@@ -4,6 +4,7 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Storage;
 using Sunder.Package.Agent.Models;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Runtime;
 
@@ -456,8 +457,17 @@ internal sealed class AgentCatalogHandler(
         var behaviorLoopsTask = profiles.ListBehaviorLoopDescriptorsAsync(cancellationToken);
         var embeddingConsumersTask = profiles.HasProfileCapabilityConsumersAsync(AgentModelCapabilityKinds.Embedding, cancellationToken);
         var executionTargetsTask = executionTargets.ListTargetsAsync(cancellationToken);
-        await Task.WhenAll(toolsTask, capabilitiesTask, chatTask, embeddingTask,
-            behaviorLoopsTask, embeddingConsumersTask, executionTargetsTask).ConfigureAwait(false);
+        try
+        {
+            await Task.WhenAll(toolsTask, capabilitiesTask, chatTask, embeddingTask,
+                behaviorLoopsTask, embeddingConsumersTask, executionTargetsTask).ConfigureAwait(false);
+        }
+        catch (SunderRpcException error) when (error.Error.Kind is SunderRpcErrorKind.ProviderFaulted
+            or SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new AgentOwnerOperationException("An Agent catalog provider is unavailable. Refresh the catalog to try again.", error);
+        }
         var chat = await chatTask.ConfigureAwait(false);
         var embedding = await embeddingTask.ConfigureAwait(false);
         return new AgentCatalogProjection(

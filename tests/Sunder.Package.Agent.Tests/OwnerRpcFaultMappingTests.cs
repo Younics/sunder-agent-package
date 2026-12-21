@@ -305,9 +305,19 @@ public sealed class OwnerRpcFaultMappingTests
     }
 
     [Fact]
+    public async Task AgentOwnerWorkerBoundary_CatalogDependencyFailureDoesNotFaultAgent()
+    {
+        await using var boundary = new AgentOwnerBoundary(new SunderRpcException(new(
+            SunderRpcErrorKind.ProviderFaulted, "rpc.provider.handler-fault", UnexpectedMessage)));
+        var exception = await AssertOperationFailedAsync(async () =>
+            _ = await boundary.Client.GetCatalogAsync(new AgentCatalogRequest(), CancellationToken.None));
+        Assert.DoesNotContain(UnexpectedMessage, exception.Error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AgentOwnerWorkerBoundary_LeavesUnknownFailuresGenericWithoutMessageLeak()
     {
-        await using var boundary = new AgentOwnerBoundary(failCatalog: true);
+        await using var boundary = new AgentOwnerBoundary(new InvalidOperationException(UnexpectedMessage));
 
         var exception = await Assert.ThrowsAsync<SunderRpcException>(async () =>
             _ = await boundary.Client.GetCatalogAsync(
@@ -357,17 +367,16 @@ public sealed class OwnerRpcFaultMappingTests
         private readonly FakeServiceCatalog<AgentServices.ISelectableCapabilityProviderService>? _faultCatalog;
         private readonly AgentProfileService? _faultProfiles;
 
-        public AgentOwnerBoundary(bool failCatalog = false)
+        public AgentOwnerBoundary(Exception? catalogFailure = null)
         {
             Services = RegressionTestRuntime.Create(_scope.Context, _catalog);
             var owner = Services.GetRequiredService<WorkerRuntime.AgentOwnerRuntimeProvider>();
-            if (failCatalog)
+            if (catalogFailure is not null)
             {
                 // Substitute only the business dependency. The public owner call
                 // still crosses the real generated provider/handler and broker.
                 _faultCatalog = new(CurrentPublicRpcDescriptors.Get(RegressionTestBindings.SelectableCapabilityProviders));
-                _faultCatalog.Add(ThrowingBusinessService.Create<AgentServices.ISelectableCapabilityProviderService>(
-                    new InvalidOperationException(UnexpectedMessage)));
+                _faultCatalog.Add(ThrowingBusinessService.Create<AgentServices.ISelectableCapabilityProviderService>(catalogFailure));
                 _faultProfiles = ActivatorUtilities.CreateInstance<AgentProfileService>(Services, _faultCatalog);
                 var handler = ActivatorUtilities.CreateInstance<WorkerRuntime.AgentCatalogHandler>(Services, _faultProfiles);
                 owner = ActivatorUtilities.CreateInstance<WorkerRuntime.AgentOwnerRuntimeProvider>(

@@ -16,7 +16,7 @@ internal static class FileWriteHandler
             return FileToolResult.Error(request.ToolId, error!, "files-arguments-invalid");
         }
 
-        var resource = await target.Service.ResolveFileAsync(new() { Context = context, Path = args.Path }, cancellationToken);
+        var resource = await target.ResolveFileAsync(context, args.Path, cancellationToken);
         string? expectedHash = null;
         string? previous = null;
         if (resource.Exists)
@@ -68,7 +68,7 @@ internal static class FileWriteHandler
             return FileToolResult.Error(request.ToolId, exception.Message, "edit-match-invalid");
         }
 
-        var mutationResource = await target.Service.ResolveFileAsync(new() { Context = context, Path = args.Path }, cancellationToken);
+        var mutationResource = await target.ResolveFileAsync(context, args.Path, cancellationToken);
         var mutationContext = context with
         {
             ApprovedResourceReferences = [mutationResource.CanonicalReference],

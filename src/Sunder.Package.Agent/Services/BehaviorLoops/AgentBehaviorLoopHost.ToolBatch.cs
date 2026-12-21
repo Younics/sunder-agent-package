@@ -51,11 +51,15 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
     {
         await _host.PrepareToolExecutionsAsync(toolCalls, availableToolsById, cancellationToken);
         var outcomes = new AgentToolCallOutcome?[toolCalls.Count];
+        var independentReads = toolCalls.All(call => availableToolsById.TryGetValue(call.ToolId, out var tool)
+            && tool is { IsReadOnly: true, ConcurrencyMode: AgentToolConcurrencyMode.ParallelSafe });
         var nextToolCallIndex = 0;
         foreach (var batch in AgentBehaviorLoopHost.BuildToolExecutionBatches(toolCalls, availableToolsById))
         {
             var batchStartIndex = nextToolCallIndex;
             nextToolCallIndex += batch.Count;
+            var ready = new List<AgentToolCallRequest>(batch.Count);
+            var indices = new List<int>(batch.Count);
             for (var batchIndex = 0; batchIndex < batch.Count; batchIndex++)
             {
                 var toolCall = batch[batchIndex];
@@ -67,6 +71,9 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
                 if (permissionOutcome is not null)
                 {
                     outcomes[batchStartIndex + batchIndex] = permissionOutcome;
+                    if (independentReads && permissionOutcome is { Kind: AgentToolCallOutcomeKind.Executed,
+                        Result.ErrorCode: AgentFileReadErrorCodes.PathCanonicalizationFailed })
+                        continue;
                     await PairUnexecutedCallsAsync(toolCalls, outcomes, batchStartIndex + batchIndex, permissionOutcome).ConfigureAwait(false);
                     if (ReferenceEquals(permissionOutcome, AgentBehaviorLoopHost.PendingQuestion))
                     {
@@ -75,15 +82,17 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
                     }
                     return outcomes.Select(outcome => outcome!).ToArray();
                 }
+                ready.Add(toolCall);
+                indices.Add(batchStartIndex + batchIndex);
             }
 
-            foreach (var toolCall in batch)
+            foreach (var toolCall in ready)
             {
                 _host.RecordToolCallStart(toolCall);
             }
 
             var executedResults = await _host.ExecuteToolBatchAsync(
-                batch,
+                ready,
                 availableToolsById,
                 cancellationToken);
             var recordingOrder = Enumerable.Range(0, executedResults.Count)
@@ -94,7 +103,7 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
                 var outcome = await _host.RecordExecutedToolResultAsync(
                     executedResults[index],
                     cancellationToken);
-                outcomes[batchStartIndex + index] = outcome;
+                outcomes[indices[index]] = outcome;
                 if (outcome.Kind != AgentToolCallOutcomeKind.Executed)
                 {
                     terminalOutcomeRecorded = true;

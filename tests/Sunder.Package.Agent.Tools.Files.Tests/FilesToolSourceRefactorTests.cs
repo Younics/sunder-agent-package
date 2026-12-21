@@ -770,8 +770,12 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
         Directory.CreateSymbolicLink(link, first);
         var (source, baseContext) = await CreateLocalSourceAsync(scope, root);
         var request = new AgentToolRequest("glob", JsonSerializer.Serialize(new { pattern = "**/*.txt", path = link }));
-        await Assert.ThrowsAsync<LocalSecureSymbolicLinkException>(async () =>
-            await source.BuildPermissionRequestAsync(baseContext, request));
+        var rejected = Assert.IsType<AgentPermissionRequest>(await source.BuildPermissionRequestAsync(baseContext, request));
+        Assert.Empty(rejected.ActionId);
+        Assert.Equal(AgentFileReadErrorCodes.PathCanonicalizationFailed, rejected.BoundaryId);
+        Assert.Empty(rejected.ResourceClaims);
+        Assert.Empty(rejected.ResourceCapabilities);
+        Assert.DoesNotContain(first, rejected.Summary, StringComparison.Ordinal);
         Assert.Equal("RETARGETED_SEARCH_SECRET", await File.ReadAllTextAsync(Path.Combine(second, "secret.txt")));
     }
 

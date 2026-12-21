@@ -67,6 +67,75 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 public sealed partial class AgentRunCoordinatorTests
 {
     [Fact]
+    public async Task JoinedChild_UnresolvableLocalReadCanCorrectPathAndReturnToParent()
+    {
+        var provider = new ScriptedProvider((_, cycle) => cycle switch
+        {
+            1 => ToolRequest("delegate", "task", "{}"),
+            2 => ToolRequests(new("missing", "read", """{"path":"../missing-parent/file.txt"}"""),
+                new("sibling", "read", """{"path":"other.txt"}""")),
+            3 => ToolRequest("retry", "read", """{"path":"file.txt"}"""),
+            4 => Complete("Found the workspace file."),
+            5 => Complete("The child finished."),
+            _ => throw new InvalidOperationException("Unexpected additional provider request."),
+        }, supportsMultipleToolCalls: true);
+        using var runtime = AgentTestRuntime.Create(provider);
+        var package = new RegressionTestPackageContext(runtime.RootPath);
+        var config = new LocalExecutionWorkspaceConfigService(package);
+        using var local = new LocalExecutionTarget(package, config, new LocalShellCatalogService(package));
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ExecutionTargets, local, "younics.ai.agent.execution.local");
+        var files = new FilesToolSource(package);
+        using var probe = new GeneratedToolSourceProbe(runtime.ExtensionCatalog, files, "younics.ai.agent.tools.files", withPromptContext: true);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.PermissionSurfaces, files, "younics.ai.agent.tools.files");
+        var task = new TestTool("task", isReadOnly: false, execute: context =>
+        {
+            var key = new AgentDurableRunKey(context.RunId!.Value, context.SessionId!.Value, context.RunRevision!.Value);
+            var child = runtime.CurrentProfile with
+            {
+                ProfileId = "reader", ModelBindings = null,
+                SelectableCapabilityAssignments = [new(AgentProfileSelectableCapabilityKinds.Tool, "read")],
+            };
+            runtime.Store.StageChildAdmission(new(key.SessionId, key.RunId, key.RunRevision, context.ToolCallId!,
+                runtime.CurrentWorkspaceId, null, child, "Read the workspace file.", "Reader"), 0);
+            return runtime.Store.ReadChildAdmissionReceipts(key, context.ToolCallId!)!;
+        });
+        runtime.ExtensionCatalog.AddTool(task, AgentDelegationProtocol.SubagentsPackage);
+        var parent = await runtime.CreateSessionAsync("task");
+        runtime.PermissionService.SetSessionUnrestrictedMode(parent, true);
+        var root = Directory.CreateDirectory(Path.Combine(runtime.RootPath, "workspace")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(root, "file.txt"), "workspace-canary");
+        await File.WriteAllTextAsync(Path.Combine(root, "other.txt"), "other");
+        var now = DateTimeOffset.UtcNow;
+        runtime.WorkspaceService.SaveWorkspacePaths(runtime.CurrentWorkspaceId,
+            [new AgentWorkspacePathRecord("root", runtime.CurrentWorkspaceId, root, true, 0, now, now)]);
+        runtime.WorkspaceService.SavePrimaryExecutionBinding(runtime.CurrentWorkspaceId, "local");
+        var binding = Assert.Single(runtime.WorkspaceService.ListBindings(runtime.CurrentWorkspaceId));
+        await config.SaveConfigAsync(binding.BindingId, new LocalExecutionWorkspaceConfig(null, []));
+
+        await runtime.RunCoordinator.QueueUserMessageAsync(parent, runtime.CurrentProfileId, "Delegate.", runtime.CurrentWorkspaceId);
+        await runtime.Dispatcher.StartAsync();
+        await WaitUntilAsync(() => runtime.Store.GetLatestRun(parent)?.Status is
+            AgentDurableRunStatus.Completed or AgentDurableRunStatus.Failed or AgentDurableRunStatus.Interrupted, TimeSpan.FromSeconds(15));
+        var childId = Assert.Single(runtime.SessionService.ListSessions(), session => session.ParentSessionId == parent).SessionId;
+        var calls = runtime.Store.ListToolExecutions(childId);
+        var missing = Assert.Single(calls, call => call.CallId == "missing");
+        Assert.Null(missing.StartedAtUtc);
+        Assert.Equal(AgentFileReadErrorCodes.PathCanonicalizationFailed, missing.OutcomeCode);
+        Assert.Equal(AgentToolExecutionStatus.Completed, Assert.Single(calls, call => call.CallId == "sibling").Status);
+        Assert.Equal(AgentToolExecutionStatus.Completed, Assert.Single(calls, call => call.CallId == "retry").Status);
+        Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetLatestRun(childId)?.Status);
+        Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetLatestRun(parent)?.Status);
+        Assert.Equal(1, task.ExecutionCount);
+        Assert.Equal(5, provider.Requests.Count);
+        Assert.Contains(provider.Requests[2].Turns.SelectMany(turn => turn.Items), item =>
+            item.CallId == "missing" && item.Kind == AgentTurnItemKind.ToolResult && item.TextContent?.Contains("path", StringComparison.Ordinal) == true);
+        Assert.Contains(provider.Requests[3].Turns.SelectMany(turn => turn.Items), item =>
+            item.CallId == "retry" && item.TextContent?.Contains("workspace-canary", StringComparison.Ordinal) == true);
+        Assert.Contains(provider.Requests[4].Turns.SelectMany(turn => turn.Items), item =>
+            item.CallId == "delegate" && item.TextContent?.Contains("Found the workspace file.", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
     public async Task DurableQuestion_JoinedChildAnswersFromRootBeforeParentContinues()
     {
         var provider = new ScriptedProvider((_, index) => index switch

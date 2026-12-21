@@ -87,6 +87,46 @@ public sealed class WorkspaceToolPermissionTests
     }
 
     [Fact]
+    public async Task FilesToolSource_UnresolvablePatchPathRejectsEntirePlanWithoutGrantingAuthority()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "workspace")).FullName;
+        var config = new LocalExecutionWorkspaceConfigService(scope.Context);
+        using var target = new LocalExecutionTarget(scope.Context, config, new LocalShellCatalogService(scope.Context));
+        using var catalog = new RegressionTestExtensionCatalog(workerStyleProviderBoundary: true);
+        catalog.AddProvider(RegressionTestBindings.ExecutionTargets, target);
+        using var files = new GeneratedToolSourceProbe(catalog, new FilesToolSource(scope.Context), "younics.ai.agent.tools.files");
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, config);
+        var context = new AgentToolExecutionContext(Guid.NewGuid(), Workspace: workspace, ExecutionBinding: binding)
+        {
+            ExecutionTarget = (await catalog.GetRequiredProviderAsync(catalog.ExecutionTargets)).Reference,
+            ResourceOperation = CreateResourceOperation("files.mutate") with { ExecutionTargetOwnerPackageId = "younics.ai.agent.execution.local" },
+        };
+        var patch = new AgentToolRequest("apply_patch", ApplyPatchArgs("""
+            *** Begin Patch
+            *** Add File: allowed.txt
+            +allowed
+            *** Add File: ../missing-parent/target.txt
+            +blocked
+            *** End Patch
+            """));
+
+        var rejected = Assert.IsType<AgentPermissionRequest>(await files.BuildPermissionRequestAsync(context, patch));
+        Assert.Empty(rejected.ActionId);
+        Assert.Equal(AgentFileReadErrorCodes.PathCanonicalizationFailed, rejected.BoundaryId);
+        Assert.Empty(rejected.ResourceClaims);
+        Assert.Empty(rejected.ResourceCapabilities);
+        Assert.Empty(rejected.ResourceReferences);
+        Assert.Null(rejected.ResourceReference);
+        Assert.DoesNotContain(scope.RootPath, rejected.Summary, StringComparison.Ordinal);
+        var next = await files.BuildPermissionRequestAsync(context, new AgentToolRequest("read", """{"path":"inside.txt"}"""));
+        Assert.Equal(AgentPermissionBoundaryIds.ConfiguredScope, next?.BoundaryId);
+        Assert.False(Assert.Single(next!.ResourceClaims).TargetExists);
+        Assert.False(File.Exists(Path.Combine(root, "allowed.txt")));
+        Assert.False(Directory.Exists(Path.Combine(scope.RootPath, "missing-parent")));
+    }
+
+    [Fact]
     public async Task FilesToolSource_ApplyPatchPermission_UsesConfiguredScope_ForSinglePathInsideAllowedRoot()
     {
         using var scope = TestScope.Create();
