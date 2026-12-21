@@ -254,8 +254,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     private string _setupDescription =
         "Create an Agent, select a workspace and session, then start chatting.";
 
-    [ObservableProperty]
-    private bool _isSendOnEnterEnabled = true;
+    public bool IsSendOnEnterEnabled => _selectionState?.SendOnEnter ?? true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ComposerSizeToolTip))]
@@ -286,7 +285,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
             _sessionDrafts[SelectedSession.SessionId] = value;
         }
 
-        SendMessageCommand.NotifyCanExecuteChanged();
+        NotifyComposerButtons();
     }
 
     private void OnPendingRollbackTurnIdChanged(Guid? value)

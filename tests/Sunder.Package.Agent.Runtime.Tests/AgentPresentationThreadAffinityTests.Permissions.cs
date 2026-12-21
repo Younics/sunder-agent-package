@@ -184,7 +184,5 @@ public sealed partial class AgentPresentationThreadAffinityTests
             return Task.FromResult(new AgentChatPermissionProjection(1, GetSessionState(sessionId), ListPendingRequestsForSessionTree(sessionId)));
         }
 
-        public Task<AgentChatPermissionProjection> SetSessionUnrestrictedModeAsync(Guid sessionId, bool isEnabled, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
     }
 }

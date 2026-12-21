@@ -83,9 +83,16 @@ Permissions authorize a described Agent action; they are not a sandbox.
 1. Agent confirms the tool was advertised, assigned, and ready for the current run.
 2. `PermissionAsync` may build an `AgentPermissionRequest`.
 3. Agent resolves `ActionId` and `BoundaryId` against selected permission-surface services.
-4. A configured override, session-tree approval, or inherited Unrestricted Mode may change an `Ask` decision.
+4. A configured override, session-tree approval, or Unrestricted Mode may change an `Ask` decision.
 5. `Deny` records a denied outcome. `Ask` durably suspends the run. `Allow` supplies the approved context to preflight and execution.
 6. Approval resumes only the correlated session/run revision/tool call. Stale requests do not execute under a newer run.
+
+**Unrestricted Mode** in Agent settings defaults to on. It allows recognized `Ask`
+requests in a chat or subagent, including the generic mutation boundary. An
+explicit `Deny`, unrecognized boundary, missing action ID or failed identity
+check cannot gain approval this way. Older explicit per-chat choices remain
+effective until the mode is changed in settings. Changing the mode preserves
+permission rules and individual approvals. Turn it off to edit or reset rules.
 
 If a read-only tool returns no permission request, it runs after advertisement checks. If a mutating tool returns no request, Agent uses the generic `agent.tool.mutate:provider-requested-mutation` boundary, whose default is `Ask`. If durable correlation or source/workspace identity is insufficient, that mutating tool is denied instead of approved ephemerally.
 
@@ -105,6 +112,13 @@ properties; do not infer authority from a display name or a previous prompt.
 Unknown action/boundary pairs default to `Ask`; an empty action id is denied. Never choose an `Allow` default for an unclassified or outside-scope resource.
 
 ## Path And Command Permissions
+
+Local returns `file-path-unresolvable` without a claim, reference or capability
+if it cannot establish a safe identity. Files rejects the whole operation before
+dispatch, including a patch with even one such path. Agent reports the error to
+the model so it can correct the path. Independent parallel-safe reads can finish.
+A missing leaf with a securely resolved parent still follows normal permission
+and creation rules.
 
 File sources should ask the selected execution target to resolve a canonical resource and use one of the shared boundary ids:
 

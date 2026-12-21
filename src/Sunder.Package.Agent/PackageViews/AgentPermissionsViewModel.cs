@@ -16,6 +16,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
 {
     private readonly IAgentPermissionGateway _permissionService;
     private readonly IAgentGlobalPermissionGateway? _globalPermissionGateway;
+    private readonly AgentChatSelectionStateService? _selection;
     private readonly IAgentRuntimeAvailability? _runtimeAvailability;
     private readonly PresentationTaskScope _tasks;
     private readonly PresentationOperationObserver _operations;
@@ -36,20 +37,24 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     public AgentPermissionsViewModel(
         IAgentPermissionGateway permissionService,
         IPackageContext packageContext,
-        IPackageNotificationService notifications)
+        IPackageNotificationService notifications,
+        AgentChatSelectionStateService? selection = null)
         : this(
             permissionService,
             PresentationDispatcher.Capture(),
-            new PresentationOperationObserver(packageContext, notifications, "Agent permissions"))
+            new PresentationOperationObserver(packageContext, notifications, "Agent settings"),
+            selection ?? new AgentChatSelectionStateService(packageContext))
     {
     }
 
     internal AgentPermissionsViewModel(
         IAgentPermissionGateway permissionService,
         IPresentationDispatcher uiDispatcher,
-        PresentationOperationObserver? operationObserver = null)
+        PresentationOperationObserver? operationObserver = null,
+        AgentChatSelectionStateService? selection = null)
     {
         _permissionService = permissionService;
+        _selection = selection;
         _globalPermissionGateway = permissionService as IAgentGlobalPermissionGateway;
         _runtimeAvailability = permissionService as IAgentRuntimeAvailability;
         _uiDispatcher = uiDispatcher;
@@ -77,6 +82,20 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     public ObservableCollection<PermissionBoundaryRowViewModel> Rows { get; } = [];
 
     [ObservableProperty]
+    private bool _isSendOnEnterEnabled = true;
+
+    [ObservableProperty]
+    private bool _isUnrestrictedModeEnabled = true;
+
+    private bool _savedUnrestrictedMode;
+    private bool _hasSettings;
+
+    public bool CanEdit => _hasSettings && !IsBusy && !_disposed;
+
+    partial void OnIsUnrestrictedModeEnabledChanged(bool value)
+        => ResetToPackageDefaultsCommand.NotifyCanExecuteChanged();
+
+    [ObservableProperty]
     private string _statusText = string.Empty;
 
     [ObservableProperty]
@@ -84,6 +103,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
 
     partial void OnIsBusyChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanEdit));
         SaveCommand.NotifyCanExecuteChanged();
         ResetToPackageDefaultsCommand.NotifyCanExecuteChanged();
     }
@@ -104,144 +124,77 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         return ValueTask.CompletedTask;
     }
 
-    [RelayCommand(CanExecute = nameof(CanMutatePermissions))]
+    [RelayCommand(CanExecute = nameof(CanEdit))]
     private Task SaveAsync()
         => _operations.RunAsync(
             new PresentationOperation(
                 "agent-permissions.save",
-                "Permission defaults could not be saved. The authoritative settings were reloaded."),
-            SaveCoreAsync,
+                "Agent settings could not be saved. The saved settings were reloaded."),
+            token => ApplyChangesAsync(reset: false, token),
             ReconcilePermissionsAsync);
 
-    private async Task SaveCoreAsync(CancellationToken cancellationToken)
+    [RelayCommand(CanExecute = nameof(CanResetPermissions))]
+    private Task ResetToPackageDefaultsAsync()
+        => _operations.RunAsync(
+            new PresentationOperation("agent-permissions.reset",
+                "Permission defaults could not be reset. The saved settings were reloaded."),
+            token => ApplyChangesAsync(reset: true, token),
+            ReconcilePermissionsAsync);
+
+    private bool CanResetPermissions() => CanEdit && !IsUnrestrictedModeEnabled;
+
+    private async Task ApplyChangesAsync(bool reset, CancellationToken cancellationToken)
     {
         PermissionOverrideChange[]? changes = null;
+        bool sendOnEnter = false, unrestricted = false, modeChanged = false;
         await _uiDispatcher.InvokeAsync(() =>
         {
-            if (!CanMutatePermissions())
-            {
-                return;
-            }
+            if (!CanEdit || reset && !CanResetPermissions()) return;
 
             IsBusy = true;
-            changes = Rows
+            sendOnEnter = IsSendOnEnterEnabled;
+            unrestricted = IsUnrestrictedModeEnabled;
+            modeChanged = !reset && unrestricted != _savedUnrestrictedMode;
+            changes = unrestricted ? [] : Rows
+                .Where(row => reset || row.HasChanges)
                 .Select(row => new PermissionOverrideChange(
                     row.ActionId,
                     row.BoundaryId,
                     row.DefaultDecision,
-                    row.SelectedDecision))
+                    reset ? row.DefaultDecision : row.SelectedDecision))
                 .ToArray();
         }).ConfigureAwait(false);
-        if (changes is null)
-        {
-            return;
-        }
+        if (changes is null) return;
 
         try
         {
-            foreach (var change in changes)
+            if (!reset && _selection is not null)
+                await _selection.SaveSendOnEnterAsync(sendOnEnter, cancellationToken).ConfigureAwait(false);
+            if (modeChanged)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (change.SelectedDecision == change.DefaultDecision)
-                {
-                    if (_globalPermissionGateway is null)
-                    {
-                        _permissionService.DeleteOverride(change.ActionId, change.BoundaryId);
-                    }
-                    else
-                    {
-                        await _globalPermissionGateway.DeleteOverrideAsync(
-                                change.ActionId,
-                                change.BoundaryId,
-                                cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    if (_globalPermissionGateway is null)
-                    {
-                        _permissionService.SaveOverride(
-                            change.ActionId,
-                            change.BoundaryId,
-                            change.SelectedDecision);
-                    }
-                    else
-                    {
-                        await _globalPermissionGateway.SaveOverrideAsync(
-                                change.ActionId,
-                                change.BoundaryId,
-                                change.SelectedDecision,
-                                cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                }
-            }
-
-            _ = await ReloadAsync(cancellationToken, "Permission defaults saved.")
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            await _uiDispatcher.InvokeAsync(() =>
-            {
-                if (!_disposed)
-                {
-                    IsBusy = false;
-                }
-            }).ConfigureAwait(false);
-        }
-    }
-
-    [RelayCommand(CanExecute = nameof(CanMutatePermissions))]
-    private Task ResetToPackageDefaultsAsync()
-        => _operations.RunAsync(
-            new PresentationOperation(
-                "agent-permissions.reset",
-                "Permission defaults could not be reset. The authoritative settings were reloaded."),
-            ResetToPackageDefaultsCoreAsync,
-            ReconcilePermissionsAsync);
-
-    private async Task ResetToPackageDefaultsCoreAsync(CancellationToken cancellationToken)
-    {
-        (string ActionId, string BoundaryId)[]? overrides = null;
-        await _uiDispatcher.InvokeAsync(() =>
-        {
-            if (!CanMutatePermissions())
-            {
-                return;
-            }
-
-            IsBusy = true;
-            overrides = Rows
-                .Select(row => (row.ActionId, row.BoundaryId))
-                .ToArray();
-        }).ConfigureAwait(false);
-        if (overrides is null)
-        {
-            return;
-        }
-
-        try
-        {
-            foreach (var (actionId, boundaryId) in overrides)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
                 if (_globalPermissionGateway is null)
-                {
-                    _permissionService.DeleteOverride(actionId, boundaryId);
-                }
+                    _permissionService.SetSessionUnrestrictedMode(Guid.Empty, unrestricted);
                 else
-                {
-                    await _globalPermissionGateway.DeleteOverrideAsync(
-                            actionId,
-                            boundaryId,
-                            cancellationToken)
+                    await _globalPermissionGateway.SetDefaultUnrestrictedModeAsync(unrestricted, cancellationToken)
                         .ConfigureAwait(false);
+            }
+            foreach (var (action, boundary, packageDefault, selected) in changes)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (selected == packageDefault)
+                {
+                    if (_globalPermissionGateway is null)
+                        _permissionService.DeleteOverride(action, boundary);
+                    else
+                        await _globalPermissionGateway.DeleteOverrideAsync(action, boundary, cancellationToken).ConfigureAwait(false);
                 }
+                else if (_globalPermissionGateway is null)
+                    _permissionService.SaveOverride(action, boundary, selected);
+                else
+                    await _globalPermissionGateway.SaveOverrideAsync(action, boundary, selected, cancellationToken).ConfigureAwait(false);
             }
 
-            _ = await ReloadAsync(cancellationToken, "Permission defaults restored.")
+            _ = await ReloadAsync(cancellationToken, reset ? "Permission defaults restored." : "Agent settings saved.")
                 .ConfigureAwait(false);
         }
         finally
@@ -255,8 +208,6 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
             }).ConfigureAwait(false);
         }
     }
-
-    private bool CanMutatePermissions() => !_disposed && !IsBusy;
 
     private async Task ReconcilePermissionsAsync(CancellationToken cancellationToken)
     {
@@ -277,10 +228,12 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         string? statusText)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (_selection is not null)
+            await _selection.LoadSendOnEnterAsync(cancellationToken).ConfigureAwait(false);
         var projection = _globalPermissionGateway is null
             ? new AgentPermissionProjection(
                 0,
-                null,
+                _permissionService.GetSessionState(Guid.Empty),
                 await _permissionService.ListActionsAsync(cancellationToken).ConfigureAwait(false),
                 _permissionService.ListOverrides(),
                 [])
@@ -312,6 +265,15 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
 
     private void ApplyProjection(AgentPermissionProjection projection)
     {
+        IsSendOnEnterEnabled = _selection?.SendOnEnter ?? true;
+        IsUnrestrictedModeEnabled = _savedUnrestrictedMode = projection.SessionState?.IsUnrestrictedModeEnabled ?? true;
+        if (!_hasSettings)
+        {
+            _hasSettings = true;
+            OnPropertyChanged(nameof(CanEdit));
+            SaveCommand.NotifyCanExecuteChanged();
+            ResetToPackageDefaultsCommand.NotifyCanExecuteChanged();
+        }
         var overrides = projection.Overrides
             .ToDictionary(item => (item.ActionId, item.BoundaryId), item => item.Decision);
         Rows.Clear();
@@ -482,6 +444,8 @@ public sealed partial class PermissionBoundaryRowViewModel(
     public string BoundaryDescription { get; } = boundaryDescription;
 
     public AgentPermissionDecision DefaultDecision { get; } = defaultDecision;
+    private readonly AgentPermissionDecision _initialDecision = selectedDecision;
+    internal bool HasChanges => SelectedDecision != _initialDecision;
 
     public IReadOnlyList<AgentPermissionDecision> Decisions { get; } = Enum.GetValues<AgentPermissionDecision>();
 

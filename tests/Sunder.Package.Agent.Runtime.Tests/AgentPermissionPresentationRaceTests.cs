@@ -14,6 +14,30 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class AgentPermissionPresentationRaceTests
 {
     [Fact]
+    public async Task SettingsModeDisablesEditsDuringSaveAndCommitsBothChangesInOrder()
+    {
+        var gateway = new BlockingMutationPermissionGateway();
+        using var model = new AgentPermissionsViewModel(gateway, InlineDispatcher.Instance);
+        await model.PrepareNavigationAsync(NavigationContext());
+        Assert.False(model.IsUnrestrictedModeEnabled);
+        model.IsUnrestrictedModeEnabled = true;
+        var saving = model.SaveCommand.ExecuteAsync(null);
+        await gateway.SaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(model.CanEdit);
+        Assert.False(model.SaveCommand.CanExecute(null));
+        Assert.False(model.ResetToPackageDefaultsCommand.CanExecute(null));
+        gateway.ReleaseSave.SetResult();
+        await saving.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(model.CanEdit);
+        Assert.True(model.IsUnrestrictedModeEnabled);
+        model.IsUnrestrictedModeEnabled = false;
+        await model.SaveCommand.ExecuteAsync(null);
+        Assert.False(model.IsUnrestrictedModeEnabled);
+        Assert.Equal([true, false], gateway.ModeWrites);
+        Assert.Equal(0, gateway.DeleteCount);
+    }
+
+    [Fact]
     public async Task SaveAndResetShareOneMutationGate()
     {
         var gateway = new BlockingMutationPermissionGateway();
@@ -63,6 +87,7 @@ public sealed class AgentPermissionPresentationRaceTests
 
         var row = Assert.Single(viewModel.Rows);
         Assert.Equal(AgentPermissionDecision.Allow, row.SelectedDecision);
+        Assert.True(viewModel.IsUnrestrictedModeEnabled);
     }
 
     [Fact]
@@ -158,7 +183,7 @@ public sealed class AgentPermissionPresentationRaceTests
         AgentPermissionDecision? decision)
         => new(
             revision,
-            SessionState: null,
+            SessionState: new(Guid.Empty, false),
             [new AgentPermissionActionDescriptor(
                 ActionId,
                 "Mutate test state",
@@ -184,6 +209,8 @@ public sealed class AgentPermissionPresentationRaceTests
 
         public AgentSessionPermissionState GetSessionState(Guid sessionId) => new(sessionId, false);
         public void SetSessionUnrestrictedMode(Guid sessionId, bool isEnabled) { }
+        public virtual Task SetDefaultUnrestrictedModeAsync(bool enabled, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("An unchanged permission mode should not be rewritten.");
         public Task<IReadOnlyList<AgentPermissionActionDescriptor>> ListActionsAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<AgentPermissionActionDescriptor>>([]);
         public IReadOnlyList<AgentPermissionOverride> ListOverrides() => [];
@@ -224,6 +251,18 @@ public sealed class AgentPermissionPresentationRaceTests
 
         public int DeleteCount => Volatile.Read(ref _deleteCount);
         public int MaximumConcurrentMutations => Volatile.Read(ref _maximumConcurrentMutations);
+        public List<bool> ModeWrites { get; } = [];
+
+        public override async Task SetDefaultUnrestrictedModeAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            SaveStarted.TrySetResult();
+            await ReleaseSave.Task.WaitAsync(cancellationToken);
+            lock (_syncRoot)
+            {
+                ModeWrites.Add(enabled);
+                _revision++;
+            }
+        }
 
         public override Task<AgentPermissionProjection> LoadGlobalPermissionsAsync(
             CancellationToken cancellationToken = default)
@@ -231,7 +270,10 @@ public sealed class AgentPermissionPresentationRaceTests
             cancellationToken.ThrowIfCancellationRequested();
             lock (_syncRoot)
             {
-                return Task.FromResult(Projection(_revision, _decision));
+                return Task.FromResult(Projection(_revision, _decision) with
+                {
+                    SessionState = new(Guid.Empty, ModeWrites.LastOrDefault()),
+                });
             }
         }
 
@@ -360,7 +402,7 @@ public sealed class AgentPermissionPresentationRaceTests
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            return Projection(2, AgentPermissionDecision.Allow);
+            return Projection(2, AgentPermissionDecision.Allow) with { SessionState = new(Guid.Empty, true) };
         }
 
         public override Task SaveOverrideAsync(
@@ -397,7 +439,7 @@ public sealed class AgentPermissionPresentationRaceTests
             var boundaries = new[] { "first", "second" };
             return Task.FromResult(new AgentPermissionProjection(
                 _revision,
-                SessionState: null,
+                SessionState: new(Guid.Empty, false),
                 [new AgentPermissionActionDescriptor(
                     ActionId,
                     "Mutate test state",

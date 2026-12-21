@@ -66,8 +66,10 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 
 public sealed partial class AgentRunCoordinatorTests
 {
-    [Fact]
-    public async Task JoinedChild_UnresolvableLocalReadCanCorrectPathAndReturnToParent()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task JoinedChild_UnresolvableLocalReadCanCorrectPathAndReturnToParent(bool unrestricted)
     {
         var provider = new ScriptedProvider((_, cycle) => cycle switch
         {
@@ -101,7 +103,10 @@ public sealed partial class AgentRunCoordinatorTests
         });
         runtime.ExtensionCatalog.AddTool(task, AgentDelegationProtocol.SubagentsPackage);
         var parent = await runtime.CreateSessionAsync("task");
-        runtime.PermissionService.SetSessionUnrestrictedMode(parent, true);
+        runtime.PermissionService.SetSessionUnrestrictedMode(Guid.Empty, unrestricted);
+        if (!unrestricted)
+            runtime.PermissionService.SaveOverride(AgentPermissionService.GenericMutationActionId,
+                AgentPermissionService.GenericMutationBoundaryId, AgentPermissionDecision.Allow);
         var root = Directory.CreateDirectory(Path.Combine(runtime.RootPath, "workspace")).FullName;
         await File.WriteAllTextAsync(Path.Combine(root, "file.txt"), "workspace-canary");
         await File.WriteAllTextAsync(Path.Combine(root, "other.txt"), "other");

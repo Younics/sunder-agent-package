@@ -16,15 +16,28 @@
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     </Style>
   </UserControl.Styles>
-  <Grid RowDefinitions="Auto,*,Auto"
-        RowSpacing="16">
-    <StackPanel Spacing="8" Margin="{DynamicResource Sunder.Padding.Panel}">
-      <p:SectionHeader Title="Permissions" HelpText="Choose the default decision for each action and request context. Reset restores package defaults; save applies your choices." />
-    </StackPanel>
-
-      <Grid Grid.Row="1" RowDefinitions="Auto,*">
-        <ListBox Grid.Row="1" Classes="permission-rows" Padding="0" BorderThickness="0"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+  <Grid RowDefinitions="*,Auto">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+      <StackPanel IsEnabled="{Binding CanEdit}">
+        <StackPanel Margin="{DynamicResource Sunder.Padding.Panel}" Spacing="{DynamicResource Sunder.Spacing.Medium}">
+          <StackPanel Spacing="{DynamicResource Sunder.Spacing.XSmall}">
+            <p:SectionHeader Title="Chat" />
+            <CheckBox Content="Send with Enter" IsChecked="{Binding IsSendOnEnterEnabled, Mode=TwoWay}" />
+            <TextBlock Classes="caption" TextWrapping="Wrap"
+                       Text="Press Enter to send and Shift+Enter for a new line. When off, Enter adds a new line." />
+          </StackPanel>
+          <StackPanel Spacing="{DynamicResource Sunder.Spacing.XSmall}">
+            <p:SectionHeader Title="Permissions" />
+            <CheckBox Content="Unrestricted Mode" IsChecked="{Binding IsUnrestrictedModeEnabled, Mode=TwoWay}" />
+            <TextBlock Classes="caption" TextWrapping="Wrap"
+                       Text="Automatically approve requests in all chats and subagents. Denied actions and security checks still apply." />
+            <TextBlock Classes="caption" IsVisible="{Binding !IsUnrestrictedModeEnabled}" TextWrapping="Wrap"
+                       Text="Choose when Agent should ask for permission. Reset restores the package defaults." />
+          </StackPanel>
+        </StackPanel>
+        <ListBox Classes="permission-rows" Padding="0" BorderThickness="0"
+                 IsVisible="{Binding !IsUnrestrictedModeEnabled}"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
                  ItemsSource="{Binding Rows}">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:PermissionBoundaryRowViewModel">
@@ -50,13 +63,15 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
-      </Grid>
+      </StackPanel>
+    </ScrollViewer>
 
-    <WrapPanel Grid.Row="2" Margin="{DynamicResource Sunder.Padding.Panel}" ItemSpacing="{DynamicResource Sunder.Spacing.Small}" LineSpacing="{DynamicResource Sunder.Spacing.Small}">
+    <WrapPanel Grid.Row="1" Margin="{DynamicResource Sunder.Padding.Panel}" ItemSpacing="{DynamicResource Sunder.Spacing.Small}" LineSpacing="{DynamicResource Sunder.Spacing.Small}">
       <Button Classes="primary-action"
               Content="Save"
               Command="{Binding SaveCommand}" />
       <Button Classes="secondary-action"
+              IsVisible="{Binding !IsUnrestrictedModeEnabled}"
               Content="Reset To Package Defaults"
               Command="{Binding ResetToPackageDefaultsCommand}" />
       <TextBlock Classes="caption"

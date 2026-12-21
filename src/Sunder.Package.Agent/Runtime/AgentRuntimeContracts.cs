@@ -163,10 +163,6 @@ internal interface IAgentChatPermissionCommandGateway
         Guid sessionId,
         CancellationToken cancellationToken = default);
 
-    Task<AgentChatPermissionProjection> SetSessionUnrestrictedModeAsync(
-        Guid sessionId,
-        bool isEnabled,
-        CancellationToken cancellationToken = default);
 }
 
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
@@ -421,6 +417,8 @@ internal sealed record AgentPermissionProjection(
 internal interface IAgentGlobalPermissionGateway
 {
     event Action? GlobalPermissionsInvalidated;
+
+    Task SetDefaultUnrestrictedModeAsync(bool enabled, CancellationToken cancellationToken = default);
 
     Task<AgentPermissionProjection> LoadGlobalPermissionsAsync(
         CancellationToken cancellationToken = default);

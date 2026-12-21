@@ -20,6 +20,40 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class WorkspaceToolPermissionTests
 {
     [Fact]
+    public async Task AgentWideModeSurvivesReopenAndReplacesOldChatTogglesWithoutChangingRules()
+    {
+        using var scope = TestScope.Create();
+        using var catalog = new TestExtensionCatalog();
+        catalog.AddProvider(RegressionTestBindings.PermissionSurfaces, new TestPermissionSurface());
+        var request = new AgentPermissionRequest("shell.execute", AgentPermissionBoundaryIds.SelectedExecutionTarget, "list");
+        Guid sessionId;
+        await using (var store = new AgentLocalStore(scope.Context))
+        {
+            sessionId = Assert.Single(store.ListSessions()).SessionId;
+            var permissions = new AgentPermissionService(store, catalog.PermissionSurfaces);
+            Assert.True(permissions.GetSessionState(Guid.Empty).IsUnrestrictedModeEnabled);
+            Assert.Equal(AgentPermissionDecisionSource.UnrestrictedMode, (await permissions.EvaluateAsync(sessionId, request)).Source);
+            Assert.Equal(AgentPermissionDecision.Ask, (await permissions.EvaluateAsync(sessionId, request with { BoundaryId = "unknown-edge" })).Decision);
+            Assert.Equal(AgentPermissionDecision.Deny, (await permissions.EvaluateAsync(sessionId, request with { ActionId = "" })).Decision);
+            permissions.SetSessionUnrestrictedMode(sessionId, false);
+            Assert.Equal(AgentPermissionDecision.Ask, (await permissions.EvaluateAsync(sessionId, request)).Decision);
+            permissions.SetSessionUnrestrictedMode(sessionId, true);
+            permissions.SaveOverride(request.ActionId, request.BoundaryId, AgentPermissionDecision.Ask);
+            permissions.SetSessionUnrestrictedMode(Guid.Empty, false);
+        }
+
+        await using var reopened = new AgentLocalStore(scope.Context);
+        var current = new AgentPermissionService(reopened, catalog.PermissionSurfaces);
+        Assert.False(current.GetSessionState(Guid.Empty).IsUnrestrictedModeEnabled);
+        Assert.Equal(AgentPermissionDecision.Ask, (await current.EvaluateAsync(sessionId, request)).Decision);
+        var other = reopened.CreateSession("Another chat", workspaceId: Assert.Single(reopened.ListWorkspaces()).WorkspaceId);
+        Assert.Equal(AgentPermissionDecision.Ask, (await current.EvaluateAsync(other.SessionId, request)).Decision);
+        current.SetSessionUnrestrictedMode(Guid.Empty, true);
+        Assert.Equal(AgentPermissionDecisionSource.UnrestrictedMode, (await current.EvaluateAsync(other.SessionId, request)).Source);
+        Assert.Equal(AgentPermissionDecision.Ask, Assert.Single(current.ListOverrides()).Decision);
+    }
+
+    [Fact]
     public async Task PermissionService_UsesLastMatchingRule_AndUnrestrictedModeCannotBypassDeny()
     {
         using var scope = TestScope.Create();

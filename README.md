@@ -76,9 +76,9 @@ retained implementation library.
 
 ## Sending a message during a run
 
-Choose the Agent on the left of the chat toolbar. While a run is active, choose
-how to deliver the next message on the right, then press **Send** or use Enter
-if **Send with Enter** is on.
+Choose the Agent beside the send controls on the right of the chat toolbar.
+While a run is active, choose how to deliver the next message, then press
+**Send** or Enter.
 
 - **Steer** adds the message at the next model request in the current run.
 - **Queue** starts a later turn. Queued messages run in order.
@@ -86,7 +86,21 @@ if **Send with Enter** is on.
   explicitly each time.
 
 Changing the selector sends nothing. Between queued turns only **Queue** is
-available. **Stop** remains a separate action.
+available. During a run the button shows **Stop** while the prompt is empty.
+Type a message to switch it to **Send**. Clear the prompt to bring back **Stop**,
+or choose **Stop session work** from the session menu to keep your draft.
+
+## Agent settings
+
+- **Send with Enter** is on by default. Shift+Enter inserts a new line. Turn it
+  off to use Enter for new lines and the **Send** button to submit.
+- **Unrestricted Mode** is on by default. It automatically approves recognized
+  requests that would ask, including shell commands and file changes in chats
+  and subagents. Explicit denials and target security checks still apply.
+  Turn it off to review or change the saved permission rules.
+
+Choose **Save** to apply changes. Changing Unrestricted Mode replaces old
+per-chat mode choices and keeps your permission rules.
 
 ## Import skills and MCP servers
 

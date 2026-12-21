@@ -23,9 +23,6 @@ public sealed partial class AgentChatViewModel
     private static readonly PresentationOperation AnswerQuestionOperation = new(
         "agent-chat.answer-question",
         "The answer could not be confirmed. Agent Chat refreshed the question.");
-    private static readonly PresentationOperation ChangeSessionPermissionOperation = new(
-        "agent-chat.change-session-permission",
-        "The session permission could not be changed. Agent Chat refreshed permission state.");
     private static readonly PresentationOperation ResolvePermissionOperation = new(
         "agent-chat.resolve-permission",
         "The permission request could not be resolved. Agent Chat refreshed permission state.");
@@ -43,8 +40,6 @@ public sealed partial class AgentChatViewModel
         "The attachment preview could not be opened.");
 
     private readonly PresentationOperationObserver _operations;
-    private readonly SemaphoreSlim _unrestrictedModeMutationGate = new(1, 1);
-    private long _unrestrictedModeIntentRevision;
 
     private Task RunOperationAsync(
         PresentationOperation operation,
@@ -89,7 +84,6 @@ public sealed partial class AgentChatViewModel
     private async Task ReconcileSessionPermissionsAsync(
         Guid sessionId,
         CancellationToken cancellationToken,
-        long? requiredIntentRevision = null,
         AgentPermissionPanelState.Decision? decision = null,
         bool retryDecision = false)
     {
@@ -102,13 +96,9 @@ public sealed partial class AgentChatViewModel
                     || !string.Equals(runtimeInstanceId, _appliedRuntimeInstanceId, StringComparison.Ordinal)
                     || decision is not null && !_permissionPanel.IsCurrentDecision(decision)) return;
                 if (retryDecision && decision is not null) _permissionPanel.ReleaseFailedDecision(decision);
-                if (!_disposed
-                    && SelectedSession?.SessionId == sessionId
-                    && (requiredIntentRevision is null
-                        || requiredIntentRevision == Volatile.Read(ref _unrestrictedModeIntentRevision)))
+                if (SelectedSession?.SessionId == sessionId)
                 {
                     _permissionPanel.Reload();
-                    OnPropertyChanged(nameof(IsUnrestrictedModeEnabled));
                     NotifyPermissionPanelChanged();
                 }
             }).ConfigureAwait(false);
@@ -123,8 +113,6 @@ public sealed partial class AgentChatViewModel
             if (_disposed
                 || !string.Equals(runtimeInstanceId, _appliedRuntimeInstanceId, StringComparison.Ordinal)
                 || decision is not null && !_permissionPanel.IsCurrentDecision(decision)
-                || requiredIntentRevision is not null
-                && requiredIntentRevision != Volatile.Read(ref _unrestrictedModeIntentRevision)
                 || SelectedSession?.SessionId == sessionId && projection.Revision < _appliedPermissionRevision)
             {
                 return;
@@ -137,7 +125,6 @@ public sealed partial class AgentChatViewModel
                 sessionId,
                 projection.SessionState,
                 projection.PendingRequests);
-            OnPropertyChanged(nameof(IsUnrestrictedModeEnabled));
             NotifyPermissionPanelChanged();
         }).ConfigureAwait(false);
     }

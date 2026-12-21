@@ -122,9 +122,8 @@
                           IsChecked="{Binding IsComposerExpanded, Mode=TwoWay}"
                           ToolTip.Tip="{Binding ComposerSizeToolTip}" />
           </StackPanel>
-          <shared:SunderComboBox Grid.Column="1"
-                                 Classes="composer-select"
-                                 HorizontalAlignment="Left"
+          <shared:SunderComboBox Classes="composer-select composer-agent"
+                                 HorizontalAlignment="Right"
                                  MaxWidth="360"
                                  ItemsSource="{Binding Profiles}"
                                  SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
@@ -152,14 +151,6 @@
                 </DataTemplate>
               </ComboBox.ItemTemplate>
             </shared:SunderComboBox>
-            <ToggleButton Classes="composer-action"
-                          Content="∞"
-                          IsChecked="{Binding IsUnrestrictedModeEnabled, Mode=TwoWay}"
-                          ToolTip.Tip="Unrestricted Mode" />
-            <ToggleButton Classes="composer-action"
-                          Content="↵"
-                          IsChecked="{Binding IsSendOnEnterEnabled, Mode=TwoWay}"
-                          ToolTip.Tip="Send with Enter" />
             <Button Classes="secondary-action composer-action"
                     Content="■"
                     Command="{Binding StopRunCommand}"
@@ -787,15 +778,24 @@
       <Setter Property="Spacing" Value="8" />
     </Style>
 
-    <Style Selector="Grid.compact StackPanel.composer-send-actions">
+    <Style Selector="ComboBox.composer-agent">
+      <Setter Property="Grid.Column" Value="1" />
+    </Style>
+
+    <Style Selector="Grid.compact ComboBox.composer-agent">
       <Setter Property="Grid.Column" Value="0" />
-      <Setter Property="Grid.ColumnSpan" Value="3" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+      <Setter Property="Grid.Row" Value="1" />
+      <Setter Property="Margin" Value="0,8,0,0" />
+    </Style>
+
+    <Style Selector="Grid.compact StackPanel.composer-send-actions">
       <Setter Property="Grid.Row" Value="1" />
       <Setter Property="Margin" Value="0,8,0,0" />
       <Setter Property="Spacing" Value="4" />
     </Style>
 
-    <Style Selector="Grid.compact StackPanel.composer-send-actions Button.composer-action, Grid.compact StackPanel.composer-send-actions ToggleButton.composer-action">
+    <Style Selector="Grid.compact StackPanel.composer-send-actions Button.composer-action:not(.cancel-rollback)">
       <Setter Property="Width" Value="36" />
       <Setter Property="MinWidth" Value="0" />
     </Style>

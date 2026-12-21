@@ -35,6 +35,70 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 public sealed class AgentChatLayoutTests
 {
     [AvaloniaFact]
+    public async Task AgentSettings_HideAndRestoreRulesAndUpdateCachedChatEnterBehavior()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var permissions = new AgentPermissionService(services.SessionService.Store, services.ExtensionCatalog.PermissionSurfaces);
+        var gateway = AgentRoleBoundary.As<AppRuntime.IAgentPermissionGateway>(permissions);
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        using var chat = RegressionTestAppViews.Chat(profiles, services.WorkspaceService, services.SessionService,
+            permissions, NoOpRunGateway.Instance, selection);
+        await chat.InitializeAsync();
+        Assert.True(chat.IsSendOnEnterEnabled);
+        using var settings = new AgentPermissionsView(gateway, scope.Context, NullPackageNotificationService.Instance, selection);
+        var model = Assert.IsType<AgentPermissionsViewModel>(settings.DataContext);
+        var navigation = new PackageViewNavigationContext("settings:younics.ai.agent.permissions", new Dictionary<string, string?>());
+        await model.PrepareNavigationAsync(navigation);
+        var window = new Window { Width = 700, Height = 520, Content = settings };
+        window.Show();
+        try
+        {
+            async Task Layout() => await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            await Layout();
+            var controls = settings.GetVisualDescendants().OfType<Control>().ToArray();
+            var mode = Assert.Single(controls.OfType<CheckBox>(), c => c.Content is "Unrestricted Mode");
+            var enter = Assert.Single(controls.OfType<CheckBox>(), c => c.Content is "Send with Enter");
+            var rules = Assert.Single(controls.OfType<ListBox>(), c => c.Classes.Contains("permission-rows"));
+            var reset = Assert.Single(controls.OfType<Button>(), b => b.Command == model.ResetToPackageDefaultsCommand);
+            Assert.True(enter.IsChecked);
+            Assert.True(mode.IsChecked);
+            Assert.False(rules.IsEffectivelyVisible);
+            Assert.False(reset.IsEffectivelyVisible);
+            UiCapture.Save(window, "agent-settings-default");
+            mode.IsChecked = false;
+            enter.IsChecked = false;
+            await Layout();
+            Assert.True(rules.IsEffectivelyVisible);
+            Assert.True(reset.IsEffectivelyVisible);
+            var row = Assert.Single(model.Rows);
+            row.SelectedDecision = AgentApp::Sunder.Package.Agent.Contracts.Models.AgentPermissionDecision.Deny;
+            await model.SaveCommand.ExecuteAsync(null);
+            await Layout();
+            Assert.False(chat.IsSendOnEnterEnabled);
+            Assert.False(permissions.GetSessionState(Guid.Empty).IsUnrestrictedModeEnabled);
+            var saved = Assert.Single(permissions.ListOverrides());
+            Assert.Equal(AgentPermissionDecision.Deny, saved.Decision);
+            UiCapture.Save(window, "agent-settings-rules");
+            window.Width = 320;
+            await Layout();
+            UiCapture.Save(window, "agent-settings-narrow");
+            mode.IsChecked = true;
+            await model.SaveCommand.ExecuteAsync(null);
+            Assert.True(permissions.GetSessionState(Guid.Empty).IsUnrestrictedModeEnabled);
+            Assert.Equal(saved, Assert.Single(permissions.ListOverrides()));
+            using var reopened = new AgentPermissionsViewModel(gateway, scope.Context, NullPackageNotificationService.Instance);
+            await reopened.PrepareNavigationAsync(navigation);
+            Assert.False(reopened.IsSendOnEnterEnabled);
+            Assert.True(reopened.IsUnrestrictedModeEnabled);
+            reopened.IsUnrestrictedModeEnabled = false;
+            Assert.Equal(row.SelectedDecision, Assert.Single(reopened.Rows).SelectedDecision);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task ChatRoutesWebLinksWithoutPassingSessionAuthorityAndAllowsExternalFallback()
     {
         using var scope = RegressionTestPackageScope.Create();
@@ -116,8 +180,9 @@ public sealed class AgentChatLayoutTests
         var session = Assert.Single(services.SessionService.ListSessions());
         services.SessionService.SaveCheckpoint(session.SessionId, 3, AgentRunStatus.Running, "Displayed run");
         var gateway = new RecordingBusyGateway();
+        var selection = new AgentChatSelectionStateService(scope.Context);
         using var view = RegressionTestAppViews.ChatView(profileService, services.WorkspaceService, services.SessionService,
-            NoOpPermissionGateway.Instance, gateway, new AgentChatSelectionStateService(scope.Context), new AgentToolPresentationService(),
+            NoOpPermissionGateway.Instance, gateway, selection, new AgentToolPresentationService(),
             new AgentExecutionTargetWarmupService(services.WorkspaceService, services.TargetService), null!,
             new AgentAttachmentService(scope.Context), NullPackageNotificationService.Instance);
         var window = new Window { Width = 700, Height = 750, Content = view };
@@ -131,18 +196,39 @@ public sealed class AgentChatLayoutTests
             var toolbar = view.GetVisualDescendants().OfType<Control>().Where(item => item.IsEffectivelyVisible).ToArray();
             var agent = Assert.Single(toolbar.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Agent");
             var mode = Assert.Single(toolbar.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Message delivery");
-            var send = Assert.Single(toolbar.OfType<Button>(), item => item.Command == model.SendMessageCommand);
             var stop = Assert.Single(toolbar.OfType<Button>(), item => item.Command == model.StopRunCommand);
+            var actions = Assert.IsType<StackPanel>(stop.Parent);
+            var send = Assert.Single(actions.Children.OfType<Button>(), item => item.Command == model.SendMessageCommand);
             var editor = Assert.Single(toolbar.OfType<TextBox>(), item => item.Classes.Contains("composer-input"));
             Assert.DoesNotContain(toolbar.OfType<Button>(), item => item.Content is "Clear" or "Steer" or "Queue" or "Replace");
-            var agentPosition = agent.TranslatePoint(default, view)!.Value;
-            var modePosition = mode.TranslatePoint(default, view)!.Value;
-            Assert.Equal(agentPosition.Y, modePosition.Y);
-            Assert.True(agentPosition.X < view.Bounds.Width / 2 && modePosition.X > view.Bounds.Width / 2);
-            Assert.True(stop.TranslatePoint(default, view)!.Value.X + stop.Bounds.Width <= send.TranslatePoint(default, view)!.Value.X);
+            Assert.DoesNotContain(toolbar.OfType<Button>(), button => button.Content is "∞" or "↵");
+            async Task CheckActionAsync(Button expected)
+            {
+                await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+                Assert.Same(expected, Assert.Single(actions.Children.OfType<Button>(), b => b.IsEffectivelyVisible));
+                var agentPosition = agent.TranslatePoint(default, view)!.Value;
+                var modePosition = mode.TranslatePoint(default, view)!.Value;
+                var buttonPosition = expected.TranslatePoint(default, view)!.Value;
+                Assert.True(mode.IsEffectivelyVisible && agent.Bounds.Width > 0 && agentPosition.X >= 0);
+                Assert.Equal(agentPosition.Y, modePosition.Y);
+                Assert.InRange(modePosition.X - agentPosition.X - agent.Bounds.Width, 0, 9);
+                Assert.InRange(buttonPosition.X - modePosition.X - mode.Bounds.Width, 0, 9);
+                Assert.InRange(view.Bounds.Width - buttonPosition.X - expected.Bounds.Width, 0, 10);
+            }
+            await CheckActionAsync(stop);
+            var stopPosition = stop.TranslatePoint(default, view);
             Assert.Equal(["Steer", "Queue", "Replace"], mode.Items.Cast<AgentMessageMode>().Select(option => option.Name));
             Assert.Equal("Steer", model.SelectedMessageMode.Name);
             UiCapture.Save(window, expanded ? "composer-expanded" : "composer-collapsed");
+            editor.Text = " \n ";
+            await CheckActionAsync(stop);
+            Assert.False(model.SendMessageCommand.CanExecute(null));
+            editor.Text = "Check the workspace files";
+            await CheckActionAsync(send);
+            Assert.Equal(stopPosition, send.TranslatePoint(default, view));
+            UiCapture.Save(window, expanded ? "composer-expanded-send" : "composer-collapsed-send");
+            editor.Text = "";
+            await CheckActionAsync(stop);
             // The live cache can be ahead of the last revision applied to the control.
             services.SessionService.Store.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Running, "Newer run");
             foreach (var kind in new[] { AgentRunCommandKind.Steer, AgentRunCommandKind.Queue, AgentRunCommandKind.Replace })
@@ -153,14 +239,29 @@ public sealed class AgentChatLayoutTests
                 mode.SelectedItem = mode.Items.Cast<AgentMessageMode>().Single(option => option.Name == kind.ToString());
                 Assert.Equal(count, gateway.Commands.Count);
                 Assert.True(send.IsEffectivelyEnabled);
+                await CheckActionAsync(send);
                 if (kind == AgentRunCommandKind.Queue)
                 {
-                    model.IsSendOnEnterEnabled = true;
+                    Assert.True(model.IsSendOnEnterEnabled);
                     editor.Focus();
+                    window.KeyPress(Key.Enter, RawInputModifiers.Shift, PhysicalKey.Enter, "\r");
+                    window.KeyRelease(Key.Enter, RawInputModifiers.Shift, PhysicalKey.Enter, "\r");
+                    Assert.Equal(count, gateway.Commands.Count);
+                    await selection.SaveSendOnEnterAsync(false, CancellationToken.None);
+                    window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
+                    window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
+                    Assert.Equal(count, gateway.Commands.Count);
+                    await selection.SaveSendOnEnterAsync(true, CancellationToken.None);
+                    model.DraftMessage = $"Draft for {kind}";
                     window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
                     window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, "\r");
                 }
-                else send.Command!.Execute(send.CommandParameter);
+                else
+                {
+                    var center = send.TranslatePoint(new Point(send.Bounds.Width / 2, send.Bounds.Height / 2), window)!.Value;
+                    window.MouseDown(center, MouseButton.Left);
+                    window.MouseUp(center, MouseButton.Left);
+                }
                 await WaitUntilAsync(() => gateway.Commands.Count == count + 1);
                 var submission = model.SendMessageCommand.ExecutionTask!;
                 if (kind == AgentRunCommandKind.Replace)
@@ -179,6 +280,7 @@ public sealed class AgentChatLayoutTests
                     // submission slot. The next action must observe both changes.
                     await submission.WaitAsync(TimeSpan.FromSeconds(10));
                     Assert.Empty(model.DraftMessage);
+                    await CheckActionAsync(stop);
                 }
                 var request = gateway.Commands[^1];
                 Assert.Equal(kind, request.Kind);
@@ -192,7 +294,7 @@ public sealed class AgentChatLayoutTests
                 [new(queued.UserTurnId!.Value, AgentInputMode.Queue, queued.UserMessage!)]);
             services.SessionService.SaveCheckpoint(session.SessionId, 4, AgentRunStatus.Completed, "Between queued turns");
             await WaitUntilAsync(() => !model.IsSelectedSessionRunActive);
-            Assert.True(model.ShowStopAction);
+            await CheckActionAsync(send);
             Assert.Equal("Queue", Assert.IsType<AgentMessageMode>(mode.SelectedItem).Name);
             Assert.False(mode.IsEffectivelyEnabled);
             Assert.True(send.IsEffectivelyEnabled);
@@ -206,11 +308,13 @@ public sealed class AgentChatLayoutTests
             Assert.Equal(AgentRunCommandKind.Queue, gateway.Commands[3].Kind);
             Assert.Equal(4, gateway.Commands[3].ExpectedRunRevision);
             window.Width = 320;
-            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
-            Assert.True(mode.TranslatePoint(default, view)!.Value.X >= 0);
-            Assert.True(send.TranslatePoint(default, view)!.Value.X + send.Bounds.Width <= view.Bounds.Width);
-            Assert.True(agent.Bounds.Width > 0);
+            await CheckActionAsync(stop);
             UiCapture.Save(window, expanded ? "composer-narrow-expanded" : "composer-narrow-collapsed");
+            editor.Text = "Next message";
+            await CheckActionAsync(send);
+            UiCapture.Save(window, expanded ? "composer-narrow-expanded-send" : "composer-narrow-collapsed-send");
+            editor.Text = "";
+            await CheckActionAsync(stop);
             gateway.InputStatus = null;
             services.SessionService.SaveCheckpoint(session.SessionId, 5, AgentRunStatus.Completed, "Idle");
             await WaitUntilAsync(() => !mode.IsEffectivelyVisible);
