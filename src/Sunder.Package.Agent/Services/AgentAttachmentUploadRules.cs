@@ -4,6 +4,7 @@ using Sunder.Package.Agent.Contracts.Models;
 
 namespace Sunder.Package.Agent.Services;
 
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal static class AgentAttachmentUploadRules
 {
     internal const int MaxAttachmentsPerMessage = 10;
@@ -99,13 +100,16 @@ internal static class AgentAttachmentUploadRules
     }
 
     internal static AgentAttachmentInfo Inspect(AgentAttachmentUploadRequest upload)
+        => Inspect(upload, out _);
+
+    internal static AgentAttachmentInfo Inspect(AgentAttachmentUploadRequest upload, out string? text)
     {
         var fileName = NormalizeFileName(upload.FileName);
         ValidateContentSize(fileName, upload.Content.Length);
         var mediaType = ResolveMediaType(fileName, upload.MediaType, upload.Content);
         var kind = ResolveKind(mediaType, upload.Content);
         var isText = kind == AgentAttachmentKind.Text;
-        var text = isText ? DecodeText(upload.Content) : null;
+        text = isText ? Encoding.UTF8.GetString(upload.Content) : null;
 
         return new AgentAttachmentInfo(
             fileName,
@@ -121,9 +125,6 @@ internal static class AgentAttachmentUploadRules
 
     internal static string NormalizeDisplayMediaType(string? mediaType)
         => NormalizeMediaType(mediaType);
-
-    internal static string DecodeText(byte[] content)
-        => Encoding.UTF8.GetString(content);
 
     private static void ValidateContentSize(string fileName, int byteCount)
     {

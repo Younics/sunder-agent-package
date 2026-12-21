@@ -91,7 +91,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var source = Directory.CreateDirectory(Path.Combine(package.RootPath, "local-source")).FullName;
             File.WriteAllText(Path.Combine(source, "SKILL.md"), "---\nname: Artifact Skill\ndescription: Artifact fixture\n---\nRead the local instructions.");
             File.WriteAllText(Path.Combine(source, "reference.txt"), "A local reference.");
-            var imported = Assert.Single(((IEnumerable)(await Call("ImportLocalAsync", source, CancellationToken.None))!).Cast<object>());
+            var preview = (await Call("PreviewLocalAsync", source, CancellationToken.None))!;
+            Assert.Same(presentation, preview.GetType().Assembly);
+            Assert.Single(((IEnumerable)preview.GetType().GetProperty("Items")!.GetValue(preview)!).Cast<object>());
+            Assert.Empty(await ListAgentCapabilities());
+            var reviewId = (Guid)preview.GetType().GetProperty("Id")!.GetValue(preview)!;
+            var imported = Assert.Single(((IEnumerable)(await Call("ApplyImportAsync", reviewId, new[] { 0 }, CancellationToken.None))!).Cast<object>());
             Assert.Same(presentation, imported.GetType().Assembly);
             var skillId = (string)imported.GetType().GetProperty("SkillId")!.GetValue(imported)!;
             Assert.True(await agentChanged);

@@ -98,6 +98,7 @@ public sealed class PackageModuleCompositionTests
         services.AddSingleton<IPackageSettingsNavigationService>(NullPackageSettingsNavigationService.Instance);
         services.AddSingleton<IPackageShellViewService>(new CapturingHistoryShellViewService());
         services.AddSingleton<IPackageNativeBrowser>(_ => throw new InvalidOperationException("Composition must not open a browser."));
+        services.AddSingleton<IPackageSystemPermissions>(_ => throw new InvalidOperationException("Composition must not request access."));
         services.AddSingleton<IPackageDevelopmentService>(new CompositionDevelopmentHost());
         services.AddSingleton<IPackageLogNavigationService>(new CompositionDevelopmentHost());
         services.AddSingleton<IPackageAppStateUpdates, BuilderUiStateUpdates>();

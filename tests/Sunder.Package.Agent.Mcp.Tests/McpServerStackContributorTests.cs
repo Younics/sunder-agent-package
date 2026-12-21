@@ -184,7 +184,7 @@ public sealed class McpServerStackContributorTests
     }
 
     [Fact]
-    public async Task ImportFileAsync_ImportsOpenCodeAndClaudeServers()
+    public async Task ReviewImportsOpenCodeAndClaudeServersOnlyAfterConfirmation()
     {
         var root = CreateTempDirectory();
         try
@@ -212,7 +212,11 @@ public sealed class McpServerStackContributorTests
                 }
                 """);
 
-            var result = await importer.ImportFileAsync(configPath);
+            var preview = await importer.PreviewFilesAsync([configPath], default);
+            Assert.Empty(await catalog.ListServersAsync());
+            Assert.Equal(["higgsfield", "meshy"], preview.Items.Select(item => item.Name));
+            Assert.DoesNotContain("secret", JsonSerializer.Serialize(preview), StringComparison.Ordinal);
+            var result = await importer.ApplyImportAsync(preview.Id, [0, 1], default);
 
             Assert.True(result.ImportedCount == 2, string.Join(Environment.NewLine, result.Warnings));
             var servers = await catalog.ListServersAsync();
@@ -226,6 +230,69 @@ public sealed class McpServerStackContributorTests
         {
             TryDeleteDirectory(root);
         }
+    }
+
+    [Fact]
+    public async Task ManualReviewPreservesUncheckedCredentialsAndRejectsStaleOrConflictingReplacements()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var catalog = new McpServerCatalogService(new TestPackageContext(root));
+            using var importer = new McpEcosystemConfigurationImporter(catalog);
+            var original = McpConfigurationDocument.Parse("kept-id", "kept",
+                """{"type":"local","command":["original"],"env":{"TOKEN":"original-secret"}}""");
+            await catalog.SaveServerAsync(original.Server, original.Headers, original.EnvironmentVariables);
+            var first = Path.Combine(root, "a.json");
+            var second = Path.Combine(root, "b.json");
+            await File.WriteAllTextAsync(first, """
+                {"mcpServers":{"kept":{"command":"replacement","env":{"TOKEN":"unchecked-secret"}},
+                  "new":{"command":"chosen"},"unresolved":{"type":"remote","url":"https://example.com/mcp",
+                  "headers":{"Authorization":"Bearer {env:PRIVATE_KEY}"}}}}
+                """);
+            await File.WriteAllTextAsync(second, """{"mcpServers":{"KEPT":{"command":"other"}}}""");
+            var changes = 0;
+            catalog.ServersChanged += () => changes++;
+            var conflict = await importer.PreviewFilesAsync([first, second], default);
+            Assert.Equal(3, conflict.Items.Count);
+            Assert.True(conflict.MissingCredentials);
+            Assert.Equal(1, conflict.Skipped);
+            var metadata = JsonSerializer.Serialize(conflict);
+            Assert.DoesNotContain("PRIVATE_KEY", metadata, StringComparison.Ordinal);
+            Assert.DoesNotContain("secret", metadata, StringComparison.Ordinal);
+            Assert.DoesNotContain("replacement", metadata, StringComparison.Ordinal);
+            Assert.True(conflict.Items[0].ReplacesExisting);
+            Assert.True(conflict.Items[2].ReplacesExisting);
+            Assert.NotEqual(conflict.Items[0].Source, conflict.Items[2].Source);
+            await Assert.ThrowsAsync<McpManagementOperationException>(() => importer.ApplyImportAsync(conflict.Id, [0, 2], default));
+            Assert.Equal(0, changes);
+
+            var stale = await importer.PreviewFilesAsync([first], default);
+            await catalog.SaveServerAsync(original.Server, original.Headers, original.EnvironmentVariables);
+            var changed = await Assert.ThrowsAsync<McpManagementOperationException>(() => importer.ApplyImportAsync(stale.Id, [1, 0], default));
+            Assert.Contains("changed after the scan", changed.Message, StringComparison.Ordinal);
+            Assert.Single(await catalog.ListServersAsync());
+            var delayed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var earlier = importer.PreviewDocumentAsync("slow.json", _ => new(delayed.Task), default);
+            var review = await importer.PreviewFilesAsync([first], default);
+            delayed.SetResult(await File.ReadAllTextAsync(second));
+            await Assert.ThrowsAsync<McpManagementOperationException>(() => earlier);
+            Assert.Equal(1, changes);
+            await importer.ApplyImportAsync(review.Id, [1], default);
+            Assert.Equal(2, changes);
+            var servers = await catalog.ListServersAsync();
+            Assert.Equal(["chosen"], Assert.Single(servers, s => s.Name == "new").CommandParts);
+            var kept = Assert.Single(servers, s => s.Name == "kept");
+            Assert.Equal(["original"], kept.CommandParts);
+            Assert.Equal("original-secret", (await catalog.GetEnvironmentVariablesAsync(kept))["TOKEN"]);
+
+            // A name appearing in a diagnostic is not a credential reference.
+            var invalid = await importer.PreviewDocumentAsync("bad.json", _ => new(
+                """{"mcpServers":{"unresolved credential reference":{}}}"""), default);
+            Assert.Equal(1, invalid.Skipped);
+            Assert.False(invalid.MissingCredentials);
+        }
+        finally { TryDeleteDirectory(root); }
     }
 
     [Fact]
@@ -575,13 +642,15 @@ public sealed class McpServerStackContributorTests
             var importer = new McpEcosystemConfigurationImporter(catalog);
             if (adversary == "normalized-name-collision")
             {
-                var result = await importer.ImportFileAsync(configPath);
-                Assert.Equal(0, result.ImportedCount);
-                Assert.Equal(2, result.SkippedCount);
+                var result = await importer.PreviewFilesAsync([configPath], default);
+                Assert.Empty(result.Items);
+                Assert.Equal(2, result.Skipped);
             }
             else
             {
-                await Assert.ThrowsAnyAsync<Exception>(() => importer.ImportFileAsync(configPath));
+                var error = await Assert.ThrowsAsync<McpManagementOperationException>(() => importer.PreviewFilesAsync([configPath], default));
+                Assert.DoesNotContain(root, error.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain("one.example.com", error.Message, StringComparison.Ordinal);
             }
 
             var servers = await catalog.ListServersAsync();

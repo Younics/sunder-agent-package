@@ -16,7 +16,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Capability", "Process")]
-    public async Task CommonSkillImport_AccessDeniedIsADomainErrorAndEarlierRootsRemainQueryable(bool partial)
+    public async Task CommonSkillImport_AccessDeniedIsADomainErrorAndLeavesEarlierRootsUninstalled(bool partial)
     {
         var root = Directory.CreateTempSubdirectory("sunder-skills-rpc-").FullName;
         var denied = Path.Combine(root, "home", partial ? ".config/opencode/skills/denied" : ".agents/skills/denied", "SKILL.md");
@@ -28,16 +28,15 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await using var worker = CreateSkillsImportWorker(root);
             await worker.Prepare();
             await worker.Activate();
-            var error = await worker.InvokeError("skills.management", "skills-management", "import-common", new { });
+            var error = await worker.InvokeError("skills.management", "skills-management", "preview-common", new { });
             Assert.Equal("domain", error.GetProperty("kind").GetString());
             Assert.Equal("skills.owner.operation-failed", error.GetProperty("code").GetString());
-            Assert.Contains(partial ? "Imported 1 skill(s) before the failure." : "Could not discover skills", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("Could not discover skills", error.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Empty(worker.ProviderFaults);
 
             await worker.Invoke("skills.management", "skills-management", "query", new { });
             var skills = Assert.Single(worker.RegisteredContent).GetProperty("skills").EnumerateArray().ToArray();
-            Assert.Equal(partial ? 1 : 0, skills.Length);
-            if (partial) Assert.Equal("first", skills[0].GetProperty("skillId").GetString());
+            Assert.Empty(skills);
             Assert.False(File.Exists(Path.Combine(root, "workspace/skills/skills.json.import-journal")));
             Assert.Empty(Directory.Exists(Path.Combine(root, "workspace/skill-import"))
                 ? Directory.GetFileSystemEntries(Path.Combine(root, "workspace/skill-import")) : []);
@@ -46,7 +45,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 .GetProperty("attributes");
             Assert.Equal("System.UnauthorizedAccessException", log.GetProperty("ExceptionType").GetString());
             Assert.Equal(13, log.GetProperty("NativeError").GetInt32());
-            Assert.Equal(partial ? 1 : 0, log.GetProperty("CompletedCount").GetInt32());
+            Assert.Equal(0, log.GetProperty("CompletedCount").GetInt32());
             Assert.Contains("denied/SKILL.md", log.GetProperty("FailureMessage").GetString(), StringComparison.Ordinal);
         }
         finally
@@ -71,8 +70,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await using var worker = CreateSkillsImportWorker(root);
             await worker.Prepare();
             await worker.Activate();
-            await worker.Invoke("skills.management", "skills-management", "import-common", new { });
-            var projection = Assert.Single(worker.RegisteredContent);
+            await worker.Invoke("skills.management", "skills-management", "preview-common", new { });
+            var preview = Assert.Single(worker.RegisteredContent).GetProperty("preview");
+            Assert.Equal("first", Assert.Single(preview.GetProperty("items").EnumerateArray()).GetProperty("key").GetString());
+            Assert.False(Directory.Exists(Path.Combine(root, "workspace/skills/first")));
+            await worker.Invoke("skills.management", "skills-management", "apply-import",
+                new { id = preview.GetProperty("id").GetGuid(), indexes = new[] { 0 } });
+            var projection = worker.RegisteredContent[1];
             Assert.Equal("first", Assert.Single(projection.GetProperty("importedSkillIds").EnumerateArray()).GetString());
             var installed = Path.Combine(root, "workspace/skills/first");
             foreach (var file in Directory.EnumerateFiles(installed, "*", SearchOption.AllDirectories))
@@ -82,7 +86,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(source, Path.GetRelativePath(installed, file))), await File.ReadAllBytesAsync(file));
             }
             await worker.Invoke("skills.management", "skills-management", "query", new { });
-            Assert.Equal(2, worker.RegisteredContent.Count);
+            Assert.Equal(3, worker.RegisteredContent.Count);
             Assert.Empty(worker.ProviderFaults);
             await worker.Shutdown();
         }
@@ -103,8 +107,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await worker.Prepare();
             await worker.Activate();
             var path = Path.Combine(root, "workspace/skills", fileName);
+            await worker.Invoke("skills.management", "skills-management", "preview-common", new { });
+            var preview = Assert.Single(worker.RegisteredContent).GetProperty("preview");
             await File.WriteAllTextAsync(path, "{broken");
-            var error = await worker.InvokeError("skills.management", "skills-management", "import-common", new { });
+            var error = await worker.InvokeError("skills.management", "skills-management", "apply-import",
+                new { id = preview.GetProperty("id").GetGuid(), indexes = new[] { 0 } });
             Assert.Equal("provider-fault", error.GetProperty("kind").GetString());
             Assert.Equal("rpc.provider.handler-fault", error.GetProperty("code").GetString());
             Assert.Single(worker.ProviderFaults);
@@ -118,7 +125,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
     {
         var repository = BuilderSourceMigrationTests.FindRepository();
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        var dev = Path.Combine(repository, "src/Sunder.Package.Agent.Skills/bin", configuration, "net10.0/sunder-dev");
+        var dev = Path.Combine(repository, "src/Sunder.Package.Agent.Skills/bin", configuration, "net11.0/sunder-dev");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dev, "manifest/sunder-package.json")));
         var payload = Path.Combine(root, "payload");
         CopyDirectory(Path.Combine(dev, "payload/shared"), payload);

@@ -566,6 +566,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         Usage:
         - Good uses include build commands, tests, package manager commands, git commands, process/runtime checks, and other executor-specific operations.
         - Do not use shell for file discovery, content search, reading, or file edits when higher-priority tools can perform the task.
+        - Keep browser interactions in Sunder's Browser tool. Never use shell to launch or control a separate browser, access personal browser profiles or send desktop input as a fallback, even after a Browser error.
         - Keep commands non-interactive.
         - Use the workingDirectory parameter instead of changing directories inside the command when possible.
         - Quote paths that contain spaces.

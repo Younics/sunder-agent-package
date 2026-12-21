@@ -62,7 +62,8 @@ def native_documents(records, rid, core, mode="development", registry="https://r
     elif mode == "published":
         installed = sorted([*records, *companions], key=lambda row: row["packageId"])
         versions = {row["packageId"]: "2.0.0" for row in records}
-        versions.update({key: evidence.LIVE_SHELL_COMPANIONS[key][1] for key in (row["packageId"] for row in companions)})
+        versions.update({row["packageId"]: row["archive"].removeprefix(row["packageId"] + ".").removesuffix(".sunderpkg")
+                         for row in companions})
         if package == evidence.OWNER:
             documents["apps/agent-uninstall/process.txt"] = (
                 b"agent-family-app: materialized-and-activated\nagent-family-app: uninstall-applied\nagent-family-app: retired\n")
@@ -111,54 +112,72 @@ def native_documents(records, rid, core, mode="development", registry="https://r
 @patch.object(published_app, "release_provenance", fixture_app_release)
 class NativeRuntimeEvidenceTests(unittest.TestCase):
     def test_browser_requires_native_hand_back_and_retirement_in_both_phases(self):
-        from native_release_inputs import digest
         rid, package = "win-arm64", evidence.BROWSER
+        previous = b"browser-panel: owner-stream; native-document; hand-back; reattached; retired"
+        current = b"browser-panel: owner-stream; native-document; hand-back; reattached; screenshot; page-keys; retired"
         for mode in ("development", "published"):
-            with self.subTest(mode=mode):
-                records = [dict(packageId=key, archive=f"{key}.2.0.0.sunderpkg", size=1, sha256="b" * 64)
-                           for key in sorted(evidence.execution_ids(package))]
-                app = published_app.selection(rid, installed=mode == "published")
-                records[1]["archive"] = package + ".0.1.4.sunderpkg"
-                receipt, docs = native_documents(records, rid, None, mode, package=package)
-                evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+            records = [dict(packageId=key, archive=f"{key}.2.0.0.sunderpkg", size=1, sha256="b" * 64)
+                       for key in sorted(evidence.execution_ids(package))]
+            app = published_app.selection(rid, installed=mode == "published")
+            records[1]["archive"] = package + ".0.1.4.sunderpkg"
+            receipt, docs = native_documents(records, rid, None, mode, package=package)
+            evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+            evidence.verify_reports(receipt, docs.__getitem__)
+            for version, marker, other in (("0.2.0", previous, current), ("0.3.0-rc.1", current, previous), ("0.3.0", current, previous)):
+                with self.subTest(mode=mode, version=version):
+                    records[1]["archive"] = f"{package}.{version}.sunderpkg"
+                    self.check_browser_panel(records, rid, app, mode, marker, other)
+
+    def check_browser_panel(self, records, rid, app, mode, marker, other):
+        from native_release_inputs import digest
+        package = evidence.BROWSER
+        receipt, docs = native_documents(records, rid, None, mode, package=package)
+        with self.assertRaisesRegex(ValueError, "lacks its exact original reports"):
+            evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+        log = dict(path=evidence.BROWSER_REPORT)
+        receipt["reports"].append(log)
+        receipt["reports"].sort(key=lambda item: item["path"])
+
+        def replace(data):
+            docs[log["path"]] = data
+            log.update(size=len(data), sha256=digest(data))
+
+        replace(b"stdout:\r\n" + marker + b"\r\nstderr:\r\n")
+        evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
+        evidence.verify_reports(receipt, docs.__getitem__)
+        docs[log["path"]] += b"changed"
+        with self.assertRaisesRegex(ValueError, "report bytes differ"):
+            evidence.verify_reports(receipt, docs.__getitem__)
+        invalid = [other, marker + b"\n" + other, marker + b"\n" + marker]
+        invalid.extend(marker.replace(step, b"") for step in (b"; retired", b"; screenshot", b"; page-keys") if step in marker)
+        malformed = [b"stdout:\n" + line + b"\nstderr:" for line in invalid]
+        malformed.append(b"stdout:\nstderr:\n" + marker)
+        for output in malformed:
+            replace(output)
+            with self.assertRaisesRegex(ValueError, "hand-back and retirement"):
                 evidence.verify_reports(receipt, docs.__getitem__)
-                records[1]["archive"] = package + ".0.2.0.sunderpkg"
-                receipt, docs = native_documents(records, rid, None, mode, package=package)
-                with self.assertRaisesRegex(ValueError, "lacks its exact original reports"):
-                    evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
-                log = dict(path=evidence.BROWSER_REPORT)
-                receipt["reports"].append(log)
-                receipt["reports"].sort(key=lambda item: item["path"])
-                marker = b"browser-panel: owner-stream; native-document; hand-back; reattached; retired"
-                def replace(data):
-                    docs[log["path"]] = data
-                    log.update(size=len(data), sha256=digest(data))
-                replace(b"stdout:\r\n" + marker + b"\r\nstderr:\r\n")
-                evidence.validate_receipt(receipt, mode, records, app, rid, package=package)
-                evidence.verify_reports(receipt, docs.__getitem__)
-                docs[log["path"]] += b"changed"
-                with self.assertRaisesRegex(ValueError, "report bytes differ"):
-                    evidence.verify_reports(receipt, docs.__getitem__)
-                for invalid in (b"stdout:\n" + marker.removesuffix(b"; retired") + b"\nstderr:",
-                                b"stdout:\nstderr:\n" + marker,
-                                b"stdout:\n" + marker + b"\n" + marker + b"\nstderr:"):
-                    replace(invalid)
-                    with self.assertRaisesRegex(ValueError, "hand-back and retirement"):
-                        evidence.verify_reports(receipt, docs.__getitem__)
 
     def test_live_shell_release_requires_the_loopback_journey_on_top_of_the_original_install(self):
+        for shell, owner, executor, model in (("2.2.1", "2.2.0", "2.2.1", "2.1.1"),
+                                               ("2.4.0", "2.4.0", "2.4.0", "2.4.0")):
+            with self.subTest(shell=shell):
+                self.check_live_shell(shell, owner, executor, model)
+
+    def check_live_shell(self, shell, owner, executor, model):
         from native_release_inputs import digest
         rid, package = "linux-arm64", evidence.SHELL
         records = [
-            dict(packageId=evidence.OWNER, archive=evidence.OWNER + ".2.2.0.sunderpkg", size=1, sha256="a" * 64),
-            dict(packageId=package, archive=package + ".2.2.1.sunderpkg", size=1, sha256="b" * 64),
+            dict(packageId=evidence.OWNER, archive=f"{evidence.OWNER}.{owner}.sunderpkg", size=1, sha256="a" * 64),
+            dict(packageId=package, archive=f"{package}.{shell}.sunderpkg", size=1, sha256="b" * 64),
         ]
         receipt, _ = native_documents(records, rid, None, "published", package=package)
         app = published_app.selection(rid, installed=True)
         with self.assertRaisesRegex(ValueError, "lacks its exact original reports"):
             evidence.validate_receipt(receipt, "published", records, app, rid, package=package)
         companions = [dict(packageId=key, archive=f"{key}.{version}.sunderpkg", size=1, sha256="c" * 64)
-                      for key, (_, version) in sorted(evidence.LIVE_SHELL_COMPANIONS.items())]
+                      for key, version in (("younics.ai.agent.execution.docker", executor),
+                                           ("younics.ai.agent.execution.local", executor),
+                                           ("younics.ai.agent.provider.lmstudio", model))]
         receipt, documents = native_documents(records, rid, None, "published", package=package, companions=companions)
         journey = dict(commandId="c" * 32, sessionId="d" * 32, launches=1, foregroundWaitSeconds=1, elapsedMilliseconds=1200,
                        turnCompleted=True, loopbackReached=True, finalState="canceled",
@@ -188,10 +207,19 @@ class NativeRuntimeEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Wrong Live Shell companion package set"):
             evidence.verify_reports(receipt, documents.__getitem__)
         report["companionArchives"] = companions
+        original = docker["archive"]
+        other = "2.4.0" if executor == "2.2.1" else "2.2.1"
+        docker["archive"] = f"{docker['packageId']}.{other}.sunderpkg"
+        write_report()
+        with self.assertRaisesRegex(ValueError, "Wrong Live Shell companion release"):
+            evidence.verify_reports(receipt, documents.__getitem__)
+        docker["archive"] = original
         docker["sha256"] = "d" * 64
         write_report()
         with self.assertRaisesRegex(ValueError, "exact downloaded archives"):
             evidence.verify_reports(receipt, documents.__getitem__)
+        if shell != "2.2.1":
+            return
         # Receipts from before Live Commands still use the original report set.
         records[1]["archive"] = package + ".2.2.0.sunderpkg"
         receipt, documents = native_documents(records, rid, None, "published", package=package)

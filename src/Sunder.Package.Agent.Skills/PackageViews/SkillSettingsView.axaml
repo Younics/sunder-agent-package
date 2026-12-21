@@ -4,6 +4,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="using:Sunder.Package.Agent.Skills.PackageViews"
              xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
+             xmlns:imports="using:Sunder.Package.Agent.Shared.Importing"
              x:Class="Sunder.Package.Agent.Skills.PackageViews.SkillSettingsView"
              x:DataType="vm:SkillSettingsViewModel"
              mc:Ignorable="d" Classes="agent-page">
@@ -123,7 +124,7 @@
   </UserControl.Styles>
 
   <Grid RowDefinitions="*,Auto" RowSpacing="12" ClipToBounds="True">
-    <Grid x:Name="SkillAdaptiveLayout"
+    <Grid x:Name="SkillAdaptiveLayout" IsVisible="{Binding !IsReviewing}"
           ColumnDefinitions="320,*"
           ColumnSpacing="4">
       <Border x:Name="SkillListPane"
@@ -272,6 +273,9 @@
           </Border>
         </Grid>
       </Border>
+    </Grid>
+    <Grid IsVisible="{Binding IsReviewing}">
+      <imports:ImportReviewView DataContext="{Binding Review}" />
     </Grid>
     <StackPanel Grid.Row="1" Spacing="8">
       <ProgressBar IsVisible="{Binding IsBusy}" IsIndeterminate="True" Height="3" />

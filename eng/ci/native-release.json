@@ -1,5 +1,5 @@
 {
-  "dotnetRuntimeVersion": "10.0.12",
+  "dotnetRuntimeVersion": "11.0.1",
   "installedProjectionGate": {
     "phase0BaselineBytes": 1440013254,
     "requiredReductionPercent": 75,

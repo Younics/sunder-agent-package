@@ -52,7 +52,7 @@ internal sealed class McpManagementGatewayFixture : IAsyncDisposable
         McpFixturePhaseLog.Mark("CreateRuntime:configuration-created");
         var service = new McpManagementService(catalog, new McpSettingsEditorService(catalog), configuration,
             new McpServerConnectionService(catalog, connections, oauth),
-            new McpOAuthCoordinator(oauth, connections), context);
+            new McpOAuthCoordinator(oauth, connections));
         McpFixturePhaseLog.Mark("CreateRuntime:service-created");
         var extensions = new RegressionTestExtensionCatalog();
         var receiver = new GeneratedServiceTestScope(extensions.RpcForCaller("younics.ai.agent.mcp"));

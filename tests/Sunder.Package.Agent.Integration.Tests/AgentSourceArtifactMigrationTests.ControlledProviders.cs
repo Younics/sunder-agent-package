@@ -71,7 +71,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var source = File.ReadAllText(Path.Combine(directory, "ControlledStrictReferenceService.cs"));
         Assert.Contains("required ServiceReference<IExecutionTargetService> Target", source, StringComparison.Ordinal);
         Assert.DoesNotContain("SunderOptionalServiceReference", source, StringComparison.Ordinal);
-        using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj", BuilderSourceMigrationTests.FixtureConfiguration, "net10.0/sunder-rpc/authoring-receipt.v1.json")));
+        using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj", BuilderSourceMigrationTests.FixtureConfiguration, "net11.0/sunder-rpc/authoring-receipt.v1.json")));
         var strict = Assert.Single(receipt.RootElement.GetProperty("contracts").EnumerateArray(),
             contract => contract.GetProperty("contractId").GetString() == "example.agent.controlled.strict.reference");
         var projection = strict.GetProperty("modelProjection");

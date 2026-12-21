@@ -1,54 +1,33 @@
 {
   "version": 2,
   "dependencies": {
-    "net10.0": {
+    "net11.0": {
       "Microsoft.Extensions.DependencyInjection": {
         "type": "Direct",
-        "requested": "[10.0.13, )",
-        "resolved": "10.0.13",
-        "contentHash": "4tnWU9vrU/A8NwYe9Z6wvieZ0EBb/uM82LAT+edNhdepOBWREZ7M7mzb941EIDPJaeOFdbVrDd5+7s9e89U6bQ==",
-        "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.13"
-        }
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "jP60yZEsYAVbGHSGHF8oi/QBdDo+X1D0iH21/19Wv5BcUxhCILwjNS3qMAn+IDLiAceN9wXCvBx1VWUaT6Z4YQ=="
       },
       "Sunder.Package.Build": {
         "type": "Direct",
-        "requested": "[1.2.4, )",
-        "resolved": "1.2.4",
-        "contentHash": "Er2Vqd6IEfhViqjfJDAVH0nnu6zrYnQiXEdHJF20ZC6/8Mr7c8o1XA+0fn/CRwWDguUVaT17ApcYDZkiU1hn1w=="
+        "requested": "[1.3.0, )",
+        "resolved": "1.3.0",
+        "contentHash": "9gGLBZpNBM0+NS+2KcUMp5V6/L09Lr4EIpRsB07sMN9ZXWTBTabul5EMKVikaBPinXrr0ydGIsOX4yaNtPFuyA=="
       },
       "Sunder.Sdk": {
         "type": "Direct",
-        "requested": "[1.0.5, )",
-        "resolved": "1.0.5",
-        "contentHash": "nLaqK0hIQkKxso5RD9FTAcM3KwiOixDOCEaV72gUxyyhG4Qya1CAXe5nZj0cMv/vQob2ciCmsrbMEgwFfQmovw==",
-        "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.13",
-          "Microsoft.Extensions.Logging.Abstractions": "10.0.13"
-        }
+        "requested": "[1.3.0, )",
+        "resolved": "1.3.0",
+        "contentHash": "d6vrKQmZgG4Mt6Xfqj/Z56x3C8zLuqQBZeNvUpqXnib7EhCc//v9DD9EzTdUdQaW1bw6GzcBOaG5bgDY0X2IoQ=="
       },
       "Sunder.Sdk.Worker": {
         "type": "Direct",
-        "requested": "[1.1.3, )",
-        "resolved": "1.1.3",
-        "contentHash": "yZjMJQVW9FVQneonYuKOn/Wqfh9ZBKmgI69auS8g5uJg3AqF1ResLWh7BPS0D62KDG0/djoEJnONrqvLWWlhmA==",
+        "requested": "[1.3.0, )",
+        "resolved": "1.3.0",
+        "contentHash": "Z3oCrtEVcwtoM6r7QBKEh28mljXmC4jktX8d27WBg7LvJN1XZZkKITM8ZOc8VnsUmjsIz895qxt//R0uIcdaFA==",
         "dependencies": {
-          "Microsoft.Extensions.DependencyInjection": "10.0.13",
-          "Sunder.Sdk": "[1.0.5]"
-        }
-      },
-      "Microsoft.Extensions.DependencyInjection.Abstractions": {
-        "type": "Transitive",
-        "resolved": "10.0.13",
-        "contentHash": "G2GrGWNAPZBsii2F6AU8n+JT2tC1/I0Ml/e9ZyNCgPjf3hZqronP7o0X91aAynCmVeae8KkSIUNXXeXCNRmdVQ=="
-      },
-      "Microsoft.Extensions.Logging.Abstractions": {
-        "type": "CentralTransitive",
-        "requested": "[10.0.13, )",
-        "resolved": "10.0.13",
-        "contentHash": "aSZEhEig4fvNiw2zs8Z6NyDlniKtq6YjcF3DyHuqTEHcZ2VKA/6itMPZ+dW+yWABWExlDcQwwdbqX1Rcb7W8WQ==",
-        "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.13"
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Sunder.Sdk": "[1.3.0]"
         }
       }
     }

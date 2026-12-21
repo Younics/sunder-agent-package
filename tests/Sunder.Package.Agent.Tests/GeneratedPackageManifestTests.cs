@@ -35,7 +35,7 @@ public sealed class GeneratedPackageManifestTests
                 package.DirectoryPath,
                 "bin",
                 CanonicalPackageRoles.Configuration,
-                "net10.0",
+                "net11.0",
                 "sunder-targets",
                 RuntimeInformation.RuntimeIdentifier);
             var manifestPath = Path.Combine(
@@ -145,7 +145,7 @@ public sealed class GeneratedPackageManifestTests
             }
             var executionRuntime = workerTarget.GetProperty("executionRuntime");
             Assert.Equal("sunder.runtime.dotnet", executionRuntime.GetProperty("id").GetString());
-            Assert.Equal(">=10.0.0 <11.0.0", executionRuntime.GetProperty("versionRange").GetString());
+            Assert.Equal(">=11.0.0 <12.0.0", executionRuntime.GetProperty("versionRange").GetString());
             Assert.Equal("sunder.dotnet-worker-module.v1", executionRuntime.GetProperty("moduleAbi").GetString());
             foreach (var target in targets)
             {
@@ -162,11 +162,14 @@ public sealed class GeneratedPackageManifestTests
                 Assert.Contains("core.v1", capabilities, StringComparer.Ordinal);
                 Assert.Contains("packaging.v1", capabilities, StringComparer.Ordinal);
                 Assert.DoesNotContain(capabilities, capability => capability.StartsWith("sdk-baseline-", StringComparison.Ordinal));
+                Assert.Equal(packageId == "younics.ai.agent.execution.local" && target.GetProperty("role").GetString() == "app",
+                    capabilities.Contains(SunderSdkCapabilities.SystemPermissionsV1, StringComparer.Ordinal));
                 if (target.GetProperty("role").GetString() == "runtime")
                 {
                     Assert.Equal(packageId == "younics.ai.agent.execution.docker",
                         capabilities.Contains(SunderSdkCapabilities.DockerEnvironmentV1, StringComparer.Ordinal));
                     Assert.Contains("worker-protocol.v2", capabilities, StringComparer.Ordinal);
+                    Assert.Contains("worker-framework-selection.v1", capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain("runtime-operations.v1", capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain("runtime-invocation-errors.v1", capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain(SunderSdkCapabilities.ThemingV1, capabilities, StringComparer.Ordinal);
@@ -176,9 +179,10 @@ public sealed class GeneratedPackageManifestTests
                 {
                     Assert.DoesNotContain(SunderSdkCapabilities.DockerEnvironmentV1, capabilities, StringComparer.Ordinal);
                     Assert.Contains("app-bridge.v1", capabilities, StringComparer.Ordinal);
-                    Assert.Equal("12.1.4", target.GetProperty("avaloniaVersion").GetString()!.Split('+')[0]);
+                    Assert.Equal("12.2.2", target.GetProperty("avaloniaVersion").GetString()!.Split('+')[0]);
                     Assert.Contains(SunderSdkCapabilities.ThemingV1, capabilities, StringComparer.Ordinal);
                     Assert.DoesNotContain("worker-protocol.v2", capabilities, StringComparer.Ordinal);
+                    Assert.DoesNotContain("worker-framework-selection.v1", capabilities, StringComparer.Ordinal);
                     Assert.Equal(packageId == "younics.sunder.package.maker",
                         capabilities.Contains(SunderSdkCapabilities.AppStateUpdatesV1, StringComparer.Ordinal));
                 }
@@ -245,14 +249,14 @@ public sealed class GeneratedPackageManifestTests
             Assert.True(File.Exists(dependencyManifestPath), $"Worker dependency manifest was not found for {package.Name}: {dependencyManifestPath}");
             using var runtimeConfig = JsonDocument.Parse(File.ReadAllText(runtimeConfigPath));
             var runtimeOptions = runtimeConfig.RootElement.GetProperty("runtimeOptions");
-            Assert.Equal("net10.0", runtimeOptions.GetProperty("tfm").GetString());
+            Assert.Equal("net11.0", runtimeOptions.GetProperty("tfm").GetString());
             Assert.False(runtimeOptions.TryGetProperty("includedFrameworks", out _));
             var framework = runtimeOptions.GetProperty("framework");
             Assert.Equal("Microsoft.NETCore.App", framework.GetProperty("name").GetString());
-            Assert.StartsWith("10.", framework.GetProperty("version").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith("11.", framework.GetProperty("version").GetString(), StringComparison.Ordinal);
             using var dependencyManifest = JsonDocument.Parse(File.ReadAllText(dependencyManifestPath));
             Assert.Equal(
-                $".NETCoreApp,Version=v10.0/{RuntimeInformation.RuntimeIdentifier}",
+                $".NETCoreApp,Version=v11.0/{RuntimeInformation.RuntimeIdentifier}",
                 dependencyManifest.RootElement.GetProperty("runtimeTarget").GetProperty("name").GetString());
 
             if (expected.Contains(SunderSdkCapabilities.StacksRpcV1, StringComparer.Ordinal))

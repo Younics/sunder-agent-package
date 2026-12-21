@@ -19,6 +19,7 @@ internal static partial class GeneratedPackageCompositionFixture
         module.ConfigureAppServices(services, context);
         Assert.DoesNotContain(services, service => service.ServiceType == typeof(IPackageContext) || service.ServiceType == typeof(ISunderRpcClient)
             || service.ServiceType == typeof(IPackageNotificationService) || service.ServiceType == typeof(IBackgroundTaskQueue)
+            || service.ServiceType == typeof(IPackageSystemPermissions)
             || service.ServiceType == typeof(IPackageSettingsNavigationService) || service.ServiceType == typeof(IPackageShellViewService)
             || service.ServiceType == typeof(IPackageDevelopmentService) || service.ServiceType == typeof(IPackageLogNavigationService)
             || service.ServiceType == typeof(IPackageAppStateUpdates) || service.ServiceType == typeof(IPackageWorkerExecutionObservations));
@@ -26,6 +27,7 @@ internal static partial class GeneratedPackageCompositionFixture
         services.AddSingleton<IPackageNotificationService>(NullPackageNotificationService.Instance);
         services.AddSingleton<IPackageSettingsNavigationService>(NullPackageSettingsNavigationService.Instance);
         services.AddSingleton<IPackageShellViewService>(new CapturingHistoryShellViewService());
+        services.AddSingleton<IPackageSystemPermissions>(_ => throw new InvalidOperationException("Composition must not request access."));
         services.AddSingleton<IPackageDevelopmentService>(new CompositionDevelopmentHost());
         services.AddSingleton<IPackageLogNavigationService>(new CompositionDevelopmentHost());
         services.AddSingleton<IPackageAppStateUpdates, BuilderUiStateUpdates>();

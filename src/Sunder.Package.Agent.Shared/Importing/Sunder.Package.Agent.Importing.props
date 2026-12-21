@@ -2,5 +2,7 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)*.cs"
              Link="Importing\%(Filename)%(Extension)" />
+    <AvaloniaXaml Include="$(MSBuildThisFileDirectory)ImportReviewView.axaml"
+                  Link="Importing\ImportReviewView.axaml" />
   </ItemGroup>
 </Project>

@@ -8,7 +8,7 @@ namespace Sunder.Package.Agent.Builder;
 /// <summary>A private template CLI home, leased through install/list/scaffold.</summary>
 internal sealed partial class BuilderTemplateCache : IDisposable
 {
-    // SDK 10.0.402's GlobalSettings mutex uses a 36-byte GUID plus the escaped
+    // The SDK's GlobalSettings mutex uses a 36-byte GUID plus the escaped
     // CLI home + "/.templateengine/packages.json" (30 bytes). Unix permits 255
     // UTF-8 bytes after removing "Global\\". Reserve another four bytes beyond
     // that 66-byte overhead: never rely on character count or truncate a path.

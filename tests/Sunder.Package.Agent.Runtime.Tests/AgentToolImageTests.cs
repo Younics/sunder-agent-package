@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Services.BehaviorLoops;
 using Sunder.Package.Agent.Storage;
@@ -12,6 +13,7 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed class AgentToolImageTests
 {
+    private const string Browser = "younics.ai.agent.tools.browser";
     private static byte[] Png => Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGO4I2fzHwAFRgI258Nk7wAAAABJRU5ErkJggg==");
     private static AgentToolResult Image(byte[]? bytes = null, string? digest = null)
     {
@@ -172,6 +174,123 @@ public sealed class AgentToolImageTests
         Assert.Single(store.ListReferencedAttachmentPaths());
     }
 
+    [Fact]
+    public async Task BrowserRecyclesFramesBeyondTheDiskQuotaAndKeepsShortNotesForContinuity()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var attachments = new AgentAttachmentService(scope.Context);
+        var tools = new AgentToolService(null!, null!, null!, null!, null!, attachments);
+        using var store = new AgentLocalStore(scope.Context);
+        var sessions = new AgentSessionService(store);
+        var workspace = new AgentWorkspaceService(store).CreateWorkspace("Browser");
+        var session = sessions.CreateSession("Board", workspaceId: workspace.WorkspaceId).SessionId;
+        var admitted = store.AdmitUserTurn(new(Guid.NewGuid(), session, "profile", workspace.WorkspaceId, "Play",
+            AgentRunAdmissionKind.Normal, null, new string('a', 64), []));
+        var lease = new AgentDurableRunLease(admitted.Run);
+        Assert.NotNull(sessions.TryBeginAdmittedRunExecution(lease, "Running"));
+        var run = lease.Key.RunId;
+        var user = admitted.UserTurn!;
+        var image = Image() with { ToolId = "browser", Summary = "Captured the visible browser tab" };
+        var context = new AgentToolExecutionContext(session, RunId: run, RunRevision: lease.Key.RunRevision, ToolCallId: "initial");
+        // A matching name from another package must still take the ordinary attachment path.
+        var other = await tools.AdoptToolImageAsync(image, context, default, "other.tools");
+        var original = Assert.IsType<AgentAttachmentMetadata>(AgentToolService.ReadStoredToolImage(other.StructuredPayloadJson));
+        const string arguments = """{"action":"screenshot"}""";
+        var fingerprint = AgentToolInvocationFingerprint.Create("browser", arguments);
+        for (var index = 1; index <= 70; index++)
+        {
+            var call = $"shot-{index}";
+            var preparation = new AgentToolExecutionPreparation(new(call, "browser", arguments), true, fingerprint, Browser);
+            var execution = Assert.Single(sessions.PrepareToolExecutions(lease, [preparation])).Execution;
+            sessions.StartToolExecution(lease, execution.ExecutionId, fingerprint);
+            var result = await tools.AdoptToolImageAsync(image with { Content = $"Last page read: score {index}." },
+                context with { ToolCallId = call }, default, Browser);
+            sessions.CompleteToolExecution(lease, execution.ExecutionId, AgentToolExecutionStatus.Completed, result, "completed");
+        }
+
+        var turns = store.ListTurns(session).ToArray();
+        Assert.Empty(store.ListReferencedAttachmentPaths());
+        Assert.Equal(Png, await attachments.ReadAttachmentBytesAsync(original));
+        Assert.Equal(Browser, Assert.Single(turns[^1].Items).ToolOwnerPackageId);
+        var caps = new AgentProviderRunCapabilities(true, true, true, "fixture", SupportsImageInput: true);
+        async Task<FunctionResultContent[]> Prompt(AgentAttachmentService source, IReadOnlyList<AgentTurnRecord> history,
+            bool vision = true, long? revision = null)
+        {
+            var pipeline = new AgentPromptPreparationPipeline(new AgentSystemPromptComposer(null!), source);
+            var messages = await pipeline.BuildPromptMessagesAsync(history, user.TurnId, false, false,
+                caps with { SupportsImageInput = vision }, default, run, revision ?? lease.Key.RunRevision);
+            return messages.SelectMany(message => message.Contents).OfType<FunctionResultContent>().ToArray();
+        }
+
+        var results = await Prompt(attachments, turns);
+        Assert.Equal(70, results.Length);
+        Assert.All(results[..^1], result =>
+        {
+            var text = Assert.IsType<string>(result.Result);
+            Assert.Contains("score ", text);
+            Assert.Contains("Untrusted tool output", text);
+            Assert.DoesNotContain("sunder.browser-frame", text);
+        });
+        var last = Assert.IsAssignableFrom<IEnumerable<AIContent>>(results[^1].Result);
+        Assert.Equal(Png, Assert.Single(last.OfType<DataContent>()).Data.ToArray());
+        Assert.Contains("score 70.", Assert.Single(last.OfType<TextContent>()).Text);
+        Assert.DoesNotContain(Convert.ToBase64String(Png), JsonSerializer.Serialize(turns));
+        // Project earlier prefixes as if returning to those points in time.
+        Assert.IsAssignableFrom<IEnumerable<AIContent>>((await Prompt(attachments, turns[..^6]))[^1].Result);
+        Assert.IsType<string>((await Prompt(attachments, turns[..^8]))[^1].Result);
+        // Summarize the prefix through capture 69 and force reduction of the remaining prompt.
+        var compacted = await new AgentSessionContextProjectionService(sessions).BuildProjectionAsync(
+            session, user.TurnId, caps, new("profile", "Test", null, null, null, null, null, null, default, default),
+            run, lease.Key.RunRevision, int.MaxValue, default, minimumOmittedTurnCount: turns.Length - 2, compactContext: true);
+        Assert.Contains("score 69.", compacted.ContextCheckpoint!.SummaryText);
+        Assert.DoesNotContain("sunder.browser-frame", compacted.ContextCheckpoint.SummaryText);
+        Assert.Equal("Play", Assert.Single(compacted.PromptTurns[0].Items).TextContent);
+        var remaining = Assert.Single(await Prompt(attachments, compacted.PromptTurns));
+        Assert.Equal("shot-70", remaining.CallId);
+        Assert.IsAssignableFrom<IEnumerable<AIContent>>(remaining.Result);
+        Assert.IsType<string>((await Prompt(attachments, turns, vision: false))[^1].Result);
+        Assert.IsType<string>((await Prompt(attachments, turns.Select(t => t with { RunRevision = 2 }).ToArray(), revision: 2))[^1].Result);
+        Assert.IsType<string>((await Prompt(attachments, turns.Select(t => t with { SessionId = Guid.Empty }).ToArray()))[^1].Result);
+        var replay = turns[^1] with { Items = [turns[^1].Items.Single() with { StructuredPayloadJson = turns[^3].Items.Single().StructuredPayloadJson }] };
+        var replayed = await Prompt(attachments, [.. turns[..^1], replay]);
+        Assert.All(replayed, result => Assert.IsType<string>(result.Result));
+        Assert.Contains("Image unavailable", Assert.IsType<string>(replayed[^1].Result));
+        var marker = turns[^1].Items.Single().StructuredPayloadJson;
+        await Assert.ThrowsAsync<InvalidDataException>(() => tools.AdoptToolImageAsync(image with { StructuredPayloadJson = marker }, context, default, Browser));
+        Assert.Contains("score 70.", Assert.IsType<string>((await Prompt(new AgentAttachmentService(scope.Context), turns))[^1].Result));
+        attachments.DeleteSessionData(session);
+        Assert.IsType<string>((await Prompt(attachments, turns))[^1].Result);
+    }
+
+    [Fact]
+    public async Task OnlyAcceptedCapturesEvictFramesAcrossSessions()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var attachments = new AgentAttachmentService(scope.Context);
+        var tools = new AgentToolService(null!, null!, null!, null!, null!, attachments);
+        var image = Image() with { ToolId = "browser" };
+        var run = Guid.NewGuid();
+        var sessions = Enumerable.Range(0, 17).Select(_ => Guid.NewGuid()).ToArray();
+        AgentToolExecutionContext Context(int i) => new(sessions[i], RunId: run, RunRevision: 1, ToolCallId: "capture");
+        async Task<string> Capture(int i) =>
+            (await tools.AdoptToolImageAsync(image, Context(i), default, Browser)).StructuredPayloadJson!;
+
+        var first = await Capture(0);
+        var second = await Capture(1);
+        for (var i = 2; i < 16; i++) await Capture(i);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            tools.AdoptToolImageAsync(image, Context(16), new CancellationToken(true), Browser));
+        await Assert.ThrowsAsync<InvalidDataException>(() => tools.AdoptToolImageAsync(
+            Image(digest: new('0', 64)) with { ToolId = "browser" }, Context(16), default, Browser));
+        Assert.Equal(Png, attachments.ReadBrowserFrame(new(run, sessions[0], 1), "capture", first));
+        Assert.Null(attachments.ReadBrowserFrame(new(Guid.NewGuid(), sessions[0], 1), "capture", first));
+        Assert.Null(attachments.ReadBrowserFrame(new(run, sessions[1], 1), "capture", first));
+        var newest = await Capture(16);
+        Assert.Null(attachments.ReadBrowserFrame(new(run, sessions[0], 1), "capture", first));
+        Assert.Equal(Png, attachments.ReadBrowserFrame(new(run, sessions[1], 1), "capture", second));
+        Assert.Equal(Png, attachments.ReadBrowserFrame(new(run, sessions[16], 1), "capture", newest));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -194,6 +313,11 @@ public sealed class AgentToolImageTests
             file.SetLength(32 * 1024 * 1024);
         }
         await Assert.ThrowsAsync<InvalidOperationException>(() => attachments.StoreToolImageAsync(session, Guid.NewGuid(), Png, default));
+        var tools = new AgentToolService(null!, null!, null!, null!, null!, attachments);
+        var run = Guid.NewGuid();
+        var frame = await tools.AdoptToolImageAsync(Image() with { ToolId = "browser" },
+            new(session, RunId: run, RunRevision: 1, ToolCallId: "shot"), default, Browser);
+        Assert.Equal(Png, attachments.ReadBrowserFrame(new(run, session, 1), "shot", frame.StructuredPayloadJson!));
         if (byteQuota) Assert.Equal(32 * 1024 * 1024, new FileInfo(filledPath!).Length);
         else Assert.Equal(Png, await attachments.ReadAttachmentBytesAsync(first!));
     }

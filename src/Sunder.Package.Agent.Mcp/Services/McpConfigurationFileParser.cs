@@ -9,7 +9,8 @@ internal sealed record DiscoveredMcpServer(string Name, string Json);
 internal sealed record McpConfigurationFileParseResult(
     IReadOnlyList<DiscoveredMcpServer> Servers,
     int SkippedCount,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    bool MissingCredentials);
 
 internal static class McpConfigurationFileParser
 {
@@ -25,10 +26,10 @@ internal static class McpConfigurationFileParser
         McpJsonShapeValidator.RejectDuplicateProperties(root);
         var servers = new List<DiscoveredMcpServer>();
         var warnings = new List<string>();
-        var skipped = 0;
+        var missingCredentials = false;
         if (root.ValueKind != JsonValueKind.Object)
         {
-            return new McpConfigurationFileParseResult(servers, skipped, warnings);
+            return new(servers, 0, warnings, false);
         }
 
         var foundWrapper = false;
@@ -46,61 +47,47 @@ internal static class McpConfigurationFileParser
                 // Native OpenCode V2. Its sibling fields (such as timeout) are settings, not servers.
                 map = nested;
             }
-            ParseNamedMap(map, sourcePath, servers, warnings, ref skipped);
+            foreach (var entry in map.EnumerateObject())
+                AddServer(entry.Name, entry.Value);
         }
 
         if (!foundWrapper && LooksLikeBareServerObject(root) && !string.IsNullOrWhiteSpace(defaultName))
         {
-            if (TryBuildServerJson(defaultName, root, out var json, out var error))
-            {
-                servers.Add(new DiscoveredMcpServer(defaultName, json));
-            }
-            else
-            {
-                skipped++;
-                warnings.Add($"Skipped MCP server '{defaultName}' from {Path.GetFileName(sourcePath)}: {error}");
-            }
+            AddServer(defaultName, root);
         }
 
-        return new McpConfigurationFileParseResult(servers, skipped, warnings);
-    }
+        return new(servers, warnings.Count, warnings, missingCredentials);
 
-    private static void ParseNamedMap(
-        JsonElement map,
-        string sourcePath,
-        ICollection<DiscoveredMcpServer> servers,
-        ICollection<string> warnings,
-        ref int skipped)
-    {
-        foreach (var property in map.EnumerateObject())
+        void AddServer(string name, JsonElement entry)
         {
-            if (property.Value.ValueKind != JsonValueKind.Object)
+            if (entry.ValueKind != JsonValueKind.Object)
             {
-                skipped++;
-                warnings.Add($"Skipped MCP server '{property.Name}' from {Path.GetFileName(sourcePath)} because its value is not an object.");
+                warnings.Add($"Skipped MCP server '{name}' from {Path.GetFileName(sourcePath)} because its value is not an object.");
             }
-            else if (TryBuildServerJson(property.Name, property.Value, out var json, out var error))
+            else if (TryBuildServerJson(name, entry, out var json, out var error, out var unresolved))
             {
-                servers.Add(new DiscoveredMcpServer(property.Name, json));
+                servers.Add(new(name, json));
             }
             else
             {
-                skipped++;
-                warnings.Add($"Skipped MCP server '{property.Name}' from {Path.GetFileName(sourcePath)}: {error}");
+                missingCredentials |= unresolved;
+                warnings.Add($"Skipped MCP server '{name}' from {Path.GetFileName(sourcePath)}: {error}");
             }
         }
     }
 
-    private static bool TryBuildServerJson(string name, JsonElement source, out string json, out string? error)
+    private static bool TryBuildServerJson(string name, JsonElement source, out string json, out string? error, out bool unresolved)
     {
         json = string.Empty;
         error = null;
+        unresolved = false;
         foreach (var section in new[] { "env", "environment", "headers", "oauth" })
         {
             if (source.TryGetProperty(section, out var entries) && entries.ValueKind == JsonValueKind.Object
                 && entries.EnumerateObject().Any(entry => entry.Value.ValueKind == JsonValueKind.String
                     && IsUnresolvedReference(entry.Value.GetString()!)))
             {
+                unresolved = true;
                 error = $"'{section}' contains an unresolved credential reference. Enter its value in Sunder settings.";
                 return false;
             }

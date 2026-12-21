@@ -165,10 +165,10 @@ def extract_macos(archive, destination):
         subprocess.run(["hdiutil", "detach", str(mount)], check=True, timeout=60)
 
 
-def prepare(destination, rid=None, *, installed=False):
+def prepare(destination, rid=None, *, installed=False, root=ROOT):
     rid = rid or current_rid()
     inputs.require(rid == current_rid(), "App integration must use the runner's own native ABI")
-    selected = selection(rid, installed=installed)
+    selected = selection(rid, root, installed=installed)
     destination = Path(destination).absolute()
     destination.mkdir(parents=True)
     archive = destination / selected["name"]

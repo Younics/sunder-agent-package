@@ -18,7 +18,7 @@ internal sealed class BuilderInspectionOnlyContext : IPackageContext
         get
         {
             Interlocked.Increment(ref _versionReads);
-            return new("10.0.403", "24.22.1", "11.19.1");
+            return new("11.0.101", "24.22.1", "11.19.1");
         }
     }
     public string ContentRootPath => throw Forbidden();

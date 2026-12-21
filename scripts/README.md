@@ -83,19 +83,24 @@ python3 -B scripts/ci/agent_ci.py validate --inputs /tmp/agent-inputs
 python3 -B scripts/ci/agent_ci.py validate --inputs /tmp/agent-inputs --builder-diagnostics
 ```
 
-`preflight` runs dependency-independent scripts once on Linux in Actions. Each
+`preflight` runs the repository checks once on Linux in Actions. The MSBuild
+checks require the pinned Build SDK on NuGet.org. Each
 behavior job evaluates its own test inventory when it needs it. Both `preflight`
 and `validate` accept `--packages '[]'` to stop before tool execution when no
 packages are selected.
 
-`validate` discovers tests, resolves and hydrates
-exact inputs, builds the selected projects and their provider dependencies, executes the selected suites and
-verifies combined evidence. Its temporary cache is cleaned on success or
-failure. Supply `--inputs` or `--candidate`/`--catalog` to use existing reviewed
+`validate` discovers tests, resolves and hydrates exact inputs, builds the selected
+projects and their provider dependencies, executes the selected suites and
+verifies combined evidence. Full source and `--shared` runs prepare the published
+App selected by `eng/ci/app-release.json` for hosted presentation tests. Pass
+`--published-app` to reuse the assembly directory of that verified distribution.
+Component, focused integration and Builder diagnostic runs skip this download.
+Temporary inputs are cleaned on success or failure. Supply `--inputs` or
+`--candidate`/`--catalog` to use existing reviewed
 local inputs. The required all-family artifact producer uses the same built
 test graph as the other family tests. Required cases are checked against current
 reports in their owning native job. `--stress` adds the
-scheduled Linux repetitions. Report directories replace prior CI runs; hosted
+Linux repetitions. Report directories replace prior CI runs; hosted
 reports expire after fourteen days, while immutable release handoffs keep their
 release-specific retention.
 
@@ -117,13 +122,16 @@ failure summary, and reporting failures remain attached to the original error.
 then runs its portability fixtures followed by the complete Builder project. Each
 stage verifies fresh discovery, TRX and declared skips, retaining reports under
 `artifacts/builder-diagnostics/`. This is a local, owning-suite diagnostic command,
-not a feature switch in **Validate**, **Qualify** or **Release**. Those workflows
+not a feature switch in **Validate** or **Release**. Those workflows
 always use the normal package/inventory-selected validation lanes.
 
-**Qualify** (`sunder-package-qualify.yml`) is manual-only, defaults to `all`, and
-accepts the same package IDs as **Validate**. It includes locked-package checks,
-does not publish, and does not cancel an active qualification on a later push.
-The old branch-specific parity wrapper is retired.
+**Author a package lock input** (`sunder-package-qualify.yml`) accepts one
+import-free owner on a branch other than `main`. After setting the new owner
+version, dispatch it with `package=younics.ai.agent`. It composes six native
+outputs into the `agent-candidate-younics.ai.agent` artifact. Use its `.sunderpkg`
+with `UpdateSunderPackageApi` for each consumer and review the lock changes.
+**Validate** independently builds and checks that owner against the committed
+locks. Release qualification and publication run separately.
 
 Required platform execution inventories live in
 `scripts/test/required-platform-cases.json`, not workflow Python or feature
@@ -186,8 +194,10 @@ dependencies and artifacts remain prohibited; no remote absence audit is used.
 
 After updating the public Sunder package versions in `Directory.Packages.props`,
 keep the `Sunder.Package.Build` pin in `global.json` in sync. From the repository
-root, run `bash scripts/dev/refresh-release-locks.sh` to restore from NuGet.org
-using `NuGet.Config`. Review the lock changes before release qualification.
+root, run `bash scripts/dev/refresh-release-locks.sh` to restore the Release
+solution and standalone native qualification project from NuGet.org using
+`NuGet.Config`. The refresh leaves RPC contract selections alone. Review the
+NuGet locks before release qualification.
 
 ### Current contract records
 
@@ -254,7 +264,7 @@ No mock qualifies native execution, service approval or production release.
 
 `release/verify-execution-runtime-availability.sh` and its shell fixture are retired:
 Registry no longer publishes or resolves language-runtime artifacts. Host obtains
-official .NET 10 Runtime and Node 24 bytes directly. Native **package** role capture,
+official .NET 11 Runtime and Node 24 bytes directly. Native **package** role capture,
 fan-in and projection closure remain active. Agent acceptance consumes Host's current
 installed-runtime DTO and native launch checks, with no runtime lock/signing fields.
 Package cohort policy synchronization sends only `nonce`, exact `packages`, exact

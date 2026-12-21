@@ -71,12 +71,12 @@ jq -cn '
       rid: "linux-x64",
       kind: "worker",
       entryPoint: "lib/worker.dll",
-      targetFramework: "net10.0",
+      targetFramework: "net11.0",
       sdkVersion: "1.0.0",
       requiredHostCapabilities: ["execution-runtime.v1", "rpc.v1", "worker-protocol.v2"],
       executionRuntime: {
         id: "sunder.runtime.dotnet",
-        versionRange: ">=10.0.0 <11.0.0",
+        versionRange: ">=11.0.0 <12.0.0",
         moduleAbi: "sunder.dotnet-worker-module.v1"
       },
       views: []

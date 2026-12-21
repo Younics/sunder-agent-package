@@ -11,6 +11,7 @@ namespace Sunder.Package.Agent.Mcp.Runtime;
 internal static class McpManagementContent
 {
     internal const int MaximumPayloadBytes = 8 * 1024 * 1024;
+    internal const int MaxImportBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, PropertyNameCaseInsensitive = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 

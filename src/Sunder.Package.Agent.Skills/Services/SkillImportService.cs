@@ -1,12 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Sunder.Package.Agent.Shared.Importing;
 using Sunder.Package.Agent.Skills.Runtime;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Skills.Services;
 
-public sealed partial class SkillImportService
+public sealed partial class SkillImportService : IDisposable
 {
     internal static readonly TimeSpan DefaultGitHubImportTimeout = TimeSpan.FromMinutes(2);
     private readonly SkillStore _store;
@@ -16,6 +17,8 @@ public sealed partial class SkillImportService
     private readonly SkillSourceAcquirer _sourceAcquirer;
     private readonly TimeSpan _gitHubImportTimeout;
     private readonly TimeProvider _gitHubImportTimeProvider;
+    private readonly PendingImport<PreparedSkillReplacement> _pending = new(
+        message => new SkillOwnerOperationException(message), item => SkillImportFileSystem.TryDeleteDirectory(item.StagingRoot));
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public SkillImportService(SkillStore store, IGitHubSkillClient gitHubClient, IPackageContext packageContext)
@@ -70,161 +73,116 @@ public sealed partial class SkillImportService
             cancellationToken);
     }
 
-    public async Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalSkillsAsync(string folderPath, CancellationToken cancellationToken = default)
+    internal Guid BeginTransfer(CancellationToken token) => _pending.BeginScan(token);
+
+    internal Task<ImportPreview> PreviewTransferAsync(Guid id, string root, CancellationToken token)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
-        {
-            throw new SkillOwnerOperationException("Select an existing skill folder.");
-        }
-
-        if (File.Exists(Path.Combine(folderPath, "SKILL.md")))
-        {
-            return [await ImportLocalFolderAsync(folderPath, cancellationToken).ConfigureAwait(false)];
-        }
-
-        var skillFolders = FindSkillFolders(folderPath, cancellationToken).ToArray();
-        if (skillFolders.Length == 0)
-        {
-            throw new SkillOwnerOperationException("Selected folder does not contain any skill folders with SKILL.md files.");
-        }
-
-        return await ImportLocalFolderSetAsync(skillFolders, includeSourceUri: true, cancellationToken).ConfigureAwait(false);
-    }
-
-    internal async Task<IReadOnlyList<InstalledSkillRecord>> ImportTransferredSkillsAsync(
-        string folderPath,
-        CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (File.Exists(Path.Combine(folderPath, "SKILL.md")))
-        {
-            return [await InstallFromFolderAsync(
-                folderPath,
-                sourceKind: "local",
-                sourceUri: null,
-                sourceRef: null,
-                resolvedCommitSha: null,
-                cancellationToken).ConfigureAwait(false)];
-        }
-
-        var skillFolders = FindSkillFolders(folderPath, cancellationToken).ToArray();
-        if (skillFolders.Length == 0)
-        {
+        var folders = DiscoverFolders(root, token);
+        if (folders.Length == 0)
             throw new SkillOwnerOperationException("Transferred folder does not contain any skill folders with SKILL.md files.");
-        }
-
-        return await ImportLocalFolderSetAsync(skillFolders, includeSourceUri: false, cancellationToken).ConfigureAwait(false);
+        return PreviewLocalAsync(id, folders, root, token);
     }
 
-    public async Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonSkillFoldersAsync(CancellationToken cancellationToken = default)
+    private static string[] DiscoverFolders(string root, CancellationToken token)
+        => File.Exists(Path.Combine(root, "SKILL.md")) ? [root] : FindSkillFolders(root, token);
+
+    internal Task<ImportPreview> PreviewCommonAsync(CancellationToken token)
     {
-        var imported = new List<InstalledSkillRecord>();
+        var id = _pending.BeginScan(token);
+        var folders = new List<string>();
         foreach (var folder in EnumerateCommonSkillRoots().Distinct(StringComparer.Ordinal))
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             try
             {
-                try
-                {
-                    if ((File.GetAttributes(folder) & FileAttributes.Directory) == 0) continue;
-                }
-                catch (FileNotFoundException) { continue; }
-                catch (DirectoryNotFoundException) { continue; }
-                catch (Exception error) when (SkillImportOperationException.IsSourceFailure(error))
-                {
-                    throw new SkillImportOperationException("inspect common skill folder", folder, error);
-                }
-                if (!File.Exists(Path.Combine(folder, "SKILL.md")) && !FindSkillFolders(folder, cancellationToken).Any())
-                    continue;
-                imported.AddRange(await ImportLocalSkillsAsync(folder, cancellationToken).ConfigureAwait(false));
+                if ((File.GetAttributes(folder) & FileAttributes.Directory) == 0) continue;
             }
-            catch (SkillOwnerOperationException error) when (imported.Count > 0)
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            catch (Exception error) when (SkillImportOperationException.IsSourceFailure(error))
             {
-                var sourceError = error as SkillImportOperationException;
-                throw new SkillImportOperationException(sourceError?.Phase ?? "import common skill folder",
-                    sourceError?.SourcePath ?? folder, sourceError?.InnerException ?? error, imported.Count);
+                throw new SkillImportOperationException("inspect common skill folder", folder, error);
             }
+            folders.AddRange(DiscoverFolders(folder, token));
         }
-
-        return imported;
+        return PreviewLocalAsync(id, folders, null, token);
     }
 
-    public Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(
-        string githubUrl,
-        CancellationToken cancellationToken = default)
-        => RunGitHubImportWithDeadlineAsync(
-            token => ImportGitHubCoreAsync(githubUrl, token),
-            cancellationToken);
+    private Task<ImportPreview> PreviewLocalAsync(Guid id, IReadOnlyList<string> folders, string? transferRoot, CancellationToken token)
+        => PrepareBatchAsync(id, async batch =>
+        {
+            var root = transferRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (var path in folders)
+            {
+                var relative = Path.GetRelativePath(root, path);
+                var source = transferRoot is null ? "~/" + relative : relative == "." ? "Selected folder" : relative;
+                var staged = await _sourceAcquirer.AcquireLocalAsync(path, token).ConfigureAwait(false);
+                await batch.AddAsync(staged, source, transferRoot is null ? path : relative, "local",
+                    transferRoot is null ? path : null, null, null, token).ConfigureAwait(false);
+            }
+        }, token);
 
-    private async Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubCoreAsync(
+    internal async Task<ImportPreview> PreviewGitHubAsync(string githubUrl, CancellationToken token)
+    {
+        var id = _pending.BeginScan(token);
+        try
+        {
+            return await RunGitHubImportWithDeadlineAsync(deadline =>
+                PrepareBatchAsync(id, batch => PrepareGitHubAsync(batch, githubUrl, deadline), deadline), token).ConfigureAwait(false);
+        }
+        catch (TimeoutException error)
+        {
+            throw new SkillOwnerOperationException("The GitHub scan timed out. Try again or choose a smaller folder.", error);
+        }
+    }
+
+    private async Task PrepareGitHubAsync(SkillBatch batch,
         string githubUrl,
         CancellationToken cancellationToken)
     {
-        var parsedUrl = ParseGitHubUrl(githubUrl) ?? throw new InvalidOperationException("Enter a GitHub repository, tree, blob, or raw URL that points to a skill folder, SKILL.md, or a folder containing skills.");
+        var parsedUrl = ParseGitHubUrl(githubUrl) ?? throw new SkillOwnerOperationException(
+            "Enter a GitHub repository, skill folder or SKILL.md URL.");
         try
         {
-            return [await ImportGitHubFolderCoreAsync(githubUrl, cancellationToken).ConfigureAwait(false)];
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("root SKILL.md", StringComparison.OrdinalIgnoreCase)
-                                                 || ex.Message.Contains("must include a branch", StringComparison.OrdinalIgnoreCase))
-        {
-        }
+            var parent = await ResolveGitHubReferenceAsync(parsedUrl, requireSkill: false, cancellationToken).ConfigureAwait(false);
+            var files = await _gitHubClient.ListFilesAsync(parent, cancellationToken).ConfigureAwait(false);
+            if (files.Any(file => file.RelativePath == "SKILL.md"))
+            {
+                await StageGitHubAsync(parent, parsedUrl.SourceUri, files).ConfigureAwait(false);
+                return;
+            }
 
-        var parent = await ResolveGitHubFolderReferenceAsync(parsedUrl, cancellationToken).ConfigureAwait(false);
-        var files = await _gitHubClient.ListFilesAsync(parent, cancellationToken).ConfigureAwait(false);
-        var skillRoots = files
-            .Select(file => NormalizeGitHubPath(file.RelativePath))
-            .Where(path => path.EndsWith("SKILL.md", StringComparison.Ordinal))
-            .Select(TrimSkillMarkdown)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .ToArray();
-        if (skillRoots.Length == 0)
-        {
-            throw new InvalidOperationException("The selected GitHub folder does not contain any skill folders with SKILL.md files.");
-        }
-
-        var stagedSources = new List<(GitHubSkillFolder Folder, StagedSkillSource Source)>();
-        try
-        {
+            var skillRoots = files
+                .Where(file => file.RelativePath.EndsWith("/SKILL.md", StringComparison.Ordinal))
+                .Select(file => TrimSkillMarkdown(file.RelativePath))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(path => path, StringComparer.Ordinal);
             foreach (var skillRoot in skillRoots)
             {
-                var skillFolderPath = CombineGitHubPath(parent.FolderPath, skillRoot);
-                var folder = await _gitHubClient.TryGetSkillFolderAsync(
-                    new GitHubSkillFolderRequest(parent.Owner, parent.Repo, parent.CommitSha, skillFolderPath),
-                    cancellationToken).ConfigureAwait(false)
-                    ?? throw new InvalidOperationException($"GitHub skill folder '{skillFolderPath}' changed while resolving commit '{parent.CommitSha}'.");
-                if (!string.Equals(folder.CommitSha, parent.CommitSha, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("GitHub returned inconsistent commit identities while importing skills.");
-                }
-
-                stagedSources.Add((folder, await _sourceAcquirer.AcquireGitHubAsync(folder, cancellationToken).ConfigureAwait(false)));
+                cancellationToken.ThrowIfCancellationRequested();
+                // The complete recursive listing is pinned to parent.CommitSha. Rebase the
+                // local paths only; downloads still verify each original repository path.
+                var prefix = skillRoot + "/";
+                var folder = parent with { FolderPath = CombineGitHubPath(parent.FolderPath, skillRoot), TreeSha = null };
+                var children = files.Where(file => file.RelativePath.StartsWith(prefix, StringComparison.Ordinal))
+                    .Select(file => file with { RelativePath = file.RelativePath[prefix.Length..] }).ToArray();
+                await StageGitHubAsync(folder,
+                    $"https://github.com/{folder.Owner}/{folder.Repo}/tree/{folder.Ref}/{folder.FolderPath}", children).ConfigureAwait(false);
             }
-
-            var replacements = new List<PreparedSkillReplacement>(stagedSources.Count);
-            foreach (var (folder, staged) in stagedSources)
-            {
-                var skillUrl = $"https://github.com/{folder.Owner}/{folder.Repo}/tree/{parent.Ref}/{folder.FolderPath}";
-                replacements.Add(await PrepareReplacementAsync(
-                    staged,
-                    folder.FolderPath,
-                    "github",
-                    skillUrl,
-                    parent.Ref,
-                    parent.CommitSha,
-                    cancellationToken).ConfigureAwait(false));
-            }
-
-            return new SkillBatchReplacementCommitter(_store, _faultInjector).Commit(replacements);
+            if (batch.Entries.Count == 0)
+                throw new SkillOwnerOperationException("The selected GitHub folder does not contain any skills with SKILL.md files.");
         }
-        finally
+        catch (Exception error) when (SkillImportOperationException.IsSourceFailure(error))
         {
-            foreach (var (_, staged) in stagedSources)
-            {
-                staged.Dispose();
-            }
+            throw new SkillOwnerOperationException("Could not read the GitHub folder. Check the URL and repository access.", error);
+        }
+
+        async Task StageGitHubAsync(GitHubSkillFolder folder, string url, IReadOnlyList<GitHubSkillFile> files)
+        {
+            var source = $"GitHub · {folder.Owner}/{folder.Repo}/{folder.FolderPath}".TrimEnd('/');
+            var staged = await _sourceAcquirer.AcquireGitHubAsync(folder, cancellationToken, files).ConfigureAwait(false);
+            await batch.AddAsync(staged, source, folder.FolderPath, "github", url, folder.Ref,
+                folder.CommitSha, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -240,13 +198,13 @@ public sealed partial class SkillImportService
         CancellationToken cancellationToken)
     {
         var parsedUrl = ParseGitHubUrl(githubUrl) ?? throw new InvalidOperationException("Enter a GitHub tree/blob/raw URL that points to a skill folder or SKILL.md.");
-        var reference = await ResolveGitHubReferenceAsync(parsedUrl, cancellationToken);
+        var reference = await ResolveGitHubReferenceAsync(parsedUrl, requireSkill: true, cancellationToken);
         using var staged = await _sourceAcquirer.AcquireGitHubAsync(reference, cancellationToken).ConfigureAwait(false);
         return await InstallStagedAsync(
                 staged,
                 reference.FolderPath,
                 sourceKind: "github",
-                sourceUri: githubUrl,
+                sourceUri: parsedUrl.SourceUri,
                 sourceRef: reference.Ref,
                 resolvedCommitSha: reference.CommitSha,
                 cancellationToken).ConfigureAwait(false);
@@ -299,51 +257,64 @@ public sealed partial class SkillImportService
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalFolderSetAsync(
-        IReadOnlyList<string> folderPaths,
-        bool includeSourceUri,
-        CancellationToken cancellationToken)
+    private async Task<ImportPreview> PrepareBatchAsync(Guid id, Func<SkillBatch, Task> stage, CancellationToken token)
     {
-        var stagedSources = new List<(string FolderPath, StagedSkillSource Source)>();
+        var batch = new SkillBatch(this);
         try
         {
-            var skillIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var folderPath in folderPaths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var staged = await _sourceAcquirer.AcquireLocalAsync(folderPath, cancellationToken).ConfigureAwait(false);
-                stagedSources.Add((folderPath, staged));
-                var manifest = await SkillManifestReader.ReadAsync(staged.RootPath, cancellationToken).ConfigureAwait(false);
-                var skillId = ResolveSkillId(manifest.Name, folderPath, manifest.RawContent);
-                if (!skillIds.Add(skillId))
-                {
-                    throw new SkillOwnerOperationException($"Skill import contains duplicate or case-colliding id '{skillId}'.");
-                }
-            }
-
-            var replacements = new List<PreparedSkillReplacement>(stagedSources.Count);
-            foreach (var (folderPath, staged) in stagedSources)
-            {
-                replacements.Add(await PrepareReplacementAsync(
-                    staged,
-                    folderPath,
-                    sourceKind: "local",
-                    sourceUri: includeSourceUri ? folderPath : null,
-                    sourceRef: null,
-                    resolvedCommitSha: null,
-                    cancellationToken).ConfigureAwait(false));
-            }
-
-            return new SkillBatchReplacementCommitter(_store, _faultInjector).Commit(replacements);
+            await stage(batch).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return _pending.Publish(id, batch.Entries);
         }
-        finally
+        catch
         {
-            foreach (var (_, staged) in stagedSources)
+            foreach (var entry in batch.Entries) SkillImportFileSystem.TryDeleteDirectory(entry.Value.StagingRoot);
+            throw;
+        }
+    }
+
+    private sealed class SkillBatch(SkillImportService owner)
+    {
+        internal List<(ImportCandidate Item, PreparedSkillReplacement Value)> Entries { get; } = [];
+        private readonly Dictionary<string, InstalledSkillRecord> _installed =
+            owner._store.ListSkills().ToDictionary(skill => skill.SkillId, StringComparer.OrdinalIgnoreCase);
+        private long _totalBytes;
+        private int _fileCount;
+
+        internal async Task AddAsync(StagedSkillSource staged, string source, string identity, string kind,
+            string? uri, string? sourceRef, string? commit, CancellationToken token)
+        {
+            try
+            {
+                _totalBytes += staged.TotalBytes;
+                _fileCount += staged.FileCount;
+                if (_totalBytes > SkillSourceAcquirer.Limits.MaxTotalBytes || _fileCount > SkillSourceAcquirer.Limits.MaxFiles)
+                    throw new SkillOwnerOperationException("The scan exceeds 2,048 files or 50 MiB. Select a smaller folder.");
+                var item = await owner.PrepareReplacementAsync(staged, identity, kind, uri, sourceRef, commit, token, _installed).ConfigureAwait(false);
+                var name = SkillStore.ResolveDisplayName(item.Record);
+                Entries.Add((new(item.Record.SkillId, name.Length > 256 ? item.Record.SkillId : name, source,
+                    item.ExpectedUpdate.HasValue), item));
+            }
+            catch
             {
                 staged.Dispose();
+                throw;
             }
         }
     }
+
+    internal Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token)
+        => _pending.ApplyAsync(id, indexes, async (selected, _) =>
+        {
+            foreach (var item in selected)
+                if (await SkillContentHasher.ComputeAsync(item.StagingRoot, token).ConfigureAwait(false) != item.Record.ContentHash)
+                    throw new SkillOwnerOperationException("A staged skill changed. Scan again.");
+            token.ThrowIfCancellationRequested();
+            return new SkillBatchReplacementCommitter(_store, _faultInjector).Commit(selected, reviewed: true, token);
+        }, token);
+
+    internal void DiscardImport(Guid id) => _pending.Discard(id);
+    public void Dispose() => _pending.Dispose();
 
     private async Task<InstalledSkillRecord> InstallStagedAsync(
         StagedSkillSource staged,
@@ -372,7 +343,8 @@ public sealed partial class SkillImportService
         string? sourceUri,
         string? sourceRef,
         string? resolvedCommitSha,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, InstalledSkillRecord>? installed = null)
     {
         var parsed = await SkillManifestReader.ReadAsync(staged.RootPath, cancellationToken).ConfigureAwait(false);
         var skillId = ResolveSkillId(parsed.Name, identityPath, parsed.RawContent);
@@ -381,7 +353,7 @@ public sealed partial class SkillImportService
         var contentHash = await SkillContentHasher.ComputeAsync(staged.RootPath, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         var now = DateTimeOffset.UtcNow;
-        var existing = _store.GetSkill(skillId);
+        var existing = installed is null ? _store.GetSkill(skillId) : installed.GetValueOrDefault(skillId);
         var record = new InstalledSkillRecord(
             skillId,
             relativeRoot,
@@ -399,7 +371,7 @@ public sealed partial class SkillImportService
             parsed.Metadata,
             staged.Warnings);
         cancellationToken.ThrowIfCancellationRequested();
-        return new PreparedSkillReplacement(staged.RootPath, targetRoot, record);
+        return new PreparedSkillReplacement(staged.RootPath, targetRoot, record, existing?.UpdatedAtUtc);
     }
 
     private static string ResolveSkillId(string? name, string folderPath, string rawContent)
@@ -410,8 +382,8 @@ public sealed partial class SkillImportService
             return slug;
         }
 
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawContent))).ToLowerInvariant();
-        return "skill-" + hash[..12];
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(rawContent));
+        return "skill-" + Convert.ToHexStringLower(hash.AsSpan(0, 6));
     }
 
     private static string? Slugify(string? value)
@@ -423,7 +395,9 @@ public sealed partial class SkillImportService
 
         var normalized = SkillIdInvalidCharactersRegex().Replace(value.Trim().ToLowerInvariant(), "-").Trim('-');
         normalized = ConsecutiveHyphenRegex().Replace(normalized, "-");
-        return string.IsNullOrWhiteSpace(normalized) ? null : normalized.Length <= 64 ? normalized : normalized[..64].Trim('-');
+        if (normalized.Length > 64) normalized = normalized[..64].TrimEnd('-');
+        // A transferred root has the relative path "." and no App-side folder name.
+        return normalized is "" or "." or ".." ? null : normalized;
     }
 
     private static string NormalizeGitHubPath(string path)
@@ -436,11 +410,11 @@ public sealed partial class SkillImportService
         return string.IsNullOrWhiteSpace(left) ? right : string.IsNullOrWhiteSpace(right) ? left : left + "/" + right;
     }
 
-    private static IEnumerable<string> FindSkillFolders(string rootPath, CancellationToken cancellationToken)
+    private static string[] FindSkillFolders(string rootPath, CancellationToken cancellationToken)
     {
         try
         {
-            return Sunder.Package.Agent.Shared.Importing.BoundedImportIO.ValidateTree(rootPath, SkillSourceAcquirer.Limits, cancellationToken)
+            return BoundedImportIO.ValidateTree(rootPath, SkillSourceAcquirer.Limits, cancellationToken)
                 .Where(file => string.Equals(Path.GetFileName(file.RelativePath), "SKILL.md", StringComparison.Ordinal)
                                && !file.RelativePath.Split('/').Any(segment => segment is ".git" or ".svn" or ".hg"))
                 .Select(file => Path.GetDirectoryName(file.SourcePath)!)
@@ -467,62 +441,34 @@ public sealed partial class SkillImportService
         yield return Path.Combine(home, "Library", "Application Support", "Claude", "skills");
     }
 
-    private async Task<GitHubSkillFolder> ResolveGitHubReferenceAsync(ParsedGitHubSkillUrl parsedUrl, CancellationToken cancellationToken)
+    private async Task<GitHubSkillFolder> ResolveGitHubReferenceAsync(
+        ParsedGitHubSkillUrl parsedUrl, bool requireSkill, CancellationToken cancellationToken)
     {
         var segments = parsedUrl.RefAndPathSegments;
         if (segments.Length == 0)
         {
             var defaultBranch = await _gitHubClient.TryGetDefaultBranchAsync(parsedUrl.Owner, parsedUrl.Repo, cancellationToken).ConfigureAwait(false)
-                                ?? throw new InvalidOperationException("Could not determine the GitHub repository default branch.");
-            var rootFolder = await _gitHubClient.TryGetSkillFolderAsync(
-                new GitHubSkillFolderRequest(parsedUrl.Owner, parsedUrl.Repo, defaultBranch, string.Empty),
-                cancellationToken).ConfigureAwait(false);
-            return rootFolder ?? throw new InvalidOperationException("The selected GitHub folder does not contain a root SKILL.md file.");
+                                ?? throw new SkillOwnerOperationException("Could not determine the GitHub repository default branch.");
+            segments = [defaultBranch];
         }
 
         foreach (var refSegmentCount in EnumerateRefSegmentCounts(segments))
         {
             var refName = string.Join('/', segments.Take(refSegmentCount));
             var folderPath = TrimSkillMarkdown(string.Join('/', segments.Skip(refSegmentCount)));
-            var folder = await _gitHubClient.TryGetSkillFolderAsync(
-                new GitHubSkillFolderRequest(parsedUrl.Owner, parsedUrl.Repo, refName, folderPath),
-                cancellationToken);
+            var request = new GitHubSkillFolderRequest(parsedUrl.Owner, parsedUrl.Repo, refName, folderPath);
+            var folder = requireSkill
+                ? await _gitHubClient.TryGetSkillFolderAsync(request, cancellationToken).ConfigureAwait(false)
+                : await _gitHubClient.TryGetFolderAsync(request, cancellationToken).ConfigureAwait(false);
             if (folder is not null)
             {
                 return folder;
             }
         }
 
-        throw new InvalidOperationException("The selected GitHub folder does not contain a root SKILL.md file.");
-    }
-
-    private async Task<GitHubSkillFolder> ResolveGitHubFolderReferenceAsync(ParsedGitHubSkillUrl parsedUrl, CancellationToken cancellationToken)
-    {
-        var segments = parsedUrl.RefAndPathSegments;
-        if (segments.Length == 0)
-        {
-            var defaultBranch = await _gitHubClient.TryGetDefaultBranchAsync(parsedUrl.Owner, parsedUrl.Repo, cancellationToken).ConfigureAwait(false)
-                                ?? throw new InvalidOperationException("Could not determine the GitHub repository default branch.");
-            return await _gitHubClient.TryGetFolderAsync(
-                       new GitHubSkillFolderRequest(parsedUrl.Owner, parsedUrl.Repo, defaultBranch, string.Empty),
-                       cancellationToken).ConfigureAwait(false)
-                   ?? throw new InvalidOperationException("The selected GitHub repository could not be read.");
-        }
-
-        foreach (var refSegmentCount in EnumerateRefSegmentCounts(segments))
-        {
-            var refName = string.Join('/', segments.Take(refSegmentCount));
-            var folderPath = TrimSkillMarkdown(string.Join('/', segments.Skip(refSegmentCount)));
-            var folder = await _gitHubClient.TryGetFolderAsync(
-                new GitHubSkillFolderRequest(parsedUrl.Owner, parsedUrl.Repo, refName, folderPath),
-                cancellationToken).ConfigureAwait(false);
-            if (folder is not null)
-            {
-                return folder;
-            }
-        }
-
-        throw new InvalidOperationException("The selected GitHub folder could not be read.");
+        throw new SkillOwnerOperationException(requireSkill
+            ? "The selected GitHub folder does not contain a root SKILL.md file."
+            : "The selected GitHub folder could not be read.");
     }
 
     private static IEnumerable<int> EnumerateRefSegmentCounts(string[] segments)
@@ -541,11 +487,15 @@ public sealed partial class SkillImportService
 
     private static ParsedGitHubSkillUrl? ParseGitHubUrl(string url)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.UserInfo.Length != 0
+            || uri.Scheme is not ("http" or "https") || !uri.IsDefaultPort)
         {
             return null;
         }
 
+        // The source can later be shared through a stack. Never persist signed
+        // query parameters or fragments from a copied download link.
+        var sourceUri = uri.GetLeftPart(UriPartial.Path);
         var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (string.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
             && segments.Length >= 4)
@@ -554,10 +504,10 @@ public sealed partial class SkillImportService
                 && string.Equals(segments[2], "refs", StringComparison.Ordinal)
                 && segments[3] is "heads" or "tags")
             {
-                return new ParsedGitHubSkillUrl(segments[0], segments[1], segments.Skip(4).ToArray());
+                return new ParsedGitHubSkillUrl(segments[0], segments[1], segments[4..], sourceUri);
             }
 
-            return new ParsedGitHubSkillUrl(segments[0], segments[1], segments.Skip(2).ToArray());
+            return new ParsedGitHubSkillUrl(segments[0], segments[1], segments[2..], sourceUri);
         }
 
         if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) || segments.Length < 2)
@@ -567,7 +517,7 @@ public sealed partial class SkillImportService
 
         if (segments.Length == 2)
         {
-            return new ParsedGitHubSkillUrl(segments[0], segments[1], []);
+            return new ParsedGitHubSkillUrl(segments[0], segments[1], [], sourceUri);
         }
 
         if (segments.Length < 4)
@@ -580,7 +530,7 @@ public sealed partial class SkillImportService
             return null;
         }
 
-        return new ParsedGitHubSkillUrl(segments[0], segments[1], segments.Skip(3).ToArray());
+        return new ParsedGitHubSkillUrl(segments[0], segments[1], segments[3..], sourceUri);
     }
 
     private static string TrimSkillMarkdown(string path)
@@ -599,7 +549,7 @@ public sealed partial class SkillImportService
     [GeneratedRegex("^[a-fA-F0-9]{40}$")]
     private static partial Regex GitShaRegex();
 
-    private sealed record ParsedGitHubSkillUrl(string Owner, string Repo, string[] RefAndPathSegments);
+    private sealed record ParsedGitHubSkillUrl(string Owner, string Repo, string[] RefAndPathSegments, string SourceUri);
 }
 
 internal enum SkillImportFaultPoint

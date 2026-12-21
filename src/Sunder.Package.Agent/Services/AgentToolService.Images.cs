@@ -11,10 +11,19 @@ public sealed partial class AgentToolService
 {
     internal const string StoredToolImageType = "sunder.stored-tool-image.v1";
     private const string StoredToolMediaType = "sunder.stored-tool-media.v1";
+    private const string BrowserFrameType = "sunder.browser-frame.v1";
+    private const string BrowserPackage = "younics.ai.agent.tools.browser";
+
+    internal static bool IsBrowserFrame(AgentTurnItemRecord item)
+        => item is { Kind: AgentTurnItemKind.ToolResult, ToolId: "browser", ToolOwnerPackageId: null or BrowserPackage,
+                IsError: false, TextContent.Length: <= 300, StructuredPayloadJson.Length: <= 100 }
+            && item.StructuredPayloadJson.StartsWith("{\"type\":\"" + BrowserFrameType + "\",", StringComparison.Ordinal);
+
     internal static Guid ToolImageOwner(Guid runId, string callId)
         => new(SHA256.HashData(Encoding.UTF8.GetBytes("tool-image\n" + runId + "\n" + callId)).AsSpan(0, 16));
 
-    internal async Task<AgentToolResult> AdoptToolImageAsync(AgentToolResult result, AgentToolExecutionContext context, CancellationToken token)
+    internal async Task<AgentToolResult> AdoptToolImageAsync(AgentToolResult result, AgentToolExecutionContext context,
+        CancellationToken token, string? ownerPackageId = null)
     {
         if (result.StructuredPayloadJson is not { } payload) return result;
         JsonDocument document;
@@ -23,7 +32,8 @@ public sealed partial class AgentToolService
         using var scope = document;
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String) return result;
-        if (type.GetString() is StoredToolImageType or StoredToolMediaType) throw new InvalidDataException("A tool cannot supply host-owned attachment metadata.");
+        if (type.GetString() is StoredToolImageType or StoredToolMediaType or BrowserFrameType)
+            throw new InvalidDataException("A tool cannot supply host-owned attachment metadata.");
         var screenshot = type.GetString() == "sunder.tool-image.v1";
         if (!screenshot && type.GetString() != AgentToolMedia.EnvelopeType) return result;
         if (screenshot && payload.Length > 3 * 1024 * 1024) throw new InvalidDataException("Tool image envelope exceeds its byte budget.");
@@ -41,18 +51,28 @@ public sealed partial class AgentToolService
         if (bytes.Length > AgentToolMedia.MaximumBytes || AgentToolMedia.DetectType(bytes) != mediaType.GetString()
             || Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest.GetString())
             throw new InvalidDataException("Tool media size, type, or hash does not match.");
-        var owner = ToolImageOwner(run, context.ToolCallId);
         if (screenshot)
         {
             var (width, height) = ValidateToolPng(bytes);
-            var stored = await _toolAttachmentStore.StoreToolImageAsync(session, owner, bytes, token).ConfigureAwait(false);
+            if (ownerPackageId == BrowserPackage && result.ToolId == "browser" && !result.IsError)
+            {
+                if (session == Guid.Empty || run == Guid.Empty || context.RunRevision is not > 0)
+                    throw new InvalidDataException("Browser capture requires a current run.");
+                var reference = JsonSerializer.Serialize(new { type = BrowserFrameType, id = Guid.NewGuid() });
+                _toolAttachmentStore.RememberBrowserFrame(new(run, session, context.RunRevision.Value),
+                    context.ToolCallId, reference, bytes, token);
+                var note = result.Content is { Length: > 0 and <= 240 } ? " " + result.Content : "";
+                return result with { Content = $"Browser screenshot ({width}×{height}).{note}", StructuredPayloadJson = reference };
+            }
+            var stored = await _toolAttachmentStore.StoreToolImageAsync(session, ToolImageOwner(run, context.ToolCallId), bytes, token).ConfigureAwait(false);
             return result with { Content = JsonSerializer.Serialize(new { image = "package-view", width, height }),
                 StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolImageType, attachment = stored.Metadata }) };
         }
         if (!root.TryGetProperty("structuredContent", out var structured))
             throw new InvalidDataException("Invalid tool media envelope.");
         if (mediaType.GetString() == "image/png") ValidateToolPng(bytes);
-        var media = await _toolAttachmentStore.StoreToolMediaAsync(session, owner, new(fileName, mediaType.GetString(), bytes), token).ConfigureAwait(false);
+        var media = await _toolAttachmentStore.StoreToolMediaAsync(session, ToolImageOwner(run, context.ToolCallId),
+            new(fileName, mediaType.GetString(), bytes), token).ConfigureAwait(false);
         return result with { StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolMediaType, attachment = media.Metadata, structuredContent = structured }) };
     }
 

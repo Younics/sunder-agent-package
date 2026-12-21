@@ -24,7 +24,7 @@ public sealed partial class OpenAiManagementSourceTests
         const string contractId = "younics.ai.agent.provider.openai.management";
         var configuration = typeof(OpenAiManagementService).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
         using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repository, "src/Sunder.Package.Agent.Provider.OpenAI/obj",
-            configuration, "net10.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc/authoring-receipt.v1.json")));
+            configuration, "net11.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc/authoring-receipt.v1.json")));
         var emitted = Assert.Single(receipt.RootElement.GetProperty("contracts").EnumerateArray(), item => item.GetProperty("contractId").GetString() == contractId);
         var descriptor = SunderRpcContractDescriptor.Parse(Encoding.UTF8.GetBytes(emitted.GetProperty("canonicalDescriptor").GetString()!));
         Sunder.Package.Agent.Tests.CurrentContractRecords.AssertCurrent(descriptor);

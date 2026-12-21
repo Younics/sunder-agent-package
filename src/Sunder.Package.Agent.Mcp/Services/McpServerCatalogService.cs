@@ -152,12 +152,13 @@ public sealed class McpServerCatalogService
     internal async Task ApplyBatchAsync(
         IReadOnlyList<McpServerCatalogWrite> writes,
         IReadOnlyCollection<string> deletedServerIds,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool reviewed = false)
     {
         await _mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await ApplyBatchCoreAsync(writes, deletedServerIds, cancellationToken).ConfigureAwait(false);
+            await ApplyBatchCoreAsync(writes, deletedServerIds, cancellationToken, reviewed).ConfigureAwait(false);
         }
         finally
         {
@@ -171,7 +172,8 @@ public sealed class McpServerCatalogService
     private async Task<IReadOnlyList<StagedCatalogWrite>> ApplyBatchCoreAsync(
         IReadOnlyList<McpServerCatalogWrite> writes,
         IReadOnlyCollection<string> deletedServerIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool reviewed = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var allServers = await ListServersAsync(cancellationToken).ConfigureAwait(false);
@@ -198,6 +200,8 @@ public sealed class McpServerCatalogService
         {
             cancellationToken.ThrowIfCancellationRequested();
             existingById.TryGetValue(write.Server.ServerId, out var existing);
+            if (reviewed && McpServerRevision.Of(existing) != write.ExpectedRevision)
+                throw new McpManagementOperationException("An MCP server changed after the scan. Review the servers again.");
             var resolvedWrite = write.RetainMissingSecretValues
                 ? await ResolveEditorSecretValuesAsync(write, existing, cancellationToken).ConfigureAwait(false)
                 : write;

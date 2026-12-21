@@ -161,6 +161,22 @@ public sealed class AgentSessionContinuityTests
     }
 
     [Fact]
+    public async Task Projection_ReservedRunKeepsItsRequestWhenTheCheckpointCoversIt()
+    {
+        using var fixture = ContinuityFixture.CreateStartedWithHistory(4);
+        var snapshot = fixture.ReadSnapshot();
+        var tail = fixture.AppendCurrentRunAssistantText("continuing");
+        Assert.NotNull(fixture.Store.TrySaveAnchoredSessionContextCheckpoint(
+            CreateSaveRequest(snapshot, snapshot.Turns.Count)));
+
+        var projection = await fixture.BuildProjectionAsync(compactContext: false);
+        Assert.Equal([fixture.ActiveUserTurnId, tail.TurnId],
+            projection.PromptTurns.Select(turn => turn.TurnId));
+        Assert.Equal("active request", Assert.Single(projection.PromptTurns[0].Items).TextContent);
+        Assert.All(fixture.ReadSnapshot().Turns.Take(4), turn => Assert.Empty(turn.Items));
+    }
+
+    [Fact]
     public async Task Projection_UsesContiguousPrefix_WhenToolPairCrossesInitialBoundary()
     {
         using var fixture = ContinuityFixture.Create();

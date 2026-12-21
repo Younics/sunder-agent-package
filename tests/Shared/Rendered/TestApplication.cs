@@ -49,6 +49,16 @@ internal sealed class TestApplication : Application
             Source = new Uri("avares://Sunder.App.Bridge/Themes/SunderThemeResources.axaml"),
         });
         Styles.Add(new FluentTheme());
+        // Standalone transcript tests host the renderer outside AgentChatView.
+        // It needs the same content templates as the production view.
+        Resources.MergedDictionaries.Add(new ResourceInclude(baseUri)
+        {
+            Source = new Uri("avares://LiveMarkdown.Avalonia/Defaults.axaml"),
+        });
+        Styles.Add(new StyleInclude(baseUri)
+        {
+            Source = new Uri("avares://LiveMarkdown.Avalonia/Styles.axaml"),
+        });
         Styles.Add(new StyleInclude(baseUri)
         {
             Source = new Uri("avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml"),

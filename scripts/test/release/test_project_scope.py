@@ -12,6 +12,7 @@ SCRIPTS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(SCRIPTS / "ci"), str(SCRIPTS / "release")]
 import project_scope
 import agent_ci
+from version_selection import INTEGRATION_PROJECT
 
 fixture_setup = runpy.run_path(str(Path(__file__).with_name("release-inputs.fixture.py")))["ColdInputsTests"].setUp
 
@@ -59,6 +60,11 @@ class ProjectScopeTests(unittest.TestCase):
              patch.object(project_scope, "packages", side_effect=closure):
             scope = agent_ci.test_dependency_scope(self.source, [component["packageId"]])
         self.assertEqual(sorted(row["packageId"] for row in self.rows[:2]), scope)
+        path.write_text(json.dumps(dict(projects=[])))
+        with patch.object(agent_ci, "generate_inventory", return_value=path), \
+             patch.object(project_scope, "packages", return_value=scope) as evaluate:
+            self.assertEqual(scope, agent_ci.test_dependency_scope(self.source, [], integration=True))
+            self.assertEqual([INTEGRATION_PROJECT], evaluate.call_args.args[1])
         manifest = copy.deepcopy(self.manifest)
         manifest.update(schemaVersion=4, packageIds=scope)
         manifest.pop("core")
@@ -66,6 +72,14 @@ class ProjectScopeTests(unittest.TestCase):
             item["asset"] = {key: item["asset"][key] for key in ("name", "size", "sha256")}
         self.assertEqual(manifest, agent_ci.inputs.validate_manifest(
             self.source, manifest, self.source_sha, packages=[owner["packageId"], component["packageId"]]))
+
+    def test_full_dependency_selection_needs_no_test_graph_evaluation(self):
+        packages = sorted(row["packageId"] for row in self.rows)
+        with patch.object(agent_ci, "generate_inventory", side_effect=AssertionError("redundant discovery")):
+            self.assertEqual(packages, agent_ci.test_dependency_scope(self.source, None))
+            self.assertEqual(packages, agent_ci.test_dependency_scope(self.source, packages[::-1], integration=True))
+            with self.assertRaises(ValueError):
+                agent_ci.test_dependency_scope(self.source, packages[:-1] + [packages[0]])
 
     def test_selected_graph_uses_the_authored_solution_and_keeps_every_root(self):
         roots = [row["projectPath"] for row in self.rows[:2]]

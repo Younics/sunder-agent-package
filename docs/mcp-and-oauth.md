@@ -20,6 +20,8 @@ In **MCP servers**, choose **Add server**, enter a name and paste one server obj
 
 Each row shows the current connection: green **Connected**, yellow **Processing**, red **Failed**, or gray **Disconnected**. Gray **Unavailable** means the Runtime cannot currently report status. Select a connected server to see the expanded **Tools (N)** list. **Diagnostics** contains launch and discovery errors. **Import servers** is below the list and accepts OpenCode V2 `mcp.servers` as well as legacy `mcp`, `mcpServers`, and `servers` maps. Entries with unresolved credential references are skipped and reported.
 
+Choose **From file…** or **From other apps** to review the servers Sunder found. All entries start checked. Use **Unselect all** to start with an empty selection, or **Select all** to restore it. Check the source and any replacement labels before choosing **Import selected**. When two sources offer the same server, choose one. Unchecked servers and their saved credentials stay unchanged. Closing the review discards the selection, and a review expires after 15 minutes. Sunder-managed configuration files keep syncing automatically.
+
 Connection, sign-in, save, delete, and import jobs appear in the Settings background queue. You can switch servers or close Settings while a job runs. To stop a connection, use **Cancel** on the server or cancel the same job in the queue.
 
 ### Local Stdio

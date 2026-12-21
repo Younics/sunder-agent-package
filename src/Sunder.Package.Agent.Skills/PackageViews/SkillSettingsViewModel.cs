@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Sunder.Package.Agent.Shared.Importing;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Package.Agent.Skills.Runtime;
 using Sunder.Package.Agent.Skills.Services;
@@ -76,6 +77,11 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         : "Import a skill from a GitHub link or a local folder.";
 
     public bool HasStatus => !string.IsNullOrWhiteSpace(StatusText);
+
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsReviewing))]
+    private ImportReview? _review;
+
+    public bool IsReviewing => Review is not null;
 
     public bool IsLocalSource
     {
@@ -211,15 +217,15 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
             return;
         }
 
-        await RunImportAsync(token => _gateway.ImportGitHubAsync(GithubUrl.Trim(), token), "Imported skill from GitHub.");
+        await ScanAsync(token => _gateway.PreviewGitHubAsync(GithubUrl.Trim(), token));
     }
 
     public Task ImportLocalFolderAsync(string folderPath)
-        => RunImportAsync(token => _gateway.ImportLocalAsync(folderPath, token), "Imported local skill folder.");
+        => ScanAsync(token => _gateway.PreviewLocalAsync(folderPath, token));
 
     [RelayCommand]
     private Task ImportCommonSkillFoldersAsync()
-        => RunImportAsync(token => _gateway.ImportCommonAsync(token), "Imported common skill folder(s).", stayOnOverview: true);
+        => ScanAsync(token => _gateway.PreviewCommonAsync(token), stayOnOverview: true);
 
     [RelayCommand(CanExecute = nameof(CanDeleteSelectedSkill))]
     private async Task DeleteSelectedSkillAsync()
@@ -324,54 +330,63 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         ShowExistingFromUserIntent(skill);
     }
 
-    private async Task RunImportAsync(
-        Func<CancellationToken, Task<IReadOnlyList<InstalledSkillRecord>>> action,
-        string successMessage,
-        bool stayOnOverview = false)
+    private async Task ScanAsync(Func<CancellationToken, Task<ImportPreview>> scan, bool stayOnOverview = false)
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        LatestRequestTicket mutation = default;
-        var mutationStarted = false;
+        if (_disposed) return;
+        BeginUserIntent();
+        var intent = stayOnOverview ? _listDetail.ShowList() : _listDetail.ShowNewDetail();
+        var request = _requests.Begin(MutationChannel);
+        IsBusy = true;
+        if (stayOnOverview) SetStatus("Scanning common skill folders…", SkillStatusKind.None);
+        else ClearStatus();
+        ImportPreview? preview = null;
         try
         {
-            BeginUserIntent();
-            if (_disposed)
+            preview = await scan(request.CancellationToken);
+            await PublishOnUiThreadAsync(() =>
             {
-                return;
-            }
-
-            // Common-folder discovery belongs to the overview. Do not route it
-            // through the single-skill import form, even temporarily or on failure.
-            var intentRevision = stayOnOverview ? _listDetail.ShowList() : _listDetail.ShowNewDetail();
-            mutation = _requests.Begin(MutationChannel);
-            mutationStarted = true;
-            if (_disposed || !_requests.IsCurrent(mutation))
-            {
-                return;
-            }
-
-            IsBusy = true;
-            if (stayOnOverview) SetStatus("Importing common skill folders…", SkillStatusKind.None);
-            var imported = await action(mutation.CancellationToken);
-            if (_disposed || !_requests.IsCurrent(mutation))
-            {
-                return;
-            }
-
-            if (imported.Count == 0)
-            {
-                await RefreshListAsync(mutation.CancellationToken);
-                if (_requests.IsCurrent(mutation))
+                if (_disposed || !_requests.IsCurrent(request) || intent != IntentRevision) return;
+                if (preview.Items.Count == 0)
                 {
                     SetStatus("No skill folders were found to import.", SkillStatusKind.Warning);
+                    return;
                 }
-                return;
-            }
+                ClearStatus();
+                Review = new("Review skills", preview,
+                    (id, indexes) => ApplyAsync(id, indexes, intent, stayOnOverview),
+                    id => _gateway.DiscardImportAsync(id), () => Review = null);
+                preview = null;
+            }, request.CancellationToken);
+        }
+        catch (OperationCanceledException) when (request.CancellationToken.IsCancellationRequested) { }
+        catch (Exception ex) when (!SkillRuntimeExceptionPolicy.IsFatal(ex))
+        {
+            if (!_disposed && _requests.IsCurrent(request)) SetStatus(ex.Message, SkillStatusKind.Error);
+        }
+        finally
+        {
+            if (_requests.Complete(request) && !_disposed) IsBusy = false;
+            if (preview is { Items.Count: > 0 })
+                await ImportReview.DiscardAsync(id => _gateway.DiscardImportAsync(id), preview.Id);
+        }
+    }
 
+    private async Task ApplyAsync(Guid id, IReadOnlyList<int> indexes, long intentRevision, bool stayOnOverview)
+    {
+        if (_disposed || intentRevision != IntentRevision)
+        {
+            await ImportReview.DiscardAsync(key => _gateway.DiscardImportAsync(key), id);
+            return;
+        }
+        var mutation = _requests.Begin(MutationChannel);
+        var applied = false;
+        IsBusy = true;
+        try
+        {
+            var imported = await _gateway.ApplyImportAsync(id, indexes, mutation.CancellationToken);
+            applied = true;
+            if (_disposed || !_requests.IsCurrent(mutation)) return;
+            if (imported.Count == 0) throw new InvalidDataException("No selected skills were imported.");
             DiscardPendingSkillRefresh();
             var snapshot = await _gateway.ListAsync(mutation.CancellationToken);
             await PublishOnUiThreadAsync(() =>
@@ -399,9 +414,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
                 {
                     MarkCurrentDetailReady();
                     SetStatus(
-                        imported.Count == 1
-                            ? successMessage
-                            : $"{successMessage} Imported {imported.Count} skills.",
+                        imported.Count == 1 ? "Imported skill." : $"Imported {imported.Count} skills.",
                         SkillStatusKind.Success,
                         autoClear: true);
                 }
@@ -415,30 +428,18 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         }
         catch (Exception ex)
         {
-            var message = ex.Message;
-            if (stayOnOverview && !_disposed && _requests.IsCurrent(mutation))
-            {
-                // Common roots commit independently. A later root can fail after
-                // earlier skills were installed, so reconcile the actual state.
-                try { await RefreshListAsync(mutation.CancellationToken); }
-                catch (Exception refreshError) when (!SkillRuntimeExceptionPolicy.IsFatal(refreshError))
-                {
-                    message += " The skills list could not be refreshed.";
-                }
-            }
             if (!_disposed && _requests.IsCurrent(mutation))
             {
-                SetStatus(message, SkillStatusKind.Error);
+                SetStatus(ex.Message, SkillStatusKind.Error);
             }
         }
         finally
         {
-            if (mutationStarted
-                && _requests.Complete(mutation)
-                && !_disposed)
+            if (_requests.Complete(mutation) && !_disposed)
             {
                 IsBusy = false;
             }
+            if (!applied) await ImportReview.DiscardAsync(key => _gateway.DiscardImportAsync(key), id);
         }
     }
 
@@ -499,6 +500,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         }
 
         _disposed = true;
+        _ = Review?.CancelAsync();
         _gateway.SkillsChanged -= OnSkillsChanged;
         if (_ownerAvailability is not null)
         {
@@ -538,6 +540,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
 
     private void BeginUserIntent()
     {
+        _ = Review?.CancelAsync();
         _requests.Invalidate(MutationChannel);
         IsBusy = false;
     }

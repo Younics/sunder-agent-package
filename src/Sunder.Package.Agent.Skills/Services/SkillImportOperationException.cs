@@ -7,16 +7,13 @@ namespace Sunder.Package.Agent.Skills.Services;
 internal sealed class SkillImportOperationException(
     string phase,
     string sourcePath,
-    Exception cause,
-    int completedCount = 0)
+    Exception cause)
     : SkillOwnerOperationException(
-        (completedCount == 0 ? string.Empty : $"Imported {completedCount} skill(s) before the failure. ")
-        + $"Could not {phase} '{SafeText(sourcePath, 160)}': {SafeText(cause.Message, 200)}", cause)
+        $"Could not {phase} '{SafeText(sourcePath, 160)}': {SafeText(cause.Message, 200)}", cause)
 {
     public string Phase { get; } = phase;
     public string SourcePath { get; } = SafeText(sourcePath, 512);
     public string FailureMessage { get; } = SafeText(cause.Message, 512);
-    public int CompletedCount { get; } = completedCount;
 
     public static bool IsSourceFailure(Exception error)
         => error is IOException or UnauthorizedAccessException or InvalidDataException

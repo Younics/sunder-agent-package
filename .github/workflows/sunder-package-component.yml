@@ -126,7 +126,7 @@ jobs:
             test "$(python3 -B scripts/release/agent_release.py file-sha "$RUNNER_TEMP/agent-inputs/cold-inputs.json")" = "$INPUTS_SHA256"
             args=(--inputs "$RUNNER_TEMP/agent-inputs")
           fi
-          python3 -B scripts/ci/agent_ci.py prepare --work "$RUNNER_TEMP/composition" \
+          python3 -B scripts/ci/agent_ci.py prepare --native --work "$RUNNER_TEMP/composition" \
             --packages "$packages" "${args[@]}"
           python3 -B scripts/ci/agent_ci.py run --state "$RUNNER_TEMP/composition/ci-state.json" -- \
             python3 -B scripts/release/native-family.py compose-component "$PWD" "$RUNNER_TEMP/leaves" artifacts/candidate \

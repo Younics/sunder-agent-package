@@ -256,9 +256,11 @@ internal sealed partial class LocalUnixFileSystemPlatform : ILocalSecureFileSyst
             {
                 throw new LocalSecurePathException($"Path is not a directory: {path}");
             }
-            if (kind == LocalSecureNodeKind.RegularFile && metadata.LinkCount != 1)
+            if (kind == LocalSecureNodeKind.RegularFile)
             {
-                throw new LocalSecurePathException($"Hard-linked regular files are not supported by strict structured operations: {path}");
+                if (metadata.LinkCount != 1)
+                    throw new LocalSecurePathException($"Hard-linked regular files are not supported by strict structured operations: {path}");
+                LocalUnixNative.EnablePositionalIO(descriptor);
             }
             return new LocalSecureHandle(
                 safeHandle,

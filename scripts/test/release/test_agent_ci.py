@@ -27,6 +27,7 @@ import ci_platforms
 import bash_runtime
 import test_filesystems
 import project_scope
+import published_app
 
 fixture_setup = runpy.run_path(str(Path(__file__).with_name("release-inputs.fixture.py")))["ColdInputsTests"].setUp
 public_manifest = runpy.run_path(str(Path(__file__).with_name("release-inputs.fixture.py")))["ColdInputsTests"].public_manifest
@@ -136,17 +137,34 @@ class AgentCiTests(unittest.TestCase):
                 inventory.assert_not_called()
                 self.assertEqual(groups, [call.args[0][-1] for call in run.call_args_list])
 
-    def test_preparation_failure_cleans_temporary_state_and_does_not_report_unstarted_tests(self):
-        work = []
-        def fail(args):
-            work.append(args.work.parent)
-            raise ValueError("preparation failed")
-        args = argparse.Namespace(source=self.source, core=self.root / "sunder-core", mode="source", inputs=self.root, candidate=None)
-        with patch.object(ci, "generate_inventory"), patch.object(ci, "prepare", side_effect=fail), \
-                patch.object(test_lanes, "validate") as tests:
-            with self.assertRaisesRegex(ValueError, "preparation failed"): ci.validate(args)
-            tests.assert_not_called()
-        self.assertFalse(work[0].exists())
+    def test_family_validation_prepares_the_published_app_before_restore_and_cleans_up_on_failure(self):
+        inventory = self.source / "artifacts/reports/test-inventory.json"
+        inventory.parent.mkdir(parents=True)
+        project = "tests/Presentation.Tests.csproj"
+        inventory.write_text(json.dumps(dict(projects=[dict(path=project, owner="agent-family", modes=["source"])])))
+        def stage(destination, *, root):
+            self.assertEqual(self.source.resolve(), root)
+            app = destination / "published app"
+            app.mkdir(parents=True)
+            return app
+        for options in ([], ["--shared"], ["--published-app", str(self.root)], ["--builder-diagnostics"]):
+            argv = ["agent_ci.py", "validate", "--source", str(self.source), "--inputs", str(self.root), *options]
+            with self.subTest(options=options), patch.object(sys, "argv", argv), \
+                 patch.object(ci, "generate_inventory", return_value=inventory), \
+                 patch.object(published_app, "prepare", side_effect=stage) as download, \
+                 patch.object(ci, "prepare", side_effect=ValueError("preparation failed")) as prepare, \
+                 patch.object(test_lanes, "validate") as tests:
+                with self.assertRaisesRegex(ValueError, "preparation failed"): ci.main()
+                tests.assert_not_called()
+                args, = prepare.call_args.args
+                self.assertEqual([project] if "--shared" in options else ["Sunder.AgentPackage.slnx"], args.project)
+                if "--published-app" in options or "--builder-diagnostics" in options:
+                    download.assert_not_called()
+                    self.assertEqual(str(self.root) if "--published-app" in options else None, args.published_app)
+                else:
+                    download.assert_called_once()
+                    self.assertEqual(args.work.parent / "app" / "published app", args.published_app)
+                self.assertFalse(args.work.parent.exists())
 
     def test_native_smoke_passes_exact_preparation_arguments_under_bash_nounset(self):
         launcher = (SCRIPTS / "release/run-native-runtime-smoke.sh").read_text()
@@ -312,6 +330,42 @@ class AgentCiTests(unittest.TestCase):
                     ci.execute(state_path, ["dotnet", "build", "Sunder.AgentPackage.slnx", "--no-restore"])
                 run.assert_not_called()
             path.write_bytes(before)
+
+    def test_native_restore_binds_same_sdk_rid_graph_before_build_and_composition(self):
+        graph = self.root / "PortableRuntimeIdentifierGraph.json"
+        data = b'{\n  "runtimes": {}\n}\n'
+        owner = self.rows[0]["packageId"]
+        def run(command, **kwargs):
+            if "-getProperty:RuntimeIdentifierGraphPath" in command:
+                return subprocess.CompletedProcess(command, 0, str(graph) + "\n")
+            return subprocess.CompletedProcess(command, 0, json.dumps(dict(Items=dict(ProjectReference=[]))))
+        with patch.object(ci, "PORTABLE_GRAPH_SHA256", ci.inputs.sha(data)), \
+             patch.object(ci, "head", return_value=self.source_sha), patch.object(ci.subprocess, "run", side_effect=run) as calls, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            for native, raw in ((True, data), (False, data.replace(b"\n", b"\r\n"))):
+                graph.write_bytes(raw)
+                args = argparse.Namespace(source=self.source, work=self.root / f"native-{native}", mode="source",
+                                          packages=json.dumps([owner]), inputs=None, candidate=[], catalog=self.catalog_path,
+                                          native=native, release_leaf=None if native else self.root / "leaf")
+                calls.reset_mock()
+                ci.prepare(args)
+                state_path = args.work / "ci-state.json"
+                state, env = ci.context(state_path)
+                staged = args.work.resolve() / graph.name
+                restore, = [c.args[0] for c in calls.call_args_list if c.args[0][:2] == ["dotnet", "restore"]]
+                self.assertIn("-p:RuntimeIdentifierGraphPath=" + str(staged), restore)
+                self.assertEqual(str(staged), env["RuntimeIdentifierGraphPath"])
+                self.assertEqual(data, staged.read_bytes())
+                self.assertEqual(raw, graph.read_bytes())
+                staged.write_bytes(data + b" ")
+                with self.assertRaisesRegex(ValueError, "bytes changed"):
+                    ci.context(state_path)
+            graph.write_bytes(data.replace(b"{}", b'{"unexpected":{}}'))
+            args.work = self.root / "changed-graph"
+            calls.reset_mock()
+            with self.assertRaisesRegex(ValueError, "RID graph differs"):
+                ci.prepare(args)
+            self.assertFalse(any(c.args[0][:2] == ["dotnet", "restore"] for c in calls.call_args_list))
 
     def test_component_preparation_restores_only_its_graph(self):
         component = self.rows[1]
@@ -502,7 +556,9 @@ class AgentCiTests(unittest.TestCase):
                          {(row["rid"], row["package"], row["lane"]) for row in targets})
         full = ci_platforms.validation_targets([package], True)["include"]
         self.assertEqual(12, len(full))
-        self.assertEqual({"component", "family"}, {row["lane"] for row in full})
+        self.assertEqual({(rid, "", "family") for rid in ci_platforms.RIDS},
+                         {(row["rid"], row["package"], row["lane"]) for row in full[:6]})
+        self.assertEqual(targets, full[6:])
         self.assertEqual([], ci_platforms.validation_targets([], False)["include"])
 
     def test_scoped_source_archives_preserve_tested_payloads_and_reject_rebuilt_bytes(self):
@@ -513,7 +569,7 @@ class AgentCiTests(unittest.TestCase):
         inventory["packages"] = [dict(row, version=fixture["VERSION"]) for row in inventory["packages"]]
         row = inventory["packages"][0]
         state = dict(source=str(source), selectedPackages=[row["packageId"]])
-        target = source / Path(row["projectPath"]).parent / "bin/Release/net10.0"
+        target = source / Path(row["projectPath"]).parent / "bin/Release/net11.0"
         leaf = target / "sunder-targets/osx-arm64/sunder-dev"
         output = source / "artifacts/source-components"
         payload = next(leaf.rglob("*.dll"))

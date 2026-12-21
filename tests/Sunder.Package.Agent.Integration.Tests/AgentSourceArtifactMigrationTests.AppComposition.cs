@@ -49,15 +49,15 @@ public sealed partial class AgentSourceArtifactMigrationTests
         File.Copy(Path.Combine(BuilderSourceMigrationTests.FindRepository(), "tests/Sunder.Package.Agent.Tests/Fixtures/GeneratedAppViewProbe.cs.txt"), Path.Combine(probe, "Program.cs"));
         await File.WriteAllTextAsync(Path.Combine(probe, "Probe.csproj"), $$"""
             <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NuGetAudit>false</NuGetAudit></PropertyGroup>
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NuGetAudit>false</NuGetAudit></PropertyGroup>
               <ItemGroup>
-                <PackageReference Include="Avalonia.Headless" Version="12.1.4" />
-                <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+                <PackageReference Include="Avalonia.Headless" Version="12.2.2" />
+                <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
                 <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-                <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.13" />
+                <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
                 {{(family == "Mcp" ? "<PackageReference Include=\"Avalonia.AvaloniaEdit\" Version=\"12.0.0\" /><PackageReference Include=\"AvaloniaEdit.TextMate\" Version=\"12.0.0\" />" : "")}}
-                {{(family is "Subagents" or "Agent" ? "<PackageReference Include=\"Avalonia.Controls.ItemsRepeater\" Version=\"12.0.0\" /><PackageReference Include=\"LiveMarkdown.Avalonia\" Version=\"2.5.1\" />" : "")}}
-                {{string.Join("", new[] { name, "Sunder.Sdk", "Sunder.Sdk.Avalonia", "Microsoft.Extensions.Logging.Abstractions" }
+                {{(family is "Subagents" or "Agent" ? "<PackageReference Include=\"Avalonia.Controls.ItemsRepeater\" Version=\"12.0.0\" /><PackageReference Include=\"LiveMarkdown.Avalonia\" Version=\"3.2.0\" />" : "")}}
+                {{string.Join("", new[] { name, "Sunder.Sdk", "Sunder.Sdk.Avalonia" }
                     .Select(reference => $"<Reference Include=\"{reference}\" HintPath=\"{Escape(Path.Combine(output, reference + ".dll"))}\" />"))}}
               </ItemGroup>
             </Project>

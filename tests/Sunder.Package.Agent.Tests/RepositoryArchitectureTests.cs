@@ -1029,6 +1029,11 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent.Provider.Shared/ApiKeySettingsState.cs::ClearCredentialAsync",
             "Sunder.Package.Agent.Provider.Shared/ApiKeySettingsState.cs::SaveCredentialAsync",
             "Sunder.Package.Agent.Provider.Shared/UtilityModelSettingsState.cs::SaveUtilityModelAsync",
+            // Confirm closes once and delegates to the Skills mutation boundary
+            // or MCP job queue. Cancel observes discard failures locally; the
+            // Worker also expires any batch left by a disconnected view.
+            "Sunder.Package.Agent.Shared/Importing/ImportReview.cs::ConfirmAsync",
+            "Sunder.Package.Agent.Shared/Importing/ImportReview.cs::CancelAsync",
             "Sunder.Package.Agent.Skills/PackageViews/SkillSettingsViewModel.cs::DeleteSelectedSkillAsync",
             "Sunder.Package.Agent.Skills/PackageViews/SkillSettingsViewModel.cs::ImportCommonSkillFoldersAsync",
             "Sunder.Package.Agent.Skills/PackageViews/SkillSettingsViewModel.cs::ImportGitHubAsync",

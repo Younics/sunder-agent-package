@@ -38,11 +38,7 @@ public sealed class McpConfigurationCoordinator(
     public Task<McpConfigurationImportResult> ReloadAsync(CancellationToken cancellationToken = default)
         => syncService?.SyncAsync(cancellationToken) ?? Task.FromResult(new McpConfigurationImportResult(0, 0, []));
 
-    public Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default)
-        => importer.ImportCommonConfigurationsAsync(cancellationToken);
-
-    public Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default)
-        => importer.ImportFileAsync(filePath, cancellationToken);
+    internal McpEcosystemConfigurationImporter Imports => importer;
 
     private async Task<McpConfigurationImportResult> InitializeCoreAsync(CancellationToken cancellationToken)
     {

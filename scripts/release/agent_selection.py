@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import quote
+import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 import agent_cohort as cohort
@@ -161,6 +162,26 @@ def selected(plan):
 def run_destination():
     return dict(repository=REPOSITORY, runId=r.positive(int(os.environ["GITHUB_RUN_ID"])),
                 source=r.digest(os.environ["GITHUB_SHA"], 40), registryOrigin=r.origin(os.environ["REGISTRY_API_URL"]))
+
+
+def increased_versions(source, rows, before):
+    """Limit an automatic release to the package versions raised by this push."""
+    r.digest(before, 40)
+    r.require(before != "0" * 40, "Automatic releases require an existing main baseline")
+
+    def previous(path):
+        r.safe_relative(path)
+        return subprocess.check_output(["git", "show", f"{before}:{path}"], cwd=source)
+
+    inventory = r.decode(previous("packages.json"))["packages"]
+    paths = {row["packageId"]: row["projectPath"] for row in inventory}
+    r.require(len(paths) == len(inventory), "Duplicate package ID in main baseline")
+    eligible = []
+    for row in rows:
+        path = paths.get(row["packageId"])
+        if path is None or r.version(row["version"]) > r.version(r.project_version(ET.fromstring(previous(path)))):
+            eligible.append(row)
+    return eligible
 
 
 def release_scope(rows, remote):
@@ -506,9 +527,10 @@ def main():
         parser.error("--plan is required for " + args.action)
     source = args.source.resolve()
     if args.action == "dispatch":
-        remote = releases()
         rows = r.inventory(source)["packages"]
-        scope = release_scope(rows, remote)
+        if os.environ.get("GITHUB_EVENT_NAME") == "push":
+            rows = increased_versions(source, rows, r.load(Path(os.environ["GITHUB_EVENT_PATH"]))["before"])
+        scope = release_scope(rows, releases() if rows else [])
         work = scope["packages"]
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"owner={str(OWNER in work).lower()}\n")

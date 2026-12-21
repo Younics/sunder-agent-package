@@ -46,7 +46,11 @@ public sealed class SkillsManagementSourceMigrationTests
         SkillProjection imported;
         try
         {
-            imported = await ReadProjectionAsync(client.ImportTransferAsync(transferId));
+            var scan = await ReadProjectionAsync(client.PreviewTransferAsync(transferId));
+            Assert.Equal("Source Skill", Assert.Single(scan.Preview!.Items).Name);
+            Assert.Empty(store.ListSkills());
+            Assert.False(next.IsCompleted);
+            imported = await ReadProjectionAsync(client.ApplyImportAsync(scan.Preview.Id, [0]));
             Assert.True(await next.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         catch (Exception failure)
@@ -72,10 +76,16 @@ public sealed class SkillsManagementSourceMigrationTests
 
         var required = await Assert.ThrowsAsync<SunderRpcException>(() => client.DeleteAsync(string.Empty).AsTask());
         Assert.Equal("skills.owner.operation-failed", required.Error.Code);
-        var invalid = await Assert.ThrowsAsync<SunderRpcException>(() => client.ImportTransferAsync("invalid").AsTask());
+        var invalid = await Assert.ThrowsAsync<SunderRpcException>(() => client.PreviewTransferAsync("invalid").AsTask());
         Assert.Equal("skills.owner.operation-failed", invalid.Error.Code);
+        var badUrl = await Assert.ThrowsAsync<SunderRpcException>(() =>
+            client.PreviewGitHubAsync("https://private.example.invalid/token").AsTask());
+        Assert.Equal(SunderRpcErrorKind.Domain, badUrl.Error.Kind);
+        Assert.Equal("skills.owner.operation-failed", badUrl.Error.Code);
+        Assert.Contains("GitHub", badUrl.Error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private.example.invalid", badUrl.Error.Message, StringComparison.Ordinal);
         var unsafeId = await Upload(CreateArchive("../escape.txt", "not allowed"));
-        var unsafePath = await Assert.ThrowsAsync<SunderRpcException>(() => client.ImportTransferAsync(unsafeId).AsTask());
+        var unsafePath = await Assert.ThrowsAsync<SunderRpcException>(() => client.PreviewTransferAsync(unsafeId).AsTask());
         Assert.Equal("skills.owner.operation-failed", unsafePath.Error.Code);
         Assert.Null(await package.Context.Storage.Files.ReadAsync($"skill-import-transfers/{unsafeId}/manifest.json"));
         Assert.Single(store.ListSkills());

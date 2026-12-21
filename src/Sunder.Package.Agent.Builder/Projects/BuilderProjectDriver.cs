@@ -250,9 +250,8 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
             "-p:Configuration=" + configuration, "-p:RuntimeIdentifier=" + rid, "-nologo"],
             project.ProjectFolder, reporter, token).ConfigureAwait(false);
         var framework = result.StandardOutput.Trim();
-        if (!System.Text.RegularExpressions.Regex.IsMatch(framework, @"^net[1-9][0-9]\.0$", System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-                TimeSpan.FromSeconds(1)))
-            throw new InvalidDataException("Select one explicit supported .NET target framework in the project; Package Maker will not retarget it.");
+        if (framework != BuilderProjectDriverOutputs.SupportedFramework)
+            throw new InvalidDataException($"Set the project's TargetFramework to {BuilderProjectDriverOutputs.SupportedFramework} before building in Package Maker.");
         return project with { TargetFramework = framework };
     }
 

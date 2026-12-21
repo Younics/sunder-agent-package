@@ -39,7 +39,19 @@ public sealed class SkillRuntimeTransferTests
             var appContext = new TestContext(Path.Combine(root, "app"), files);
             using var gateway = new SkillAppRuntimeGateway(client, appContext);
 
-            var imported = await gateway.ImportLocalAsync(source);
+            // A second transfer finishes while the first is still reading its manifest.
+            SkillsApp::Sunder.Package.Agent.Shared.Importing.ImportPreview? preview = null;
+            files.OnNextRead = async () => preview = await gateway.PreviewLocalAsync(source);
+            await AssertOwnerOperationFailedAsync(() => gateway.PreviewLocalAsync(source));
+            Assert.NotNull(preview);
+            Assert.Equal("Transfer Test", Assert.Single(preview.Items).Name);
+            Assert.DoesNotContain(source, JsonSerializer.Serialize(preview), StringComparison.Ordinal);
+            Assert.Empty(store.ListSkills());
+            Assert.Empty(files.Paths);
+            await File.WriteAllTextAsync(Path.Combine(source, "resource.txt"), "changed since review");
+            var imported = await gateway.ApplyImportAsync(preview.Id, [0]);
+            await AssertOwnerOperationFailedAsync(() => gateway.ApplyImportAsync(preview.Id, [0]));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(store.ImportStagingRootPath));
 
             var skill = Assert.Single(imported);
             Assert.Null(skill.SourceUri);
@@ -50,6 +62,19 @@ public sealed class SkillRuntimeTransferTests
             Assert.NotEqual(source, client.LastTransferId);
             Assert.Matches("^[0-9a-f]{32}$", client.LastTransferId!);
             Assert.Empty(files.Paths);
+
+            // The transfer root has no folder name on the Worker. A plain
+            // SKILL.md must still have a stable identity across transfers.
+            await File.WriteAllTextAsync(Path.Combine(source, "SKILL.md"), "# Skill without front matter");
+            var unnamed = await gateway.PreviewLocalAsync(source);
+            var key = Assert.Single(unnamed.Items).Key;
+            Assert.Matches("^skill-[0-9a-f]{12}$", key);
+            Assert.Equal(key, Assert.Single(await gateway.ApplyImportAsync(unnamed.Id, [0])).SkillId);
+            var repeated = await gateway.PreviewLocalAsync(source);
+            Assert.Equal(key, Assert.Single(repeated.Items).Key);
+            Assert.True(repeated.Items[0].ReplacesExisting);
+            await gateway.DiscardImportAsync(repeated.Id);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(store.ImportStagingRootPath));
         }
         finally
         {
@@ -83,7 +108,7 @@ public sealed class SkillRuntimeTransferTests
                     archive.LongLength,
                     Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant())));
 
-            await AssertOwnerOperationFailedAsync(() => handler.ImportTransferAsync(transferId).AsTask());
+            await AssertOwnerOperationFailedAsync(() => handler.PreviewTransferAsync(transferId).AsTask());
 
             Assert.Empty(store.ListSkills());
             Assert.Empty(files.Paths);
@@ -118,7 +143,7 @@ public sealed class SkillRuntimeTransferTests
             await files.WriteAsync($"{transferRoot}/chunks/0000.bin", new byte[] { 1 });
             await files.WriteAsync($"{transferRoot}/manifest.json", System.Text.Encoding.UTF8.GetBytes(manifestJson));
 
-            await AssertOwnerOperationFailedAsync(() => handler.ImportTransferAsync(transferId).AsTask());
+            await AssertOwnerOperationFailedAsync(() => handler.PreviewTransferAsync(transferId).AsTask());
 
             Assert.Empty(files.Paths);
         }
@@ -150,7 +175,7 @@ public sealed class SkillRuntimeTransferTests
                 new HandlerRuntimeClient(handler),
                 new TestContext(Path.Combine(root, "app"), files));
 
-            await Assert.ThrowsAsync<IOException>(() => gateway.ImportLocalAsync(source));
+            await Assert.ThrowsAsync<IOException>(() => gateway.PreviewLocalAsync(source));
 
             Assert.Empty(files.Paths);
         }
@@ -210,6 +235,9 @@ public sealed class SkillRuntimeTransferTests
         {
             var transferId = Guid.NewGuid().ToString("N");
             var stagingParent = Path.Combine(root, "skill-transfer");
+            var abandonedReview = Path.Combine(root, "skill-import", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(abandonedReview);
+            await File.WriteAllTextAsync(Path.Combine(abandonedReview, "SKILL.md"), "unconfirmed");
             var staging = Path.Combine(stagingParent, transferId);
             var archive = Path.Combine(stagingParent, transferId + ".zip");
             var unrelated = Path.Combine(stagingParent, "keep.txt");
@@ -226,6 +254,7 @@ public sealed class SkillRuntimeTransferTests
                 context);
             await handler.OrphanedTransferCleanup.WaitAsync(TimeSpan.FromSeconds(3));
 
+            Assert.False(Directory.Exists(abandonedReview));
             Assert.False(Directory.Exists(staging));
             Assert.False(File.Exists(archive));
             Assert.True(File.Exists(unrelated));
@@ -288,14 +317,18 @@ public sealed class SkillRuntimeTransferTests
         public string? LastTransferId { get; private set; }
         public ValueTask<SunderContent> QueryAsync(CancellationToken cancellationToken = default)
             => handler.QueryAsync(cancellationToken);
-        public ValueTask<SunderContent> ImportGitHubAsync(string url, CancellationToken cancellationToken = default)
-            => handler.ImportGitHubAsync(url, cancellationToken);
-        public ValueTask<SunderContent> ImportCommonAsync(CancellationToken cancellationToken = default)
-            => handler.ImportCommonAsync(cancellationToken);
-        public ValueTask<SunderContent> ImportTransferAsync(string transferId, CancellationToken cancellationToken = default)
+        public ValueTask<SunderContent> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default)
+            => handler.PreviewGitHubAsync(url, cancellationToken);
+        public ValueTask<SunderContent> PreviewCommonAsync(CancellationToken cancellationToken = default)
+            => handler.PreviewCommonAsync(cancellationToken);
+        public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => handler.ApplyImportAsync(id, indexes, cancellationToken);
+        public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+            => handler.DiscardImportAsync(id, cancellationToken);
+        public ValueTask<SunderContent> PreviewTransferAsync(string transferId, CancellationToken cancellationToken = default)
         {
             LastTransferId = transferId;
-            return handler.ImportTransferAsync(transferId, cancellationToken);
+            return handler.PreviewTransferAsync(transferId, cancellationToken);
         }
         public ValueTask DeleteAsync(string skillId, CancellationToken cancellationToken = default)
             => handler.DeleteAsync(skillId, cancellationToken);
@@ -343,10 +376,16 @@ public sealed class SkillRuntimeTransferTests
         private int _writeCount;
         public int? FailAfterWriteCall { get; init; }
         public IReadOnlyCollection<string> Paths => _files.Keys;
-        public Task<byte[]?> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
+        public Func<Task>? OnNextRead { get; set; }
+        public async Task<byte[]?> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
         {
             ValidatePath(relativePath);
-            return Task.FromResult(_files.TryGetValue(relativePath, out var value) ? value.ToArray() : null);
+            if (OnNextRead is { } next)
+            {
+                OnNextRead = null;
+                await next();
+            }
+            return _files.TryGetValue(relativePath, out var value) ? value.ToArray() : null;
         }
         public Task WriteAsync(string relativePath, ReadOnlyMemory<byte> contents, CancellationToken cancellationToken = default)
         {

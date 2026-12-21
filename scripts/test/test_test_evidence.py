@@ -436,13 +436,26 @@ public class Outer {
           export -f jq dotnet
           "$BASH" "$1"
         '''
-        result = subprocess.run(bash_runtime.command("-c", script, "inventory-fixture", SCRIPT.with_name("generate-test-inventory.sh")),
-                                env={**os.environ, "INVENTORY_FIXTURE_METADATA": str(self.root)}, capture_output=True, text=True)
+        def generate():
+            return subprocess.run(bash_runtime.command("-c", script, "inventory-fixture", SCRIPT.with_name("generate-test-inventory.sh")),
+                                  env={**os.environ, "INVENTORY_FIXTURE_METADATA": str(self.root)}, capture_output=True, text=True)
+
+        result = generate()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         inventory = json.loads(result.stdout)
         self.assertEqual(projects, [row["path"] for row in inventory["projects"]])
         self.assertEqual(expected, [row["sources"] for row in inventory["projects"]])
         self.assertGreater(len(result.stdout), 100000)
+        # A bad second project must fail the entire inventory, even after a valid first row.
+        for field, invalid in (("SunderTestLanes", "PackageCompatibility"), ("SunderTestPackageMode", "unknown"),
+                               ("SunderTestCapabilities", "None;unknown"), ("SunderTestOwner", "unknown")):
+            with self.subTest(field=field):
+                bad = dict(value, Properties={**value["Properties"], field: invalid})
+                (self.root / "metadata-1.json").write_text(json.dumps(bad))
+                result = generate()
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("", result.stdout)
+                self.assertIn(projects[1], result.stderr)
 
     def test_result_definition_and_execution_completeness(self):
         path = self.results / "Fixture.Tests.trx"

@@ -245,10 +245,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
         private void CopyOutputs()
         {
-            CopyDirectory(Path.Combine(source, "bin", CanonicalPackageRoles.Configuration, "net10.0"),
-                Path.Combine(fixture, "bin", CanonicalPackageRoles.Configuration, "net10.0"));
-            CopyDirectory(Path.Combine(source, "obj", CanonicalPackageRoles.Configuration, "net10.0/sunder-analysis"),
-                Path.Combine(fixture, "obj", CanonicalPackageRoles.Configuration, "net10.0/sunder-analysis"));
+            CopyDirectory(Path.Combine(source, "bin", CanonicalPackageRoles.Configuration, "net11.0"),
+                Path.Combine(fixture, "bin", CanonicalPackageRoles.Configuration, "net11.0"));
+            CopyDirectory(Path.Combine(source, "obj", CanonicalPackageRoles.Configuration, "net11.0/sunder-analysis"),
+                Path.Combine(fixture, "obj", CanonicalPackageRoles.Configuration, "net11.0/sunder-analysis"));
             foreach (var (file, bytes) in evidence)
                 if (bytes is not null)
                     File.WriteAllBytes(Path.Combine(fixture, file), file == "sunder-contracts.lock.json" ? _fixtureLock ?? bytes : bytes);

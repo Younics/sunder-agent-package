@@ -53,7 +53,7 @@ before executing, without downloading a second copy alongside the producer ZIPs.
 It does not call `GetSunderPackageRoleInputs` after Build: that target depends on
 Build. The only SDK source is the declared public NuGet feed.
 
-The producer invokes `agent_ci.py prepare` before its first Build. It allocates a
+The producer invokes `agent_ci.py prepare --native` before its first Build. It allocates a
 new isolated Sunder home/cache, validates automatically resolved candidates/catalog
 against the committed locks, hydrates through the published Build package, and routes
 Build through that same prepared state. All six producers and composition restore
@@ -152,7 +152,10 @@ the projected native library; a host or cache fallback is not acceptance. The
 Browser release opens a loopback page through the owner-only Worker stream in a
 supervised App process. Development and installed acceptance both check the
 selected source, the live native document, input hand-back, reattachment and
-profile retirement. Linux runs this probe under D-Bus and Xvfb with WebKitGTK.
+profile retirement. The probe also calls the Browser tool through Agent, verifies
+the screenshot bytes against the reported digest and sends an arrow key to a
+local test page. The page must report the resulting change, and closing it must
+restore the original tab. Linux runs this probe under D-Bus and Xvfb with WebKitGTK.
 The six leaf jobs separately run the Chromium-backed tool and view tests against
 the role bytes retained for composition. The
 Worker runtime under test and the installed-size ceiling are pinned in
@@ -207,6 +210,10 @@ The report binds the exact Local and Docker archives and the published
 chat-provider fixture to the same Hub install evidence as the Shell and Agent
 archives. It records that both installed execution targets registered their
 Live Commands providers in that session.
+Shell 2.4.0 and later use the .NET 11 releases of Local, Docker and LM Studio
+at 2.4.0. Earlier receipts retain Local and Docker 2.2.1 and LM Studio 2.1.1.
+All three archives must match their Listed Hub versions and canonical GitHub
+assets, including when staged together in a single approved release.
 
 Each RID exports `native-installed-<rid>.json` and `.tar.gz`. Strict raw-tar membership,
 report hashes, policy authority, metric identities/budgets and exact source/archive/
@@ -217,13 +224,20 @@ update and deployed recovery acceptance remain additional gates.
 
 ## Fan-in prerequisites and execution
 
-Before composing a selected package, `agent_ci.py prepare` explicitly restores its
+Before composing a selected package, `agent_ci.py prepare --native` explicitly restores its
 canonical project with the same declared SDK and dependency locks used by the
-producers, including all declared RID graphs. The equivalent NuGet restore is:
+producers, including all declared RID graphs. Both this preparation and
+`validate --release-leaf` copy the SDK's `PortableRuntimeIdentifierGraph.json`
+into the private work directory before restore. Windows ships this file with CRLF.
+Preparation converts CRLF to LF and checks the resulting bytes against
+`PORTABLE_GRAPH_SHA256` in `scripts/ci/agent_ci.py`. Review that digest when
+updating `global.json`. The prepared commands use this copy throughout; Core
+still checks the complete restored graph for each RID. The equivalent NuGet restore is:
 
 ```sh
 dotnet restore <canonical-project.csproj> --locked-mode --configfile NuGet.Config \
-  -p:Configuration=Release -p:ContinuousIntegrationBuild=true
+  -p:Configuration=Release -p:ContinuousIntegrationBuild=true \
+  -p:RuntimeIdentifierGraphPath="$work/PortableRuntimeIdentifierGraph.json"
 ```
 
 Then `compose-component` validates all six retained leaves and packs the package once.

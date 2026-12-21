@@ -96,7 +96,7 @@ public sealed class AgentCatalogSourceMigrationTests
             semanticProbes = await AgentSourceArtifactMigrationTests.BuildRoleProbes(snapshot, runtime,
                 "MemoryRoleLocalProbes.cs.txt", output: output);
             semanticProbePath = Path.Combine(root, family + "Probes/bin", BuilderSourceMigrationTests.FixtureConfiguration,
-                "net10.0/Sunder.Package.Agent.Memory.Semantic.SemanticProbes.dll");
+                "net11.0/Sunder.Package.Agent.Memory.Semantic.SemanticProbes.dll");
             semanticProbeBytes = File.ReadAllBytes(semanticProbePath);
         }
         var probe = await AgentSourceArtifactMigrationTests.BuildRoleProbes(snapshot, runtime, fixture,
@@ -186,9 +186,10 @@ public sealed class AgentCatalogSourceMigrationTests
             File.WriteAllText(Path.Combine(root, "Probe.cs"), ProbeSource);
             File.WriteAllText(Path.Combine(root, "Catalog.csproj"), $$"""
                 <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>AgentCatalogSource</AssemblyName><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><LangVersion>14</LangVersion><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-                  <ItemGroup><Reference Include="Sunder.Sdk" HintPath="{{SecurityElement.Escape(typeof(ISunderRpcClient).Assembly.Location)}}" />
-                    <Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions" HintPath="{{SecurityElement.Escape(typeof(Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructorAttribute).Assembly.Location)}}" /></ItemGroup>
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework><AssemblyName>AgentCatalogSource</AssemblyName><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><LangVersion>15</LangVersion><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="Sunder.Sdk" HintPath="{{SecurityElement.Escape(typeof(ISunderRpcClient).Assembly.Location)}}" />
+                  </ItemGroup>
                 </Project>
                 """);
             await BuilderSourceMigrationTests.Run(root, "restore", "Catalog.csproj", "--disable-parallel");

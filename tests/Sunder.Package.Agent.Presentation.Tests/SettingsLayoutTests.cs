@@ -1,15 +1,23 @@
 extern alias BuilderApp;
+extern alias LocalApp;
 extern alias McpApp;
 
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AvaloniaEdit;
 using BuilderApp::Sunder.Package.Agent.Builder;
+using LocalApp::Sunder.Package.Agent.Execution.Local;
 using McpApp::Sunder.Package.Agent.Mcp;
 using McpApp::Sunder.Package.Agent.Mcp.Services;
+using System.Reflection;
+using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
+using Sunder.Sdk.Notifications;
 using SettingsTaskQueueFixture = Sunder.Package.Agent.Tests.SettingsTaskQueueFixture;
 using Xunit;
 
@@ -17,6 +25,84 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed partial class SettingsLayoutTests
 {
+    [AvaloniaFact]
+    public async Task LocalAppManagementRequiresAnExplicitClickAndNeverAssumesAccess()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var model = CreateLocalModel();
+        await model.InitializeAsync();
+        Assert.True(model.IsReady);
+        var permissions = new ManagementPermissions();
+        using var view = new LocalExecutionSettingsView(model, scope.Context, NullPackageNotificationService.Instance, permissions);
+        var window = new Window { Content = view, Width = 420, Height = 1080 };
+        window.Show();
+        try
+        {
+            var section = view.FindControl<Border>("AppManagementSection")!;
+            var button = view.FindControl<Button>("AppManagementButton")!;
+            Assert.False(section.IsVisible);
+            window.Content = null;
+            permissions.Available = true;
+            window.Content = view;
+            window.UpdateLayout();
+            Assert.True(section.IsVisible);
+            Assert.Equal((0, 0), (permissions.Requests, permissions.Launches));
+            UiCapture.Save(window, "local-app-management");
+            Click(window, "Set up App Management");
+            Assert.Equal((1, 0), (permissions.Requests, permissions.Launches));
+            Assert.Equal("Review in System Settings", button.Content);
+            Click(window, "Review in System Settings");
+            Assert.Equal((1, 1), (permissions.Requests, permissions.Launches));
+            view.Dispose();
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal((1, 1), (permissions.Requests, permissions.Launches));
+        }
+        finally { window.Close(); }
+    }
+
+    private static LocalExecutionSettingsViewModel CreateLocalModel()
+    {
+        var constructor = typeof(LocalExecutionSettingsViewModel).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
+        return (LocalExecutionSettingsViewModel)constructor.Invoke([
+            DispatchProxy.Create(constructor.GetParameters()[0].ParameterType, typeof(LocalSettingsObserver))]);
+    }
+
+    public class LocalSettingsObserver : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+            => method?.Name == "GetSettingsAsync"
+                ? ValueTask.FromResult(new LocalExecutionOperationResponse("300",
+                    [new("detected", "POSIX sh", "/synthetic/bin/sh", "posix-sh", true)],
+                    [new("custom", "Custom shell", "/synthetic/bin/custom", "custom", false)], 1))
+                : throw new NotSupportedException("The layout fixture cannot mutate or execute anything.");
+    }
+
+    private sealed class ManagementPermissions : IPackageSystemPermissions
+    {
+        private static readonly SystemPermissionTarget Target = new(SystemPermission.AppManagement);
+        internal bool Available;
+        internal int Requests, Launches;
+        public ValueTask<SystemPermissionResult> CheckAsync(SystemPermissionTarget target, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(Target, target);
+            return ValueTask.FromResult(new SystemPermissionResult(target,
+                Available ? SystemPermissionStatus.Unknown : SystemPermissionStatus.Unavailable, Requests > 0, Available));
+        }
+        public async ValueTask<IReadOnlyList<SystemPermissionResult>> RequestAsync(IReadOnlyList<SystemPermissionTarget> targets,
+            bool afterAccessDenied = false, CancellationToken cancellationToken = default)
+        {
+            Assert.False(afterAccessDenied);
+            Requests++;
+            return [await CheckAsync(Assert.Single(targets), cancellationToken)];
+        }
+        public ValueTask<bool> OpenSettingsAsync(SystemPermissionTarget target, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(Target, target);
+            Launches++;
+            return ValueTask.FromResult(true);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(McpConnectionStatusKind.Connected, "Connected", "Connected, but the server returned no tools.")]
     [InlineData(McpConnectionStatusKind.Error, "Tool discovery failed.", "")]
@@ -97,6 +183,29 @@ public sealed partial class SettingsLayoutTests
     }
 
     [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task McpDiscoveryDiscardsLateResultsAfterDisposalOrNavigation(bool dispose)
+    {
+        var gateway = new SettingsLayoutFixtures.McpGateway();
+        using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
+        using var model = new AgentMcpSettingsViewModel(gateway, jobs);
+        await model.InitializeAsync();
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.HoldReads = hold.Task;
+        var scan = model.ImportCommonConfigurationsCommand.ExecuteAsync(null);
+        Assert.False(scan.IsCompleted);
+        if (dispose) model.Dispose();
+        else model.CreateServerCommand.Execute(null);
+        hold.SetResult();
+        await scan.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(model.Review);
+        Assert.Null(gateway.Imported);
+        Assert.Equal(1, gateway.Discards);
+        if (!dispose) Assert.True(model.IsEditorActive);
+    }
+
+    [AvaloniaTheory]
     [InlineData(360)]
     [InlineData(620)]
     [InlineData(1000)]
@@ -133,9 +242,22 @@ public sealed partial class SettingsLayoutTests
             await model.ImportCommonConfigurationsCommand.ExecuteAsync(null);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             Assert.Null(view.FindControl<TextBlock>("McpOperationStatus"));
-            Assert.Contains("Imported 2", Assert.Single(queue.ListTasks()).StatusText, StringComparison.Ordinal);
+            Assert.Contains("Found 2", Assert.Single(queue.ListTasks()).StatusText, StringComparison.Ordinal);
+            Assert.Null(gateway.Imported);
+            var review = model.Review!;
+            Assert.Contains("credential", review.Details, StringComparison.Ordinal);
+            var choices = ReviewChoices(window, 2);
+            ClickControl(window, choices[0]);
+            Assert.Equal("1 of 2 selected", review.SelectionCount);
+            UiCapture.Save(window, $"review-mcp-{width:0}");
+            await review.ConfirmCommand.ExecuteAsync(null);
+            Assert.Equal([1], gateway.Imported);
+            Assert.Null(model.Review);
             await model.ImportConfigurationFileAsync("/synthetic/config.json");
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Assert.Single(model.Review!.Items);
+            await model.Review.CancelCommand.ExecuteAsync(null);
+            Assert.Equal(1, gateway.Discards);
             Assert.Contains(queue.ListTasks(), task => task.StatusText.Contains("Imported 1", StringComparison.Ordinal));
             Assert.Equal(2, Grid.GetRow(imports));
             Assert.Equal(1, gateway.CommonImports);
@@ -199,7 +321,21 @@ public sealed partial class SettingsLayoutTests
             Assert.Contains(common.GetVisualAncestors(), control => control.Name == "SkillListPane");
             await model.ImportCommonSkillFoldersCommand.ExecuteAsync(null);
             Assert.True(model.IsListActive);
-            Assert.True(view.FindControl<TextBlock>("SkillOperationStatus")!.IsEffectivelyVisible);
+            var review = model.Review!;
+            Assert.True(review.HasConflict);
+            Assert.False(review.ConfirmCommand.CanExecute(null));
+            var choices = ReviewChoices(window, 3);
+            UiCapture.Save(window, $"review-skills-{width:0}");
+            Click(window, "Unselect all");
+            Assert.All(choices, choice => Assert.False(choice.IsChecked));
+            Assert.False(review.ConfirmCommand.CanExecute(null));
+            Click(window, "Select all");
+            Assert.All(choices, choice => Assert.True(choice.IsChecked));
+            Assert.True(review.HasConflict);
+            ClickControl(window, choices[0]);
+            Assert.True(review.ConfirmCommand.CanExecute(null));
+            await review.CancelCommand.ExecuteAsync(null);
+            Assert.Null(model.Review);
             model.NewSkillCommand.Execute(null);
             window.UpdateLayout();
             var detail = view.FindControl<Border>("SkillDetailPane")!;
@@ -221,6 +357,35 @@ public sealed partial class SettingsLayoutTests
             UiCapture.Save(window, $"skills-import-{width:0}");
         }
         finally { window.Close(); }
+    }
+
+    private static void Click(Window window, string label)
+    {
+        window.UpdateLayout();
+        var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+            button => button.IsEffectivelyVisible && Equals(button.Content, label));
+        ClickControl(window, button);
+    }
+
+    private static void ClickControl(Window window, Control control)
+    {
+        var center = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(center, MouseButton.Left);
+        window.MouseUp(center, MouseButton.Left);
+    }
+
+    private static CheckBox[] ReviewChoices(Window window, int count)
+    {
+        window.UpdateLayout();
+        var controls = window.GetVisualDescendants().OfType<Control>().Where(c => c.IsEffectivelyVisible).ToArray();
+        var choices = controls.OfType<CheckBox>().ToArray();
+        Assert.Equal(count, choices.Length);
+        foreach (var label in new[] { "Select all", "Unselect all", "Cancel", "Import selected" })
+        {
+            var button = Assert.Single(controls.OfType<Button>(), b => Equals(b.Content, label));
+            Assert.InRange(button.Bounds.Width, 1, window.Bounds.Width);
+        }
+        return choices;
     }
 
     [AvaloniaTheory]

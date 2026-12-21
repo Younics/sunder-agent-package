@@ -4,6 +4,8 @@ extern alias SkillsApp;
 
 using BuilderApp::Sunder.Package.Agent.Builder;
 using Mcp = McpApp::Sunder.Package.Agent.Mcp;
+using McpPreview = McpApp::Sunder.Package.Agent.Shared.Importing.ImportPreview;
+using SkillPreview = SkillsApp::Sunder.Package.Agent.Shared.Importing.ImportPreview;
 using ParsedMcpServerConfiguration = McpApp::Sunder.Package.Agent.Mcp.ParsedMcpServerConfiguration;
 using McpApp::Sunder.Package.Agent.Mcp.Runtime;
 using McpApp::Sunder.Package.Agent.Mcp.Services;
@@ -44,10 +46,27 @@ internal static class SettingsLayoutFixtures
             return value;
         }
         public Task<McpConfigurationImportResult> InitializeAsync(CancellationToken cancellationToken = default) => Task.FromResult(new McpConfigurationImportResult(0, 0, []));
-        public Task<McpConfigurationImportResult> ImportCommonAsync(CancellationToken cancellationToken = default)
-        { CommonImports++; return Task.FromResult(new McpConfigurationImportResult(2, 0, [])); }
-        public Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default)
-        { FileImports++; return Task.FromResult(new McpConfigurationImportResult(1, 0, [])); }
+        public IReadOnlyList<int>? Imported { get; private set; }
+        public int Discards { get; private set; }
+        public Task<McpPreview> PreviewCommonAsync(CancellationToken cancellationToken = default)
+        {
+            CommonImports++;
+            return ReturnSnapshot(new McpPreview(Guid.NewGuid(), [
+                new("calendar", "calendar", ".claude/mcp.json", false),
+                new("docs", "docs", "opencode/opencode.jsonc", true)
+            ], 1, true));
+        }
+        public Task<McpPreview> PreviewFileAsync(string filePath, CancellationToken cancellationToken = default)
+        {
+            FileImports++;
+            return Task.FromResult(new McpPreview(Guid.NewGuid(), [new("local", "local", "config.json", false)]));
+        }
+        public Task<McpConfigurationImportResult> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+        {
+            Imported = indexes;
+            return Task.FromResult(new McpConfigurationImportResult(indexes.Count, 0, []));
+        }
+        public Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default) { Discards++; return Task.CompletedTask; }
         public Task<McpEditorDocument> LoadDocumentAsync(string serverId, CancellationToken cancellationToken = default)
         {
             var server = Servers.Single(server => server.ServerId == serverId);
@@ -89,9 +108,16 @@ internal static class SettingsLayoutFixtures
     {
         public event Action? SkillsChanged { add { } remove { } }
         public Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<InstalledSkillRecord>>([]);
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportCommonAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<InstalledSkillRecord>>([]);
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportGitHubAsync(string url, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<InstalledSkillRecord>> ImportLocalAsync(string folderPath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<SkillPreview> PreviewCommonAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new SkillPreview(Guid.NewGuid(), [
+                new("docs", "Documentation", "~/.agents/skills/docs", true),
+                new("docs", "Documentation", "~/.claude/skills/docs", true),
+                new("charts", "Charts", "~/.config/opencode/skills/charts", false)]));
+        public Task<SkillPreview> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<SkillPreview> PreviewLocalAsync(string folderPath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task DeleteAsync(string skillId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

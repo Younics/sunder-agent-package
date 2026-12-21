@@ -36,10 +36,13 @@
       <_AgentNativeHookReferences Remove="@(_QualifiedHost);@(_QualifiedAppHook)" MatchOnMetadata="Filename" />
       <_AgentNativeHookReferences Include="@(_QualifiedAppHook)" />
     </ItemGroup>
+    <!-- Match CoreCompile's reference-unification policy when the shipped
+         Avalonia assemblies reference an earlier System.Runtime. -->
     <Csc Sources="@(_AgentNativeAppHookSource)"
          References="@(_AgentNativeHookReferences)" OutputAssembly="$(TargetDir)agent-native-app-hook/Sunder.App.Tests.dll"
-          TargetType="Library" TargetFramework="$(TargetFramework)" LangVersion="$(LangVersion)" Nullable="$(Nullable)" DefineConstants="$(_AgentNativeHookConstants)"
-         NoConfig="true" NoLogo="true" NoStandardLib="true" Deterministic="true" TreatWarningsAsErrors="true"
+         TargetType="Library" TargetFramework="$(TargetFramework)" LangVersion="$(LangVersion)" Nullable="$(Nullable)" DefineConstants="$(_AgentNativeHookConstants)"
+         NoConfig="true" NoLogo="true" NoStandardLib="true" Deterministic="true"
+         DisabledWarnings="$(NoWarn)" TreatWarningsAsErrors="true"
          ToolExe="$(CscToolExe)" ToolPath="$(CscToolPath)" />
   </Target>
   <Target Name="RecordNativeAppLaunchPath" AfterTargets="BuildAgentNativeAppRpcStartupHook"

@@ -309,10 +309,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         CancellationToken cancellationToken, Guid runId, long runRevision)
     {
         var promptTurns = BuildPromptTurns(AgentToolNotice.ExcludeFromPrompt(turns), activeUserTurnId, useBoundedHistoricalWindow);
-        var activeIndex = promptTurns.ToList().FindIndex(turn => turn.TurnId == activeUserTurnId);
-        var newestImage = promptTurns.Skip(activeIndex < 0 ? promptTurns.Count : activeIndex).Where(turn => turn.RunId == runId && turn.RunRevision == runRevision)
-            .SelectMany(turn => turn.Items.OrderBy(item => item.SequenceNumber))
-            .LastOrDefault(item => AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is not null)?.ItemId;
+        var newestImage = FindNewestToolImage(promptTurns, activeUserTurnId, runId, runRevision);
         var messages = new List<ChatMessage>(promptTurns.Count);
         foreach (var turn in promptTurns)
         {
@@ -467,21 +464,8 @@ internal sealed partial class AgentPromptPreparationPipeline(
                     break;
 
                 case AgentTurnItemKind.ToolResult when !string.IsNullOrWhiteSpace(item.CallId):
-                    var resultText = BuildToolResultContent(item) + _sessionContextProjectionService?.DescribeInterruptedDelegation(item);
-                    if (AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is { } image)
-                    {
-                        var label = image.Kind == AgentAttachmentKind.Pdf ? "PDF" : "Image";
-                        DataContent? part = null;
-                        if (item.ItemId == newestToolImage)
-                        {
-                            try { part = await BuildToolImageAsync(turn, item, image, runCapabilities, cancellationToken).ConfigureAwait(false); }
-                            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
-                            { resultText += $"\n[{label} unavailable: stored bytes could not be validated or read.]"; }
-                        }
-                        contents.Add(new FunctionResultContent(item.CallId, part is null ? resultText + $"\n[{label} not included: historical or unsupported for this model.]"
-                            : (object)new List<AIContent> { new TextContent(resultText), part }));
-                    }
-                    else contents.Add(new FunctionResultContent(item.CallId, resultText));
+                    contents.Add(await BuildToolResultAsync(turn, item, item.ItemId == newestToolImage,
+                        runCapabilities, cancellationToken).ConfigureAwait(false));
                     break;
 
                 case AgentTurnItemKind.Attachment:
@@ -499,23 +483,6 @@ internal sealed partial class AgentPromptPreparationPipeline(
             MessageId = turn.TurnId.ToString("N"),
             CreatedAt = turn.CreatedAtUtc,
         };
-    }
-
-    private async Task<DataContent?> BuildToolImageAsync(AgentTurnRecord turn, AgentTurnItemRecord item, AgentAttachmentMetadata image,
-        AgentProviderRunCapabilities capabilities, CancellationToken token)
-    {
-        if (_attachmentStore is null || !SupportsAttachmentInput(capabilities, image.Kind) || turn.RunId is not { } run) return null;
-        var prefix = turn.SessionId.ToString("N") + "/" + AgentToolService.ToolImageOwner(run, item.CallId!).ToString("N") + "/";
-        if (!image.StorageRelativePath.StartsWith(prefix, StringComparison.Ordinal)
-            || image.StorageRelativePath.AsSpan(prefix.Length).IndexOfAny('/', '\\') >= 0)
-            throw new InvalidDataException("Tool attachment belongs to a different session/call.");
-        var bytes = await _attachmentStore.ReadToolImageAsync(image, token).ConfigureAwait(false);
-        if (bytes.LongLength != image.SizeBytes || Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != image.Sha256)
-            throw new InvalidDataException("Stored tool image integrity mismatch.");
-        if (Sunder.Package.Agent.Protocol.AgentToolMedia.DetectType(bytes) != image.MediaType)
-            throw new InvalidDataException("Stored tool attachment has a different media type.");
-        if (image.MediaType == "image/png") AgentToolService.ValidateToolPng(bytes);
-        return new DataContent(bytes, image.MediaType) { Name = image.FileName };
     }
 
     private async Task<AIContent> BuildAttachmentContentAsync(
@@ -575,8 +542,8 @@ internal sealed partial class AgentPromptPreparationPipeline(
             return JsonSerializer.Deserialize<AgentAttachmentMetadata>(item.StructuredPayloadJson) is { } metadata
                 ? metadata with
                 {
-                    FileName = AgentAttachmentService.NormalizeDisplayFileName(metadata.FileName),
-                    MediaType = AgentAttachmentService.NormalizeDisplayMediaType(metadata.MediaType),
+                    FileName = AgentAttachmentUploadRules.NormalizeDisplayFileName(metadata.FileName),
+                    MediaType = AgentAttachmentUploadRules.NormalizeDisplayMediaType(metadata.MediaType),
                 }
                 : null;
         }
@@ -685,59 +652,6 @@ internal sealed partial class AgentPromptPreparationPipeline(
                 ["value"] = argumentsJson,
             };
         }
-    }
-
-    private static string BuildToolResultContent(AgentTurnItemRecord item)
-    {
-        var outputContent = AgentToolService.GetStructuredResultText(item.StructuredPayloadJson, item.TextContent) ?? string.Empty;
-        var status = item.ToolExecutionStatus == AgentToolExecutionStatus.Ambiguous
-            ? AgentToolExecutionStatus.Ambiguous
-            : item.ToolExecutionStatus == AgentToolExecutionStatus.Failed
-              || item.ToolExecutionStatus is null && item.IsError
-                ? AgentToolExecutionStatus.Failed
-                : AgentToolExecutionStatus.Completed;
-
-        var builder = new StringBuilder();
-        var operationStatus = Sunder.Package.Agent.Shared.Presentation.ToolOperationPresentation.Read(item.PresentationPayloadJson);
-        if (operationStatus is not null)
-        {
-            builder.AppendLine("[Tool request returned; operation outcome is in the untrusted result below.]");
-            if (status == AgentToolExecutionStatus.Ambiguous) builder.AppendLine("Effects may have occurred. Observe the original operation; never replay its mutation.");
-            else if (status == AgentToolExecutionStatus.Failed) builder.AppendLine("Do not report this invocation as successful.");
-            return builder.AppendLine("--- Untrusted tool output ---").Append(outputContent.Trim()).ToString().TrimEnd();
-        }
-        builder.Append("[Sunder execution status: ")
-            .Append(status.ToString().ToUpperInvariant())
-            .AppendLine("]");
-        builder.AppendLine(status switch
-        {
-            AgentToolExecutionStatus.Ambiguous => "Effects may have occurred. Verify current state before retrying and disclose this uncertainty with any later verification.",
-            AgentToolExecutionStatus.Failed => "Do not report this invocation as successful.",
-            _ => "The host recorded this invocation as completed.",
-        });
-
-        var untrusted = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(item.ResultSummary))
-        {
-            untrusted.Append("Summary: ").AppendLine(item.ResultSummary.Trim());
-        }
-        if (!string.IsNullOrWhiteSpace(item.ErrorCode))
-        {
-            untrusted.Append("Error code: ").AppendLine(item.ErrorCode.Trim());
-        }
-        if (!string.IsNullOrWhiteSpace(outputContent))
-        {
-            if (untrusted.Length > 0)
-            {
-                untrusted.AppendLine();
-            }
-            untrusted.Append(outputContent.Trim());
-        }
-        if (untrusted.Length > 0)
-        {
-            builder.AppendLine().AppendLine("--- Untrusted tool output ---").Append(untrusted.ToString().TrimEnd());
-        }
-        return builder.ToString().TrimEnd();
     }
 
     private static int FindTurnIndex(IReadOnlyList<AgentTurnRecord> turns, Guid turnId)

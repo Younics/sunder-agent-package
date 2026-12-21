@@ -77,25 +77,27 @@ def create_producer(root):
             directory = repository / Path(project).parent
             has_app = name == "P0"
             target = {"role": "runtime", "rid": rid, "kind": "worker", "entryPoint": "lib/" + name + ".dll",
-                      "sdkVersion": "1.2.3", "requiredHostCapabilities": ["execution-runtime.v1", "rpc.v1", "worker-protocol.v2"],
-                      "targetFramework": "net10.0", "executionRuntime": {"id": "sunder.runtime.dotnet",
-                      "versionRange": ">=10.0.0 <11.0.0", "moduleAbi": "sunder.dotnet-worker-module.v1"}}
+                      "sdkVersion": "1.3.0", "requiredHostCapabilities": [
+                          "execution-runtime.v1", "rpc.v1", "worker-framework-selection.v1", "worker-protocol.v2"],
+                      "targetFramework": "net11.0", "executionRuntime": {"id": "sunder.runtime.dotnet",
+                      "versionRange": ">=11.0.0 <12.0.0", "moduleAbi": "sunder.dotnet-worker-module.v1"}}
             manifest = {"archiveFormatVersion": 1, "manifestVersion": 1, "id": package_id, "version": VERSION, "targets": [target]}
             base = "payload/runtime/" + rid + "/lib/" + name
             config_base = ("payload/runtime/shared/lib/" if has_app else "payload/shared/lib/") + name
             common = "payload/runtime/shared/lib/Common.dll" if has_app else "payload/shared/lib/Common.dll"
             files = {base + ".dll": b"retained managed Worker bytes " + rid.encode(),
-                     config_base + ".runtimeconfig.json": b'{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}',
+                     config_base + ".runtimeconfig.json": b'{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"}}}',
                      config_base + ".deps.json": inputs.compact({"rid": rid}), common: b"shared exact bytes"}
             # Force the bounded POSIX path-extension round trip, not just short tar names.
             files["payload/runtime/" + rid + "/" + "/".join(["long-segment" * 3] * 5) + "/asset.bin"] = b"long path bytes"
             if has_app:
-                manifest["targets"].append({"role": "app", "rid": rid, "kind": "dotnet", "targetFramework": "net10.0"})
+                manifest["targets"].append({"role": "app", "rid": rid, "kind": "avalonia", "targetFramework": "net11.0",
+                                            "requiredHostCapabilities": ["app-bridge.v1"]})
                 files["payload/app/shared/lib/P0.App.dll"] = b"retained App bytes " + rid.encode()
             files["manifest/sunder-package.json"] = inputs.compact(manifest)
             files["manifest/content-index.json"] = inputs.compact({"schemaVersion": 1, "files": [
                 {"path": f["path"], "sha256": f["sha256"], "size": f["bytes"]} for f in file_list(files)]})
-            bundle = directory / "bin/Release/net10.0/sunder-targets" / rid
+            bundle = directory / "bin/Release/net11.0/sunder-targets" / rid
             for filename, data in files.items():
                 write(bundle / "sunder-dev" / filename, data)
             baseline = (Path(project).parent / "sunder-contracts.owned.json").as_posix()
@@ -111,7 +113,7 @@ def create_producer(root):
                 roles.append({"role": role, "libraries": [], "generatedInputs": [{"path": "generated.cs", "bytes": 0, "sha256": inputs.digest(b"")}],
                               "references": [], "runtimeReferences": [], "receipt": inputs.compact(retained_receipt).decode()})
             frame = {"packageId": package_id, "packageVersion": VERSION, "project": project, "projectIdentity": name,
-                     "configuration": "Release", "targetFramework": "net10.0", "runtimeIdentifier": rid, "assemblyName": name,
+                     "configuration": "Release", "targetFramework": "net11.0", "runtimeIdentifier": rid, "assemblyName": name,
                      "ownedBaseline": baseline, "ownedBaselineSha256": inputs.digest((repository / baseline).read_bytes()),
                      "contractLock": lock, "contractLockSha256": inputs.digest((repository / lock).read_bytes()), "properties": {}, "items": [],
                      "sources": [{"path": (Path(project).parent / "Source.cs").as_posix(), "bytes": len(b"// reviewed source\n"), "sha256": inputs.digest(b"// reviewed source\n")}],
@@ -288,6 +290,11 @@ class NativeFamilyFixture(unittest.TestCase):
         report = json.loads(audit.read_bytes())
         self.assertEqual(set(family.FAMILY_PACKAGE_IDS), {row["packageId"] for row in report["packages"]})
         self.assertTrue(all({row["rid"] for row in package["rids"]} == set(inputs.RIDS) for package in report["packages"]))
+        for package in report["packages"]:
+            for row in package["rids"]:
+                self.assertEqual("1.3.0", row["sdkVersion"])
+                self.assertIn("worker-framework-selection.v1", row["requiredHostCapabilities"])
+                self.assertEqual(row["layers"]["projected"]["files"] + 2, row["installedProjection"]["files"])
         self.assertTrue(all(row["installedProjection"]["bytes"] == 160000 and row["meetsInstalledProjectionGate"]
             for row in report["family"]["rids"]))
 
@@ -379,7 +386,7 @@ class NativeFamilyFixture(unittest.TestCase):
                 package_id, version = row["packageId"], row["version"]
                 archive_path = archives / (package_id + "." + version + ".sunderpkg")
                 if row["selected"]:
-                    relative = Path(row["projectPath"]).parent / "bin/Release/net10.0/sunder-targets" / rid
+                    relative = Path(row["projectPath"]).parent / "bin/Release/net11.0/sunder-targets" / rid
                     root = self.repository / relative
                     shutil.copytree(self.template / "native checkout" / relative, root)
                     leaf = root / "sunder-dev"
@@ -680,7 +687,7 @@ class NativeFamilyFixture(unittest.TestCase):
     def test_qualified_absent_baseline_marker_preserves_exact_package_version(self):
         row = family.inventory(self.template / "native checkout")[0]
         rid = inputs.RIDS[0]
-        evidence = self.template / "native checkout" / Path(row["projectPath"]).parent / "bin/Release/net10.0/sunder-targets" / rid / inputs.ROLE_INPUTS
+        evidence = self.template / "native checkout" / Path(row["projectPath"]).parent / "bin/Release/net11.0/sunder-targets" / rid / inputs.ROLE_INPUTS
         document = json.loads(evidence.read_bytes())
         frame = document["inputs"]
         frame["ownedBaseline"] = "baseline-absent:" + frame["ownedBaseline"]

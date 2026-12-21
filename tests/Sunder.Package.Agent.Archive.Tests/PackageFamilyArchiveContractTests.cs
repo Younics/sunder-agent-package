@@ -226,7 +226,7 @@ public sealed class PackageFamilyArchiveContractTests
     {
         const string owner = "example.owner";
         var package = new PackageExpectation("example.consumer", "9.0.0", "Consumer",
-            false, "net10.0", new Dictionary<string, string> { [owner] = range }, []);
+            false, "net11.0", new Dictionary<string, string> { [owner] = range }, []);
         var versions = new Dictionary<string, string> { [owner] = selectedVersion };
         JsonElement Manifest(string versionRange) => JsonSerializer.SerializeToElement(new
         {

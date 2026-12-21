@@ -12,13 +12,19 @@ internal sealed partial class SkillRuntimeHandler
 
     private static async Task CleanupOrphanedTransferStagingAsync(IPackageContext packageContext)
     {
-        var root = packageContext.Storage.RoleLocalWorkspace.GetLocalPath("skill-transfer");
+        var logger = packageContext.Logging.LoggerFactory.CreateLogger<SkillRuntimeHandler>();
+        await CleanupStagingAsync(packageContext.Storage.RoleLocalWorkspace.GetLocalPath("skill-transfer"), logger).ConfigureAwait(false);
+        // Activation recovers the import journal before removing abandoned scans.
+        await CleanupStagingAsync(packageContext.Storage.RoleLocalWorkspace.GetLocalPath("skill-import"), logger).ConfigureAwait(false);
+    }
+
+    private static async Task CleanupStagingAsync(string root, ILogger logger)
+    {
         if (!Directory.Exists(root))
         {
             return;
         }
 
-        var logger = packageContext.Logging.LoggerFactory.CreateLogger<SkillRuntimeHandler>();
         string[] candidates;
         try
         {

@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Sunder.Sdk.Avalonia;
 using Sunder.Sdk.Packaging;
@@ -12,6 +14,7 @@ internal sealed class BrowserPage : IAsyncDisposable
     private readonly BrowserViewTarget _target;
     private readonly bool _preview;
     private string? _title;
+    private string? _lastRead;
     private long _titleRevision;
     internal IPackageNativeBrowserTab Native { get; }
     internal Guid Id => _target.TabId;
@@ -72,14 +75,24 @@ internal sealed class BrowserPage : IAsyncDisposable
                     _panel.Refresh();
                     Native.View.UpdateLayout();
                     break;
-                case "click" or "fill":
-                    // Resolve and dispatch on one node in a single evaluation.
-                    // Selector and field text become JSON values, never source.
-                    var arguments = JsonSerializer.Serialize(new[] { request.Selector, request.Action, request.Text ?? "" });
+                case "click" or "fill" or "press":
                     try
                     {
-                        if (await owner.EvaluateAsync(revision, $"({Interact})(...{arguments})") != "true")
+                        var inputs = request.Action == "press" ? request.Text?.Split(' ') ?? [] : [request.Text ?? ""];
+                        if (request.Action == "press" && (inputs.Length is < 1 or > 16 || !inputs.All(BrowserContent.IsPageKey)))
                             throw new InvalidOperationException();
+                        foreach (var input in inputs)
+                        {
+                            stop.ThrowIfCancellationRequested();
+                            // Each dispatch resolves its target on the approved document.
+                            // Selector and input become JSON values, never source.
+                            var arguments = JsonSerializer.Serialize(new[] { request.Selector, request.Action, input });
+                            if (await owner.EvaluateAsync(revision, $"({Interact})(...{arguments})") != "true")
+                                throw new InvalidOperationException();
+                            // Let the page render between presses. Do not replay
+                            // input if the document changed or control was revoked.
+                            if (request.Action == "press") await Task.Delay(160, stop);
+                        }
                         // Keep the follow-up read on the approved document. Native
                         // navigation can invalidate either evaluation mid-flight.
                         return await SnapshotAsync(owner, request.RequestId, revision);
@@ -98,9 +111,10 @@ internal sealed class BrowserPage : IAsyncDisposable
                         tabId = Id, console = logs.GetProperty("console"), failedRequests = logs.GetProperty("failedRequests"),
                     }));
                 case "screenshot":
-                    var bytes = await owner.CaptureAsync(revision);
-                    if (bytes.Length is 0 or > 2 * 1024 * 1024) throw new InvalidOperationException();
-                    return new BrowserReply(request.RequestId, State, "Captured the visible browser tab", $"Viewport screenshot of tab {Id:D}.",
+                    var bytes = await CaptureAsync(owner, revision, stop);
+                    var note = revision == _titleRevision && _lastRead is { Length: > 0 }
+                        ? $"Last page read: {_lastRead}" : "No page text recorded for this document.";
+                    return new BrowserReply(request.RequestId, State, "Captured the visible browser tab", note,
                         JsonSerializer.Serialize(new
                         {
                             type = "sunder.tool-image.v1", mediaType = "image/png",
@@ -112,13 +126,54 @@ internal sealed class BrowserPage : IAsyncDisposable
             return await SnapshotAsync(owner, request.RequestId, Native.DocumentRevision);
         }, token);
 
+    private static async Task<byte[]> CaptureAsync(IPackageNativeBrowserAutomation owner, long revision, CancellationToken token)
+    {
+        const int limit = 2 * 1024 * 1024;
+        try
+        {
+            var png = await owner.CaptureAsync(revision);
+            if (png.Length is > 0 and <= limit) return png;
+        }
+        catch (InvalidDataException) when (!token.IsCancellationRequested)
+        {
+            // A native encoder can reject a detailed frame before returning bytes.
+        }
+        token.ThrowIfCancellationRequested();
+        var smaller = await owner.CaptureAsync(revision, 640);
+        return smaller.Length is > 0 and <= limit ? smaller : throw new InvalidDataException();
+    }
+
     private async Task<BrowserReply> SnapshotAsync(IPackageNativeBrowserAutomation owner, Guid requestId, long revision)
     {
         var page = await EvaluateAsync(owner, revision, UserLink ? "({title:document.title.slice(0,256)})" : Snapshot);
         _title = page.GetProperty("title").GetString();
+        _lastRead = UserLink ? null : PageNote(page.GetProperty("text").GetString(), _title);
         _titleRevision = revision;
         return new BrowserReply(requestId, State, "Visible browser tab",
             UserLink ? "" : JsonSerializer.Serialize(new { tab = Describe(), page }));
+    }
+
+    // Reuse the approved observation. A screenshot must not depend on another
+    // script round trip, and an earlier read need not describe every pixel.
+    private static string PageNote(string? text, string? title)
+    {
+        const int limit = 160;
+        var note = new StringBuilder(limit);
+        foreach (var c in (string.IsNullOrWhiteSpace(text) ? title : text) ?? "")
+        {
+            if (note.Length == limit)
+            {
+                note.Length--;
+                if (char.IsHighSurrogate(note[^1])) note.Length--;
+                return note.Append('…').ToString();
+            }
+            if (char.IsWhiteSpace(c))
+            {
+                if (note.Length > 0 && note[^1] != ' ') note.Append(' ');
+            }
+            else if (!char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format) note.Append(c);
+        }
+        return note.ToString().TrimEnd();
     }
 
     private object Describe() => new { tabId = Id, url = BrowserContent.PublicAddress(State.Address), preview = _preview };
@@ -132,11 +187,27 @@ internal sealed class BrowserPage : IAsyncDisposable
 
     private const string Interact = """
         (selector, action, value) => {
-          const matches = document.querySelectorAll(selector);
+          const matches = action === 'press' && selector === null
+            ? [document.activeElement || document.body || document.documentElement] : document.querySelectorAll(selector);
           if (matches.length !== 1) return false;
           const el = matches[0];
           if (!el.isConnected || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' ||
               el.matches('input[type=file],:disabled,[aria-disabled=true]')) return false;
+          if (action === 'press') {
+            if (el.matches('iframe,frame,object,embed')) return false;
+            const key = value === 'Space' ? ' ' : value;
+            const code = value.length > 1 ? value : (/\d/.test(value) ? 'Digit' : 'Key') + value.toUpperCase();
+            const legacy = {ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40, Enter:13, Escape:27, Space:32};
+            const number = legacy[value] || value.toUpperCase().charCodeAt(0);
+            for (const type of ['keydown','keyup']) {
+              const event = new KeyboardEvent(type, {key, code, bubbles:true, cancelable:true, composed:true, view:window});
+              // Older page listeners use these read-only fields, which synthetic
+              // keyboard events otherwise leave at zero on WebKit.
+              Object.defineProperties(event, {which:{value:number}, keyCode:{value:number}});
+              el.dispatchEvent(event);
+            }
+            return true;
+          }
           el.scrollIntoView({block:'nearest', inline:'nearest'});
           if (action === 'click') {
             if (!(el instanceof HTMLElement)) return false;
@@ -203,11 +274,21 @@ internal sealed class BrowserPage : IAsyncDisposable
           try {
         """ + Diagnostics + """
           } catch {}
-          const elements = [];
+          const elements = [], numbers = [];
           const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT);
           let visited = 0;
           while (walker.nextNode() && visited++ < 3000 && elements.length < 60) {
             const el = walker.currentNode;
+            // Preserve positions for numeric displays whose visual order
+            // differs from DOM order (scores, charts and game boards).
+            if (numbers.length < 64 && !el.childElementCount && !el.matches('script,style,noscript')) {
+              const value = el.textContent.trim();
+              if (/^\d{1,12}$/.test(value) && getComputedStyle(el).visibility === 'visible') {
+                const rect = el.getBoundingClientRect();
+                if (rect.width && rect.height && rect.bottom > 0 && rect.right > 0 && rect.left < innerWidth && rect.top < innerHeight)
+                  numbers.push({value,x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)});
+              }
+            }
             if (!el.matches('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[contenteditable=true]') || !el.getClientRects().length) continue;
             const parts = [];
             for (let n = el; n && parts.length < 20; n = n.parentElement) {
@@ -221,7 +302,7 @@ internal sealed class BrowserPage : IAsyncDisposable
               label:(el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '').trim().slice(0,100),
               disabled:el.matches(':disabled,[aria-disabled=true]')});
           }
-          return {title:document.title.slice(0,256), text:(document.body?.innerText || '').slice(0,12000), elements};
+          return {title:document.title.slice(0,256), text:(document.body?.innerText || '').slice(0,12000), elements, numbers};
         })()
         """;
 

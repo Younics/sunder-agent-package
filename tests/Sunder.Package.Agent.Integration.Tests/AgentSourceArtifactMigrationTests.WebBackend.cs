@@ -19,7 +19,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var references = Directory.GetFiles(SingleProjectRoleOutput(worker, "worker"), "*.dll");
         WriteControlledWorkerEntry(worker, directory);
         new XDocument(new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
-            new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("AssemblyName", "Sunder.Package.Agent.Tests"),
+            new XElement("PropertyGroup", new XElement("TargetFramework", "net11.0"), new XElement("AssemblyName", "Sunder.Package.Agent.Tests"),
                 new XElement("Nullable", "enable"), new XElement("ImplicitUsings", "enable"), new XElement("LangVersion", "14"), new XElement("TreatWarningsAsErrors", "true")),
             new XElement("ItemGroup", references.Select(path => new XElement("Reference", new XAttribute("Include", Path.GetFileNameWithoutExtension(path)), new XAttribute("HintPath", path))))))
             .Save(Path.Combine(directory, "Backend.csproj"));

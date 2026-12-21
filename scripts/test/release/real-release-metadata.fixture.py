@@ -28,7 +28,7 @@ def main(source, cli):
         output = Path(temporary).resolve()
         for package in family["packages"]:
             project = Path(package["projectPath"])
-            archive = source / project.parent / "bin/Debug/net10.0" / f"{project.stem}.{package['version']}.sunderpkg"
+            archive = source / project.parent / "bin/Debug/net11.0" / f"{project.stem}.{package['version']}.sunderpkg"
             release.regular(archive)
             expected_name = f"{package['packageId']}.{package['version']}.sunderpkg"
             os.link(archive, output / expected_name)

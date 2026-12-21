@@ -7,6 +7,9 @@ namespace Sunder.Package.Agent.Shared.PackageViews;
 
 internal sealed class StableMarkdownRenderer : MarkdownRenderer
 {
+    // LiveMarkdown supplies the renderer's content presenter through its control theme.
+    protected override Type StyleKeyOverride => typeof(MarkdownRenderer);
+
     private readonly Func<string, MarkdownDocument> _parseMarkdown;
     private MarkdownDocumentUpdate? _renderedUpdate;
     private ObservableStringBuilder? _sourceBuilder;

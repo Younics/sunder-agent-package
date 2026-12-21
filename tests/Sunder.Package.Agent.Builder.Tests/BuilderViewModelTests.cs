@@ -1416,7 +1416,7 @@ internal sealed class BuilderUiFixture : IAsyncDisposable
         project.PackageId, project.ProjectFolder, project.EntryPoint, project.Kind, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
     public static BuilderToolchainInstallation Sdk(BuilderProjectKind kind = BuilderProjectKind.Dotnet) => new()
     {
-        Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "10.0.100" : "24.1.0", RootPath = Path.GetTempPath(),
+        Kind = kind, Version = kind == BuilderProjectKind.Dotnet ? "11.0.100" : "24.1.0", RootPath = Path.GetTempPath(),
         ExecutablePath = Path.Combine(Path.GetTempPath(), kind == BuilderProjectKind.Dotnet ? "dotnet" : "node"),
         IsManaged = true, IsHealthy = true, NpmVersion = kind == BuilderProjectKind.Node ? "11.0.0" : null,
     };

@@ -339,7 +339,7 @@ def propose(root, evidence_path, expected, inventory):
         require(frame["packageId"] == package_id and frame["packageVersion"] == package_version(package_id, expected)
                 and frame["project"] == PurePosixPath(package["projectPath"]).relative_to("src").as_posix()
                 and frame["configuration"] == evidence["configuration"] and frame["runtimeIdentifier"] == evidence["rid"]
-                and frame["targetFramework"] == "net10.0", "Qualified source coordinates differ")
+                and frame["targetFramework"] == "net11.0", "Qualified source coordinates differ")
         require(plan["hasApp"] == package["hasApp"] and [r["role"] for r in plan["roles"]] == (["worker", "app"] if package["hasApp"] else ["worker"]), "Qualified roles differ")
         for item in frame["sources"]:
             pin(release.source_file(root / "src", item["path"]), item["sha256"])

@@ -89,7 +89,7 @@ public sealed partial class ProviderArchitectureTests
             var projectRoot = Path.GetDirectoryName(projectPath)!;
             var configuration = typeof(ProviderArchitectureTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
             using var plan = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(projectRoot, "obj", configuration,
-                "net10.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc/package-role-plan.v1.json")));
+                "net11.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc/package-role-plan.v1.json")));
             Assert.True(plan.RootElement.GetProperty("hasApp").GetBoolean());
             var appCompile = plan.RootElement.GetProperty("appCompile").EnumerateArray().Select(item => item.GetProperty("path").GetString()!).ToArray();
             Assert.NotEmpty(appCompile);

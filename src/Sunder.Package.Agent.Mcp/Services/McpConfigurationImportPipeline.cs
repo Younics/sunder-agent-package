@@ -17,12 +17,26 @@ internal static class McpConfigurationSourceReader
 
     public static async Task<JsonDocument> ReadAsync(string filePath, CancellationToken cancellationToken)
     {
-        var json = await ReadTextAsync(filePath, MaxDocumentBytes, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        JsonDocument document;
+        string json;
         try
         {
-            document = JsonDocument.Parse(json, new JsonDocumentOptions
+            json = await ReadTextAsync(filePath, MaxDocumentBytes, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or System.Security.SecurityException)
+        {
+            throw new McpManagementOperationException(
+                $"Could not read '{Path.GetFileName(filePath)}'. Check that it is a regular, readable UTF-8 file up to 2 MiB.", error);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return Parse(json);
+    }
+
+    internal static JsonDocument Parse(string json)
+    {
+        try
+        {
+            return JsonDocument.Parse(json, new JsonDocumentOptions
             {
                 AllowTrailingCommas = true,
                 CommentHandling = JsonCommentHandling.Skip,
@@ -35,16 +49,6 @@ internal static class McpConfigurationSourceReader
                 "The MCP configuration file contains invalid JSON.",
                 exception);
         }
-        try
-        {
-            McpJsonShapeValidator.RejectDuplicateProperties(document.RootElement);
-            return document;
-        }
-        catch
-        {
-            document.Dispose();
-            throw;
-        }
     }
 }
 
@@ -52,9 +56,9 @@ internal static class McpConfigurationSourceReader
 internal static class McpJsonShapeValidator
 {
     public static void RejectDuplicateProperties(JsonElement root)
-        => Visit(root, "$", depth: 0);
+        => Visit(root, depth: 0);
 
-    private static void Visit(JsonElement value, string path, int depth)
+    private static void Visit(JsonElement value, int depth)
     {
         if (depth > McpConfigurationSourceReader.MaxJsonDepth)
         {
@@ -64,24 +68,23 @@ internal static class McpJsonShapeValidator
 
         if (value.ValueKind == JsonValueKind.Object)
         {
-            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in value.EnumerateObject())
             {
-                if (!names.TryAdd(property.Name, property.Name))
+                if (!names.Add(property.Name))
                 {
                     throw new McpManagementOperationException(
-                        $"MCP JSON contains duplicate or case-colliding property '{property.Name}' at '{path}' (first seen as '{names[property.Name]}').");
+                        "MCP JSON contains duplicate or case-colliding property names.");
                 }
 
-                Visit(property.Value, path + "." + property.Name, depth + 1);
+                Visit(property.Value, depth + 1);
             }
         }
         else if (value.ValueKind == JsonValueKind.Array)
         {
-            var index = 0;
             foreach (var item in value.EnumerateArray())
             {
-                Visit(item, $"{path}[{index++}]", depth + 1);
+                Visit(item, depth + 1);
             }
         }
     }
@@ -92,4 +95,5 @@ internal sealed record McpServerCatalogWrite(
     ConfiguredMcpServerRecord Server,
     IReadOnlyDictionary<string, string> Headers,
     IReadOnlyDictionary<string, string> EnvironmentVariables,
-    bool RetainMissingSecretValues = false);
+    bool RetainMissingSecretValues = false,
+    McpServerRevision? ExpectedRevision = null);

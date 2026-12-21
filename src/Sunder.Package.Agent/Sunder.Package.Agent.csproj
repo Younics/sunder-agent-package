@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>2.3.3</Version>
+    <Version>2.4.0</Version>
     <SunderPackageFamilyId>younics.ai.agent</SunderPackageFamilyId>
     <SunderPackageProject>true</SunderPackageProject>
     <SunderSdkWorkerReference>true</SunderSdkWorkerReference>
@@ -26,7 +26,6 @@
     <PackageReference Include="Microsoft.Data.Sqlite" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Controls.ItemsRepeater" />
     <PackageReference Include="CommunityToolkit.Mvvm" />

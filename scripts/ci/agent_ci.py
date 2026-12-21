@@ -16,6 +16,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import release_inputs as inputs
 
+# PortableRuntimeIdentifierGraph.json from the SDK in global.json, with LF endings.
+PORTABLE_GRAPH_SHA256 = "f1f24fb4ae26aad9feade296e48f40649fca2263c46cb40e0a7866d2f6be0f87"
+
 
 def configure_console():
     # Redirected Windows streams otherwise use the ANSI code page, even when
@@ -126,8 +129,13 @@ def stage_browser_probe(state_path, rid, destination):
 
 def test_dependency_scope(source, selected, *, integration=False):
     import project_scope
+    from family_policy import FAMILY_PACKAGE_IDS
     from version_selection import INTEGRATION_PROJECT
     source = Path(source).resolve(strict=True)
+    # Test references can only add packages from this family. Each native job
+    # still discovers and validates its tests against its own evaluated graph.
+    if selected is None or len(selected) == len(FAMILY_PACKAGE_IDS):
+        return inputs.package_scope(source, selected)
     inventory = inputs.load(generate_inventory(source, selected))
     roots = project_scope.projects(source, selected, inventory, "source")
     if integration and INTEGRATION_PROJECT not in roots:
@@ -144,6 +152,21 @@ def output_directory(project, env):
         cwd=Path(project).parent, env=env, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
     inputs.require(value and Path(value).is_absolute(), "Missing evaluated test/tool output directory")
     return Path(value)
+
+
+def prepare_native_graph(source, project, root, props, env):
+    # Core binds the exact RID graph bytes in the restored selection. The Windows
+    # SDK ships CRLF; give all producers and the composer the same input up front.
+    result = subprocess.run(["dotnet", "msbuild", project, "-nologo", "-getProperty:RuntimeIdentifierGraphPath",
+                             *arguments(props)], cwd=source, env=env, check=True, text=True, stdout=subprocess.PIPE)
+    path = Path(result.stdout.strip())
+    inputs.require(path.is_absolute() and path.name == "PortableRuntimeIdentifierGraph.json",
+                   "Expected the SDK portable RID graph")
+    data = inputs.regular(path).read_bytes().replace(b"\r\n", b"\n")
+    inputs.require(inputs.sha(data) == PORTABLE_GRAPH_SHA256, "SDK portable RID graph differs from the reviewed input")
+    graph = root / path.name
+    graph.write_bytes(data)
+    return graph
 
 
 def prepare(args):
@@ -189,6 +212,12 @@ def prepare(args):
     root = new_directory(args.work)
     home.mkdir()
     try:
+        graph = None
+        if getattr(args, "native", False) or getattr(args, "release_leaf", None):
+            inputs.require(scope, "Native preparation requires a canonical package")
+            project = next(row["projectPath"] for row in inputs.inventory(source)["packages"] if row["packageId"] in scope)
+            graph = prepare_native_graph(source, project, root, props, env)
+            props["RuntimeIdentifierGraphPath"] = str(graph)
         build_project = project_scope.write_build_graph(source, projects, root)
         subprocess.run(["dotnet", "restore", str(build_project), "--configfile", str(source / "NuGet.Config"),
                         "--locked-mode", *arguments(props), *arguments(restore_inputs)], cwd=source, env=env, check=True)
@@ -208,8 +237,11 @@ def prepare(args):
                       candidates=[str(path) for path in candidates], catalog=str(catalog) if catalog else None,
                        packages=scope, selectedPackages=selection, projects=projects, buildProject=str(build_project),
                       inputHashes={str(path): inputs.file_sha(path) for path in [build_project,
-                                    *([source / "Sunder.AgentPackage.slnx"] if len(projects) > 1 else []),
-                                     *candidates, *([catalog] if catalog else [])]})
+                                      *([source / "Sunder.AgentPackage.slnx"] if len(projects) > 1 else []),
+                                      *candidates, *([catalog] if catalog else [])]})
+        if graph:
+            inputs.require(inputs.file_sha(graph) == PORTABLE_GRAPH_SHA256, "Portable RID graph changed during restore")
+            state["inputHashes"][str(graph)] = PORTABLE_GRAPH_SHA256
         (root / "ci-state.json").write_bytes(inputs.canonical(state) + b"\n")
         print(root / "ci-state.json")
     finally:
@@ -236,6 +268,9 @@ def context(path):
         inputs.require(inputs.load(target) == project_scope.filter_document(state["source"], state["projects"]),
                        "CI solution filter differs from the prepared roots")
     props = state["properties"]
+    if "RuntimeIdentifierGraphPath" in props:
+        inputs.require(state["inputHashes"].get(props["RuntimeIdentifierGraphPath"]) == PORTABLE_GRAPH_SHA256,
+                       "Prepared RID graph differs")
     inputs.require(props["RestoreLockedMode"] == "true" and props["Configuration"] == "Release"
                     and props["SunderContractCacheRoot"] == state["cache"],
                    "CI build context differs")
@@ -426,7 +461,7 @@ def validate(args):
     import project_scope
     if focus or getattr(args, "shared", False):
         inputs.require(selected is None, "Shared family validation is an explicit full-validation lane")
-        inputs.require(focus or getattr(args, "published_app", None), "Shared Agent validation requires the published App")
+        inputs.require(args.mode == "source" and not builder_diagnostics, "Shared Agent validation requires a source job")
         inventory = inputs.load(inventory_path)
         inventory["projects"] = [row for row in inventory["projects"] if row["owner"] == "agent-family"
                                  and (not focus or row["path"] == version_selection.INTEGRATION_PROJECT)]
@@ -444,6 +479,11 @@ def validate(args):
             if scope:
                 resolve(source, root / "inputs", scope)
             args.inputs = root / "inputs"
+        # Both the full solution and the shared family lane require the hosted
+        # presentation tests. Their references must be present at restore time.
+        if selected is None and args.mode == "source" and not focus and not builder_diagnostics and not args.published_app:
+            import published_app
+            args.published_app = published_app.prepare(root / "app", root=source)
         args.work = root / "prepared"
         prepare(args)
         state = args.work / "ci-state.json"
@@ -503,6 +543,7 @@ def main():
     prepare_parser = commands.add_parser("prepare")
     prepare_parser.add_argument("--source", default=str(Path(__file__).resolve().parents[2]))
     prepare_parser.add_argument("--work", required=True)
+    prepare_parser.add_argument("--native", action="store_true", help="Bind the portable SDK RID graph for native production or composition")
     prepare_parser.add_argument("--inputs")
     prepare_parser.add_argument("--candidate", action="append")
     prepare_parser.add_argument("--catalog")

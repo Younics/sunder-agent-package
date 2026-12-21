@@ -45,7 +45,7 @@ def seed(source, assets, work, agent_sha, core_sha):
             files["manifest/sunder-package.json"] = native.compact(manifest)
             files["manifest/content-index.json"] = native.compact({"schemaVersion": 1, "files": [
                 {"path": name, "sha256": native.digest(data), "size": len(data)} for name, data in sorted(files.items())]})
-            bundle = directory / "bin/Release/net10.0/sunder-targets" / rid
+            bundle = directory / "bin/Release/net11.0/sunder-targets" / rid
             for name, data in files.items():
                 write(bundle / "sunder-dev" / name, data)
             fingerprint = native.digest(b"synthetic native fixture frame")
@@ -54,7 +54,7 @@ def seed(source, assets, work, agent_sha, core_sha):
                        "packageId": package_id, "packageVersion": version, "contracts": [], "packageArtifacts": [], "bundles": [],
                        "packageArtifactImports": [], "packageApiImports": [], "providerImports": [], "platformImports": [], "providers": [], "uses": []}
             evidence = {"schemaVersion": 1, "inputs": {"packageId": package_id, "packageVersion": version,
-                "project": project, "projectIdentity": Path(project).stem, "configuration": "Release", "targetFramework": "net10.0",
+                "project": project, "projectIdentity": Path(project).stem, "configuration": "Release", "targetFramework": "net11.0",
                 "runtimeIdentifier": rid, "assemblyName": Path(project).stem,
                 "ownedBaseline": str(Path(project).parent / "sunder-contracts.owned.json"),
                 "ownedBaselineSha256": native.digest((directory / "sunder-contracts.owned.json").read_bytes()),

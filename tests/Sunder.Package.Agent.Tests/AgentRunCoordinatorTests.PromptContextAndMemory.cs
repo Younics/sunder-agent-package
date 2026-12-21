@@ -818,7 +818,7 @@ public sealed partial class AgentRunCoordinatorTests
                     toolTurnId,
                     0,
                     AgentTurnItemKind.ToolResult,
-                    "TargetFramework: net10.0\nProject uses ASP.NET Core and Blazor Server.",
+                    "TargetFramework: net11.0\nProject uses ASP.NET Core and Blazor Server.",
                     "call-1",
                     "inspect_project",
                     null,

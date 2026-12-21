@@ -446,7 +446,7 @@ public sealed partial class GitHubSkillClient : IGitHubSkillClient, IDisposable
                         requestCancellationToken).ConfigureAwait(false);
                     if (IsRateLimit(response, error))
                     {
-                        throw new InvalidOperationException(
+                        throw new Runtime.SkillOwnerOperationException(
                             "GitHub rate limit reached; try again after the limit resets.");
                     }
                     throw new HttpRequestException(

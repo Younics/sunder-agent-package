@@ -625,6 +625,9 @@ public sealed class AgentSessionContextProjectionService
 
     private static AgentTurnItemRecord CompactToolResultItem(AgentTurnItemRecord item)
     {
+        // Already a short observation and an opaque reference. Dropping the
+        // reference here would also remove the newest frame from a long run.
+        if (AgentToolService.IsBrowserFrame(item)) return item;
         var rendered = RenderToolResultSummary(item);
         if (string.IsNullOrWhiteSpace(rendered))
         {

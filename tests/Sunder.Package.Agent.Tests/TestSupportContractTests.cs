@@ -216,6 +216,29 @@ public sealed class TestSupportContractTests
         await using var scope = await client.CreateCallScopeAsync(
             new SunderRpcCallOptions(DateTimeOffset.UtcNow.AddMinutes(1)));
         var request = JsonSerializer.SerializeToElement(new { });
+        // The Browser panel keeps its generated subscription for the whole
+        // activation. An implicit unary call still needs an ordinary deadline.
+        await using var lifetime = new SunderRpcResourceLifetime();
+        await using var unary = await lifetime.CreateCallAsync(client, endpoint, new SunderRpcCallOptions());
+        Assert.InRange(Assert.IsAssignableFrom<ISunderRpcCallScope>(unary.Client).DeadlineUtc,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(5));
+        await using var watch = await lifetime.CreateCallAsync(client, endpoint);
+        var subscription = Assert.IsAssignableFrom<ISunderRpcCallScope>(watch.Client);
+        Assert.Equal(DateTimeOffset.MaxValue, subscription.DeadlineUtc);
+        await using var nested = new SunderRpcResourceLifetime();
+        await using var inherited = await nested.CreateCallAsync(scope, endpoint);
+        Assert.Equal(scope.DeadlineUtc, Assert.IsAssignableFrom<ISunderRpcCallScope>(inherited.Client).DeadlineUtc);
+        using var stop = new CancellationTokenSource();
+        var pending = DrainAsync(subscription.SubscribeAsync(endpoint, "runtime-catalog", "watch", request, cancellationToken: stop.Token));
+        var deadline = await handler.StreamDeadline.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var lookup = subscription.InvokeAsync(endpoint, "runtime-catalog", "list-sessions", request, cancellationToken: stop.Token).AsTask();
+        var lookupDeadline = await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lookup.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(DateTimeOffset.MaxValue, deadline);
+        Assert.InRange(lookupDeadline, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(5));
+
         SunderRpcCallOptions Deadline() => new(DateTimeOffset.UtcNow.AddMilliseconds(100));
         var calls = new Func<Task>[]
         {
@@ -223,6 +246,7 @@ public sealed class TestSupportContractTests
             () => DrainAsync(client.SubscribeAsync(endpoint, "runtime-catalog", "watch", request, Deadline())),
             () => scope.InvokeAsync(endpoint, "runtime-catalog", "list-sessions", request, Deadline()).AsTask(),
             () => DrainAsync(scope.SubscribeAsync(endpoint, "runtime-catalog", "watch", request, Deadline())),
+            () => DrainAsync(subscription.SubscribeAsync(endpoint, "runtime-catalog", "watch", request, Deadline())),
         };
 
         foreach (var call in calls)
@@ -242,7 +266,8 @@ public sealed class TestSupportContractTests
 
     private sealed class BlockingRpcHandler : ISunderRpcServiceHandler
     {
-        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<DateTimeOffset> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<DateTimeOffset> StreamDeadline { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async ValueTask<JsonElement> InvokeUnaryAsync(
             SunderRpcInvocationContext context,
@@ -251,7 +276,7 @@ public sealed class TestSupportContractTests
             JsonElement request,
             CancellationToken cancellationToken)
         {
-            Started.TrySetResult();
+            Started.TrySetResult(context.DeadlineUtc);
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return request;
         }
@@ -263,6 +288,7 @@ public sealed class TestSupportContractTests
             JsonElement request,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
+            StreamDeadline.TrySetResult(context.DeadlineUtc);
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             yield return request;
         }

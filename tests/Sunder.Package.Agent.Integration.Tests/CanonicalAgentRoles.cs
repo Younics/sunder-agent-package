@@ -14,8 +14,8 @@ internal sealed class CanonicalAgentRoles : IDisposable
     private readonly RoleContext _app;
     internal static string Configuration => typeof(CanonicalAgentRoles).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
     internal static string SourceRoot => Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, "src/Sunder.Package.Agent");
-    internal static string AnalysisRoot => Path.Combine(SourceRoot, "obj", Configuration, "net10.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc");
-    internal static string Output(string role) => Path.Combine(SourceRoot, "bin", Configuration, "net10.0/sunder-roles", role, RuntimeInformation.RuntimeIdentifier);
+    internal static string AnalysisRoot => Path.Combine(SourceRoot, "obj", Configuration, "net11.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc");
+    internal static string Output(string role) => Path.Combine(SourceRoot, "bin", Configuration, "net11.0/sunder-roles", role, RuntimeInformation.RuntimeIdentifier);
 
     internal CanonicalAgentRoles()
     {

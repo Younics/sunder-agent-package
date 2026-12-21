@@ -1,4 +1,5 @@
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Protocol;
 
 namespace Sunder.Package.Agent.Services;
@@ -6,6 +7,36 @@ namespace Sunder.Package.Agent.Services;
 public sealed partial class AgentAttachmentService
 {
     private readonly SemaphoreSlim _toolImageAdmission = new(1, 1);
+
+    // Browser observations are short-lived. Keep their bytes separate from
+    // durable uploads and tool media, even when that quota is already full.
+    private const int FramesPerSession = 4;
+    private const int FramesPerWorker = 16; // At most 32 MiB of validated PNGs.
+    private readonly List<BrowserFrame> _browserFrames = [];
+    private sealed record BrowserFrame(AgentDurableRunKey Run, string CallId, string Reference, byte[] Png);
+
+    internal void RememberBrowserFrame(AgentDurableRunKey run, string callId, string reference, byte[] png, CancellationToken token)
+    {
+        lock (_browserFrames)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_browserFrames.Count(frame => frame.Run.SessionId == run.SessionId) >= FramesPerSession)
+                _browserFrames.RemoveAt(_browserFrames.FindIndex(frame => frame.Run.SessionId == run.SessionId));
+            else if (_browserFrames.Count >= FramesPerWorker)
+                _browserFrames.RemoveAt(0);
+            _browserFrames.Add(new(run, callId, reference, png));
+        }
+    }
+
+    internal byte[]? ReadBrowserFrame(AgentDurableRunKey run, string callId, string reference)
+    {
+        BrowserFrame? match;
+        lock (_browserFrames)
+        {
+            match = _browserFrames.Find(frame => frame.Run == run && frame.CallId == callId && frame.Reference == reference);
+        }
+        return match?.Png.ToArray();
+    }
 
     internal async Task<byte[]> ReadToolImageAsync(AgentAttachmentMetadata metadata, CancellationToken token)
     {

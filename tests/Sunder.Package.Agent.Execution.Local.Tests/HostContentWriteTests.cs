@@ -325,6 +325,17 @@ public sealed class HostContentWriteTests : IDisposable
             Assert.False(result.IsError, result.Summary);
             Assert.Equal("changed", File.ReadAllText(path));
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, File.GetUnixFileMode(path));
+            // Both descriptors refer to one open file. A read through the duplicate
+            // must honor its own offset even after the first read.
+            using var lease = HostSecurePathEngine.Capture([_root], path);
+            using var session = lease.OpenSession(false, null, CancellationToken.None);
+            using var opened = session.OpenTarget();
+            using var duplicate = opened.Handle.DuplicateHandle();
+            Span<byte> part = stackalloc byte[3];
+            Assert.Equal(3, RandomAccess.Read(opened.Handle.Handle, part, 4));
+            Assert.True(part.SequenceEqual("ged"u8));
+            Assert.Equal(3, RandomAccess.Read(duplicate, part, 0));
+            Assert.True(part.SequenceEqual("cha"u8));
         }
         finally { File.SetUnixFileMode(_root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }

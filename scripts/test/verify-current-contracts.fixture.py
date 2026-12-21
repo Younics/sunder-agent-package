@@ -185,8 +185,9 @@ class CurrentContractsTests(unittest.TestCase):
         package = next(p for p in self.expected["packages"] if p["key"] == "agent-execution-local")
         reviewed = verifier.release.load(ROOT / Path(package["projectPath"]).parent / "sunder-contracts.lock.json")
         original = reviewed["packageArtifacts"][verifier.AGENT]
+        # Model a published selection even when the current lock is local.
+        original["registryOrigin"] = "https://registry.test/"
         # Exercise an older inventory with the same reviewed provider closure.
-        # This release now already selects both additive contracts.
         for contract_id in (verifier.COMMANDS, verifier.SUBMISSIONS):
             original["contracts"].pop(contract_id)
         original["publicContractCount"] = len(original["contracts"])

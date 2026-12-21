@@ -52,7 +52,7 @@ public sealed class OwnerRpcFaultMappingTests
         var builderContext = new Sunder.Package.Agent.TestSupport.TestPackageContext(package.Context.PackageId,
             package.RootPath, storage: package.Context.Storage)
         {
-            DevelopmentToolchain = new("10.0.403", "24.22.1", "11.19.1"),
+            DevelopmentToolchain = new("11.0.101", "24.22.1", "11.19.1"),
         };
         await using var builder = new BuilderRuntimeService(builderContext);
         var builderRegistration = builder.CreateSunderRpcProviderRegistration();
@@ -124,8 +124,7 @@ public sealed class OwnerRpcFaultMappingTests
             mcpEditor,
             mcpConfiguration,
             mcpConnectionService,
-            new McpOAuthCoordinator(oauthService: null, mcpConnections),
-            package.Context);
+            new McpOAuthCoordinator(oauthService: null, mcpConnections));
         var mcpFailure = await Assert.ThrowsAsync<SunderRpcException>(() => InvokeAsync(
             "younics.ai.agent.mcp",
             mcp,

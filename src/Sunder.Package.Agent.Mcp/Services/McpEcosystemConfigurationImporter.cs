@@ -1,49 +1,80 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Sunder.Package.Agent.Shared.Importing;
 
 namespace Sunder.Package.Agent.Mcp.Services;
 
-public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService serverCatalog)
+public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService serverCatalog) : IDisposable
 {
     public const string SunderConfigurationSourceKind = "sunder-config";
+    private readonly PendingImport<McpServerCatalogWrite> _pending = new(message => new McpManagementOperationException(message));
 
-    public async Task<McpConfigurationImportResult> ImportCommonConfigurationsAsync(CancellationToken cancellationToken = default)
+    internal Task<ImportPreview> PreviewCommonAsync(CancellationToken token)
+        => PreviewFilesAsync(EnumerateCommonConfigurationPaths().Where(File.Exists).Distinct(StringComparer.Ordinal), token);
+
+    internal async Task<ImportPreview> PreviewFilesAsync(IEnumerable<string> paths, CancellationToken token)
     {
-        var result = new MutableImportResult();
-        foreach (var path in EnumerateCommonConfigurationPaths().Where(File.Exists).Distinct(StringComparer.Ordinal))
+        var id = _pending.BeginScan(token);
+        var servers = await serverCatalog.ListServersAsync(token).ConfigureAwait(false);
+        var scan = new Scan();
+        foreach (var path in paths)
         {
-            var imported = await ImportFileAsync(path, cancellationToken).ConfigureAwait(false);
-            result.Add(imported);
+            using var document = await McpConfigurationSourceReader.ReadAsync(path, token).ConfigureAwait(false);
+            var label = $"{Path.GetFileName(Path.GetDirectoryName(path))}/{Path.GetFileName(path)}";
+            scan.Add(label, Prepare(path, document.RootElement, servers, McpConfigurationImportOptions.Manual, token));
         }
-
-        return result.ToResult();
+        token.ThrowIfCancellationRequested();
+        return scan.Publish(_pending, id);
     }
 
-    public async Task<McpConfigurationImportResult> ImportFileAsync(string filePath, CancellationToken cancellationToken = default)
-        => await ImportFileCoreAsync(filePath, McpConfigurationImportOptions.Manual, cancellationToken).ConfigureAwait(false);
+    internal async Task<ImportPreview> PreviewDocumentAsync(string fileName,
+        Func<CancellationToken, ValueTask<string>> readText, CancellationToken token)
+    {
+        var id = _pending.BeginScan(token);
+        var text = await readText(token).ConfigureAwait(false);
+        using var document = McpConfigurationSourceReader.Parse(text);
+        var servers = await serverCatalog.ListServersAsync(token).ConfigureAwait(false);
+        var scan = new Scan();
+        scan.Add(fileName, Prepare(fileName, document.RootElement, servers, McpConfigurationImportOptions.Manual, token));
+        token.ThrowIfCancellationRequested();
+        return scan.Publish(_pending, id);
+    }
 
+    internal Task<McpConfigurationImportResult> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token)
+        => _pending.ApplyAsync(id, indexes, async (selected, preview) =>
+        {
+            await serverCatalog.ApplyBatchAsync(selected, [], token, reviewed: true).ConfigureAwait(false);
+            return new McpConfigurationImportResult(selected.Count, preview.Skipped,
+                preview.MissingCredentials ? ["Skipped an unresolved credential reference."] : []);
+        }, token);
+
+    internal void DiscardImport(Guid id) => _pending.Discard(id);
+    public void Dispose() => _pending.Dispose();
+
+    // A Sunder-managed file is authoritative for its own entries. Manual
+    // selections can only write the chosen servers and never delete omissions.
     public async Task<McpConfigurationImportResult> ImportSunderConfigurationFileAsync(string filePath, CancellationToken cancellationToken = default)
-        => await ImportFileCoreAsync(
-            filePath,
-            McpConfigurationImportOptions.SunderManaged(GetCanonicalSourceUri(filePath)),
-            cancellationToken).ConfigureAwait(false);
-
-    private async Task<McpConfigurationImportResult> ImportFileCoreAsync(
-        string filePath,
-        McpConfigurationImportOptions options,
-        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
             throw new McpManagementOperationException("Select an existing MCP configuration file.");
         }
 
-        var result = new MutableImportResult();
         using var document = await McpConfigurationSourceReader.ReadAsync(filePath, cancellationToken).ConfigureAwait(false);
-        var parsedFile = McpConfigurationFileParser.Parse(document.RootElement, filePath, Path.GetFileNameWithoutExtension(filePath));
-        result.Add(parsedFile);
         var servers = await serverCatalog.ListServersAsync(cancellationToken).ConfigureAwait(false);
+        var batch = Prepare(filePath, document.RootElement, servers,
+            McpConfigurationImportOptions.SunderManaged(GetCanonicalSourceUri(filePath)), cancellationToken);
+        await serverCatalog.ApplyBatchAsync(batch.Writes, batch.Deletes, cancellationToken).ConfigureAwait(false);
+        return batch.Result;
+    }
+
+    private PreparedFile Prepare(string filePath, JsonElement root, IReadOnlyList<ConfiguredMcpServerRecord> servers,
+        McpConfigurationImportOptions options, CancellationToken cancellationToken)
+    {
+        var parsedFile = McpConfigurationFileParser.Parse(root, filePath, Path.GetFileNameWithoutExtension(filePath));
+        var skipped = parsedFile.SkippedCount;
+        var warnings = new List<string>(parsedFile.Warnings);
         var existingByName = servers.ToDictionary(server => server.Name, StringComparer.OrdinalIgnoreCase);
         var sourceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var writes = new List<McpServerCatalogWrite>();
@@ -56,8 +87,8 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
             cancellationToken.ThrowIfCancellationRequested();
             if (group.Count() > 1)
             {
-                result.Skipped += group.Count();
-                result.Warnings.Add($"Skipped MCP servers from {Path.GetFileName(filePath)} because their names collide as normalized name '{group.Key}'.");
+                skipped += group.Count();
+                warnings.Add($"Skipped MCP servers from {Path.GetFileName(filePath)} because their names collide as normalized name '{group.Key}'.");
                 continue;
             }
 
@@ -69,18 +100,17 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
                 existingByName.TryGetValue(normalizedName, out var existing);
                 if (options.IsExternallyManaged && existing is not null && !CanUpdateManagedServer(existing, options))
                 {
-                    result.Skipped++;
-                    result.Warnings.Add($"Skipped MCP server '{discovered.Name}' from {Path.GetFileName(filePath)} because an MCP server named '{normalizedName}' already exists outside this Sunder config source.");
+                    skipped++;
+                    warnings.Add($"Skipped MCP server '{discovered.Name}' from {Path.GetFileName(filePath)} because an MCP server named '{normalizedName}' already exists outside this Sunder config source.");
                     continue;
                 }
 
-                var importHash = ComputeImportHash(normalizedName, discovered.Json);
+                var importHash = options.IsExternallyManaged ? ComputeImportHash(normalizedName, discovered.Json) : null;
                 if (options.IsExternallyManaged
                     && existing is not null
                     && string.Equals(existing.LastImportedHash, importHash, StringComparison.OrdinalIgnoreCase)
                     && CanUpdateManagedServer(existing, options))
                 {
-                    existingByName[normalizedName] = existing;
                     continue;
                 }
 
@@ -99,29 +129,26 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
                         IsExternallyManaged = true,
                     }
                     : parsed.Server;
-                writes.Add(new McpServerCatalogWrite(server, parsed.Headers, parsed.EnvironmentVariables));
-                existingByName[normalizedName] = server;
+                writes.Add(new McpServerCatalogWrite(server, parsed.Headers, parsed.EnvironmentVariables,
+                    ExpectedRevision: parsed.ExpectedRevision));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                result.Skipped++;
-                result.Warnings.Add($"Skipped MCP server '{discovered.Name}' from {Path.GetFileName(filePath)}: {ex.Message}");
+                skipped++;
+                warnings.Add($"Skipped MCP server '{discovered.Name}' from {Path.GetFileName(filePath)}: {ex.Message}");
             }
         }
 
         var deletedServerIds = Array.Empty<string>();
         if (options.DeleteMissingFromSource
             && options.SourceUri is not null
-            && result.Skipped == 0)
+            && skipped == 0)
         {
             deletedServerIds = FindMissingManagedServerIds(servers, options, sourceNames);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        await serverCatalog.ApplyBatchAsync(writes, deletedServerIds, cancellationToken).ConfigureAwait(false);
-        result.Imported += writes.Count;
-
-        return result.ToResult();
+        return new(writes, deletedServerIds, new(writes.Count, skipped, warnings.ToArray()), parsedFile.MissingCredentials);
     }
 
     private static string[] FindMissingManagedServerIds(
@@ -194,27 +221,31 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
             => new(SunderConfigurationSourceKind, sourceUri, IsExternallyManaged: true, DeleteMissingFromSource: true);
     }
 
-    private sealed class MutableImportResult
+    private sealed record PreparedFile(IReadOnlyList<McpServerCatalogWrite> Writes, string[] Deletes,
+        McpConfigurationImportResult Result, bool MissingCredentials);
+
+    private sealed class Scan
     {
-        public int Imported { get; set; }
+        private readonly List<(ImportCandidate, McpServerCatalogWrite)> _entries = [];
+        private int _skipped;
+        private bool _missingCredentials;
 
-        public int Skipped { get; set; }
-
-        public List<string> Warnings { get; } = [];
-
-        public void Add(McpConfigurationImportResult result)
+        internal void Add(string source, PreparedFile batch)
         {
-            Imported += result.ImportedCount;
-            Skipped += result.SkippedCount;
-            Warnings.AddRange(result.Warnings);
+            _skipped += batch.Result.SkippedCount;
+            _missingCredentials |= batch.MissingCredentials;
+            foreach (var write in batch.Writes)
+            {
+                // Only the normalized machine name and source label are safe
+                // for the review. Parsed values and raw diagnostics stay here.
+                var name = write.Server.Name;
+                if (_entries.Count >= 2048 || name.Length > 256 || source.Length > 512)
+                    throw new McpManagementOperationException("The MCP configuration is too large to review. Choose a smaller file.");
+                _entries.Add((new(name, name, source, write.ExpectedRevision is not null), write));
+            }
         }
 
-        public void Add(McpConfigurationFileParseResult result)
-        {
-            Skipped += result.SkippedCount;
-            Warnings.AddRange(result.Warnings);
-        }
-
-        public McpConfigurationImportResult ToResult() => new(Imported, Skipped, Warnings.ToArray());
+        internal ImportPreview Publish(PendingImport<McpServerCatalogWrite> pending, Guid id)
+            => pending.Publish(id, _entries, _skipped, _missingCredentials);
     }
 }

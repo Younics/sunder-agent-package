@@ -72,11 +72,11 @@ public sealed partial class AgentOwnerSourceMigrationTests
             // not a second compilation and package composition. Both rejection
             // probes and recovery still run the full Build entry point below.
             await Command("build", ["--no-restore", "-t:_PlanSunderPackageRoles",
-                "-p:TargetFramework=net10.0", "-p:SunderPackageRidBuild=true", "-p:AppendRuntimeIdentifierToOutputPath=false",
-                "-p:SunderPackageAuthoringIntermediateRoot=" + Path.Combine(projectRoot, "obj", configuration, "net10.0"),
+                "-p:TargetFramework=net11.0", "-p:SunderPackageRidBuild=true", "-p:AppendRuntimeIdentifierToOutputPath=false",
+                "-p:SunderPackageAuthoringIntermediateRoot=" + Path.Combine(projectRoot, "obj", configuration, "net11.0"),
                 "-p:IntermediateOutputPath=" + Path.GetDirectoryName(generatedRoot) + Path.DirectorySeparatorChar,
-                "-p:SunderPackageAuthoringOutputRoot=" + Path.Combine(projectRoot, "bin", configuration, "net10.0"),
-                "-p:OutputPath=" + Path.Combine(projectRoot, "bin", configuration, "net10.0") + Path.DirectorySeparatorChar]);
+                "-p:SunderPackageAuthoringOutputRoot=" + Path.Combine(projectRoot, "bin", configuration, "net11.0"),
+                "-p:OutputPath=" + Path.Combine(projectRoot, "bin", configuration, "net11.0") + Path.DirectorySeparatorChar]);
             var generated = Snapshot();
             Assert.NotEmpty(generated);
             var cachedCatalog = Path.Combine(cache, "platform-catalogs", platform.GetProperty("selectedAuthorityContentIdentity").GetString() + ".json");

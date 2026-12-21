@@ -110,7 +110,7 @@ public sealed class BuilderDevelopmentServiceTests : IDisposable
         var paths = new BuilderPathService();
         var folder = paths.ResolveContainedHostPath(Path.Combine(_root, name), Path.GetTempPath());
         Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "Package.csproj"), "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+        File.WriteAllText(Path.Combine(folder, "Package.csproj"), "<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
         var project = source with { ProjectFolder = folder, EntryPoint = Path.Combine(folder, "Package.csproj") };
         fixture.Backend.Projects[project.EntryPoint] = project;
         return project;

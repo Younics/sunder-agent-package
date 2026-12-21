@@ -34,7 +34,7 @@ def filter_document(source, roots):
 def write_build_graph(source, roots, directory):
     target = build_target(source, roots, directory)
     if len(roots) > 1:
-        # Building .slnf is supported by the pinned .NET 10 SDK. Its newer CLI
+        # Building .slnf is supported by the pinned .NET 11 SDK. Its newer CLI
         # authoring commands are not required, and the authored solution is unchanged.
         target.write_bytes(inputs.canonical(filter_document(source, roots)) + b"\n")
     return target

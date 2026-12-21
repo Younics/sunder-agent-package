@@ -77,7 +77,11 @@ public sealed partial class AgentLocalStore
             {
                 AgentPermissionRunSuspension permission => permission.UserTurnId,
                 AgentChildJoinRunSuspension childJoin => childJoin.UserTurnId,
-                _ => Guid.Empty,
+                // Reserved runs stamp their opening request on the transcript
+                // without persisting an admission ID on the run. Headers are in
+                // sequence order, so later steering cannot replace the request.
+                _ => headers.FirstOrDefault(turn => turn.Role == AgentMessageRole.User
+                    && turn.RunId == sourceRunId && turn.RunRevision == sourceRunRevision)?.TurnId ?? Guid.Empty,
             });
         var rawIds = headers.Skip(activeCheckpoint?.Record.OmittedTurnCount ?? 0)
             .Select(turn => turn.TurnId).Append(activeUserTurnId).Where(id => id != Guid.Empty).Distinct().ToArray();

@@ -106,8 +106,13 @@ public sealed class BrowserPackageViewTests
         var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "counter.html", assets = new[] { "next.html" } }));
         var native = Assert.Single(desktop.Tabs);
         var view = desktop.View;
+        var window = desktop.Window;
         var release = view.FindControl<Button>("TakeBackButton")!;
         var reload = view.FindControl<Button>("ReloadButton")!;
+        var address = view.FindControl<TextBox>("Address")!;
+        var viewport = view.FindControl<Grid>("ViewportHost")!;
+        window.UpdateLayout();
+        var original = viewport.Bounds;
         var (context, request, _) = await fixture.PlanAsync(new { action = "click", tabId, selector = "#count" });
         var queued = await fixture.PlanAsync(new { action = "click", tabId, selector = "#count" });
         var hold = native.HoldEvaluation = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -118,6 +123,17 @@ public sealed class BrowserPackageViewTests
             var next = fixture.Source.ExecuteAsync(queued.Context, queued.Request).AsTask();
             Assert.True(release.IsEffectivelyVisible);
             Assert.False(reload.IsEnabled);
+            window.UpdateLayout();
+            Assert.Equal(original, viewport.Bounds);
+            UiCapture.Save(window, "browser-control-wide");
+            window.Width = 320;
+            await UntilAsync(() => viewport.Bounds.Width <= 320 && native.View.Bounds.Size == viewport.Bounds.Size, deadline.Token);
+            var end = release.TranslatePoint(new Point(release.Bounds.Width, release.Bounds.Height), window)!.Value;
+            Assert.InRange(end.X, release.Bounds.Width, window.Bounds.Width);
+            Assert.InRange(end.Y, release.Bounds.Height, viewport.Bounds.Top);
+            Assert.False(address.IsEffectivelyVisible);
+            Assert.False(view.FindControl<TextBlock>("ControlledAddress")!.IsEffectivelyVisible);
+            UiCapture.Save(window, "browser-control-narrow");
             release.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.False(release.IsEnabled);
             Assert.True(native.IsAutomating);
@@ -128,6 +144,9 @@ public sealed class BrowserPackageViewTests
             Assert.False(native.IsAutomating);
             Assert.False(release.IsEffectivelyVisible);
             Assert.True(reload.IsEnabled);
+            Assert.True(address.IsEffectivelyVisible);
+            window.UpdateLayout();
+            Assert.Equal(original.Height, viewport.Bounds.Height);
         }
         finally { hold.TrySetResult(); }
         Assert.True((await fixture.Source.ExecuteAsync(context, request)).IsError);

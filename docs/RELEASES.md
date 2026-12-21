@@ -2,9 +2,9 @@
 
 **The unit of release is one package.** Each of the 16 projects in
 `packages.json` owns its literal `<Version>`. A protected `main` push starts
-[Release](../.github/workflows/sunder-package-release.yml). It compares each
-project against published releases in its own major. An unchanged version
-doesn't build, create a tag or publish. Stable versions use `latest`; prereleases
+[Release](../.github/workflows/sunder-package-release.yml). It checks only
+versions increased by the merge against published releases in their own major.
+Manual dispatch checks every project and can resume earlier drafts. Stable versions use `latest`; prereleases
 use `preview`. Releasing a maintained major must not move either tag backwards.
 
 ### Review and release
@@ -71,6 +71,8 @@ lock in the published App. Release repeats the native panel check with the
 universal archive during development and after installation from Hub. From
 Browser 0.2.0, both receipts retain `apps/browser-panel/process.txt` to verify
 the owner stream, live document, hand-back, panel reattachment and retirement.
+Browser 0.3.0 also requires a screenshot and a visible response to a page key
+through the Agent tool in that same panel.
 MCP tests its projected native library; OpenAI tests its auth flow; Memory
 tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds

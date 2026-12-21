@@ -11,14 +11,21 @@ the desktop shell, local Host, CLI and package tooling.
 
 ## Install
 
-Install published packages through your configured Registry:
+Use Sunder `1.3.0` or later for these .NET 11 packages. Preview each install
+through your configured Registry, then replace `--dry-run` with `--yes` to
+apply it. Install Agent before its extensions.
 
 ```sh
-sunder package install younics.ai.agent
-sunder package install younics.ai.agent.provider.openai
-sunder package install younics.ai.agent.execution.local
-sunder package install younics.ai.agent.tools.files
+sunder package install younics.ai.agent --dry-run
+sunder package install younics.ai.agent.provider.openai --dry-run
+sunder package install younics.ai.agent.execution.local --dry-run
+sunder package install younics.ai.agent.tools.files --dry-run
 ```
+
+Upgrading an existing installation? In **Packages**, use **Update All** for
+packages following `latest`. For pinned packages, update Agent to `2.4.0`
+first, then update each extension (`0.3.0` for Browser, `2.4.0` for the others).
+Older .NET 10 packages stay installed and inactive until you update them.
 
 For unpublished development, build archives or load the generated `sunder-dev`
 folders. Local API selection uses exact candidates and a Core catalog without a Registry.
@@ -81,6 +88,19 @@ if **Send with Enter** is on.
 Changing the selector sends nothing. Between queued turns only **Queue** is
 available. **Stop** remains a separate action.
 
+## Import skills and MCP servers
+
+In **Skills**, scan the common folders, choose a local folder or enter a GitHub
+URL. In **MCP**, expand **Import servers** and choose a file or **From other
+apps**. Review the names, sources and replacements before importing. You can
+change individual checkboxes, **Select all** or **Unselect all**. If two
+sources provide the same item, choose one.
+
+**Import selected** saves only the checked items. **Cancel** leaves the installed
+items alone. Reviews expire after 15 minutes. If a selected item changes in
+Sunder while you review it, scan again. Sunder-managed MCP configuration files
+continue to sync automatically.
+
 ## How It Fits Together
 
 Each family has one authored Library project. Core generates isolated exact-RID
@@ -105,6 +125,10 @@ operations retain no-follow filesystem authority, reject links/hard links/device
 transitions and enforce exact scope/approval claims. General shell/process execution
 is outside that guarantee.
 
+On macOS, use **Set up App Management** in Local Execution settings if you
+intend to run commands that modify other apps. Completing the guide records
+that you reviewed setup. macOS controls the actual permission.
+
 Docker accepts local daemon endpoints, binds reuse to daemon/image/mount identity,
 drops capabilities, enables no-new-privileges, bounds CPU/memory/PIDs and disables
 networking by default. Writable mounts, trusted image code and daemon access mean it
@@ -112,7 +136,12 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 
 ## 2.x Compatibility Policy
 
-Each package has its own version. Browser `0.2.0` requires a desktop App with
+Agent and its 2.x extensions move to .NET 11 at `2.4.0`, and Browser at `0.3.0`.
+Use App `1.3.0` or later and update all installed Agent packages together.
+Earlier .NET 10 Workers cannot run on the new Host. Keep your existing package
+data when updating.
+
+Each package has its own version. Browser `0.2.0` and later require a desktop App with
 `native-browser-tabs.v1`. You and the Agent use the same live page. **Take back
 control** stops automation and waits for work already accepted by the tab.
 Pending actions need fresh approval after you take back control.
@@ -121,6 +150,20 @@ links stay separate from Agent sessions. Workspace previews serve only the
 approved files from an offline snapshot. The `logs` action reports diagnostics
 from the current page. Console capture starts on the first page read and can
 miss messages printed while the page loads.
+
+Browser `0.3.0` adds `press` for pages that handle keyboard events. Pass
+`key` (for example, `ArrowLeft`) or up to 16 `keys`. The events stay in the
+approved document. Some pages ignore synthetic input. When a screenshot is
+unavailable, the Agent can still read the same tab and check the visible text,
+controls and positions of numbers.
+
+Browser screenshots stay in memory. Agent keeps up to four per session and
+16 across the Worker (32 MiB maximum). Only the latest tool image from the
+current run goes to a model that accepts images. The transcript keeps the
+dimensions and up to 160 characters from the last read of that document.
+This excerpt can miss changes since the read and details drawn on a canvas.
+After a restart the text remains; request another screenshot for a fresh view.
+Browser captures do not use the storage reserved for uploads and other tool media.
 
 Public APIs owned by `younics.ai.agent` retain their independent reviewed versions
 and frozen history; private contracts follow their owning package's version.
@@ -139,7 +182,7 @@ oracles remain inert history, outside normal test/build/release inputs. See the
 
 ## Build From Source
 
-Agent builds against released SDK and Build packages on NuGet.org. You do not
+Agent targets .NET 11 and builds against released SDK and Build packages on NuGet.org. You do not
 need a Core checkout. For unpublished imports, supply the exact Agent archive
 selected by the contract locks and the matching platform catalog from the
 public Sunder Registry.
@@ -161,7 +204,7 @@ and enable `--watch` when loading its output in Sunder.
 ## Tests
 
 The published App/Host qualification lanes are documented in
-[Releases](docs/RELEASES.md#public-feed-builds-and-qualification).
+[Releases](docs/RELEASES.md#ordinary-ci-inputs).
 
 Start with the changed class, then the affected project:
 
@@ -175,13 +218,14 @@ missing required inputs fail those lanes. See [testing](docs/testing-extensions.
 
 ## Releases
 
-Each canonical project owns its `<Version>`. Protected-main/manual release CI selects
-only versions newer than their published GitHub releases and creates package-key tags
-automatically, such as `agent-provider-openai/v2.1.0`. No newer version means no release.
+Each canonical project owns its `<Version>`. A push to protected `main` checks
+only the versions increased by that push against published GitHub releases.
+Manual dispatch checks all projects and can resume unfinished drafts. Releases
+create package-key tags automatically, such as `agent-provider-openai/v2.1.0`.
 Agent ships first. Each extension tests, stages and publishes independently using
 its exact published Agent dependency. Its six native jobs exercise the composed
-archive; six installed receipts are required before that version is listed on
-Hub. A sibling's failed tests do not block it. See [Releases](docs/RELEASES.md).
+archive; six installed receipts are required before Hub promotes the version
+to `latest` or `preview`. See [Releases](docs/RELEASES.md).
 
 ## Contributing And License
 

@@ -17,7 +17,7 @@ public sealed class BuilderTemplateCacheTests
         var options = fixture.Options with { CacheRootPath = fixture.PathOf("Library/Application Support/Sunder/runtime/v1/package-data/" +
             "younics.sunder.package.maker/workspace/development-toolchains/project-tools/项目工具") };
         var oldIdentity = "1.1.0-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("1.1.0\n")))[..16];
-        var legacy = Path.Combine(options.CacheRootPath, "dotnet-templates", oldIdentity, "10.0.402");
+        var legacy = Path.Combine(options.CacheRootPath, "dotnet-templates", oldIdentity, "11.0.201");
         Directory.CreateDirectory(legacy);
         var oldReady = Path.Combine(legacy, BuilderTemplateCache.ReadyName);
         await File.WriteAllTextAsync(oldReady, "{\"version\":\"1.1.0\"}");
@@ -51,7 +51,7 @@ public sealed class BuilderTemplateCacheTests
         var original = await HomeAsync(fixture.Options);
         Assert.Equal(original, await HomeAsync(fixture.Options with { CacheRootPath = Path.Combine(fixture.Options.CacheRootPath, "..", "tools") }));
         Assert.NotEqual(original, await HomeAsync(fixture.Options with { CacheRootPath = fixture.PathOf("another-owner") }));
-        Assert.NotEqual(original, await HomeAsync(fixture.Options, "10.0.403"));
+        Assert.NotEqual(original, await HomeAsync(fixture.Options, "11.0.101"));
         Assert.NotEqual(original, await HomeAsync(fixture.Options with { DotnetTemplateVersion = "1.1.1" }));
         var archive = fixture.PathOf("template.nupkg");
         await File.WriteAllTextAsync(archive, "first archive bytes");
@@ -165,7 +165,7 @@ public sealed class BuilderTemplateCacheTests
         using (var otherActivation = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options, "10.0.402", cancelled.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options, "11.0.201", cancelled.Token));
         }
         Assert.Equal(0, new FileInfo(path).Length);
         Assert.Equal(home, await HomeAsync(fixture.Options));
@@ -178,7 +178,7 @@ public sealed class BuilderTemplateCacheTests
         var initialized = 0;
         var homes = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
         {
-            using var cache = await BuilderTemplateCache.AcquireAsync(fixture.Options, "10.0.402", default);
+            using var cache = await BuilderTemplateCache.AcquireAsync(fixture.Options, "11.0.201", default);
             if (!cache.IsReady())
             {
                 Interlocked.Increment(ref initialized);
@@ -200,7 +200,7 @@ public sealed class BuilderTemplateCacheTests
         var other = await HomeAsync(otherOptions);
         var originalOwner = await File.ReadAllBytesAsync(Path.Combine(original, BuilderTemplateCache.OwnerName));
         await File.WriteAllBytesAsync(Path.Combine(other, BuilderTemplateCache.OwnerName), originalOwner);
-        var error = await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(otherOptions, "10.0.402", default));
+        var error = await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(otherOptions, "11.0.201", default));
         Assert.Contains("full identity", error.Message);
         Assert.Equal(originalOwner, await File.ReadAllBytesAsync(Path.Combine(other, BuilderTemplateCache.OwnerName)));
 
@@ -208,7 +208,7 @@ public sealed class BuilderTemplateCacheTests
         PrivateDirectory(baseCopy);
         PrivateFile(Path.Combine(baseCopy, BuilderTemplateCache.OwnerName), await File.ReadAllBytesAsync(
             Path.Combine(BuilderTemplateCache.ValidateBasePath(fixture.Options), BuilderTemplateCache.OwnerName)));
-        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options with { DotnetTemplateCacheRootPath = baseCopy }, "10.0.402", default));
+        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options with { DotnetTemplateCacheRootPath = baseCopy }, "11.0.201", default));
     }
 
     [Theory]
@@ -222,7 +222,7 @@ public sealed class BuilderTemplateCacheTests
         if (home) File.Delete(Path.Combine(path, BuilderTemplateCache.OwnerName));
         var sentinel = Path.Combine(path, "user-state");
         await File.WriteAllTextAsync(sentinel, "untouched");
-        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options, "10.0.402", default));
+        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options, "11.0.201", default));
         Assert.False(File.Exists(Path.Combine(path, BuilderTemplateCache.OwnerName)));
         Assert.Equal("untouched", await File.ReadAllTextAsync(sentinel));
     }
@@ -240,7 +240,7 @@ public sealed class BuilderTemplateCacheTests
         PrivateFile(path, bytes);
         await Assert.ThrowsAsync<IOException>(async () =>
         {
-            using var cache = await BuilderTemplateCache.AcquireAsync(fixture.Options, "10.0.402", default);
+            using var cache = await BuilderTemplateCache.AcquireAsync(fixture.Options, "11.0.201", default);
             cache.IsReady();
         });
         Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
@@ -279,7 +279,7 @@ public sealed class BuilderTemplateCacheTests
             if (location.EndsWith(".json", StringComparison.Ordinal) || location.EndsWith(".lock", StringComparison.Ordinal)) File.CreateSymbolicLink(target, sentinel);
             else Directory.CreateSymbolicLink(target, outside);
         }
-        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(options, "10.0.402", default));
+        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(options, "11.0.201", default));
         Assert.Equal("untouched", await File.ReadAllTextAsync(sentinel));
         Assert.Single(Directory.EnumerateFileSystemEntries(outside));
     }
@@ -297,11 +297,11 @@ public sealed class BuilderTemplateCacheTests
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(home, BuilderTemplateCache.OwnerName)));
         var publicMode = privateDirectory | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
         File.SetUnixFileMode(home, publicMode);
-        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options, "10.0.402", default));
+        await Assert.ThrowsAsync<IOException>(() => BuilderTemplateCache.AcquireAsync(fixture.Options, "11.0.201", default));
         Assert.Equal(publicMode, File.GetUnixFileMode(home));
     }
 
-    private static async Task<string> HomeAsync(BuilderProjectDriverOptions options, string sdk = "10.0.402")
+    private static async Task<string> HomeAsync(BuilderProjectDriverOptions options, string sdk = "11.0.201")
     {
         using var cache = await BuilderTemplateCache.AcquireAsync(options, sdk, default);
         return cache.HomePath;
@@ -373,7 +373,7 @@ public sealed class BuilderTemplateCacheTests
         {
             public BuilderToolchainInstallation Installation { get; } = new()
             {
-                Kind = BuilderProjectKind.Dotnet, Version = "10.0.402", RootPath = Path.GetTempPath(),
+                Kind = BuilderProjectKind.Dotnet, Version = "11.0.201", RootPath = Path.GetTempPath(),
                 ExecutablePath = Path.Combine(Path.GetTempPath(), "fixture-dotnet"), IsHealthy = true,
             };
             public BuilderLocalProcessRequest CreateProcess(IReadOnlyList<string> arguments, string workingDirectory, bool npm = false) => new(Installation.ExecutablePath, arguments, workingDirectory);

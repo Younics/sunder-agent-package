@@ -181,6 +181,16 @@ def require_reviewed_family(source, packages):
             "Expected the exact AI Agent runtime family and reviewed project paths")
 
 
+def project_version(tree):
+    authored = tree.findall("./PropertyGroup/Version")
+    require(len(authored) == 1 and not authored[0].attrib
+            and all("Condition" not in group.attrib for group in tree.findall("./PropertyGroup") if group.find("Version") is not None),
+            "Canonical projects must author one unconditional literal Version")
+    value = authored[0].text
+    version(value)
+    return value
+
+
 def inventory(source):
     value = load(source_file(source, "packages.json"))
     version(value["releaseVersion"])
@@ -190,16 +200,7 @@ def inventory(source):
         require(re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", package["packageId"]), "Invalid package ID")
         safe_relative(package["projectPath"])
         project = source_file(source, package["projectPath"], optional=True)
-        tree = None if project is None else ET.parse(project).getroot()
-        authored = [] if tree is None else tree.findall("./PropertyGroup/Version")
-        require(len(authored) <= 1, "Author one literal Version per canonical package project")
-        if project is not None:
-            groups = tree.findall("./PropertyGroup")
-            require(len(authored) == 1 and not authored[0].attrib
-                    and all("Condition" not in group.attrib for group in groups if group.find("Version") is not None),
-                    "Canonical projects must author one unconditional literal Version")
-        package["version"] = authored[0].text if authored else value["releaseVersion"]
-        version(package["version"])
+        package["version"] = project_version(ET.parse(project)) if project is not None else value["releaseVersion"]
     return value
 
 

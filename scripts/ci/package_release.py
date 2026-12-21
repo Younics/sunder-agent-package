@@ -55,18 +55,19 @@ def prepare_retained_contract_records(plan, directory):
 
 
 def prepare_live_shell_inputs(plan, directory):
-    from native_runtime_evidence import LIVE_SHELL_COMPANIONS, requires_live_shell
+    from native_runtime_evidence import live_shell_companions
     shell, = selection.selected(plan)
-    if not requires_live_shell(shell["packageId"], shell["version"]):
+    companions = live_shell_companions(shell["packageId"], shell["version"])
+    if not companions:
         return
 
-    # Local and Docker may still be staged in this approved release wave.
-    # Match both executors and the published model fixture against their
+    # All three companions may still be staged in this approved release wave.
+    # Match both executors and the model fixture against their
     # GitHub canonical assets before the anonymous Hub journey uses them.
     approved = selection.approved_scope(ROOT)
     releases = {row["tag_name"]: row for row in selection.releases()}
     directory.mkdir()
-    for package_id, (key, version) in LIVE_SHELL_COMPANIONS.items():
+    for package_id, (key, version) in companions.items():
         row = dict(packageId=package_id, version=version)
         companion = releases.get(f"{key}/v{version}")
         inputs.require(companion is not None, "Missing Live Shell acceptance archive: " + package_id)
@@ -135,7 +136,7 @@ def main(args):
     if args.action == "compose":
         temporary = Path(os.environ["RUNNER_TEMP"]) / "compose"
         candidate = ROOT / "artifacts/candidate"
-        run([*helper, "prepare", "--packages", packages, "--inputs", deps, "--work", temporary])
+        run([*helper, "prepare", "--native", "--packages", packages, "--inputs", deps, "--work", temporary])
         run([*helper, "run", "--state", temporary / "ci-state.json", "--", *native, "compose-component",
              ROOT, "artifacts/leaves", candidate, package, commit])
         for row in plan["packages"]:
@@ -187,7 +188,7 @@ def main(args):
             metrics = ROOT / "artifacts/installed-metrics" / rid
             shell, = selection.selected(plan)
             env = dict(os.environ, SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN=plan["registryOrigin"])
-            if evidence.requires_live_shell(package, shell["version"]):
+            if evidence.live_shell_companions(package, shell["version"]):
                 env["SUNDER_AGENT_NATIVE_LIVE_SHELL_INPUTS"] = str(inputs.directory(context / "live-shell"))
             run(bash_runtime.command(ROOT / "scripts/release/run-native-runtime-smoke.sh", family, metrics, "published", package),
                 env=env)

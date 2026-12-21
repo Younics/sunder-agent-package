@@ -18,7 +18,7 @@ internal static partial class LocalUnixNative
     private static extern IntPtr ReadDirDarwinInode64(IntPtr directory);
 
     // Apple ARM64 variadic arguments start on the stack. These unused register
-    // arguments place mode in its first stack slot, rather than in x2/x3.
+    // arguments place the mode or fcntl argument in its first stack slot.
     // Keep the ordinary signatures in LocalUnixNative.cs for Linux and macOS x64.
     // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
     [DllImport(LibC, EntryPoint = "open", SetLastError = true)]
@@ -28,6 +28,10 @@ internal static partial class LocalUnixNative
     [DllImport(LibC, EntryPoint = "openat", SetLastError = true)]
     private static extern int OpenAtAppleArm64(int directoryFileDescriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         int flags, nint unused3, nint unused4, nint unused5, nint unused6, nint unused7, uint mode);
+
+    [DllImport(LibC, EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int FcntlAppleArm64(int fileDescriptor, int command,
+        nint unused2, nint unused3, nint unused4, nint unused5, nint unused6, nint unused7, int argument);
 
     [DllImport(LibC, EntryPoint = "renameatx_np", SetLastError = true)]
     private static extern int RenameAtExclusive(int oldDirectoryFileDescriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string oldPath,

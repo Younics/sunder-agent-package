@@ -169,11 +169,12 @@ def install_plans(directory, provenance, *, package=None):
     for manifest in manifests.values():
         for target in manifest["targets"]:
             managed_app = target["role"] == "app" and target["kind"] == "avalonia"
-            key = (target["role"], target["kind"], target["targetFramework"] if managed_app else "",
+            # An empty framework list is a wildcard, including for Worker-only extensions.
+            key = (target["role"], target["kind"], target["targetFramework"],
                    target["avaloniaVersion"] if managed_app else "")
             requirements.setdefault(key, set()).update(target["requiredHostCapabilities"])
     profiles = [dict(role=role, kind=kind, manifestVersions=[1], sdkMajors=[1],
-                     hostCapabilities=sorted(capabilities), targetFrameworks=[framework] if framework else [],
+                     hostCapabilities=sorted(capabilities), targetFrameworks=[framework],
                      avaloniaVersion=avalonia or None)
                 for (role, kind, framework, avalonia), capabilities in sorted(requirements.items())]
     from ci_platforms import RIDS

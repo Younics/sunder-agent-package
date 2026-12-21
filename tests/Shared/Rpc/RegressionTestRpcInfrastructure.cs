@@ -63,7 +63,8 @@ internal sealed class RegressionTestRpcClient(
         SunderRpcCallOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        using var invocation = CreateInvocationCancellation(options, cancellationToken);
+        var deadline = RegressionRpcDeadline.ForInvocation(options, subscription: false);
+        using var invocation = RegressionRpcDeadline.Link(deadline, cancellationToken);
         return await State.InvokeAsync(
             callerPackageId,
             endpoint,
@@ -71,7 +72,7 @@ internal sealed class RegressionTestRpcClient(
             methodId,
             request,
             invocation.Token,
-            scope: null).ConfigureAwait(false);
+            scope: null, deadline: deadline).ConfigureAwait(false);
     }
 
     public async IAsyncEnumerable<JsonElement> SubscribeAsync(
@@ -82,7 +83,8 @@ internal sealed class RegressionTestRpcClient(
         SunderRpcCallOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var invocation = CreateInvocationCancellation(options, cancellationToken);
+        var deadline = RegressionRpcDeadline.ForInvocation(options, subscription: true);
+        using var invocation = RegressionRpcDeadline.Link(deadline, cancellationToken);
         await foreach (var item in State.SubscribeAsync(
                            callerPackageId,
                            endpoint,
@@ -90,30 +92,46 @@ internal sealed class RegressionTestRpcClient(
                            methodId,
                            request,
                            invocation.Token,
-                           scope: null).ConfigureAwait(false))
+                           scope: null, deadline: deadline).ConfigureAwait(false))
         {
             yield return item;
         }
     }
+}
 
-    private static CancellationTokenSource CreateInvocationCancellation(
-        SunderRpcCallOptions? options,
-        CancellationToken cancellationToken)
+internal static class RegressionRpcDeadline
+{
+    // Generated subscriptions belong to the receiver. Applying the ordinary
+    // fixture timeout here disconnects a live Browser panel after five minutes.
+    private static readonly Func<SunderRpcCallOptions, bool> ReceiverOwned = typeof(SunderRpcCallOptions)
+        .GetProperty("ReceiverOwnedScope", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .GetMethod!.CreateDelegate<Func<SunderRpcCallOptions, bool>>();
+
+    public static DateTimeOffset ForScope(SunderRpcCallOptions? options, DateTimeOffset? parent)
+        => Limit(options?.DeadlineUtc, parent, options is not null && ReceiverOwned(options));
+
+    public static DateTimeOffset ForInvocation(SunderRpcCallOptions? options, bool subscription, DateTimeOffset? scope = null)
+        => Limit(options?.DeadlineUtc ?? (scope == DateTimeOffset.MaxValue ? null : scope), scope, subscription);
+
+    private static DateTimeOffset Limit(DateTimeOffset? requested, DateTimeOffset? parent, bool receiverOwned)
+    {
+        if (receiverOwned && requested is null) return parent ?? DateTimeOffset.MaxValue;
+        var now = DateTimeOffset.UtcNow;
+        var deadline = requested ?? now.AddMinutes(5);
+        // Explicit deadlines are bounded, including an explicit MaxValue.
+        if (deadline > now.AddMinutes(35)) deadline = now.AddMinutes(35);
+        return parent is { } limit && limit < deadline ? limit : deadline;
+    }
+
+    public static CancellationTokenSource Link(DateTimeOffset deadline, CancellationToken cancellationToken,
+        CancellationToken lifetime = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (options?.DeadlineUtc is { } deadline)
-        {
-            var remaining = deadline - DateTimeOffset.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-            {
-                invocation.Cancel();
-            }
-            else
-            {
-                invocation.CancelAfter(remaining);
-            }
-        }
+        var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime);
+        if (deadline == DateTimeOffset.MaxValue) return invocation;
+        var remaining = deadline - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero) invocation.Cancel();
+        else invocation.CancelAfter(remaining);
         return invocation;
     }
 }
@@ -121,7 +139,8 @@ internal sealed class RegressionTestRpcClient(
 internal sealed class RegressionTestRpcCallScope(
     RegressionTestRpcState state,
     string callerPackageId,
-    SunderRpcCallOptions? options) : ISunderRpcCallScope
+    SunderRpcCallOptions? options,
+    DateTimeOffset? parentDeadline = null) : ISunderRpcCallScope
 {
     private readonly object _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
@@ -129,7 +148,7 @@ internal sealed class RegressionTestRpcCallScope(
     private readonly Dictionary<string, ContentEntry> _responseContent = new(StringComparer.Ordinal);
     private int _disposed;
 
-    public DateTimeOffset DeadlineUtc { get; } = options?.DeadlineUtc ?? DateTimeOffset.UtcNow.AddMinutes(5);
+    public DateTimeOffset DeadlineUtc { get; } = RegressionRpcDeadline.ForScope(options, parentDeadline);
 
     public ValueTask<ISunderRpcCallScope> CreateCallScopeAsync(
         SunderRpcCallOptions? nestedOptions = null,
@@ -137,7 +156,7 @@ internal sealed class RegressionTestRpcCallScope(
     {
         ThrowIfUnavailable(cancellationToken);
         return ValueTask.FromResult<ISunderRpcCallScope>(
-            new RegressionTestRpcCallScope(state, callerPackageId, nestedOptions));
+            new RegressionTestRpcCallScope(state, callerPackageId, nestedOptions, DeadlineUtc));
     }
 
     public ValueTask<SunderRpcProviderSnapshot?> GetProviderAsync(
@@ -174,7 +193,8 @@ internal sealed class RegressionTestRpcCallScope(
         long afterSequence,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var invocation = CreateInvocationCancellation(null, cancellationToken);
+        ThrowIfUnavailable(cancellationToken);
+        using var invocation = RegressionRpcDeadline.Link(DeadlineUtc, cancellationToken, _lifetime.Token);
         await foreach (var item in state.WatchAsync(
                            afterRevision,
                            afterSequence,
@@ -192,7 +212,9 @@ internal sealed class RegressionTestRpcCallScope(
         SunderRpcCallOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        using var invocation = CreateInvocationCancellation(options, cancellationToken);
+        ThrowIfUnavailable(cancellationToken);
+        var deadline = RegressionRpcDeadline.ForInvocation(options, subscription: false, DeadlineUtc);
+        using var invocation = RegressionRpcDeadline.Link(deadline, cancellationToken, _lifetime.Token);
         return await state.InvokeAsync(
             callerPackageId,
             endpoint,
@@ -200,7 +222,7 @@ internal sealed class RegressionTestRpcCallScope(
             methodId,
             request,
             invocation.Token,
-            this).ConfigureAwait(false);
+            this, deadline).ConfigureAwait(false);
     }
 
     public async IAsyncEnumerable<JsonElement> SubscribeAsync(
@@ -211,7 +233,9 @@ internal sealed class RegressionTestRpcCallScope(
         SunderRpcCallOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var invocation = CreateInvocationCancellation(options, cancellationToken);
+        ThrowIfUnavailable(cancellationToken);
+        var deadline = RegressionRpcDeadline.ForInvocation(options, subscription: true, DeadlineUtc);
+        using var invocation = RegressionRpcDeadline.Link(deadline, cancellationToken, _lifetime.Token);
         await foreach (var item in state.SubscribeAsync(
                            callerPackageId,
                            endpoint,
@@ -219,7 +243,7 @@ internal sealed class RegressionTestRpcCallScope(
                            methodId,
                            request,
                            invocation.Token,
-                           this).ConfigureAwait(false))
+                           this, deadline).ConfigureAwait(false))
         {
             yield return item;
         }
@@ -370,27 +394,6 @@ internal sealed class RegressionTestRpcCallScope(
             content = entry.Content;
         }
         return ValueTask.FromResult<Stream>(new MemoryStream(content, writable: false));
-    }
-
-    private CancellationTokenSource CreateInvocationCancellation(
-        SunderRpcCallOptions? options,
-        CancellationToken cancellationToken)
-    {
-        ThrowIfUnavailable(cancellationToken);
-        var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        var deadline = options?.DeadlineUtc is { } callDeadline && callDeadline < DeadlineUtc
-            ? callDeadline
-            : DeadlineUtc;
-        var remaining = deadline - DateTimeOffset.UtcNow;
-        if (remaining <= TimeSpan.Zero)
-        {
-            invocation.Cancel();
-        }
-        else
-        {
-            invocation.CancelAfter(remaining);
-        }
-        return invocation;
     }
 
     private void ThrowIfUnavailable(CancellationToken cancellationToken)
@@ -785,13 +788,14 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         string methodId,
         JsonElement request,
         CancellationToken cancellationToken,
-        RegressionTestRpcCallScope? scope)
+        RegressionTestRpcCallScope? scope,
+        DateTimeOffset deadline)
     {
         Interlocked.Increment(ref _invocationAttemptCount);
         lock (_gate) _lastInvocationRequest = request.ValueKind == JsonValueKind.Undefined ? default : request.Clone();
         var entry = Acquire(endpoint);
         using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entry.Retirement.Token);
-        var context = CreateContext(callerPackageId, entry.Snapshot, invocation.Token, scope);
+        var context = CreateContext(callerPackageId, entry.Snapshot, invocation.Token, scope, deadline: deadline);
         var providerInvoked = false;
         try
         {
@@ -843,13 +847,14 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         string methodId,
         JsonElement request,
         [EnumeratorCancellation] CancellationToken cancellationToken,
-        RegressionTestRpcCallScope? scope)
+        RegressionTestRpcCallScope? scope,
+        DateTimeOffset deadline)
     {
         Interlocked.Increment(ref _streamInvocationAttemptCount);
         lock (_gate) _lastStreamInvocationRequest = request.Clone();
         var entry = Acquire(endpoint);
         using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entry.Retirement.Token);
-        var context = CreateContext(callerPackageId, entry.Snapshot, invocation.Token, scope);
+        var context = CreateContext(callerPackageId, entry.Snapshot, invocation.Token, scope, deadline: deadline);
         try
         {
             ValidatePayload(entry, serviceId, methodId, request, output: false);
@@ -982,12 +987,13 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         SunderRpcProviderSnapshot provider,
         CancellationToken cancellationToken,
         RegressionTestRpcCallScope? scope = null,
-        string callerPackageVersion = "1.0.0")
+        string callerPackageVersion = "1.0.0",
+        DateTimeOffset? deadline = null)
         => (SunderRpcInvocationContext)ContextConstructor.Invoke([
             callerPackageId,
             callerPackageVersion,
             provider,
-            scope?.DeadlineUtc ?? DateTimeOffset.UtcNow.AddMinutes(1),
+            deadline ?? scope?.DeadlineUtc ?? DateTimeOffset.UtcNow.AddMinutes(1),
             1,
             cancellationToken,
             scope?.CreateInvocationAuthority(provider.Endpoint)]);

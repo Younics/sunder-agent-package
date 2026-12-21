@@ -20,7 +20,8 @@ public static class BuilderToolchainPolicy
         if (!TryVersion(version, out var parsed)) return false;
         return kind switch
         {
-            BuilderProjectKind.Dotnet => parsed.Major >= 10 && parsed.Minor == 0 && parsed.Build >= 100,
+            // Keep the old SDK recognizable for managed installation cleanup.
+            BuilderProjectKind.Dotnet => parsed.Major is 10 or 11 && parsed.Minor == 0 && parsed.Build >= 100,
             BuilderProjectKind.Node => parsed.Major >= 24,
             _ => false,
         };
@@ -33,6 +34,7 @@ public static class BuilderToolchainPolicy
     internal static void ValidateVersions(SunderDevelopmentToolchain versions)
     {
         if (!IsKnownVersion(BuilderProjectKind.Dotnet, versions.DotnetSdkVersion)
+            || Version.Parse(versions.DotnetSdkVersion).Major != 11
             || !IsKnownVersion(BuilderProjectKind.Node, versions.NodeVersion) || !TryVersion(versions.NpmVersion, out _))
             throw new InvalidDataException("Sunder must provide exact stable development-toolchain versions.");
     }

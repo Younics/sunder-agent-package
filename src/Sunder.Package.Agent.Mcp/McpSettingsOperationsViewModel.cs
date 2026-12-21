@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Mcp.Runtime;
 using Sunder.Package.Agent.Mcp.Services;
+using Sunder.Package.Agent.Shared.Importing;
 
 namespace Sunder.Package.Agent.Mcp;
 
@@ -13,7 +14,7 @@ internal sealed partial class McpSettingsOperationsViewModel(
     public bool IsBusy => jobs.IsActive(Group);
     public bool IsDiscovering => jobs.IsConnecting(Group);
     public bool CanCancelConnection => IsDiscovering && jobs.CanCancel(Group);
-    public bool CanImport => !jobs.IsActive(McpSettingsJobs.ImportGroup);
+    public bool CanImport => !host.IsDisposed && !host.IsReviewing && !jobs.IsActive(McpSettingsJobs.ImportGroup);
 
     internal void NewDraft() => _draftId = Guid.NewGuid().ToString("N");
 
@@ -71,33 +72,85 @@ internal sealed partial class McpSettingsOperationsViewModel(
 
     [RelayCommand(CanExecute = nameof(CanImport))]
     private Task ImportCommonConfigurationsAsync()
-        => ImportAsync(gateway.ImportCommonAsync);
+        => ScanAsync(gateway.PreviewCommonAsync);
 
     internal Task ImportFileAsync(string filePath)
-        => ImportAsync(token => gateway.ImportFileAsync(filePath, token));
+        => ScanAsync(token => gateway.PreviewFileAsync(filePath, token));
 
-    private async Task ImportAsync(Func<CancellationToken, Task<McpConfigurationImportResult>> import)
+    private async Task ScanAsync(Func<CancellationToken, Task<ImportPreview>> scan)
     {
         if (!CanImport) return;
+        var intent = host.IntentRevision;
+        ImportPreview? preview = null;
         try
         {
+            host.ClearNotice();
+            await jobs.RunAsync(McpSettingsJobs.ImportGroup, "Find MCP servers", false, true, async ctx =>
+            {
+                var result = await scan(ctx.CancellationToken);
+                // Keep the ID for cleanup even if the queue reports cancellation
+                // after the Worker completed the scan.
+                preview = result;
+                ctx.ReportProgress(100, $"Found {result.Items.Count} MCP server(s); skipped {result.Skipped}.");
+                return result;
+            });
+            await host.RunOnUiAsync(() =>
+            {
+                if (host.IntentRevision != intent || preview is null) return;
+                if (preview.Items.Count == 0)
+                {
+                    host.PresentNotice(("No MCP servers were found to import. " + ImportReview.DescribeSkipped(preview)).TrimEnd(),
+                        McpStatusKind.Warning);
+                    return;
+                }
+                var missingCredentials = preview.MissingCredentials;
+                host.Review = new("Review MCP servers", preview,
+                    (id, indexes) => ApplyAsync(id, indexes, missingCredentials),
+                    id => gateway.DiscardImportAsync(id), () => host.Review = null);
+                preview = null;
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            await host.RunOnUiAsync(() =>
+            {
+                if (intent == host.IntentRevision) host.PresentNotice(ex.Message, McpStatusKind.Error);
+            });
+        }
+        finally
+        {
+            if (preview is { Items.Count: > 0 })
+                await ImportReview.DiscardAsync(id => gateway.DiscardImportAsync(id), preview.Id);
+        }
+    }
+
+    private async Task ApplyAsync(Guid id, IReadOnlyList<int> indexes, bool missingCredentials)
+    {
+        var applied = false;
+        try
+        {
+            if (host.IsDisposed) return;
             await jobs.RunAsync(McpSettingsJobs.ImportGroup, "Import MCP servers", false, true, async ctx =>
             {
-                var result = await import(ctx.CancellationToken);
+                var result = await gateway.ApplyImportAsync(id, indexes, ctx.CancellationToken);
+                applied = true;
                 var summary = $"Imported {result.ImportedCount} MCP server(s); skipped {result.SkippedCount}.";
                 if (result.Warnings.Count > 0)
-                {
                     summary += $" {result.Warnings.Count} warning(s).";
-                    if (result.Warnings.Any(w => w.Contains("unresolved credential reference", StringComparison.Ordinal)))
-                        summary += " Enter unresolved credential references manually in Sunder.";
-                }
+                if (missingCredentials)
+                    summary += " Enter unresolved credential references manually in Sunder.";
                 ctx.ReportProgress(100, summary);
                 return result;
             });
-            await host.RefreshCatalogAsync();
+            if (!host.IsDisposed) await host.RefreshCatalogAsync();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { await host.RunOnUiAsync(() => host.PresentNotice(ex.Message, McpStatusKind.Error)); }
+        finally
+        {
+            if (!applied) await ImportReview.DiscardAsync(key => gateway.DiscardImportAsync(key), id);
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanUseServer), AllowConcurrentExecutions = true)]

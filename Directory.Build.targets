@@ -43,7 +43,7 @@
   <ItemGroup Condition="'$(IsTestProject)' == 'true' and '$(SunderBuildToolingReference)' == 'true'">
     <PackageReference Include="Sunder.Package.Build" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
     <Reference Include="Sunder.Package.Build">
-      <HintPath>$(PkgSunder_Package_Build)/tasks/net10.0/Sunder.Package.Build.dll</HintPath>
+      <HintPath>$(PkgSunder_Package_Build)/tasks/net11.0/Sunder.Package.Build.dll</HintPath>
       <Private>true</Private>
     </Reference>
   </ItemGroup>

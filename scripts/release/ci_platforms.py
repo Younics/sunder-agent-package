@@ -39,6 +39,7 @@ def validation_targets(selected, full, variables=None):
     platforms = matrices(variables)
     scopes = [(key, "component", key) for key in selected]
     if full:
-        scopes.append(("family integration", "family", ""))
+        # Queue the long integration jobs before the shorter component jobs.
+        scopes.insert(0, ("family integration", "family", ""))
     return {"include": [dict(platform, label=label, lane=lane, package=package)
                         for label, lane, package in scopes for platform in platforms["behavior"]["include"]]}

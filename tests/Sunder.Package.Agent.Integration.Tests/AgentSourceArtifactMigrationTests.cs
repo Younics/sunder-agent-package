@@ -42,7 +42,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(before, File.ReadAllBytes(archive));
             Assert.Equal(selected, File.ReadAllBytes(Path.Combine(worker, "sunder-contracts.lock.json")));
             Assert.Equal(owned, File.ReadAllBytes(Path.Combine(worker, "sunder-contracts.owned.json")));
-            Assert.True(Directory.Exists(Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration, "net10.0/sunder-dev")));
+            Assert.True(Directory.Exists(Path.Combine(worker, "bin", CanonicalPackageRoles.Configuration, "net11.0/sunder-dev")));
             RetainArtifactEvidence(root);
         }, RetainArtifactAttempt);
     }

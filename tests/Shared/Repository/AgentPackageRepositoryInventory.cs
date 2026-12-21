@@ -17,7 +17,7 @@ internal sealed record RuntimePackageProject(
 
     public string ProgramPath => Path.Combine(DirectoryPath, "obj",
         typeof(RuntimePackageProject).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration,
-        "net10.0", "sunder-analysis", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier,
+        "net11.0", "sunder-analysis", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier,
         "sunder-rpc", "roles", "worker", "worker-entry.g.cs");
 
     public string? FamilyId => GetProperty("SunderPackageFamilyId");
@@ -27,7 +27,7 @@ internal sealed record RuntimePackageProject(
 
     public string ManifestPath => Path.Combine(DirectoryPath, "bin",
         typeof(RuntimePackageProject).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration,
-        "net10.0", "sunder-dev", "manifest", "sunder-package.json");
+        "net11.0", "sunder-dev", "manifest", "sunder-package.json");
 
     public bool IsWorker => HasTarget("runtime", "worker");
 

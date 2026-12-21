@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using System.Text;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Mcp_Services;
 using Sunder.Package.Agent.Mcp.Services;
+using Sunder.Package.Agent.Shared.Importing;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Callbacks;
@@ -16,7 +17,6 @@ internal sealed partial class McpAppRuntimeGateway :
     IDisposable,
     IAsyncDisposable
 {
-    private const int MaxImportBytes = 1024 * 1024;
     private readonly IManagementService _client;
     private readonly PackageCallbackFlowRunner _callbackFlow;
     private readonly CancellationTokenSource _lifetime = new();
@@ -81,11 +81,11 @@ internal sealed partial class McpAppRuntimeGateway :
         CancellationToken cancellationToken = default)
         => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.InitializeAsync(cancellationToken), cancellationToken)).ImportResult!;
 
-    public async Task<McpConfigurationImportResult> ImportCommonAsync(
+    public Task<ImportPreview> PreviewCommonAsync(
         CancellationToken cancellationToken = default)
-        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.ImportCommonAsync(cancellationToken), cancellationToken)).ImportResult!;
+        => ReadPreviewAsync(_client.PreviewCommonAsync(cancellationToken), cancellationToken);
 
-    public async Task<McpConfigurationImportResult> ImportFileAsync(
+    public async Task<ImportPreview> PreviewFileAsync(
         string filePath,
         CancellationToken cancellationToken = default)
     {
@@ -95,11 +95,23 @@ internal sealed partial class McpAppRuntimeGateway :
         }
         var document = await McpConfigurationSourceReader.ReadTextAsync(
             filePath,
-            MaxImportBytes,
+            McpManagementContent.MaxImportBytes,
             cancellationToken).ConfigureAwait(false);
         await using var content = SunderContent.FromBytes(Encoding.UTF8.GetBytes(document), "application/json", Path.GetFileName(filePath));
-        return (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.ImportDocumentAsync(content, cancellationToken), cancellationToken)).ImportResult!;
+        return await ReadPreviewAsync(_client.PreviewDocumentAsync(content, cancellationToken), cancellationToken);
     }
+
+    private static async Task<ImportPreview> ReadPreviewAsync(ValueTask<SunderContent> content, CancellationToken token)
+        => (await McpManagementContent.ReadResponseAsync<McpProjection>(content, token)).Preview
+            ?? throw new InvalidDataException("The MCP runtime returned no import review.");
+
+    public async Task<McpConfigurationImportResult> ApplyImportAsync(
+        Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+        => (await McpManagementContent.ReadResponseAsync<McpProjection>(
+            _client.ApplyImportAsync(id, indexes, cancellationToken), cancellationToken)).ImportResult!;
+
+    public async Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
+        => await _client.DiscardImportAsync(id, cancellationToken);
 
     public async Task<McpConnectionPresentation> DiscoverAsync(
         ConfiguredMcpServerRecord server,

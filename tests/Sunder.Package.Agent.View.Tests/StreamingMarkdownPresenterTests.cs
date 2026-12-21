@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Headless.XUnit;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LiveMarkdown.Avalonia;
@@ -54,13 +55,14 @@ public sealed class StreamingMarkdownPresenterTests
         {
             renderedCount++;
             var descendants = presenter.GetVisualDescendants().ToArray();
-            renderedStructuredContent = descendants.OfType<Border>()
-                                            .Any(border => border.Classes.Contains("Heading2Block"))
+            renderedStructuredContent = descendants.Any(visual => visual is MarkdownHeading { Level: 2 })
                                         && descendants.Any(visual => visual is MarkdownListGrid)
                                         && descendants.Any(visual => visual is MarkdownTableGrid)
                                         && descendants.Any(visual => visual is CodeBlock);
         };
         var window = new Window { Width = 700, Height = 600, Content = presenter };
+        var baseUri = new Uri("avares://Sunder.Package.Agent.App/");
+        window.Styles.Add(new StyleInclude(baseUri) { Source = new Uri(baseUri, "PackageViews/TranscriptStyles.axaml") });
         window.Show();
 
         await WaitUntilAsync(window, () => renderedCount > 0);
@@ -68,7 +70,11 @@ public sealed class StreamingMarkdownPresenterTests
 
         Assert.False(presenter.IsRenderPending);
         Assert.True(renderedStructuredContent);
-        Assert.Contains(descendants.OfType<Border>(), border => border.Classes.Contains("Heading2Block"));
+        var heading = Assert.Single(descendants.OfType<MarkdownHeading>());
+        Assert.Equal(2, heading.Level);
+        var title = Assert.Single(heading.GetVisualDescendants().OfType<MarkdownTextBlock>());
+        Assert.Equal(21, title.FontSize);
+        Assert.Equal(28, title.LineHeight);
         Assert.Contains(descendants, visual => visual is MarkdownListGrid);
         Assert.Contains(descendants, visual => visual is MarkdownTableGrid);
         Assert.Contains(descendants, visual => visual is CodeBlock);
@@ -535,7 +541,9 @@ public sealed class StreamingMarkdownPresenterTests
         var geometrySignals = 0;
         presenter.Rendered += (_, _) => renderedCount++;
         presenter.GeometryChanged += (_, _) => geometrySignals++;
-        var window = new Window { Width = 420, Height = 500, Content = presenter };
+        // Transcript rows are measured at their full height. A direct Window
+        // child would cap both the initial and expanded content at 500 pixels.
+        var window = new Window { Width = 420, Height = 500, Content = new StackPanel { Children = { presenter } } };
         window.Show();
         try
         {

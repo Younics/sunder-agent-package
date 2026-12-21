@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Mcp.Services;
 using Sunder.Package.Agent.Mcp.Runtime;
+using Sunder.Package.Agent.Shared.Importing;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
 
@@ -124,6 +125,14 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     public bool ShowSelectionHint => !IsCompactLayout && IsListActive;
     public bool IsBusy => _operations.IsBusy || IsDocumentLoading;
     public bool CanImport => _operations.CanImport;
+
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsReviewing)), NotifyPropertyChangedFor(nameof(CanImport))]
+    private ImportReview? _review;
+
+    public bool IsReviewing => Review is not null;
+
+    partial void OnReviewChanged(ImportReview? value)
+        => ImportCommonConfigurationsCommand.NotifyCanExecuteChanged();
     private bool CanNavigateServers => !_disposed;
     public bool IsDocumentLoading => _listDetail.DetailPhase == AdaptiveDetailPhase.Loading;
     public bool IsDocumentReady => _listDetail.IsNewDetail
@@ -167,6 +176,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
             if (value is null)
             {
+                _ = Review?.CancelAsync();
                 ClearNotice();
                 _listDetail.ShowList();
             }
@@ -238,6 +248,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     [RelayCommand(CanExecute = nameof(CanEdit))]
     private void CreateServer()
     {
+        _ = Review?.CancelAsync();
         _operations.NewDraft();
         _listDetail.ShowNewDetail();
         ApplyEditorDocument(string.Empty, McpConfigurationDocument.CreateLocalTemplate(), null);
@@ -248,6 +259,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     [RelayCommand(CanExecute = nameof(CanNavigateServers))]
     private void BackToServerList()
     {
+        _ = Review?.CancelAsync();
         _listDetail.ShowList();
         ClearNotice();
     }
@@ -264,6 +276,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             return;
         }
 
+        _ = Review?.CancelAsync();
         ClearNotice();
         _listDetail.ShowExistingDetail(server);
     }
@@ -298,6 +311,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         }
 
         _disposed = true;
+        _ = Review?.CancelAsync();
         _editorText = string.Empty;
         LoadedDocument = null;
         PendingSubmission = null;

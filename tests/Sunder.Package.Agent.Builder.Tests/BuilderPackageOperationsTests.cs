@@ -26,6 +26,28 @@ public sealed class BuilderPackageOperationsTests
     }
 
     [Theory]
+    [InlineData(BuilderProjectKind.Dotnet, "net10.0", "net11.0", "runtime", "net11.0")]
+    [InlineData(BuilderProjectKind.Dotnet, "net11.0", "net10.0", "app", "net11.0")]
+    [InlineData(BuilderProjectKind.Node, "net10.0", null, "runtime", "node24")]
+    public async Task ApplyRejectsOldTargetsWithoutEvaluatingTheProject(
+        BuilderProjectKind kind, string worker, string? app, string role, string expected)
+    {
+        await using var fixture = new BuilderUiFixture();
+        using var package = RegressionTestPackageScope.Create();
+        var root = new BuilderPathService().ResolveContainedHostPath(package.RootPath, Path.GetTempPath());
+        var project = BuilderUiFixture.Project("old-output", kind);
+        project = project with { ProjectFolder = root, EntryPoint = Path.Combine(root, Path.GetFileName(project.EntryPoint)) };
+        var folder = Path.Combine(root, "sunder-dev");
+        await BuilderTestDevelopmentOutput.WriteFilesAsync(project, folder, worker, app);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.PackageOperations.SelectApplyAsync(project, folder, default));
+        Assert.Contains($"{role} target", error.Message);
+        Assert.Contains(expected, error.Message);
+        Assert.Empty(fixture.Development.Loads);
+        Assert.Empty(fixture.Backend.Starts);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task IdenticalOutputIsUnchangedOnlyWhileItsAppliedOwnerIsHealthy(bool faulted)
@@ -88,7 +110,7 @@ public sealed class BuilderPackageOperationsTests
         fixture.Development.PackageIdResolver = _ => project.PackageId;
         var owner = await fixture.PackageOperations.LoadAsync(project, folder, default);
         var handle = Assert.Single(fixture.Development.Sessions);
-        await File.AppendAllTextAsync(Path.Combine(folder, "payload", "runtime", BuilderToolchainPlatform.Current.DotnetRid, "worker.js"), "corrupt");
+        await File.AppendAllTextAsync(Path.Combine(folder, "payload", "runtime", BuilderToolchainPlatform.Current.DotnetRid, "Worker.dll"), "corrupt");
         await Assert.ThrowsAsync<InvalidDataException>(() => fixture.PackageOperations.ReloadBuiltOutputAsync(project, Guid.NewGuid().ToString("N")));
         Assert.Empty(handle.Reloads);
         Assert.Null(owner.PendingHotreload);

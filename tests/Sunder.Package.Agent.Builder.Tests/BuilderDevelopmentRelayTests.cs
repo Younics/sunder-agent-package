@@ -377,7 +377,7 @@ public sealed partial class BuilderDevelopmentRelayTests
             var root = new MakerApp.BuilderPathService().ResolveContainedHostPath(_package.RootPath, Path.GetTempPath());
             Project = BuilderUiFixture.Project("relay", kind) with { ProjectFolder = root,
                 EntryPoint = Path.Combine(root, kind == MakerApp.BuilderProjectKind.Dotnet ? "Package.csproj" : "sunder.package.json"),
-                TargetFramework = kind == MakerApp.BuilderProjectKind.Dotnet ? "net10.0" : null };
+                TargetFramework = kind == MakerApp.BuilderProjectKind.Dotnet ? "net11.0" : null };
             Backend.Projects[Project.EntryPoint] = Project;
             var store = new BuilderUiStore();
             var queue = new BuilderUiBackgroundQueue();

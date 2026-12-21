@@ -18,6 +18,8 @@ using Sunder.Runtime.LocalState;
 using Sunder.Sdk.Rpc;
 using Sunder.Registry.Contracts;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Sunder.Runtime.Host.Endpoints;
 using Xunit;
 
@@ -309,7 +311,7 @@ public sealed partial class AgentNativeReleaseSmokeTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var requirement = new RuntimeExecutionRuntimeRequirement(SunderPackageFormat.DotNetExecutionRuntimeId,
-            ">=10.0.0 <11.0.0", SunderPackageFormat.DotNetWorkerModuleAbi);
+            ">=11.0.0 <12.0.0", SunderPackageFormat.DotNetWorkerModuleAbi);
         var artifact = await services.GetRequiredService<OfficialRuntimeResolver>().ResolveAsync(
             requirement, PackageTargetSelection.GetCurrentRuntimeIdentifier(), deadline.Token, WorkerRuntimeVersion);
         var installed = await services.GetRequiredService<ExecutionRuntimeArtifactDownloader>().DownloadAsync(artifact, deadline.Token);
@@ -913,6 +915,69 @@ public sealed partial class AgentNativeReleaseSmokeTests
         }
     }
 
+    private static async Task ExerciseBrowserToolAsync(IServiceProvider services)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var site = WebApplication.CreateSlimBuilder();
+        site.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = site.Build();
+        app.MapGet("/board", () => Results.Content("""
+            <!doctype html><title>Board</title><link rel="icon" href="data:,">
+            <p id="score">Ready</p><script>
+              let down = false;
+              document.onkeydown = e => { down = e.which === 37 && e.keyCode === 37 && e.key === "ArrowLeft"; };
+              document.onkeyup = e => { if (down && e.code === "ArrowLeft") document.querySelector('#score').textContent = 'Moved left'; };
+            </script>
+            """, "text/html"));
+        await app.StartAsync(token);
+        var agent = services.GetRequiredService<RuntimeSessionOwner>().State.ActiveSession.LoadedPackageMap[AgentPackageId];
+        var rpc = new RuntimeRpcClient(services.GetRequiredService<RuntimeRpcBroker>(), new(AgentPackageId, agent.RuntimeActivationId));
+        var provider = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tool.source", token)).Providers,
+            row => row.PackageId == BrowserPackageId && row.ProviderId == "browser.tools");
+        var sessionId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        async Task<JsonElement> InvokeAsync(object args)
+        {
+            var request = new { toolId = "browser", argumentsJson = JsonSerializer.Serialize(args) };
+            var toolCallId = Guid.NewGuid().ToString("N");
+            JsonElement Payload(string[] approvedResourceReferences) => JsonSerializer.SerializeToElement(new
+            {
+                context = new
+                {
+                    sessionId, profileId = "browser-probe", workspace = (object?)null, executionBinding = (object?)null,
+                    allowOutsideConfiguredScope = false, runId, runRevision = 1, userTurnId = (Guid?)null, toolCallId,
+                    transcriptEpoch = 0, approvedResourceReferences, approvedResourceClaims = Array.Empty<object>(),
+                    approvedResourceCapabilities = Array.Empty<string>(), resourceOperation = (object?)null,
+                    executionTarget = (object?)null, executionTargetConfigurationGeneration = (string?)null,
+                },
+                request,
+            });
+            var plan = await rpc.InvokeAsync(provider.Endpoint, "tool-source", "permission", Payload([]), cancellationToken: token);
+            Assert.Equal("browser.use", plan.GetProperty("actionId").GetString());
+            Assert.Equal("session-tabs", plan.GetProperty("boundaryId").GetString());
+            var result = await rpc.InvokeAsync(provider.Endpoint, "tool-source", "execute",
+                Payload(plan.GetProperty("resourceReferences").Deserialize<string[]>()!), cancellationToken: token);
+            Assert.False(result.GetProperty("isError").GetBoolean(), result.GetProperty("summary").GetString());
+            return result;
+        }
+
+        var opened = await InvokeAsync(new { action = "open", url = Assert.Single(app.Urls) + "/board" });
+        using var page = JsonDocument.Parse(opened.GetProperty("content").GetString()!);
+        var tabId = page.RootElement.GetProperty("tab").GetProperty("tabId").GetGuid();
+        var capture = await InvokeAsync(new { action = "screenshot", tabId });
+        using var image = JsonDocument.Parse(capture.GetProperty("structuredPayloadJson").GetString()!);
+        Assert.Equal("sunder.tool-image.v1", image.RootElement.GetProperty("type").GetString());
+        var bytes = image.RootElement.GetProperty("bytes").GetBytesFromBase64();
+        Assert.InRange(bytes.Length, 57, 2 * 1024 * 1024);
+        Assert.True(bytes.AsSpan(1, 3).SequenceEqual("PNG"u8));
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), image.RootElement.GetProperty("sha256").GetString());
+        var moved = await InvokeAsync(new { action = "press", tabId, key = "ArrowLeft" });
+        Assert.Contains("Moved left", moved.GetProperty("content").GetString(), StringComparison.Ordinal);
+        await InvokeAsync(new { action = "close", tabId });
+        Assert.Equal("[]", (await InvokeAsync(new { action = "tabs" })).GetProperty("content").GetString());
+    }
+
     private static async Task VerifyBrowserPanelAsync(IServiceProvider services, RuntimePackagePaths paths,
         RuntimeConnectionInfo connection, string rid, string root, PackageSourceKind sourceKind)
     {
@@ -960,8 +1025,12 @@ public sealed partial class AgentNativeReleaseSmokeTests
         await using var child = CapturedProcess.Start(start, 256 * 1024, logs);
         try
         {
+            await child.WaitForOutputAsync(output => output.Contains("browser-panel: ready for Agent", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(90), CancellationToken.None);
+            await ExerciseBrowserToolAsync(services);
+            await File.WriteAllTextAsync(config + ".done", "done");
             var result = await child.EnsureSuccessAsync(TimeSpan.FromSeconds(135));
-            Assert.Contains("browser-panel: owner-stream; native-document; hand-back; reattached; retired", result.StandardOutput, StringComparison.Ordinal);
+            Assert.Contains("browser-panel: owner-stream; native-document; hand-back; reattached; screenshot; page-keys; retired", result.StandardOutput, StringComparison.Ordinal);
             if (engineParentIdentity is not null)
             {
                 RuntimeOwnedFileSystem.ValidateMutableDirectoryIdentity(engines, engineParentIdentity);

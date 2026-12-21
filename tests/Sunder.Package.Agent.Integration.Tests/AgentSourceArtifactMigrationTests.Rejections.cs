@@ -39,7 +39,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal(before, File.ReadAllBytes(lockPath));
         Assert.Equal(generated, Snapshot());
 
-        string[] Snapshot() => Directory.GetFiles(Path.Combine(consumer, "obj", BuilderSourceMigrationTests.FixtureConfiguration, "net10.0/sunder-rpc"), "*", SearchOption.AllDirectories)
+        string[] Snapshot() => Directory.GetFiles(Path.Combine(consumer, "obj", BuilderSourceMigrationTests.FixtureConfiguration, "net11.0/sunder-rpc"), "*", SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(consumer, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
         async Task Reject(string expected, params string[] arguments)
         {

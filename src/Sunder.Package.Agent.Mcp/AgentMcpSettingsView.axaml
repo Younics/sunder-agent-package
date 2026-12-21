@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Sunder.Package.Agent.Mcp"
              xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
+             xmlns:imports="using:Sunder.Package.Agent.Shared.Importing"
              xmlns:ae="clr-namespace:AvaloniaEdit;assembly=AvaloniaEdit"
              x:Class="Sunder.Package.Agent.Mcp.AgentMcpSettingsView"
              x:DataType="vm:AgentMcpSettingsViewModel"
@@ -39,7 +40,8 @@
     </Style>
   </UserControl.Styles>
 
-    <Grid x:Name="McpAdaptiveLayout" ColumnDefinitions="320,*" ClipToBounds="True">
+  <Grid>
+    <Grid x:Name="McpAdaptiveLayout" ColumnDefinitions="320,*" ClipToBounds="True" IsVisible="{Binding !IsReviewing}">
       <Border x:Name="McpListPane" IsVisible="{Binding ShowListPane}"
               BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" Padding="{DynamicResource Sunder.Padding.Panel}">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
@@ -168,5 +170,8 @@
         </ScrollViewer>
       </Border>
     </Grid>
-
+    <Grid IsVisible="{Binding IsReviewing}">
+      <imports:ImportReviewView DataContext="{Binding Review}" />
+    </Grid>
+  </Grid>
 </UserControl>
