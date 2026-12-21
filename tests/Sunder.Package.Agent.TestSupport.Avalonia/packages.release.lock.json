@@ -17,11 +17,11 @@
         "type": "Direct",
         "requested": "[1.3.0, )",
         "resolved": "1.3.0",
-        "contentHash": "90oWbD1i7ReaDZ3DZQtfO0qGPH94GJ/FNPtv6BkIH8STwIU7q1rPJZuUjwjlKWBkSSjdYqSIQdbXWhVvvqdlgA==",
+        "contentHash": "aNYWjLgVAxw5htjGrPR7uzVH0EGNP57Kw14L3DotB2JjCB2p5BdnkiwBi+n1eD6jZV19mBC5JEhpjoze2UU74Q==",
         "dependencies": {
           "Avalonia": "12.2.2",
           "Microsoft.Extensions.DependencyInjection": "11.0.1",
-          "Sunder.Sdk": "1.3.0"
+          "Sunder.Sdk": "[1.3.0]"
         }
       },
       "Avalonia.BuildServices": {
@@ -55,7 +55,7 @@
         "type": "CentralTransitive",
         "requested": "[1.3.0, )",
         "resolved": "1.3.0",
-        "contentHash": "ch0wPPNW5dsyTJeSuwmOaCqtQHduo1v91aaQlvn9BeEIinafH1Q0Oi3jOhfujSUVa2J4gdOANJW57FIMJtJdUg=="
+        "contentHash": "d6vrKQmZgG4Mt6Xfqj/Z56x3C8zLuqQBZeNvUpqXnib7EhCc//v9DD9EzTdUdQaW1bw6GzcBOaG5bgDY0X2IoQ=="
       }
     }
   }
