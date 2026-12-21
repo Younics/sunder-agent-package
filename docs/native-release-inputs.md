@@ -53,7 +53,7 @@ before executing, without downloading a second copy alongside the producer ZIPs.
 It does not call `GetSunderPackageRoleInputs` after Build: that target depends on
 Build. The only SDK source is the declared public NuGet feed.
 
-The producer invokes `agent_ci.py prepare` before its first Build. It allocates a
+The producer invokes `agent_ci.py prepare --native` before its first Build. It allocates a
 new isolated Sunder home/cache, validates automatically resolved candidates/catalog
 against the committed locks, hydrates through the published Build package, and routes
 Build through that same prepared state. All six producers and composition restore
@@ -224,13 +224,20 @@ update and deployed recovery acceptance remain additional gates.
 
 ## Fan-in prerequisites and execution
 
-Before composing a selected package, `agent_ci.py prepare` explicitly restores its
+Before composing a selected package, `agent_ci.py prepare --native` explicitly restores its
 canonical project with the same declared SDK and dependency locks used by the
-producers, including all declared RID graphs. The equivalent NuGet restore is:
+producers, including all declared RID graphs. Both this preparation and
+`validate --release-leaf` copy the SDK's `PortableRuntimeIdentifierGraph.json`
+into the private work directory before restore. Windows ships this file with CRLF.
+Preparation converts CRLF to LF and checks the resulting bytes against
+`PORTABLE_GRAPH_SHA256` in `scripts/ci/agent_ci.py`. Review that digest when
+updating `global.json`. The prepared commands use this copy throughout; Core
+still checks the complete restored graph for each RID. The equivalent NuGet restore is:
 
 ```sh
 dotnet restore <canonical-project.csproj> --locked-mode --configfile NuGet.Config \
-  -p:Configuration=Release -p:ContinuousIntegrationBuild=true
+  -p:Configuration=Release -p:ContinuousIntegrationBuild=true \
+  -p:RuntimeIdentifierGraphPath="$work/PortableRuntimeIdentifierGraph.json"
 ```
 
 Then `compose-component` validates all six retained leaves and packs the package once.

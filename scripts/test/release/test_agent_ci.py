@@ -331,6 +331,42 @@ class AgentCiTests(unittest.TestCase):
                 run.assert_not_called()
             path.write_bytes(before)
 
+    def test_native_restore_binds_same_sdk_rid_graph_before_build_and_composition(self):
+        graph = self.root / "PortableRuntimeIdentifierGraph.json"
+        data = b'{\n  "runtimes": {}\n}\n'
+        owner = self.rows[0]["packageId"]
+        def run(command, **kwargs):
+            if "-getProperty:RuntimeIdentifierGraphPath" in command:
+                return subprocess.CompletedProcess(command, 0, str(graph) + "\n")
+            return subprocess.CompletedProcess(command, 0, json.dumps(dict(Items=dict(ProjectReference=[]))))
+        with patch.object(ci, "PORTABLE_GRAPH_SHA256", ci.inputs.sha(data)), \
+             patch.object(ci, "head", return_value=self.source_sha), patch.object(ci.subprocess, "run", side_effect=run) as calls, \
+             patch("sys.stdout", new_callable=io.StringIO):
+            for native, raw in ((True, data), (False, data.replace(b"\n", b"\r\n"))):
+                graph.write_bytes(raw)
+                args = argparse.Namespace(source=self.source, work=self.root / f"native-{native}", mode="source",
+                                          packages=json.dumps([owner]), inputs=None, candidate=[], catalog=self.catalog_path,
+                                          native=native, release_leaf=None if native else self.root / "leaf")
+                calls.reset_mock()
+                ci.prepare(args)
+                state_path = args.work / "ci-state.json"
+                state, env = ci.context(state_path)
+                staged = args.work.resolve() / graph.name
+                restore, = [c.args[0] for c in calls.call_args_list if c.args[0][:2] == ["dotnet", "restore"]]
+                self.assertIn("-p:RuntimeIdentifierGraphPath=" + str(staged), restore)
+                self.assertEqual(str(staged), env["RuntimeIdentifierGraphPath"])
+                self.assertEqual(data, staged.read_bytes())
+                self.assertEqual(raw, graph.read_bytes())
+                staged.write_bytes(data + b" ")
+                with self.assertRaisesRegex(ValueError, "bytes changed"):
+                    ci.context(state_path)
+            graph.write_bytes(data.replace(b"{}", b'{"unexpected":{}}'))
+            args.work = self.root / "changed-graph"
+            calls.reset_mock()
+            with self.assertRaisesRegex(ValueError, "RID graph differs"):
+                ci.prepare(args)
+            self.assertFalse(any(c.args[0][:2] == ["dotnet", "restore"] for c in calls.call_args_list))
+
     def test_component_preparation_restores_only_its_graph(self):
         component = self.rows[1]
         args = argparse.Namespace(source=self.source, work=self.root / "component-ci",

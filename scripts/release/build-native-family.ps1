@@ -84,7 +84,7 @@ if ($Package) { $preflightArguments += $Package }
 if ($LASTEXITCODE -ne 0) { throw "Native producer prerequisites failed." }
 
 $coldWork = Join-Path ([System.IO.Path]::GetTempPath()) ("sunder-agent-cold-" + $Rid + "-" + [guid]::NewGuid().ToString("N"))
-$prepareArguments = @("prepare", "--source", $repositoryRoot, "--work", $coldWork,
+$prepareArguments = @("prepare", "--source", $repositoryRoot, "--native", "--work", $coldWork,
     "--packages", (ConvertTo-Json -InputObject @($packages.packageId) -Compress))
 if ($InputsDirectory) { $prepareArguments += @("--inputs", $InputsDirectory) }
 elseif ($CatalogPath) { $prepareArguments += @("--catalog", $CatalogPath) }

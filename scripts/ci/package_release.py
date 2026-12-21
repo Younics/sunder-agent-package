@@ -136,7 +136,7 @@ def main(args):
     if args.action == "compose":
         temporary = Path(os.environ["RUNNER_TEMP"]) / "compose"
         candidate = ROOT / "artifacts/candidate"
-        run([*helper, "prepare", "--packages", packages, "--inputs", deps, "--work", temporary])
+        run([*helper, "prepare", "--native", "--packages", packages, "--inputs", deps, "--work", temporary])
         run([*helper, "run", "--state", temporary / "ci-state.json", "--", *native, "compose-component",
              ROOT, "artifacts/leaves", candidate, package, commit])
         for row in plan["packages"]:
