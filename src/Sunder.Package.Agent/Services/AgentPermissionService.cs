@@ -269,7 +269,7 @@ public sealed class AgentPermissionService(
                                     && string.Equals(item.BoundaryId, boundaryId, StringComparison.OrdinalIgnoreCase));
         var decision = permissionOverride?.Decision ?? boundary.DefaultDecision;
 
-        if (decision == AgentPermissionDecision.Ask && sessionId is { } resolvedSessionId)
+        if (decision == AgentPermissionDecision.Ask && sessionId is { } resolvedSessionId && resolvedSessionId != Guid.Empty)
         {
             if (FindSessionApprovalInHierarchy(resolvedSessionId, request, boundaryId) is { } approval)
             {
@@ -352,13 +352,15 @@ public sealed class AgentPermissionService(
     {
         foreach (var id in EnumerateSessionHierarchy(sessionId))
         {
-            if (_store.GetSessionPermissionState(id).IsUnrestrictedModeEnabled)
+            // Respect an explicit choice from an older installation until the
+            // user saves the new Agent-wide setting.
+            if (_store.GetExplicitSessionMode(id) is { } enabled)
             {
-                return id;
+                return enabled ? id : null;
             }
         }
 
-        return null;
+        return _store.GetSessionPermissionState(Guid.Empty).IsUnrestrictedModeEnabled ? sessionId : null;
     }
 
     private IEnumerable<Guid> EnumerateSessionHierarchy(Guid sessionId)

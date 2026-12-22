@@ -20,6 +20,40 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class WorkspaceToolPermissionTests
 {
     [Fact]
+    public async Task AgentWideModeSurvivesReopenAndReplacesOldChatTogglesWithoutChangingRules()
+    {
+        using var scope = TestScope.Create();
+        using var catalog = new TestExtensionCatalog();
+        catalog.AddProvider(RegressionTestBindings.PermissionSurfaces, new TestPermissionSurface());
+        var request = new AgentPermissionRequest("shell.execute", AgentPermissionBoundaryIds.SelectedExecutionTarget, "list");
+        Guid sessionId;
+        await using (var store = new AgentLocalStore(scope.Context))
+        {
+            sessionId = Assert.Single(store.ListSessions()).SessionId;
+            var permissions = new AgentPermissionService(store, catalog.PermissionSurfaces);
+            Assert.True(permissions.GetSessionState(Guid.Empty).IsUnrestrictedModeEnabled);
+            Assert.Equal(AgentPermissionDecisionSource.UnrestrictedMode, (await permissions.EvaluateAsync(sessionId, request)).Source);
+            Assert.Equal(AgentPermissionDecision.Ask, (await permissions.EvaluateAsync(sessionId, request with { BoundaryId = "unknown-edge" })).Decision);
+            Assert.Equal(AgentPermissionDecision.Deny, (await permissions.EvaluateAsync(sessionId, request with { ActionId = "" })).Decision);
+            permissions.SetSessionUnrestrictedMode(sessionId, false);
+            Assert.Equal(AgentPermissionDecision.Ask, (await permissions.EvaluateAsync(sessionId, request)).Decision);
+            permissions.SetSessionUnrestrictedMode(sessionId, true);
+            permissions.SaveOverride(request.ActionId, request.BoundaryId, AgentPermissionDecision.Ask);
+            permissions.SetSessionUnrestrictedMode(Guid.Empty, false);
+        }
+
+        await using var reopened = new AgentLocalStore(scope.Context);
+        var current = new AgentPermissionService(reopened, catalog.PermissionSurfaces);
+        Assert.False(current.GetSessionState(Guid.Empty).IsUnrestrictedModeEnabled);
+        Assert.Equal(AgentPermissionDecision.Ask, (await current.EvaluateAsync(sessionId, request)).Decision);
+        var other = reopened.CreateSession("Another chat", workspaceId: Assert.Single(reopened.ListWorkspaces()).WorkspaceId);
+        Assert.Equal(AgentPermissionDecision.Ask, (await current.EvaluateAsync(other.SessionId, request)).Decision);
+        current.SetSessionUnrestrictedMode(Guid.Empty, true);
+        Assert.Equal(AgentPermissionDecisionSource.UnrestrictedMode, (await current.EvaluateAsync(other.SessionId, request)).Source);
+        Assert.Equal(AgentPermissionDecision.Ask, Assert.Single(current.ListOverrides()).Decision);
+    }
+
+    [Fact]
     public async Task PermissionService_UsesLastMatchingRule_AndUnrestrictedModeCannotBypassDeny()
     {
         using var scope = TestScope.Create();
@@ -84,6 +118,46 @@ public sealed class WorkspaceToolPermissionTests
         Assert.StartsWith(DockerFileSystemExecutor.ClaimNamespacePrefix, permission.ResourceReference, StringComparison.Ordinal);
         Assert.Single(permission.ResourceClaims);
         Assert.Empty(permission.ResourceCapabilities);
+    }
+
+    [Fact]
+    public async Task FilesToolSource_UnresolvablePatchPathRejectsEntirePlanWithoutGrantingAuthority()
+    {
+        using var scope = TestScope.Create();
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "workspace")).FullName;
+        var config = new LocalExecutionWorkspaceConfigService(scope.Context);
+        using var target = new LocalExecutionTarget(scope.Context, config, new LocalShellCatalogService(scope.Context));
+        using var catalog = new RegressionTestExtensionCatalog(workerStyleProviderBoundary: true);
+        catalog.AddProvider(RegressionTestBindings.ExecutionTargets, target);
+        using var files = new GeneratedToolSourceProbe(catalog, new FilesToolSource(scope.Context), "younics.ai.agent.tools.files");
+        var (workspace, binding) = await CreateLocalWorkspaceAsync(root, config);
+        var context = new AgentToolExecutionContext(Guid.NewGuid(), Workspace: workspace, ExecutionBinding: binding)
+        {
+            ExecutionTarget = (await catalog.GetRequiredProviderAsync(catalog.ExecutionTargets)).Reference,
+            ResourceOperation = CreateResourceOperation("files.mutate") with { ExecutionTargetOwnerPackageId = "younics.ai.agent.execution.local" },
+        };
+        var patch = new AgentToolRequest("apply_patch", ApplyPatchArgs("""
+            *** Begin Patch
+            *** Add File: allowed.txt
+            +allowed
+            *** Add File: ../missing-parent/target.txt
+            +blocked
+            *** End Patch
+            """));
+
+        var rejected = Assert.IsType<AgentPermissionRequest>(await files.BuildPermissionRequestAsync(context, patch));
+        Assert.Empty(rejected.ActionId);
+        Assert.Equal(AgentFileReadErrorCodes.PathCanonicalizationFailed, rejected.BoundaryId);
+        Assert.Empty(rejected.ResourceClaims);
+        Assert.Empty(rejected.ResourceCapabilities);
+        Assert.Empty(rejected.ResourceReferences);
+        Assert.Null(rejected.ResourceReference);
+        Assert.DoesNotContain(scope.RootPath, rejected.Summary, StringComparison.Ordinal);
+        var next = await files.BuildPermissionRequestAsync(context, new AgentToolRequest("read", """{"path":"inside.txt"}"""));
+        Assert.Equal(AgentPermissionBoundaryIds.ConfiguredScope, next?.BoundaryId);
+        Assert.False(Assert.Single(next!.ResourceClaims).TargetExists);
+        Assert.False(File.Exists(Path.Combine(root, "allowed.txt")));
+        Assert.False(Directory.Exists(Path.Combine(scope.RootPath, "missing-parent")));
     }
 
     [Fact]

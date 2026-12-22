@@ -324,21 +324,30 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
         {
             return await FilePermissionPlanner.BuildAsync(null, context, request, cancellationToken);
         }
-        var targetLease = await AcquireTargetAsync(
-                context.ExecutionTarget,
-                context.ExecutionBinding,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (targetLease is null)
+        AgentPermissionRequest Unavailable() => FilePermissionPlanner.Reject(request,
+            AgentToolResultErrorCodes.PackageUnavailable, "The file execution target is unavailable.");
+        try
         {
-            return await FilePermissionPlanner.BuildAsync(null, context, request, cancellationToken);
+            var targetLease = await AcquireTargetAsync(context.ExecutionTarget, context.ExecutionBinding, cancellationToken)
+                .ConfigureAwait(false);
+            if (targetLease is null) return Unavailable();
+            return await InvokeTargetAsync(
+                targetLease,
+                cancellationToken,
+                (target, invocationToken) => FilePermissionPlanner.BuildAsync(target, context, request, invocationToken),
+                Unavailable);
         }
-
-        return await InvokeTargetAsync(
-            targetLease,
-            cancellationToken,
-            (target, invocationToken) => FilePermissionPlanner.BuildAsync(target, context, request, invocationToken),
-            static () => null);
+        catch (FilePathResolutionException error)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return FilePermissionPlanner.Reject(request, AgentFileReadErrorCodes.PathCanonicalizationFailed, error.Message);
+        }
+        catch (SunderRpcException error) when (error.Error.Kind == SunderRpcErrorKind.ProviderFaulted)
+        {
+            // An execution target failure must not retire Files as a second faulty provider.
+            cancellationToken.ThrowIfCancellationRequested();
+            return Unavailable();
+        }
     }
 
     public IReadOnlyList<AgentPermissionActionDescriptor> ListActions()
@@ -643,7 +652,7 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
             var resources = new List<AgentResolvedResource>();
             foreach (var path in affected.Select(path => path.Path).Distinct(StringComparer.Ordinal))
             {
-                resources.Add(await target.Service.ResolveFileAsync(new() { Context = targetContext, Path = path }, cancellationToken));
+                resources.Add(await target.ResolveFileAsync(targetContext, path, cancellationToken));
             }
             if (!resources.Any(resource => resource.IsScopedInstructionDocument
                                            || IsInstructionPath(resource.CanonicalReference))

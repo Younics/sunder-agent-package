@@ -263,7 +263,7 @@ internal static class FilePatchHandler
         if (operation.Kind == FilePatchOperationKind.Delete && operation.Move is not null)
             return false;
 
-        var resource = await target.Service.ResolveFileAsync(new() { Context = context, Path = operation.Path }, cancellationToken);
+        var resource = await target.ResolveFileAsync(context, operation.Path, cancellationToken);
         var readContext = context with
         {
             ApprovedResourceReferences = [resource.CanonicalReference],

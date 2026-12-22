@@ -7,8 +7,11 @@ public sealed class AgentChatSelectionStateService
 {
     private const string SelectedWorkspaceIdKey = "agent.chat.selectedWorkspaceId";
     private const string SelectedProfileIdKey = "agent.chat.selectedProfileId";
+    private const string SendOnEnterKey = "agent.chat.sendOnEnter";
 
     private readonly IPackageKeyValueStore _state;
+    private readonly SemaphoreSlim _enterPreferenceGate = new(1, 1);
+    private volatile bool _sendOnEnter = true;
 
     public AgentChatSelectionStateService(IPackageContext packageContext)
     {
@@ -16,6 +19,33 @@ public sealed class AgentChatSelectionStateService
     }
 
     internal event Action<string?>? SelectedWorkspaceChanged;
+
+    // Settings and cached chat views share this App service. The key handler
+    // always reads the last persisted value, including after a settings save.
+    internal bool SendOnEnter => _sendOnEnter;
+
+    internal async Task LoadSendOnEnterAsync(CancellationToken cancellationToken)
+    {
+        await _enterPreferenceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var stored = await _state.GetValueAsync(SendOnEnterKey, cancellationToken).ConfigureAwait(false);
+            _sendOnEnter = stored is null || bool.TryParse(stored, out var enabled) && enabled;
+        }
+        finally { _enterPreferenceGate.Release(); }
+    }
+
+    internal async Task SaveSendOnEnterAsync(bool enabled, CancellationToken cancellationToken)
+    {
+        await _enterPreferenceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_sendOnEnter == enabled) return;
+            await _state.SetValueAsync(SendOnEnterKey, enabled.ToString(), cancellationToken).ConfigureAwait(false);
+            _sendOnEnter = enabled;
+        }
+        finally { _enterPreferenceGate.Release(); }
+    }
 
     public async Task<string?> GetSelectedWorkspaceIdAsync(CancellationToken cancellationToken = default)
     {

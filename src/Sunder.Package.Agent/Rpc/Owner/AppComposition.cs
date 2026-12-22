@@ -43,8 +43,9 @@ namespace Sunder.Package.Agent.PackageViews
     public partial class AgentPermissionsView
     {
         [ActivatorUtilitiesConstructor]
-        internal AgentPermissionsView(AgentAppRuntimeGateway gateway, IPackageContext context, IPackageNotificationService notifications)
-            : this((IAgentPermissionGateway)gateway, context, notifications) { }
+        internal AgentPermissionsView(AgentAppRuntimeGateway gateway, IPackageContext context, IPackageNotificationService notifications,
+            AgentChatSelectionStateService selection)
+            : this((IAgentPermissionGateway)gateway, context, notifications, selection) { }
     }
 }
 

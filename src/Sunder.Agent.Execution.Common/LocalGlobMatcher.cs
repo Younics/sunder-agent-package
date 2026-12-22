@@ -49,12 +49,23 @@ internal static class LocalGlobMatcher
     private static bool MatchesPattern(string pattern, string path, LocalGlobMatchBudget budget, bool descendants = false, bool anchored = false, bool includeHidden = true)
     {
         pattern = pattern.StartsWith("./", StringComparison.Ordinal) ? pattern[2..] : pattern.TrimStart('/');
-        if (!anchored && !pattern.Contains('/', StringComparison.Ordinal))
+        // **/name needs only the basename plus the visibility of the ancestors.
+        // Avoid exploring every possible split of the recursive prefix.
+        var recursiveLeaf = pattern.StartsWith("**/", StringComparison.Ordinal) && pattern.LastIndexOf('/') == 2;
+        if (recursiveLeaf || !anchored && !pattern.Contains('/', StringComparison.Ordinal))
         {
-            if (descendants) return includeHidden || !path.Split('/').Any(segment => segment.StartsWith('.'));
-            var separator = path.LastIndexOf('/');
-            var name = separator < 0 ? path : path[(separator + 1)..];
-            return (includeHidden || !name.StartsWith('.') || pattern.StartsWith('.')) && MatchesSegment(pattern, name, budget);
+            budget.CheckCancellation();
+            var name = path.AsSpan(path.LastIndexOf('/') + 1);
+            if (!includeHidden && path.Length > name.Length)
+            {
+                var parent = path.AsSpan(0, path.Length - name.Length);
+                if (parent[0] == '.' || parent.Contains("/.", StringComparison.Ordinal)) return false;
+            }
+            if (descendants) return includeHidden || !name.StartsWith(".");
+            var leaf = recursiveLeaf ? pattern.AsSpan(3) : pattern.AsSpan();
+            return (!recursiveLeaf || !name.IsEmpty)
+                && (includeHidden || !name.StartsWith(".") || leaf.StartsWith("."))
+                && MatchesSegment(leaf, name, budget);
         }
 
         var patternSegments = CollapseRecursiveWildcards(
@@ -100,8 +111,20 @@ internal static class LocalGlobMatcher
         return false;
     }
 
-    private static bool MatchesSegment(string pattern, string value, LocalGlobMatchBudget budget)
+    private static bool MatchesSegment(ReadOnlySpan<char> pattern, ReadOnlySpan<char> value, LocalGlobMatchBudget budget)
     {
+        // These forms can be decided with one ordinal comparison/search. Charge one
+        // state per decision; branching expressions still share the full search budget.
+        var literal = pattern.Trim('*');
+        if (literal.IndexOfAny('*', '?') < 0)
+        {
+            budget.Visit();
+            if (literal.Length == pattern.Length) return value.SequenceEqual(literal);
+            if (pattern[0] != '*') return value.StartsWith(literal, StringComparison.Ordinal);
+            if (pattern[^1] != '*') return value.EndsWith(literal, StringComparison.Ordinal);
+            return value.Contains(literal, StringComparison.Ordinal);
+        }
+
         var pending = new Stack<(int Pattern, int Value)>();
         var visited = new HashSet<(int Pattern, int Value)>();
         pending.Push((0, 0));
@@ -190,6 +213,8 @@ internal static class LocalGlobMatcher
     internal sealed class LocalGlobMatchBudget(CancellationToken cancellationToken)
     {
         private int _states;
+
+        internal void CheckCancellation() => cancellationToken.ThrowIfCancellationRequested();
 
         public void Visit()
         {

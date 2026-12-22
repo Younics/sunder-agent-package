@@ -16,7 +16,10 @@ internal sealed class AgentPermissionCommandHandler(
             case AgentPermissionCommandKind.Read:
                 break;
             case AgentPermissionCommandKind.SetUnrestricted:
-                permissions.SetSessionUnrestrictedMode(RequireSession(request), request.IsEnabled == true);
+                if (request.SessionId == Guid.Empty)
+                    throw new AgentOwnerOperationException("An empty session id is invalid.");
+                permissions.SetSessionUnrestrictedMode(request.SessionId ?? Guid.Empty,
+                    request.IsEnabled ?? throw new AgentOwnerOperationException("Permission mode is required."));
                 break;
             case AgentPermissionCommandKind.SaveOverride:
                 permissions.SaveOverride(Require(request.ActionId), Require(request.BoundaryId),
@@ -39,14 +42,11 @@ internal sealed class AgentPermissionCommandHandler(
             : [];
         return new AgentPermissionProjection(
             changes.Revision,
-            sessionId is { } id ? permissions.GetSessionState(id) : null,
+            permissions.GetSessionState(sessionId ?? Guid.Empty),
             actions,
             includeGlobalRules ? permissions.ListOverrides() : [],
             sessionId is { } pendingId ? permissions.ListPendingRequestsForSessionTree(pendingId) : []);
     }
-
-    private static Guid RequireSession(AgentPermissionCommand request)
-        => request.SessionId ?? throw new AgentOwnerOperationException("Session id is required.");
 
     private static string Require(string? value)
         => string.IsNullOrWhiteSpace(value)

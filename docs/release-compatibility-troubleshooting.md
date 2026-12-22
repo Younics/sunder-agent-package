@@ -176,13 +176,14 @@ Runtime and App provider visibility is intentionally role-scoped.
 - Unknown action/boundary defaults to `Ask`; an empty action id is denied.
 - Outside-scope paths require target classification plus an exact opaque resource-identity approval; the compatibility boolean is insufficient.
 - Approval is tied to session/run revision/tool call. A superseding run makes it stale.
-- Unrestricted Mode affects the current session tree but is not operating-system isolation.
+- Unrestricted Mode defaults to on across chats and subagents. Turn it off in Agent settings and save to configure permission rules. Explicit denials and target security checks remain effective in both modes.
 
 ### Execution Path Failure
 
 - Verify the workspace has a current enabled primary execution binding.
 - `ContributionId` must match the target `TargetId` or `TargetKind`.
 - Check target readiness and configured roots.
+- For `file-path-unresolvable`, check the workspace, parent directories and links, then retry with the corrected path. The rejected operation received no file authority.
 - Use execution paths inside containers/remotes, not host paths.
 - Remove symlinks/reparse points and mount/device transitions from Local structured paths, including configured-root ancestors and contained links.
 - On Linux, use a kernel that supports `openat2` with the required resolution flags; unsupported Unix ABIs fail closed. Windows structured reads remain available, but writes and deletes deliberately return `strict-platform-mutation-unavailable` before mutation.

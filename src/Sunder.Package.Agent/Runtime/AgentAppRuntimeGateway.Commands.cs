@@ -110,6 +110,15 @@ internal sealed partial class AgentAppRuntimeGateway
         }
     }
 
+    public async Task SetDefaultUnrestrictedModeAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        var generation = CaptureGlobalPermissionGeneration();
+        var projection = await InvokeAsync(_owner.ExecutePermissionCommandAsync,
+            new AgentPermissionCommand(AgentPermissionCommandKind.SetUnrestricted, IsEnabled: enabled), cancellationToken)
+            .ConfigureAwait(false);
+        TryCacheGlobalPermissions(projection, generation);
+    }
+
     public async Task SaveOverrideAsync(
         string actionId,
         string boundaryId,

@@ -33,17 +33,20 @@ public sealed partial class AgentChatViewModel
     [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
     private AgentMessageMode _selectedMessageMode = AgentMessageMode.Steer;
 
-    public bool ShowStopAction => (IsSelectedSessionRunActive || HasPendingSessionInputs) && !IsRollbackPending;
-    public bool ShowMessageMode => ShowStopAction && _runCoordinator is IAgentBusyInputGateway;
-    public bool ShowSendAction => ShowMessageMode || !IsSelectedSessionSendPending() && (IsSelectedSessionRunInactive || IsRollbackPending);
+    private bool HasSessionWork => (IsSelectedSessionRunActive || HasPendingSessionInputs) && !IsRollbackPending;
+    private bool HasDraftText => !string.IsNullOrWhiteSpace(DraftMessage);
+    public bool ShowMessageMode => HasSessionWork && _runCoordinator is IAgentBusyInputGateway;
+    public bool ShowStopAction => HasSessionWork && (_runCoordinator is not IAgentBusyInputGateway || !HasDraftText);
+    public bool ShowSendAction => ShowMessageMode
+        ? HasDraftText
+        : !IsSelectedSessionSendPending() && (IsSelectedSessionRunInactive || IsRollbackPending);
     public string SendToolTip => ShowMessageMode ? SelectedMessageMode.Description : "Send";
 
     private bool CanSendMessage()
     {
         if (!CanUseChat || IsSelectedSessionSendPending()) return false;
-        var hasText = !string.IsNullOrWhiteSpace(DraftMessage);
-        if (!ShowStopAction) return hasText || HasPendingAttachments;
-        return ShowMessageMode && hasText && !HasPendingAttachments && SelectedSession?.DisplayedRunRevision is not null
+        if (!HasSessionWork) return HasDraftText || HasPendingAttachments;
+        return ShowMessageMode && HasDraftText && !HasPendingAttachments && SelectedSession?.DisplayedRunRevision is not null
             && (IsSelectedSessionRunActive || SelectedMessageMode == AgentMessageMode.Queue);
     }
 
@@ -58,10 +61,15 @@ public sealed partial class AgentChatViewModel
             SelectedMessageMode = AgentMessageMode.Steer;
         _modeTarget = target;
 
-        OnPropertyChanged(nameof(ShowSendAction));
-        OnPropertyChanged(nameof(ShowStopAction));
+        NotifyComposerButtons();
         OnPropertyChanged(nameof(ShowMessageMode));
         OnPropertyChanged(nameof(SendToolTip));
+    }
+
+    private void NotifyComposerButtons()
+    {
+        OnPropertyChanged(nameof(ShowStopAction));
+        OnPropertyChanged(nameof(ShowSendAction));
         SendMessageCommand.NotifyCanExecuteChanged();
     }
 

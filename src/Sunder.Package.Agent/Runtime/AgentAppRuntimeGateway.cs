@@ -363,7 +363,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     public AgentSessionPermissionState GetSessionState(Guid sessionId)
         => throw AsyncOperationRequired(nameof(LoadSessionPermissionsAsync));
     public void SetSessionUnrestrictedMode(Guid sessionId, bool isEnabled)
-        => throw AsyncOperationRequired(nameof(SetSessionUnrestrictedModeAsync));
+        => throw AsyncOperationRequired(nameof(SetDefaultUnrestrictedModeAsync));
     public async Task<IReadOnlyList<AgentPermissionActionDescriptor>> ListActionsAsync(
         CancellationToken cancellationToken = default)
         => (await LoadGlobalPermissionsAsync(cancellationToken).ConfigureAwait(false)).Actions;
@@ -385,23 +385,6 @@ internal sealed partial class AgentAppRuntimeGateway :
         var projection = await InvokeAsync(
             _owner.ExecutePermissionCommandAsync,
             new AgentPermissionCommand(AgentPermissionCommandKind.Read, sessionId),
-            cancellationToken).ConfigureAwait(false);
-        return new AgentChatPermissionProjection(
-            projection.Revision,
-            projection.SessionState,
-            projection.PendingRequests);
-    }
-    public async Task<AgentChatPermissionProjection> SetSessionUnrestrictedModeAsync(
-        Guid sessionId,
-        bool isEnabled,
-        CancellationToken cancellationToken = default)
-    {
-        var projection = await InvokeAsync(
-            _owner.ExecutePermissionCommandAsync,
-            new AgentPermissionCommand(
-                AgentPermissionCommandKind.SetUnrestricted,
-                sessionId,
-                isEnabled),
             cancellationToken).ConfigureAwait(false);
         return new AgentChatPermissionProjection(
             projection.Revision,

@@ -30,7 +30,7 @@ internal static class FilePatchPlanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = paths[index].Path;
-            var resource = await target.Service.ResolveFileAsync(new() { Context = ForResource(context, index), Path = path }, cancellationToken);
+            var resource = await target.ResolveFileAsync(ForResource(context, index), path, cancellationToken);
             var canonical = resource.ResourceClaim is { } claim
                 ? claim.NamespaceId + "\0" + claim.LogicalPath
                 : resource.CanonicalReference;
@@ -76,7 +76,7 @@ internal static class FilePatchPlanner
             throw new InvalidOperationException($"Move destination already exists: {operation.MoveTo}");
         var current = await ReadExistingFileAsync(target, context, operation.Path, source, cancellationToken);
         var next = FileDiffPresentation.ApplyHunks(current, operation.Hunks, out var lines, allowUnchanged: true);
-        var mutationSource = await target.Service.ResolveFileAsync(new() { Context = context, Path = operation.Path }, cancellationToken);
+        var mutationSource = await target.ResolveFileAsync(context, operation.Path, cancellationToken);
         var move = new FilePatchMove(operation.Path, operation.MoveTo!, sourceIndex, mutationSource.CanonicalReference, current);
         // OpenCode-style patch move, not a native rename: publish the destination
         // create-only, then remove the exact preflight source with a content CAS.
@@ -121,7 +121,7 @@ internal static class FilePatchPlanner
         CancellationToken cancellationToken)
     {
         var current = await ReadExistingFileAsync(target, context, operation.Path, resource, cancellationToken);
-        var mutationResource = await target.Service.ResolveFileAsync(new() { Context = context, Path = operation.Path }, cancellationToken);
+        var mutationResource = await target.ResolveFileAsync(context, operation.Path, cancellationToken);
         var next = FileDiffPresentation.ApplyHunks(current, operation.Hunks, out var diffLines);
         return new PlannedFilePatchOperation(
             operation.Kind,
@@ -143,7 +143,7 @@ internal static class FilePatchPlanner
         CancellationToken cancellationToken)
     {
         var current = await ReadExistingFileAsync(target, context, operation.Path, resource, cancellationToken);
-        var mutationResource = await target.Service.ResolveFileAsync(new() { Context = context, Path = operation.Path }, cancellationToken);
+        var mutationResource = await target.ResolveFileAsync(context, operation.Path, cancellationToken);
         return new PlannedFilePatchOperation(
             operation.Kind,
             operation.Path,

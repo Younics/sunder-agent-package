@@ -107,7 +107,7 @@ The base executor validates the parent, persists the child profile as internal, 
 
 Use a stable `TaskId` when retries should resolve the same logical child session. A task id is scoped with parent/profile correlation; it is not a global idempotency token. Never reuse parent correlation against a newer run revision.
 
-Child sessions participate in the permission hierarchy. Session approvals and Unrestricted Mode can be inherited from the parent/root session. This is intentional authority propagation, so child profiles must contain only capabilities the user selected for that child.
+Child sessions inherit session approvals from their parent or root. Unrestricted Mode defaults to on across Agent chats and subagents. Older explicit session choices can be inherited until the mode is changed in Agent settings. Child profiles must contain only capabilities the user selected for that child.
 
 ## First-Party Subagents
 

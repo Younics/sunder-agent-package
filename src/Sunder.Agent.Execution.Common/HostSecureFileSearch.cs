@@ -57,12 +57,8 @@ internal static class HostSecureFileSearch
                 cancellationToken);
             if (target.Handle.Kind == LocalSecureNodeKind.RegularFile)
             {
-                await SearchFileAsync(
-                    target.Handle,
-                    Path.GetFileName(pathContext.HostPath),
-                    pathContext.ReportedPath,
-                    state,
-                    cancellationToken).ConfigureAwait(false);
+                if (state.Glob?.Matches(Path.GetFileName(pathContext.HostPath), state.GlobBudget) != false)
+                    await SearchFileAsync(target.Handle, pathContext.ReportedPath, state, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -150,25 +146,20 @@ internal static class HostSecureFileSearch
                 continue;
             }
 
-            await SearchFileAsync(
-                child,
-                relativePath,
-                state.GetReportedPath(relativePath),
-                state,
-                cancellationToken).ConfigureAwait(false);
+            if (matches)
+                await SearchFileAsync(child, state.GetReportedPath(relativePath), state, cancellationToken).ConfigureAwait(false);
         }
     }
 
     private static async Task SearchFileAsync(
         LocalSecureHandle file,
-        string relativePath,
         string reportedPath,
         SearchState state,
         CancellationToken cancellationToken)
     {
         if (state.Request.Kind == AgentFileSearchKind.Glob)
         {
-            if (!state.Glob!.DirectoriesOnly && state.Glob.Matches(relativePath, state.GlobBudget))
+            if (!state.Glob!.DirectoriesOnly)
             {
 #if SUNDER_AGENT_PACKAGE_MODELS
                 state.Add(new AgentFileSearchMatch { Path = reportedPath, LineNumber = null, Text = null });
@@ -178,11 +169,6 @@ internal static class HostSecureFileSearch
             }
             return;
         }
-        if (state.Glob is not null && !state.Glob.Matches(relativePath, state.GlobBudget))
-        {
-            return;
-        }
-
         await using var stream = new FileStream(file.DuplicateHandle(), FileAccess.Read, 64 * 1024, isAsync: false);
         if (await IsBinaryAsync(stream, cancellationToken).ConfigureAwait(false))
         {

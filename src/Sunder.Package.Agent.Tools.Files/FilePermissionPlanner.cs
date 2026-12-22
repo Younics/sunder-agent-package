@@ -10,6 +10,18 @@ internal static class FilePermissionPlanner
     private const int PatchAuthorityUsesPerPath = 2;
     private const int MaximumResourceCapabilities = 128;
 
+    // Permission RPC has no error union. An empty action fails closed in every Agent
+    // version, including when unrestricted. Null would allow a read to proceed.
+    internal static AgentPermissionRequest Reject(AgentToolRequest request, string code, string message)
+        => new()
+        {
+            ActionId = string.Empty, BoundaryId = code, Summary = message, ToolId = request.ToolId,
+            Path = null, Command = null, WorkspaceId = null, BindingId = null,
+            ResourceDisplayName = null, ResourceReference = null, ResourceReferences = [],
+            ResourceCapabilities = [], ResourceClaims = [], ScopeClassificationBasis = AgentPermissionScopeClassificationBasis.Unresolved,
+            IsMutation = request.ToolId is "write" or "edit" or "apply_patch",
+        };
+
     private static IReadOnlyList<AgentPermissionBoundaryDescriptor> Boundaries { get; } =
     [
         new() { BoundaryId = "configured-scope", DisplayName = "Files inside configured workspace paths", Description = "Paths resolved by the selected execution target inside configured workspace paths.", DefaultDecision = AgentPermissionDecision.Allow },
@@ -89,8 +101,8 @@ internal static class FilePermissionPlanner
             return FilePermissionScope.Unknown(path);
         }
 
-        var resource = await target!.Service.ResolveFileAsync(new()
-        { Context = CreateTargetContext(context, actionId, resourceIndex: 0, authorityUseCount), Path = path }, cancellationToken);
+        var resource = await target!.ResolveFileAsync(
+            CreateTargetContext(context, actionId, resourceIndex: 0, authorityUseCount), path, cancellationToken);
         return FilePermissionScope.FromResource(path, resource);
     }
 
@@ -144,15 +156,8 @@ internal static class FilePermissionPlanner
             var path = paths[resourceIndex];
             try
             {
-                var resource = await target.Service.ResolveFileAsync(new()
-                {
-                    Context = CreateTargetContext(
-                        context,
-                        actionId,
-                        resourceIndex,
-                        PatchAuthorityUsesPerPath),
-                    Path = path,
-                }, cancellationToken);
+                var resource = await target.ResolveFileAsync(
+                    CreateTargetContext(context, actionId, resourceIndex, PatchAuthorityUsesPerPath), path, cancellationToken);
                 plannedAuthority.Add(
                     resource.DeleteAuthorityReferences.Concat(resource.AuthorityReferences));
                 classificationBases.Add(resource.ScopeClassificationBasis);
@@ -193,11 +198,7 @@ internal static class FilePermissionPlanner
                     hasUnknown = true;
                 }
             }
-            catch (SunderRpcException)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not (OperationCanceledException or SunderRpcException or FilePathResolutionException))
             {
                 return FilePermissionScope.Unknown();
             }

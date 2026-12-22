@@ -208,17 +208,20 @@ public sealed partial class AgentLocalStore
 
     private static AgentSessionPermissionState ReadChatSessionPermissionState(
         SqliteConnection connection,
-        SqliteTransaction transaction,
+        SqliteTransaction? transaction,
         Guid sessionId)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT IsUnrestrictedModeEnabled FROM AgentSessionPermissionStates WHERE SessionId = $sessionId;";
+        command.CommandText = """
+            SELECT IsUnrestrictedModeEnabled FROM AgentSessionPermissionStates
+            WHERE SessionId IN ($sessionId, $global)
+            ORDER BY SessionId = $sessionId DESC LIMIT 1;
+            """;
         command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
+        command.Parameters.AddWithValue("$global", Guid.Empty.ToString());
         var value = command.ExecuteScalar();
-        return new AgentSessionPermissionState(
-            sessionId,
-            value is not null && Convert.ToInt64(value) != 0);
+        return new AgentSessionPermissionState(sessionId, value is null || Convert.ToInt64(value) == 1);
     }
 
     private static IReadOnlyList<AgentPendingPermissionRequestRecord> ListChatPendingPermissionRequests(

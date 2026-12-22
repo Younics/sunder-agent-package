@@ -953,6 +953,8 @@ internal sealed class PermissionHardeningRuntime : IAsyncDisposable
             var sessionService = new AgentSessionService(store, catalog.SessionCleaners);
             var workspaceService = new AgentWorkspaceService(store, catalog.SessionCleaners, sessionService);
             var permissionService = new AgentPermissionService(store, catalog.PermissionSurfaces);
+            // Approval tests require the run to suspend before any dispatch.
+            permissionService.SetSessionUnrestrictedMode(Guid.Empty, false);
             var executionTargetService = new AgentExecutionTargetService(catalog.ExecutionTargets);
             var toolService = new AgentToolService(
                 sessionService,

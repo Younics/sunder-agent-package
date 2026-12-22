@@ -287,6 +287,24 @@ internal sealed partial class AgentBehaviorLoopHost(
             return await RecordSecurityDenialAsync(toolCall, "A background child cannot request a workspace mutation.",
                 AgentToolSecurityErrorCodes.PermissionContextInsufficient, cancellationToken);
 
+        // Files could not establish an identity. Only this exact, authority-free
+        // planning rejection is corrective; permission denials still stop the run.
+        if (preparedExecution.OwnerPackageId == AgentPromptContextHostPolicy.ScopedInstructionPackageId
+            && permissionRequest is
+            {
+                ActionId: "", BoundaryId: AgentFileReadErrorCodes.PathCanonicalizationFailed,
+                ScopeClassificationBasis: AgentPermissionScopeClassificationBasis.Unresolved,
+                ResourceClaims: [], ResourceCapabilities: [], ResourceReferences: [], ResourceReference: null,
+            } && permissionRequest.ToolId == toolCall.ToolId)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await _toolService.ReleasePreparedInvocationAsync(preparedExecution.ExecutionId).ConfigureAwait(false);
+            var result = new AgentToolResult(toolCall.ToolId, "File path could not be resolved.", Content: permissionRequest.Summary,
+                IsError: true, ErrorCode: AgentFileReadErrorCodes.PathCanonicalizationFailed);
+            CompleteToolExecution(toolCall, result, AgentToolExecutionStatus.Failed, result.ErrorCode!);
+            return new AgentToolCallOutcome(AgentToolCallOutcomeKind.Executed, Result: result);
+        }
+
         if (permissionRequest is null && preparedExecution is
             { OwnerPackageId: AgentQuestionToolSource.Owner, ToolId: AgentQuestionToolSource.ToolId, IsReadOnly: true }
             && advertisedDescriptor.SourceId == AgentQuestionToolSource.SourceId && AgentToolService.IsInvocationAvailable(preparedInvocation))

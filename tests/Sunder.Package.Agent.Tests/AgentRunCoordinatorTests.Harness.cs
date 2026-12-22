@@ -1143,6 +1143,9 @@ public sealed partial class AgentRunCoordinatorTests
             var sessionService = new AgentSessionService(store, extensionCatalog.SessionCleaners);
             var workspaceService = new AgentWorkspaceService(store, extensionCatalog.SessionCleaners, sessionService);
             var permissionService = new AgentPermissionService(store, extensionCatalog.PermissionSurfaces);
+            // This fixture exercises durable approval, denial and resume. Tests
+            // requiring automatic approval opt in on their own session tree.
+            permissionService.SetSessionUnrestrictedMode(Guid.Empty, false);
             var executionTargetService = new AgentExecutionTargetService(extensionCatalog.ExecutionTargets);
             var toolService = new AgentToolService(
                 sessionService,

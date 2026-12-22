@@ -409,6 +409,25 @@ public sealed class StrictMutationReauditTests : IDisposable
         Assert.Equal(AgentFileSearchErrorCodes.InvalidRequest, result.ErrorCode);
     }
 
+    [Theory]
+    [InlineData("*config*")]
+    [InlineData("**/*config*")]
+    public void FilenameGlobs_SearchThousandsOfOrdinaryEntriesWithinOneBudget(string pattern)
+    {
+        var budget = new LocalGlobMatcher.LocalGlobMatchBudget(CancellationToken.None);
+        var glob = LocalGlobMatcher.Compile(pattern, budget, posixPaths: true, includeHidden: false);
+        for (var index = 0; index < 10_000; index++)
+        {
+            var path = $"src/project-{index}/subdirectory/some-other-filename.cs";
+            Assert.False(glob.Matches(path, budget));
+            Assert.True(glob.MayMatchDescendants(path, budget));
+        }
+        Assert.True(glob.Matches("src/config.json", budget));
+        Assert.False(glob.Matches("src/.config.json", budget));
+        Assert.False(glob.Matches("src/.cache/config.json", budget));
+        Assert.False(glob.MayMatchDescendants("src/.cache", budget));
+    }
+
     [Fact]
     public async Task GlobSearch_UsesOneAggregateStateBudget()
     {

@@ -13,6 +13,9 @@ public sealed partial class AgentChatViewModel
 
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
+        if (_selectionState is not null)
+            await _selectionState.LoadSendOnEnterAsync(cancellationToken).ConfigureAwait(false);
+
         await InvokeOnUiThreadAsync(() =>
         {
             _hasStartupError = false;

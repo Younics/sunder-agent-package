@@ -26,13 +26,15 @@ public partial class AgentPermissionsView : UserControl, IDisposable
     public AgentPermissionsView(
         IAgentPermissionGateway permissionService,
         IPackageContext packageContext,
-        IPackageNotificationService notifications)
+        IPackageNotificationService notifications,
+        AgentChatSelectionStateService? selection = null)
         : this()
     {
         _viewModel = new AgentPermissionsViewModel(
             permissionService,
             packageContext,
-            notifications);
+            notifications,
+            selection);
         DataContext = _viewModel;
     }
 

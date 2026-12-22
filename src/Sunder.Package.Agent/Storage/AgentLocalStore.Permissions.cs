@@ -69,12 +69,18 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
+        return ReadChatSessionPermissionState(connection, null, sessionId);
+    }
 
+    internal bool? GetExplicitSessionMode(Guid sessionId)
+    {
+        using var connection = CreateConnection();
+        connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT IsUnrestrictedModeEnabled FROM AgentSessionPermissionStates WHERE SessionId = $sessionId;";
         command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
         var value = command.ExecuteScalar();
-        return new AgentSessionPermissionState(sessionId, value is not null && Convert.ToInt64(value) != 0);
+        return value is null ? null : Convert.ToInt64(value) == 1;
     }
 
     public void SetSessionUnrestrictedMode(Guid sessionId, bool isEnabled)
@@ -82,15 +88,22 @@ public sealed partial class AgentLocalStore
         using var connection = CreateConnection();
         connection.Open();
 
+        // The empty id is reserved for Agent settings. Replacing the mode also
+        // retires legacy per-chat toggles, never rules or individual approvals.
+        using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
+            DELETE FROM AgentSessionPermissionStates WHERE $global;
             INSERT INTO AgentSessionPermissionStates (SessionId, IsUnrestrictedModeEnabled)
             VALUES ($sessionId, $isEnabled)
             ON CONFLICT(SessionId) DO UPDATE SET IsUnrestrictedModeEnabled = excluded.IsUnrestrictedModeEnabled;
             """;
         command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
+        command.Parameters.AddWithValue("$global", sessionId == Guid.Empty);
         command.Parameters.AddWithValue("$isEnabled", isEnabled ? 1 : 0);
         command.ExecuteNonQuery();
+        transaction.Commit();
     }
 
     public IReadOnlyList<AgentSessionPermissionApproval> ListSessionPermissionApprovals(Guid sessionId)
