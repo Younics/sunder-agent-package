@@ -1092,7 +1092,9 @@ public sealed partial class AgentRunCoordinatorTests
     [Fact]
     public async Task QueueUserMessageAsync_PersistsTerminalProviderFailureAndPublishesLifecycle()
     {
-        var provider = new ScriptedProvider((_, _) => TerminalStreamError());
+        var provider = new ScriptedProvider((_, index) => index == 1
+            ? [Delta("Useful partial answer"), TerminalStreamError()]
+            : [Complete("Recovered")]);
         using var runtime = AgentTestRuntime.Create(provider);
         var memoryFeature = new CapturingMemoryFeature();
         runtime.AddMemoryFeature(memoryFeature);
@@ -1113,6 +1115,16 @@ public sealed partial class AgentRunCoordinatorTests
                     && RenderTurnText(turn).Contains("The provider rejected the request.", StringComparison.Ordinal));
         Assert.Equal(AgentLifecycleEventKind.RunFailed, memoryFeature.LastLifecycleEvent?.Kind);
         Assert.Equal(checkpoint.CheckpointId, memoryFeature.LastLifecycleEvent?.Payload.Checkpoint?.CheckpointId);
+        var child = new AgentChildRunSessionService(runtime.SessionService, runtime.ProfileService)
+            .BuildResult(runtime.SessionService.GetSession(sessionId)!, checkpoint);
+        Assert.Equal("Useful partial answer", child.Content);
+
+        var next = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Continue.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Completed, next.Status);
+        Assert.Equal(2, provider.Requests.Count);
+        var replies = provider.Requests[1].Turns.Where(turn => turn.Role == AgentMessageRole.Assistant);
+        Assert.Equal("Useful partial answer", RenderTurnText(Assert.Single(replies)));
     }
 
     [Fact]
@@ -2520,7 +2532,7 @@ public sealed partial class AgentRunCoordinatorTests
     public async Task QueueUserMessageAsync_RecordsExecutionFailureThroughFacade()
     {
         var provider = new ScriptedProvider(
-            (_, _) => ThrowExecutionFailure("execution exploded"));
+            (_, index) => index == 1 ? ThrowExecutionFailure("execution exploded") : Complete("Recovered"));
         using var runtime = AgentTestRuntime.Create(provider);
         var sessionId = await runtime.CreateSessionAsync("noop");
 
@@ -2533,13 +2545,20 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(AgentRunStatus.Failed, checkpoint.Status);
         Assert.Equal(AgentFailurePresentationPolicy.GenericFailureSummary, checkpoint.Summary);
         Assert.Single(provider.Requests);
-        Assert.Contains(
-            runtime.SessionService.ListTurns(sessionId),
-            turn => turn.Role == AgentMessageRole.Assistant
-                && string.Equals(
-                    RenderTurnText(turn),
-                    AgentFailurePresentationPolicy.GenericFailureMarkdown,
-                    StringComparison.Ordinal));
+        var notice = Assert.Single(runtime.SessionService.ListTurns(sessionId), turn => turn.Role == AgentMessageRole.Assistant);
+        Assert.False(notice.IsStreaming);
+        Assert.Equal(AgentFailurePresentationPolicy.GenericFailureMarkdown, RenderTurnText(notice));
+        Assert.Equal(RenderTurnText(notice), RenderTurnText(runtime.Store.GetTranscriptHeader(notice.TurnId)!));
+        var child = new AgentChildRunSessionService(runtime.SessionService, runtime.ProfileService)
+            .BuildResult(runtime.SessionService.GetSession(sessionId)!, checkpoint);
+        Assert.Null(child.Content);
+
+        var next = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Try again.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Completed, next.Status);
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.DoesNotContain(provider.Requests[1].Turns, turn => turn.Role == AgentMessageRole.Assistant);
+        Assert.Contains(provider.Requests[1].Turns, turn => RenderTurnText(turn) == "Trigger execution failure.");
     }
 
     [Fact]

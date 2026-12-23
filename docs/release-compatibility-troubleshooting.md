@@ -158,6 +158,8 @@ If Agent cannot check the provider, retry after the connection recovers. An empt
 
 If a tool already ran before the provider became unavailable, check the recorded result before requesting more work. A failed continuation does not repeat the tool.
 
+If a stream fails after the model starts replying, the partial answer stays in the conversation. Agent keeps its failure notice visible in chat and excludes it from later prompts and continuity summaries. This applies to newly recorded notices. Older transcripts are left intact because their text alone cannot distinguish a notice from a model quoting it.
+
 - Profile `ProviderId` must match the descriptor case-insensitively.
 - If a successful lookup lists other models and omits the saved `ModelId`, check account access and select a supported model.
 - Readiness should explain missing key/auth/configuration without throwing.

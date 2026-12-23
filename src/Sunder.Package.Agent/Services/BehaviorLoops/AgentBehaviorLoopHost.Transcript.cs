@@ -26,6 +26,13 @@ internal sealed partial class AgentBehaviorLoopHost
         return turn;
     }
 
+    internal AgentTurnRecord WriteRunNotice(string text, AgentTurnRecord? replace)
+    {
+        var notice = _sessionService.WriteRunNotice(_runLease, text, replace);
+        _openAssistantTurns.Remove(notice.TurnId);
+        return notice;
+    }
+
     public AgentTurnRecord CompleteAssistantTurn(AgentTurnRecord assistantTurn)
     {
         var completedTurn = assistantTurn.IsStreaming
