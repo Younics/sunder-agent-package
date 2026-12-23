@@ -154,8 +154,12 @@ Runtime and App provider visibility is intentionally role-scoped.
 
 ### Provider Or Model Is Unavailable
 
+If Agent cannot check the provider, retry after the connection recovers. An empty model list can accompany a temporary outage, even when a separate readiness check succeeded. Reload the provider list in Agent or Subagents to check the saved model and options again. The editor keeps those selections during the outage.
+
+If a tool already ran before the provider became unavailable, check the recorded result before requesting more work. A failed continuation does not repeat the tool.
+
 - Profile `ProviderId` must match the descriptor case-insensitively.
-- Persisted `ModelId` must still appear in the provider's model catalog or remain supported explicitly.
+- If a successful lookup lists other models and omits the saved `ModelId`, check account access and select a supported model.
 - Readiness should explain missing key/auth/configuration without throwing.
 - Provider credentials must be in Runtime package secrets, not App settings/state.
 - For embeddings, confirm the profile has a separate `model.embedding` binding and that the embedding provider supports that auth mode.

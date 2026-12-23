@@ -362,8 +362,10 @@ public sealed partial class AgentRunCoordinatorTests
                                       && item.ErrorCode == "tool-batch-canceled");
     }
 
-    [Fact]
-    public async Task ApprovePendingPermissionAsync_ContinuesProviderAfterApprovedToolResult()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApprovePendingPermissionAsync_ContinuesProviderAfterApprovedToolResult(bool providerUnavailable)
     {
         const string toolId = "approval_tool";
 
@@ -418,27 +420,36 @@ public sealed partial class AgentRunCoordinatorTests
             turn => turn.Kind == AgentTurnKind.ToolCall
                     && turn.Items.Any(item => item.CallId == pending.CallId));
 
+        if (providerUnavailable) provider.DescriptorFailure = SunderRpcErrorKind.Unavailable;
         var completedCheckpoint = await runtime.RunCoordinator.ApprovePendingPermissionAsync(
             sessionId,
             pending.RequestId
         );
 
         Assert.NotNull(completedCheckpoint);
-        Assert.Equal(AgentRunStatus.Completed, completedCheckpoint!.Status);
-        Assert.Equal(2, provider.Requests.Count);
+        Assert.Equal(AgentPendingPermissionStatus.Executed, runtime.Store.GetPermissionRequest(sessionId, pending.RequestId)?.Status);
         Assert.Equal(1, toolSource.ExecutionCount);
+        Assert.Equal(providerUnavailable ? 1 : 2, provider.Requests.Count);
+        Assert.Empty(runtime.PermissionService.ListPendingRequests(sessionId));
         Assert.All(
             runtime.SessionService.ListTurns(sessionId)
                 .SelectMany(static turn => turn.Items)
                 .Where(item => item.ToolExecutionId == preparedExecution.ExecutionId),
             item => Assert.Equal("test.package", item.ToolOwnerPackageId));
-        Assert.Contains(
-            runtime.SessionService.ListTurns(sessionId),
-            turn =>
+        if (providerUnavailable)
+        {
+            Assert.Equal(AgentRunStatus.Interrupted, completedCheckpoint.Status);
+            Assert.Contains("Approved tool completed", completedCheckpoint.Summary);
+            Assert.Contains("could not be reached", completedCheckpoint.Summary);
+        }
+        else
+        {
+            Assert.Equal(AgentRunStatus.Completed, completedCheckpoint.Status);
+            Assert.Contains(runtime.SessionService.ListTurns(sessionId), turn =>
                 turn.Role == AgentMessageRole.Assistant
                 && turn.Kind == AgentTurnKind.Message
-                && RenderTurnText(turn).Contains("Used the tool result", StringComparison.Ordinal)
-        );
+                && RenderTurnText(turn).Contains("Used the tool result", StringComparison.Ordinal));
+        }
     }
 
     [Theory]
