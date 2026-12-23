@@ -112,14 +112,6 @@
         </StackPanel>
         </Border>
 
-        <Border x:Name="AppManagementSection" Classes="card-surface" IsVisible="False">
-          <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
-            <p:SectionHeader Title="App Management"
-                             HelpText="Only needed if a local command must update or remove another Mac app. This gives Sunder Supervisor and its packages access to change other apps." />
-            <Button x:Name="AppManagementButton" Classes="secondary-action" HorizontalAlignment="Left"
-                    Content="Set up App Management" Click="OnAppManagementClicked" />
-          </StackPanel>
-        </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

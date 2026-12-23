@@ -81,9 +81,9 @@ uploaded documents in memory, so it no longer requires `role-local-workspace.v1`
 Sunder-managed MCP synchronization remains separate. No public API or provider
 audience changes.
 
-Only the Local execution App role adds `system-permissions.v1`. The App Management
-guide requires an explicit user action in the settings view. Completing the guide
-records an acknowledgement; macOS still decides access when a command runs.
+No Agent App or Worker role requires `system-permissions.v1`. Local Execution
+settings cover shell configuration and timeouts. macOS decides access when a
+command runs.
 
 Local and Docker implement `execution-commands` `1.0.0` alongside
 `execution-target` `2.0.0`. Only those two targets import the commands provider.
