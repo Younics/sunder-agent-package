@@ -1962,6 +1962,41 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task QueueUserMessageAsync_CatalogOutageDoesNotSuggestProfileRepairOrReplayTheTurn()
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("Done."));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var session = await runtime.CreateSessionAsync("noop");
+        async Task<AgentRunStatus> SendAsync(string text) => (await runtime.RunCoordinator.QueueUserMessageAsync(
+            session, runtime.CurrentProfileId, text, runtime.CurrentWorkspaceId)).Status;
+
+        Assert.Equal(AgentRunStatus.Completed, await SendAsync("First"));
+        provider.ModelLookup = () => throw new SunderRpcException(new SunderRpcError(
+            SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault", "The provider could not complete this request.",
+            SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Safe));
+        Assert.Equal(AgentRunStatus.Failed, await SendAsync("Second"));
+        provider.ModelLookup = () => [];
+        Assert.Equal(AgentRunStatus.Failed, await SendAsync("No catalog"));
+        provider.ModelLookup = () => [new AgentModelDescriptor("other", "Other", 1024, 128, IsRecommended: true)];
+        Assert.Equal(AgentRunStatus.Failed, await SendAsync("Model removed"));
+        Assert.Single(provider.Requests);
+
+        var notices = runtime.SessionService.ListTurns(session).Select(AgentSendSetupNotice.Read).OfType<AgentSendSetupNotice>().ToArray();
+        Assert.Equal(3, notices.Length);
+        foreach (var outage in notices.Take(2))
+        {
+            Assert.Null(outage.ProfileId);
+            Assert.Null(outage.ProviderPackageId);
+            Assert.Contains("try again", outage.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Equal(runtime.CurrentProfileId, notices[2].ProfileId);
+        Assert.Contains("test-model", notices[2].Message);
+        provider.ModelLookup = null;
+        Assert.Equal(AgentRunStatus.Completed, await SendAsync("Recovered"));
+        Assert.Equal(2, provider.Requests.Count);
+    }
+
+    [Fact]
     public async Task QueueUserMessageAsync_UnexpectedPreparationExceptionPreservesAdmittedAttachment()
     {
         ValueTask<AgentProviderReadiness> ThrowUnexpectedAsync(CancellationToken _)

@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using Sunder.Package.Agent.Contracts.Models;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Auth;
 
@@ -38,12 +39,13 @@ internal sealed class ChatGptOAuthClient(Func<HttpClient> createClient, TimeProv
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         var payload = await CodexOAuthClient.ReadTokenPayloadAsync(response.Content, deadline.Token);
-        if (response.StatusCode != HttpStatusCode.OK) throw ChatGptTokenException.From(response.StatusCode, payload);
+        if (response.StatusCode != HttpStatusCode.OK) throw ChatGptTokenException.From(response, payload);
         using var document = JsonDocument.Parse(payload);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !string.Equals(Text(root, "token_type"), "Bearer", StringComparison.OrdinalIgnoreCase)
-            || Text(root, "access_token") is not { } access
-            || !root.TryGetProperty("expires_in", out var duration) || !duration.TryGetInt32(out var seconds)
+            || Text(root, "access_token") is not { } access || access.Any(char.IsControl)
+            || !root.TryGetProperty("expires_in", out var duration) || duration.ValueKind != JsonValueKind.Number
+            || !duration.TryGetInt32(out var seconds)
             || seconds is <= 0 or > 86400)
             throw new InvalidDataException("ChatGPT returned an incomplete access token.");
 
@@ -69,7 +71,11 @@ internal sealed class ChatGptOAuthClient(Func<HttpClient> createClient, TimeProv
         if (root.TryGetProperty("earliest_refresh_at", out var instant))
         {
             if (instant.ValueKind == JsonValueKind.Number && instant.TryGetInt64(out var epoch))
+            {
+                if (epoch < DateTimeOffset.MinValue.ToUnixTimeSeconds() || epoch > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+                    throw new InvalidDataException("ChatGPT returned an invalid refresh time.");
                 earliest = DateTimeOffset.FromUnixTimeSeconds(epoch);
+            }
             else if (instant.ValueKind == JsonValueKind.String && instant.TryGetDateTimeOffset(out var date))
                 earliest = date;
         }
@@ -82,7 +88,10 @@ internal sealed class ChatGptOAuthClient(Func<HttpClient> createClient, TimeProv
     {
         using var keys = await client.GetAsync(Issuer + "/.well-known/jwks.json", HttpCompletionOption.ResponseHeadersRead, token);
         keys.EnsureSuccessStatusCode();
-        var jwks = new JsonWebKeySet(await CodexOAuthClient.ReadTokenPayloadAsync(keys.Content, token));
+        var keySet = await CodexOAuthClient.ReadTokenPayloadAsync(keys.Content, token);
+        JsonWebKeySet jwks;
+        try { jwks = new JsonWebKeySet(keySet); }
+        catch (ArgumentException) { throw new InvalidDataException("ChatGPT returned an invalid signing key set."); }
         var validation = await new JsonWebTokenHandler { MapInboundClaims = false }.ValidateTokenAsync(idToken, new TokenValidationParameters
         {
             RequireSignedTokens = true, ValidateIssuerSigningKey = true, IssuerSigningKeys = jwks.GetSigningKeys(),
@@ -123,15 +132,21 @@ internal sealed class ChatGptOAuthClient(Func<HttpClient> createClient, TimeProv
     }
 
     internal static string? Text(JsonElement root, string key)
-        => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(key, out var field)
-            && field.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(field.GetString()) ? field.GetString() : null;
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(key, out var field)
+            || field.ValueKind != JsonValueKind.String) return null;
+        try { return field.GetString() is { } value && !string.IsNullOrWhiteSpace(value) ? value : null; }
+        catch (InvalidOperationException) { throw new InvalidDataException("ChatGPT returned invalid Unicode."); }
+    }
 }
 
-internal sealed class ChatGptTokenException(bool unusable, string message) : Exception(message)
+internal sealed class ChatGptTokenException(bool unusable, string message, int statusCode, long? retryAfter) : Exception(message)
 {
     internal bool Unusable { get; } = unusable;
+    internal int StatusCode { get; } = statusCode;
+    internal long? RetryAfterMilliseconds { get; } = retryAfter;
 
-    internal static ChatGptTokenException From(HttpStatusCode status, string body)
+    internal static ChatGptTokenException From(HttpResponseMessage response, string body)
     {
         string? code = null;
         try
@@ -142,12 +157,16 @@ internal sealed class ChatGptTokenException(bool unusable, string message) : Exc
             if (code is null && root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error))
                 code = ChatGptOAuthClient.Text(error, "code");
         }
-        catch (JsonException) { }
+        catch (Exception error) when (error is JsonException or InvalidDataException) { }
         var unusable = code is "invalid_grant" or "invalid_refresh_token" or "token_expired"
             or "refresh_token_expired" or "refresh_token_invalidated" or "refresh_token_reused";
         var recovery = unusable ? "Sign in again with the saved ChatGPT registration."
             : code == "invalid_client" ? "Check the registered client before signing in again."
             : "The registration was retained. Try again later.";
-        return new(unusable, $"ChatGPT authorization returned HTTP {(int)status}. {recovery}");
+        var status = (int)response.StatusCode;
+        return new(unusable, $"ChatGPT authorization returned HTTP {status}. {recovery}", status,
+            AgentProviderFailureClassifier.RetryAfter(
+                response.Headers.TryGetValues("retry-after-ms", out var ms) ? ms.FirstOrDefault() : null,
+                response.Headers.RetryAfter?.ToString(), DateTimeOffset.UtcNow));
     }
 }

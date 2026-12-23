@@ -4,6 +4,7 @@ using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Sdk.Logging;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -94,7 +95,8 @@ internal sealed class AgentRunPreparationService(
 
         var metadataResult = await ResolveMetadataAsync(
             session.SessionId, reservedRun, providerSelection, cancellationToken).ConfigureAwait(false);
-        if (metadataResult.FailureSummary is not null) return Failed(metadataResult.FailureSummary, profile);
+        if (metadataResult.FailureSummary is not null)
+            return Failed(metadataResult.FailureSummary, metadataResult.ConfigureProfile ? profile : null);
 
         var metadata = metadataResult.Metadata!;
         return new AgentRunPrepared(new AgentRunPlan(
@@ -164,7 +166,7 @@ internal sealed class AgentRunPreparationService(
         }
         catch (AgentPackageUnavailableException ex)
         {
-            return Failed(ex.Message, profile);
+            return Failed(ex.Message);
         }
         catch (OperationCanceledException)
         {
@@ -219,7 +221,12 @@ internal sealed class AgentRunPreparationService(
                 "Provider capability lookup failed.",
                 ElapsedMilliseconds(run),
                 exception: ex);
-            return new MetadataPreparationResult(null, ex.Message);
+            var summary = ex is SunderRpcException { Error.Kind: SunderRpcErrorKind.Unavailable
+                or SunderRpcErrorKind.DeadlineExceeded or SunderRpcErrorKind.ResourceExhausted
+                or SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.ProviderFaulted }
+                ? $"Could not load model information from {selection.Descriptor!.DisplayName}. Try again in a moment."
+                : ex.Message;
+            return new MetadataPreparationResult(null, summary, ConfigureProfile: ex is AgentModelBindingException);
         }
     }
 
@@ -316,6 +323,7 @@ internal sealed class AgentRunPreparationService(
 
     private sealed record MetadataPreparationResult(
         AgentRunProviderMetadata? Metadata,
-        string? FailureSummary);
+        string? FailureSummary,
+        bool ConfigureProfile = false);
 
 }
