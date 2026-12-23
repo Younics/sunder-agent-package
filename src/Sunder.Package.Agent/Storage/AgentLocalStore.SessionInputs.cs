@@ -197,12 +197,13 @@ public sealed partial class AgentLocalStore
         return new(steers, queued, lastState, messages);
     }
 
+    internal AgentUserTurnAdmissionResult? AdmitNextQueuedInput()
+        => WithRecoveryConnection<AgentUserTurnAdmissionResult?>(AdmitNextQueuedInput);
+
     // Selection and creation use the same write transaction as the receipt update.
     // A second dispatcher or a restart can never create a second run for an input.
-    internal AgentUserTurnAdmissionResult? AdmitNextQueuedInput()
+    private AgentUserTurnAdmissionResult? AdmitNextQueuedInput(SqliteConnection connection)
     {
-        using var connection = CreateConnection();
-        connection.Open();
         const string query = $"""
             SELECT TurnId, SessionId, ProfileId, WorkspaceId, Body, Fingerprint, Caller, RequestId FROM AgentSessionInputs i
             WHERE State = 'Pending' AND Mode = 'Queue'

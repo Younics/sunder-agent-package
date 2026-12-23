@@ -98,8 +98,7 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
 
     internal async Task FlushAsync(CancellationToken cancellationToken = default)
     {
-        _store.EnsureRuntimeGenerationCurrent();
-        await ReconcileCleanersAsync(DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         var recoveryPending = false;
         lock (_syncRoot)
         {
@@ -110,6 +109,13 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
                 recoveryPending = _startupRecoveryPending;
             }
         }
+
+        var now = DateTimeOffset.UtcNow;
+        var due = _store.HasDueSessionCleanupJobs(now);
+        await ReconcileCleanersAsync(now, due, cancellationToken).ConfigureAwait(false);
+        // New jobs signal the dispatcher after commit. Even a missed signal is
+        // covered by the normal recovery scan, including retry and lease expiry.
+        if (!due && !recoveryPending) return;
 
         await _dispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var dispatchPending = false;
@@ -236,12 +242,26 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
         return true;
     }
 
-    private async Task ReconcileCleanersAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task ReconcileCleanersAsync(DateTimeOffset now, bool due, CancellationToken cancellationToken)
     {
+        var catalog = await _cleaners.ListAsync(cancellationToken).ConfigureAwait(false);
+        // Even when idle, learn about new cleaners so deletion while a package
+        // is offline still queues its job. Always rediscover before delivery.
+        if (!due)
+        {
+            lock (_syncRoot)
+            {
+                if (catalog.Providers.Count == _activeCleaners.Count && catalog.Providers.All(provider =>
+                    provider.State == ServiceProviderState.Active && _activeCleaners.Values.Any(previous =>
+                        !previous.RetirementToken.IsCancellationRequested && previous.PackageId == provider.PackageId
+                        && previous.ProviderId == provider.ProviderId && previous.ActivationId == provider.ActivationId
+                        && previous.ActivationEpoch == provider.ActivationEpoch && previous.SessionGeneration == provider.SessionGeneration)))
+                    return;
+            }
+        }
         var active = new Dictionary<
             AgentSessionDataCleanerIdentity,
             ServiceProvider<AgentServices.ISessionCleanerService>>();
-        var catalog = await _cleaners.ListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var provider in catalog.Providers)
         {
             cancellationToken.ThrowIfCancellationRequested();

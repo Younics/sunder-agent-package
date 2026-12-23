@@ -13,6 +13,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
 {
     internal const int MaxLifecycleDispatchesPerPass = 256;
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromMinutes(1);
 
     private readonly AgentLocalStore _store;
     private readonly IServiceProviders<AgentServices.IDurableLifecycleObserverService> _observers;
@@ -26,6 +27,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
     private CancellationTokenSource? _lifetime;
     private Task? _worker;
     private bool _startupRecoveryPending;
+    private long? _lastMaintenance;
     private bool _discoveryDeferred;
     private bool _disposed;
 
@@ -61,6 +63,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
             try
             {
                 _startupRecoveryPending = true;
+                _lastMaintenance = null;
                 _worker = RunAsync(lifetime.Token);
             }
             catch
@@ -118,11 +121,19 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
         _store.EnsureRuntimeGenerationCurrent();
         var recoveryPending = RecoverStartupDeliveries();
         var replayPending = await ReconcileSubscriptionsAsync(cancellationToken).ConfigureAwait(false);
-        var maintenancePending = _store.MaintainLifecycleState(DateTimeOffset.UtcNow);
+        var maintenancePending = false;
         var dispatchPending = false;
         await _dispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Retirement and compaction use 30-day and 7-day retention. Avoid
+            // four write transactions on each delivery scan. Drain full batches
+            // immediately and retry failures on the next pass.
+            if (_lastMaintenance is null || TimeProvider.System.GetElapsedTime(_lastMaintenance.Value) >= MaintenanceInterval)
+            {
+                maintenancePending = _store.MaintainLifecycleState(DateTimeOffset.UtcNow);
+                _lastMaintenance = maintenancePending ? null : TimeProvider.System.GetTimestamp();
+            }
             dispatchPending = await DispatchAvailableAsync(cancellationToken).ConfigureAwait(false);
         }
         finally

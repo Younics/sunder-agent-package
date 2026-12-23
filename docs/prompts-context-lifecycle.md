@@ -168,6 +168,14 @@ Delivery is serialized per persisted subscription and ordering scope. A root-ses
 
 The subscription identity is owning package id plus stable `ObserverId` and contract kind. On first registration, `ReplayStartSequence` captures the first retained eligible event. A persisted monotonic membership generation, not a wall clock, determines whether that subscription existed when a payload was erased. `ReconciledThroughSequence` advances in batches of at most 256 and survives restart; dispatch and startup lease/poison recovery also process at most 256 rows per pass and re-wake until complete. This bounds startup transactions and worker monopolization without silently dropping active-session history. Newly committed events cannot be claimed ahead of an incomplete historical cursor.
 
+Committed work wakes the dispatchers immediately. Recovery scans continue during
+idle periods to find missed notifications and expired leases. They can reuse one
+idle SQLite connection within the active generation. Each scan executes fresh
+queries and releases its readers and transactions before delivery. Concurrent
+scans use separate connections, as does lease renewal. Retention maintenance runs
+at startup and about once a minute, draining full batches immediately. An idle
+cleaner keeps its description until its activation changes or cleanup comes due.
+
 Active source payloads remain available for historical backfill until their session or workspace is deleted. Deletion uses SQLite secure deletion and, in the same transaction as the durable tombstone, replaces earlier payload JSON with the canonical `ContentErased` receipt. Event id, sequence, type, ordering metadata, current receipt hash, and `OriginalPayloadHash` remain for ordering and idempotency. Every then-existing eligible subscription gets a delivery row: a prior delivered row is re-armed, an in-flight lease is version-invalidated, and poison remains an ordering barrier with its diagnostics and cooldown. New subscriptions exclude erased rows and can receive the retained deletion tombstone, never the deleted content.
 
 An observer not seen for 30 days is retired in bounded batches. If the same package, observer id, and contract return, the subscription receives a new monotonic membership and replays retained available history without receiving erasures from its prior membership. Completed deleted-owner history is retained for at least seven days, then compacted in batches only after every eligible non-retired subscription has acknowledged it. Active-session history is never compacted by this policy. Retired and superseded delivery rows are removed independently in bounded batches.
