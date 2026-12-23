@@ -132,14 +132,22 @@ public sealed partial class OpenAiAgentProviderTests
     [InlineData("survivor")]
     [InlineData("stop")]
     [InlineData("deadline")]
+    [InlineData("stalled")]
     public async Task ModelDiscovery_SharedLookupRespectsEachReaderAndOneDeadline(string mode)
     {
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var fixture = new PlanDiscoveryFixture(async (_, token) =>
         {
-            started.TrySetResult(token);
-            await complete.Task.WaitAsync(token);
+            if (started.TrySetResult(token))
+            {
+                if (mode == "stalled")
+                {
+                    await complete.Task; // The transport ignores cancellation and fails during cleanup.
+                    throw new ObjectDisposedException("late transport failure");
+                }
+                await complete.Task.WaitAsync(token);
+            }
             return new(HttpStatusCode.OK) { Content = new StringContent(PlanCatalog) };
         });
         await fixture.ConnectAsync();
@@ -148,21 +156,30 @@ public sealed partial class OpenAiAgentProviderTests
         var pending = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var other = mode == "stop" ? null : fixture.Provider.GetReadinessAsync().AsTask();
         stop.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.Equal(stop.Token, (await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first)).CancellationToken);
         Assert.Equal(mode == "stop", pending.IsCancellationRequested);
-        if (mode == "deadline")
+        try
         {
-            fixture.Clock.Advance(TimeSpan.FromSeconds(30));
-            Assert.True(pending.IsCancellationRequested);
-            var failure = await other!.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(Wire.AgentProviderReadinessStatus.Failed, failure.Status);
-            Assert.Contains("timed out", failure.Message);
+            if (mode is "deadline" or "stalled")
+            {
+                fixture.Clock.Advance(TimeSpan.FromSeconds(30));
+                Assert.True(pending.IsCancellationRequested);
+                var failure = await other!.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(Wire.AgentProviderReadinessStatus.Failed, failure.Status);
+                Assert.Contains("timed out", failure.Message);
+            }
+            if (mode == "survivor")
+            {
+                complete.SetResult();
+                Assert.Equal(Wire.AgentProviderReadinessStatus.Ready, (await other!).Status);
+            }
+            Assert.Single(fixture.Http.Requests);
+            // A new caller can recover even while the first GET is still unwinding.
+            var next = await fixture.Provider.ListModelsAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, next.Count);
+            Assert.Equal(mode == "survivor" ? 1 : 2, fixture.Http.Requests.Count);
         }
-        complete.SetResult();
-        if (mode == "survivor") Assert.Equal(Wire.AgentProviderReadinessStatus.Ready, (await other!).Status);
-        Assert.Single(fixture.Http.Requests);
-        Assert.Equal(2, (await fixture.Provider.ListModelsAsync()).Count);
-        Assert.Equal(mode == "survivor" ? 1 : 2, fixture.Http.Requests.Count);
+        finally { complete.TrySetResult(); }
     }
 
     [Theory]

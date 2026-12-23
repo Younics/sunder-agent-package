@@ -29,6 +29,22 @@ internal sealed partial class ChatGptPlanTransport
             Lifetime = new(CatalogTimeout, owner._clock);
             Request = new(() => owner.FetchAsync(account, Lifetime.Token));
         }
+
+        internal void Release(Task request)
+        {
+            // The last reader may leave before the transport finishes. Observe
+            // even a fault racing cancellation and keep the token alive until then.
+            if (!request.IsCompleted) Lifetime.Cancel();
+            if (request.IsCompleted) Finish(request);
+            else _ = request.ContinueWith(Finish, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        private void Finish(Task request)
+        {
+            _ = request.Exception;
+            Lifetime.Dispose();
+        }
     }
 
     // Readiness, the model picker and optional background work share discovery
@@ -46,7 +62,7 @@ internal sealed partial class ChatGptPlanTransport
                 && _clock.GetElapsedTime(saved.Created) < TimeSpan.FromSeconds(10))
                 return saved.Models;
             _snapshot = null;
-            if (_pending is { } pending && pending.Key == key)
+            if (_pending is { } pending && pending.Key == key && !pending.Lifetime.IsCancellationRequested)
                 lookup = pending;
             else lookup = _pending = new(key, this, account);
             lookup.Readers++;
@@ -55,7 +71,10 @@ internal sealed partial class ChatGptPlanTransport
         var request = lookup.Request.Value;
         try
         {
-            return await OpenAiExceptionMapper.ReadTransportAsync(request.WaitAsync(token), token);
+            // Bound the wait even when the HTTP handler ignores cancellation.
+            // Only the reader's own token counts as caller cancellation.
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(token, lookup.Lifetime.Token);
+            return await OpenAiExceptionMapper.ReadTransportAsync(request.WaitAsync(wait.Token), token);
         }
         finally
         {
@@ -70,11 +89,7 @@ internal sealed partial class ChatGptPlanTransport
                         _snapshot = new(key, _clock.GetTimestamp(), request.Result);
                 }
             }
-            if (last)
-            {
-                if (!request.IsCompleted) lookup.Lifetime.Cancel();
-                lookup.Lifetime.Dispose();
-            }
+            if (last) lookup.Release(request);
         }
     }
 
