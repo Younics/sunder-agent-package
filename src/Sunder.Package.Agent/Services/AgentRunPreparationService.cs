@@ -73,9 +73,13 @@ internal sealed class AgentRunPreparationService(
             || providerSelection.ChatBinding is null
             || string.IsNullOrWhiteSpace(providerSelection.ChatBinding.ModelId))
         {
-            var message = string.IsNullOrWhiteSpace(providerSelection.ChatBinding?.ModelId)
+            var needsModel = string.IsNullOrWhiteSpace(providerSelection.ChatBinding?.ModelId);
+            var temporary = !needsModel && providerSelection.IsTemporarilyUnavailable;
+            var message = needsModel
                 ? $"Choose a chat model for {profile.DisplayName} before sending a message."
-                : $"The chat provider selected for {profile.DisplayName} is unavailable. Choose an installed provider and model.";
+                : temporary
+                    ? $"Could not check the chat provider for {profile.DisplayName}. Try again in a moment."
+                    : $"The chat provider selected for {profile.DisplayName} is unavailable. Choose an installed provider and model.";
             _runEventLogger.LogRunEvent(
                 PackageLogLevel.Error,
                 session.SessionId,
@@ -84,7 +88,7 @@ internal sealed class AgentRunPreparationService(
                 "run.failed",
                 message,
                 ElapsedMilliseconds(reservedRun));
-            return Failed(message, profile);
+            return Failed(message, temporary ? null : profile);
         }
 
         var chatBinding = providerSelection.ChatBinding;

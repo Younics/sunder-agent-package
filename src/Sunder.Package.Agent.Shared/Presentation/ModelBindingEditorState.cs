@@ -467,7 +467,13 @@ internal sealed class ModelBindingEditorState : INotifyPropertyChanged, IDisposa
                 SetSelectionSilently(() =>
                 {
                     Models.Clear();
-                    _catalogWarning = result.WarningText;
+                    // The model list and readiness are separate reads. An empty
+                    // list cannot establish that a saved model was removed.
+                    _catalogWarning = result.Models.Count == 0 && string.IsNullOrWhiteSpace(result.WarningText)
+                        ? SelectedProvider?.IsAvailable == false
+                            ? "The saved provider is unavailable. Check that it is installed and try again."
+                            : "No models are available from this provider. Check the connection and try again."
+                        : result.WarningText;
                     var settings = AgentChatModelSettingsJson.Parse(settingsJson);
                     foreach (var model in result.Models.SelectMany(ExpandModelChoices))
                     {
@@ -485,7 +491,7 @@ internal sealed class ModelBindingEditorState : INotifyPropertyChanged, IDisposa
                             StringComparison.OrdinalIgnoreCase) && string.Equals(model.SpeedOptionId, settings.SpeedOptionId, StringComparison.OrdinalIgnoreCase))
                         ?? Models.FirstOrDefault();
                     ApplyModelOptions(SelectedModel, settingsJson);
-                    StatusText = result.StatusText;
+                    StatusText = result.Models.Count == 0 ? _catalogWarning! : result.StatusText;
                     RefreshSelectionWarning();
                 });
                 NotifyOptionStateChanged();
@@ -630,6 +636,7 @@ internal sealed class ModelBindingEditorState : INotifyPropertyChanged, IDisposa
     private void RefreshSelectionWarning()
     {
         var invalid = _invalidSettingsJson is not null ? "The saved model settings are invalid. Select a model and repair its options."
+            : !string.IsNullOrWhiteSpace(_catalogWarning) && !Models.Any(model => model.IsAvailable) ? _catalogWarning
             : SelectedProvider?.IsAvailable == false || SelectedModel?.IsAvailable == false ? "The saved model or connection is unavailable. Select a supported model."
             : _removedReasoningVariantId is not null ? "The saved None reasoning option has been preserved. Choose Default or another supported reasoning setting before running."
             : SelectedReasoningOption?.IsAvailable == false || SelectedSpeedOption?.IsAvailable == false || SelectedModeOption?.IsAvailable == false

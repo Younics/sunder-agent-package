@@ -411,7 +411,9 @@ public sealed partial class AgentPermissionResumeCoordinator(
             if (!providerSelection.IsAvailable || string.IsNullOrWhiteSpace(chatBinding?.ModelId))
             {
                 var interrupted = TransitionOrLatest(AgentRunStatus.Interrupted,
-                    "Approved tool completed. Select an available chat model to continue.");
+                    providerSelection.IsTemporarilyUnavailable
+                        ? "Approved tool completed. The chat provider could not be reached to continue the run."
+                        : "Approved tool completed. Select an available chat model to continue.");
                 return await _parentRunContinuationService.TryResumeAfterChildCompletionAsync(
                     session, interrupted, workspace.WorkspaceId, runCancellationToken).ConfigureAwait(false) ?? interrupted;
             }

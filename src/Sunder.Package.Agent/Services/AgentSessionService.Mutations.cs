@@ -12,15 +12,24 @@ public sealed partial class AgentSessionService
         return turn;
     }
 
+    internal AgentTurnRecord WriteRunNotice(AgentDurableRunLease lease, string text, AgentTurnRecord? draft)
+    {
+        if (draft is null)
+            return AppendTextTurn(lease, AgentMessageRole.Assistant, text, runNotice: true);
+        UpdateTextTurn(lease, draft.TurnId, text, runNotice: true);
+        return CompleteTextTurn(lease, draft.TurnId);
+    }
+
     internal AgentTurnRecord AppendTextTurn(
         AgentDurableRunLease lease,
         AgentMessageRole role,
-        string content)
+        string content,
+        bool runNotice = false)
     {
         AgentTurnRecord? turn;
         lock (lease.SyncRoot)
         {
-            turn = _store.TryAppendTextTurn(lease.Key, lease.Epoch, role, content);
+            turn = _store.TryAppendTextTurn(lease.Key, lease.Epoch, role, content, runNotice);
             if (turn is not null)
             {
                 EnqueueLeaseNotification(

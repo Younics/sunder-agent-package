@@ -213,6 +213,7 @@ public sealed class CatalogFaultContainmentTests
         Assert.True(projection.HasEmbeddingConsumers);
         Assert.Empty(projection.ChatModels);
         Assert.Equal(AgentProviderReadinessStatus.Failed, projection.ChatReadiness?.Status);
+        Assert.Contains("try again", projection.ChatReadiness?.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -244,13 +245,9 @@ public sealed class CatalogFaultContainmentTests
             RegressionTestBindings.ChatProviders,
             new CatalogChatProvider("healthy-chat"),
             "package.healthy.chat");
-        catalog.AddProvider(
-            RegressionTestBindings.ChatProviders,
-            new CatalogChatProvider(
-                "unavailable-chat",
-                modelsFailure: SunderRpcErrorKind.StaleEndpoint,
-                readinessFailure: SunderRpcErrorKind.Unavailable),
-            "package.unavailable.chat");
+        var offline = new CatalogChatProvider("unavailable-chat",
+            modelsFailure: SunderRpcErrorKind.StaleEndpoint, readinessFailure: SunderRpcErrorKind.Unavailable);
+        catalog.AddProvider(RegressionTestBindings.ChatProviders, offline, "package.unavailable.chat");
         var service = new SubagentService(new SubagentStore(scope.Context));
         service.CreateSubagent("Existing Subagent");
         await using var managementFixture = await catalog.CreateSubagentRuntimeManagementAsync(service);
@@ -269,6 +266,16 @@ public sealed class CatalogFaultContainmentTests
         var unavailable = Assert.Single(providerModels.Providers ?? []);
         Assert.Empty(unavailable.Models ?? []);
         Assert.Equal(AgentProviderReadinessStatus.Failed.ToString(), unavailable.Readiness?.Status.ToString());
+        Assert.Contains("try again", unavailable.Readiness?.Message, StringComparison.OrdinalIgnoreCase);
+
+        offline.ReadinessFailure = null;
+        offline.Readiness = new("unavailable-chat", AgentProviderReadinessStatus.NeedsConfiguration, "Reconnect your account.");
+        var retry = await SubagentProjectionContent.ReadAsync<SubagentProjection>(
+            managementFixture.Service.ProviderModelsAsync("unavailable-chat"), CancellationToken.None);
+        var configuration = Assert.Single(retry.Providers ?? []);
+        Assert.Empty(configuration.Models ?? []);
+        Assert.Equal(AgentProviderReadinessStatus.NeedsConfiguration.ToString(), configuration.Readiness?.Status.ToString());
+        Assert.Equal(offline.Readiness.Message, configuration.Readiness?.Message);
     }
 
     [Theory]
@@ -544,6 +551,7 @@ public sealed class CatalogFaultContainmentTests
         public SunderRpcErrorKind? DescriptorFailure { get; set; } = descriptorFailure;
         public SunderRpcErrorKind? ModelsFailure { get; set; } = modelsFailure;
         public SunderRpcErrorKind? ReadinessFailure { get; set; } = readinessFailure;
+        public AgentProviderReadiness Readiness { get; set; } = new(providerId, AgentProviderReadinessStatus.Ready, "Ready.");
         private readonly AgentProviderDescriptor _descriptor = new(
             providerId,
             providerId,
@@ -577,10 +585,7 @@ public sealed class CatalogFaultContainmentTests
             Interlocked.Increment(ref _readinessCount);
             return ReadinessFailure is { } failure
                 ? ValueTask.FromException<AgentProviderReadiness>(RpcFailure(failure))
-                : ValueTask.FromResult(new AgentProviderReadiness(
-                    providerId,
-                    AgentProviderReadinessStatus.Ready,
-                    "Ready."));
+                : ValueTask.FromResult(Readiness);
         }
 
         public ValueTask<AgentProviderRunCapabilities> GetRunCapabilitiesAsync(

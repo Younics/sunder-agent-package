@@ -13,34 +13,55 @@ public sealed class AgentRunProviderResolver(
     public async ValueTask<AgentRunProviderSelection> ResolveChatProviderAsync(
         AgentProfileRecord profile, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var chatBinding = _profileService.GetChatBinding(profile.ProfileId);
         if (string.IsNullOrWhiteSpace(chatBinding?.ProviderId))
         {
             return new AgentRunProviderSelection(chatBinding);
         }
 
-        var catalog = await providers.ListAsync(cancellationToken).ConfigureAwait(false);
+        ServiceProviderCatalog<AgentServices.IChatProviderService> catalog;
+        try
+        {
+            catalog = await providers.ListAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (SunderRpcException error) when (AgentProfileService.IsUnavailable(error))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new AgentRunProviderSelection(chatBinding) { DiscoveryIncomplete = true };
+        }
+
+        var incomplete = false;
         foreach (var provider in catalog.Providers)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (provider.State != ServiceProviderState.Active) continue;
+            if (provider.State != ServiceProviderState.Active)
+            {
+                incomplete = true;
+                continue;
+            }
             try
             {
                 var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!string.Equals(
                     descriptor.ProviderId,
                     chatBinding.ProviderId,
                     StringComparison.OrdinalIgnoreCase)) continue;
-                return new AgentRunProviderSelection(chatBinding, provider, SnapshotDescriptor(descriptor));
+                if (!provider.RetirementToken.IsCancellationRequested)
+                    return new AgentRunProviderSelection(chatBinding, provider, SnapshotDescriptor(descriptor));
+                incomplete = true;
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException error) when (AgentProfileService.IsUnavailable(error))
             {
-                // A withdrawn candidate cannot satisfy this profile's selection.
+                // Only the descriptor identifies the logical provider saved in the
+                // profile. A later candidate can still match after a failed read.
+                incomplete = true;
             }
         }
 
-        return new AgentRunProviderSelection(chatBinding);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new AgentRunProviderSelection(chatBinding) { DiscoveryIncomplete = incomplete };
     }
 
     public async ValueTask<AgentRunProviderMetadata> ResolveRunMetadataAsync(
@@ -159,6 +180,8 @@ public sealed record AgentRunProviderSelection(
 {
     public string? OwnerPackageId => Provider?.PackageId;
     public bool IsAvailable => Provider is not null && !IsRetiring;
+    internal bool DiscoveryIncomplete { get; init; }
+    internal bool IsTemporarilyUnavailable => DiscoveryIncomplete || IsRetiring;
     internal CancellationToken RetirementToken => Provider?.RetirementToken ?? CancellationToken.None;
     internal bool IsRetiring => RetirementToken.IsCancellationRequested;
 }

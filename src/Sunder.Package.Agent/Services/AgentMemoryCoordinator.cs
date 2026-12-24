@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
@@ -90,7 +91,8 @@ public sealed class AgentMemoryCoordinator(
         IReadOnlyList<AgentTurnRecord>? projectedTurns,
         CancellationToken cancellationToken)
     {
-        var turns = projectedTurns ?? _sessionService.ListRecentTurns(session.SessionId, MaxPromptContextTurns);
+        var turns = projectedTurns ?? AgentTranscriptNotice.ExcludeFromPrompt(
+            _sessionService.ListRecentTurns(session.SessionId, MaxPromptContextTurns));
         var recentLiveBufferTurns = BuildRecentLiveBufferTurns(turns);
         var workingSummary = selectedContextCheckpoint?.SummaryText;
         var sessionContext = CreateSessionContext(session, profile);

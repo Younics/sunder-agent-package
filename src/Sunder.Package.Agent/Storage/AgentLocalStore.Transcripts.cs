@@ -23,7 +23,8 @@ public sealed partial class AgentLocalStore
         AgentDurableRunKey runKey,
         long expectedEpoch,
         AgentMessageRole role,
-        string content)
+        string content,
+        bool runNotice = false)
     {
         var now = DateTimeOffset.UtcNow;
         var turn = CreateTextTurn(
@@ -34,7 +35,14 @@ public sealed partial class AgentLocalStore
             content,
             now,
             now,
-            isStreaming: true);
+            isStreaming: !runNotice);
+        if (runNotice)
+        {
+            turn = turn with
+            {
+                Items = [turn.Items[0] with { IsError = true, ErrorCode = AgentTranscriptNotice.RunErrorCode }]
+            };
+        }
         return AppendTurn(
             turn,
             runKey,
