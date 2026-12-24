@@ -90,6 +90,20 @@ available. During a run the button shows **Stop** while the prompt is empty.
 Type a message to switch it to **Send**. Clear the prompt to bring back **Stop**,
 or choose **Stop session work** from the session menu to keep your draft.
 
+## Workspace agents
+
+Open **Agents** with a workspace selected. **+ Workspace** saves an agent
+in `.sunder/agents` in the workspace's default folder. **+ Global** creates
+one for use in any workspace. When local profiles exist, expand or collapse
+**Workspace** and **Global** independently. The chat picker labels workspace
+agents so you can distinguish two agents with the same name.
+
+Workspace and global agents share the same settings editor. An agent file added
+or changed outside Sunder needs review. Select the entry marked **Review required**,
+edit the settings and choose **Save & enable** only if you trust them.
+See [workspace agent files](docs/workspace-agents.md)
+for the JSON format, scope and approval rules.
+
 ## Agent settings
 
 - **Send with Enter** is on by default. Shift+Enter inserts a new line. Turn it

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
@@ -109,7 +110,7 @@ public sealed partial class AgentProfilesViewModel
     }
 
     private async Task<AgentProfileEditorCatalog> LoadEditorCatalogAsync(
-        AgentProfileRecord profile,
+        AgentProfileRecord? profile,
         CancellationToken cancellationToken)
     {
         var localToolsTask = _profileService.ListInstalledLocalToolsAsync(cancellationToken);
@@ -276,11 +277,19 @@ public sealed partial class AgentProfilesViewModel
         string? selectedSourceId)
     {
         Replace(BehaviorLoops, availableLoops);
-        SelectedBehaviorLoop = BehaviorLoops.FirstOrDefault(option =>
+        var selected = BehaviorLoops.FirstOrDefault(option =>
                 !string.IsNullOrWhiteSpace(selectedLoopId)
                 && string.Equals(option.LoopId, selectedLoopId, StringComparison.OrdinalIgnoreCase)
                 && (string.IsNullOrWhiteSpace(selectedSourceId)
-                    || string.Equals(option.SourceId, selectedSourceId, StringComparison.OrdinalIgnoreCase)))
+                    || string.Equals(option.SourceId, selectedSourceId, StringComparison.OrdinalIgnoreCase)));
+        if (selected is null && IsWorkspaceAgent && !string.IsNullOrWhiteSpace(selectedLoopId))
+        {
+            // A checkout can refer to a package installed on another machine.
+            selected = new(selectedLoopId, selectedSourceId, $"{selectedLoopId} (unavailable)",
+                "Install the behavior provider or select a different behavior.");
+            BehaviorLoops.Add(selected);
+        }
+        SelectedBehaviorLoop = selected
             ?? BehaviorLoops.FirstOrDefault(option => string.Equals(
                 option.LoopId,
                 "default",
@@ -300,8 +309,19 @@ public sealed partial class AgentProfilesViewModel
             : $"Enabled package capabilities: {string.Join(", ", enabledPackages)}";
     }
 
+    private static WorkspaceAgentFile? ReviewFile(AgentProfileRecord profile)
+        => WorkspaceProfileId.IsReview(profile.ProfileId)
+            ? JsonSerializer.Deserialize<WorkspaceAgentFile>(profile.Instructions!, WorkspaceAgentFile.Options)
+              ?? throw new InvalidDataException("Refresh Agents to review the current file.")
+            : null;
+
     private ProfileEditorDraft CreatePersistedDraft(AgentProfileRecord profile)
     {
+        if (ReviewFile(profile) is { } file)
+            return new(file.DisplayName, file.Description ?? "", file.Instructions ?? "",
+                new(file.ChatProviderId, file.ChatModelId, file.ChatModelSettingsJson),
+                new(file.EmbeddingProviderId, file.EmbeddingModelId),
+                file.BehaviorLoopId, file.BehaviorLoopSourceId, file.Capabilities ?? []);
         var chatBinding = FindModelBinding(profile, AgentModelCapabilityKinds.Chat);
         var embeddingBinding = FindModelBinding(profile, AgentModelCapabilityKinds.Embedding);
         return new ProfileEditorDraft(
@@ -353,10 +373,11 @@ public sealed partial class AgentProfilesViewModel
         UpdateCurrentDraft();
     }
 
-    private static AgentProfileRecord BuildCapabilityRequestProfile(
+    // Load the installed choices without sending unapproved file contents to extensions.
+    private static AgentProfileRecord? BuildCapabilityRequestProfile(
         AgentProfileRecord profile,
         ProfileEditorDraft draft)
-        => profile with
+        => WorkspaceProfileId.IsReview(profile.ProfileId) ? null : profile with
         {
             SelectableCapabilityAssignments = draft.CapabilityAssignments,
             BehaviorLoopId = draft.BehaviorLoopId ?? profile.BehaviorLoopId,

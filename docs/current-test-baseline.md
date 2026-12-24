@@ -150,6 +150,13 @@ Separately, Agent's private pending-permission DTO includes the persisted
 session permission still requires validated execution start. It does not alter a
 public contract tuple.
 
+The package-private `agent.profile` service adds the idempotent
+`list-workspace-profiles` query and the `create-workspace-profile` and
+`approve-workspace-profile` mutations. The list returns `canCreate`, profiles
+and an optional warning. The mutations declare `agent.owner.operation-failed`.
+Review copies belong to the owner editor. Public runtime catalog methods
+retain their signatures and list global profiles by default.
+
 The private Agent workspace command now carries a nullable `selectedProfileId`.
 Creating a workspace binds its first session to that profile only if it is still
 available. OpenAI's private management service accepts a registration ID for

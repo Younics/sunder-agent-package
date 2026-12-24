@@ -12,6 +12,7 @@ public interface IAgentProfileGateway
     event Action? SelectableCapabilitiesChanged;
 
     IReadOnlyList<AgentProfileRecord> ListProfiles();
+    IReadOnlyList<AgentProfileRecord> ListWorkspaceChatProfiles(string workspaceId, CancellationToken token) => [];
     AgentProfileRecord? GetProfile(string profileId);
     AgentProfileModelBindingRecord? GetChatBinding(string profileId);
     Task<AgentProfileRecord> CreateProfileAsync(string displayName, CancellationToken cancellationToken = default);

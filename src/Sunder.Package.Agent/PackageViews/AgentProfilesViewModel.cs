@@ -51,8 +51,9 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     public AgentProfilesViewModel(
         AgentServices.IAgentProfileService profileService,
         IAgentProfileGateway notifications,
-        IPackageSettingsNavigationService? settingsNavigationService = null)
-        : this(profileService, notifications, settingsNavigationService, PresentationDispatcher.Capture())
+        IPackageSettingsNavigationService? settingsNavigationService = null,
+        AgentChatSelectionStateService? selection = null)
+        : this(profileService, notifications, settingsNavigationService, PresentationDispatcher.Capture(), selection: selection)
     {
     }
 
@@ -61,7 +62,8 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         IAgentProfileGateway notifications,
         IPackageSettingsNavigationService? settingsNavigationService,
         IPresentationDispatcher uiDispatcher,
-        TimeProvider? runtimeNoticeTimeProvider = null)
+        TimeProvider? runtimeNoticeTimeProvider = null,
+        AgentChatSelectionStateService? selection = null)
     {
         _profileService = profileService;
         _profileNotifications = notifications;
@@ -118,6 +120,8 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         Capabilities.Changed += OnCapabilitiesChanged;
         _operation.PropertyChanged += OnOperationPropertyChanged;
         _profileNotifications.ProfileChanged += OnProfileChanged;
+        _selection = selection;
+        if (selection is not null) selection.SelectedWorkspaceChanged += OnWorkspaceChanged;
         _profileNotifications.SelectableCapabilitiesChanged += OnSelectableCapabilitiesChanged;
         if (_dashboardLoader is not null)
         {
@@ -222,7 +226,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
 
     public bool IsHydrating => _listDetail.DetailPhase == AdaptiveDetailPhase.Loading;
 
-    public bool IsEditorEnabled => HasSelectedProfile && !IsHydrating;
+    public bool IsEditorEnabled => HasSelectedProfile && DetailPhase == AdaptiveDetailPhase.Ready;
 
     public bool CanNavigateProfiles => !_disposed && !IsHydrating;
 
@@ -563,6 +567,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         SaveProfileCommand.NotifyCanExecuteChanged();
         DeleteProfileCommand.NotifyCanExecuteChanged();
         CreateProfileCommand.NotifyCanExecuteChanged();
+        CreateWorkspaceProfileCommand.NotifyCanExecuteChanged();
         BackToProfileListCommand.NotifyCanExecuteChanged();
     }
 
@@ -586,6 +591,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         if (e.PropertyName == nameof(KeyedAdaptiveListDetailState<string, AgentProfileRecord>.SelectedItem))
         {
             OnPropertyChanged(nameof(SelectedProfile));
+            NotifyScopeChanged();
             OnPropertyChanged(nameof(HasSelectedProfile));
             OnPropertyChanged(nameof(IsDirty));
             if (_listDetail.IsExistingDetail && SelectedProfile is { } selected)
@@ -642,13 +648,12 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         var applied = false;
         try
         {
-            var profiles = await _profileService.ListProfilesAsync(request.CancellationToken).ConfigureAwait(false);
+            var profiles = await LoadProfilesAsync(request.CancellationToken).ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (_requests.IsCurrent(request))
                 {
-                    _listDetail.Reconcile(profiles);
-                    applied = true;
+                    applied = ApplyProfiles(profiles);
                 }
             }).ConfigureAwait(false);
         }

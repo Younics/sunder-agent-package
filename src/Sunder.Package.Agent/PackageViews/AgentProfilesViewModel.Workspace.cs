@@ -1,0 +1,122 @@
+using CommunityToolkit.Mvvm.Input;
+using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Services;
+
+namespace Sunder.Package.Agent.PackageViews;
+
+public sealed partial class AgentProfilesViewModel
+{
+    private readonly AgentChatSelectionStateService? _selection;
+    private string? _workspaceId;
+    private long _workspaceRevision;
+    private bool _workspaceOpen = true, _globalOpen = true;
+    public IReadOnlyList<AgentProfileRecord> WorkspaceAgents { get; private set; } = [];
+    public IReadOnlyList<AgentProfileRecord> GlobalAgents { get; private set; } = [];
+    public bool HasWorkspaceAgents => WorkspaceAgents.Count != 0;
+    public bool CanCreateHere { get; private set; }
+    public string? WorkspaceWarning { get; private set; }
+    public bool ShowWorkspaceWarning => WorkspaceWarning is not null;
+    public bool ShowWorkspaceAgents => HasWorkspaceAgents && _workspaceOpen;
+    public bool ShowGlobalAgents => !HasWorkspaceAgents || _globalOpen;
+    public string WorkspaceHeading => $"{(_workspaceOpen ? "▾" : "▸")}   Workspace   {WorkspaceAgents.Count}";
+    public string GlobalHeading => $"{(_globalOpen ? "▾" : "▸")}   Global   {GlobalAgents.Count}";
+    public bool NeedsReview => WorkspaceProfileId.IsReview(SelectedProfile?.ProfileId);
+    public string SaveAction => NeedsReview ? "Save & enable" : "Save";
+    public string? ReviewText => NeedsReview ? SelectedProfile?.Instructions : null;
+    public bool IsWorkspaceAgent => WorkspaceProfileId.IsScoped(SelectedProfile?.ProfileId);
+    public string? AgentFileName => IsWorkspaceAgent
+        ? ".sunder/agents/" + SelectedProfile!.ProfileId.Split('/')[^1].Split(':')[0] + ".json" : null;
+
+    public AgentProfileRecord? SelectedGlobal
+    {
+        get => IsWorkspaceAgent ? null : SelectedProfile;
+        set { if (value is not null) SelectedProfile = value; }
+    }
+
+    public AgentProfileRecord? SelectedLocal
+    {
+        get => IsWorkspaceAgent ? SelectedProfile : null;
+        set { if (value is not null) SelectedProfile = value; }
+    }
+
+    private void NotifyScopeChanged()
+    {
+        OnPropertyChanged(nameof(SelectedLocal));
+        OnPropertyChanged(nameof(SelectedGlobal));
+        OnPropertyChanged(nameof(NeedsReview));
+        OnPropertyChanged(nameof(SaveAction));
+        OnPropertyChanged(nameof(ReviewText));
+        OnPropertyChanged(nameof(IsWorkspaceAgent));
+        OnPropertyChanged(nameof(AgentFileName));
+    }
+
+    [RelayCommand]
+    private void ToggleWorkspace()
+    {
+        _workspaceOpen = !_workspaceOpen;
+        OnPropertyChanged(nameof(WorkspaceHeading));
+        OnPropertyChanged(nameof(ShowWorkspaceAgents));
+    }
+
+    [RelayCommand]
+    private void ToggleGlobal()
+    {
+        _globalOpen = !_globalOpen;
+        OnPropertyChanged(nameof(GlobalHeading));
+        OnPropertyChanged(nameof(ShowGlobalAgents));
+    }
+
+    internal Task RefreshWorkspaceAsync(CancellationToken token) => _selection is null
+        ? Task.CompletedTask : _runtimeRefresh.MarkDirty().WaitAsync(token);
+
+    private void OnWorkspaceChanged(string? id) => RunOnUiThread(() =>
+    {
+        if (_disposed || id == _workspaceId && _requestedWorkspace == id) return;
+        _requestedWorkspace = id;
+        Interlocked.Increment(ref _workspaceRevision);
+        _requests.Invalidate(ListRefreshChannel);
+        if (IsWorkspaceAgent) ShowProfileListFromUserIntent();
+        CanCreateHere = false;
+        OnPropertyChanged(nameof(CanCreateHere));
+        OnProfileChanged("");
+    });
+
+    private string? _requestedWorkspace;
+
+    private sealed record ProfileList(long Revision, string? Workspace, WorkspaceProfileList Local,
+        IReadOnlyList<AgentProfileRecord> Global);
+
+    private async Task<ProfileList> LoadProfilesAsync(CancellationToken token)
+    {
+        var revision = Interlocked.Read(ref _workspaceRevision);
+        var id = _selection is null ? null : await _selection.GetSelectedWorkspaceIdAsync(token).ConfigureAwait(false);
+        var global = await _profileService.ListProfilesAsync(token).ConfigureAwait(false);
+        var local = id is null ? new WorkspaceProfileList(false, [])
+            : await _profileService.ListWorkspaceProfilesAsync(id, token).ConfigureAwait(false);
+        return new(revision, id, local, global);
+    }
+
+    private bool ApplyProfiles(ProfileList list)
+    {
+        if (list.Revision != Interlocked.Read(ref _workspaceRevision)) return false;
+        if (_workspaceId != list.Workspace) _workspaceOpen = _globalOpen = true;
+        _requestedWorkspace = _workspaceId = list.Workspace;
+        CanCreateHere = list.Local.CanCreate;
+        WorkspaceWarning = list.Local.Warning;
+        _listDetail.Reconcile([.. list.Local.Profiles, .. list.Global]);
+        WorkspaceAgents = Profiles.Where(p => WorkspaceProfileId.IsScoped(p.ProfileId)).ToArray();
+        GlobalAgents = Profiles.Where(p => !WorkspaceProfileId.IsScoped(p.ProfileId)).ToArray();
+        OnPropertyChanged(nameof(WorkspaceAgents));
+        OnPropertyChanged(nameof(GlobalAgents));
+        OnPropertyChanged(nameof(HasWorkspaceAgents));
+        OnPropertyChanged(nameof(CanCreateHere));
+        OnPropertyChanged(nameof(ShowWorkspaceAgents));
+        OnPropertyChanged(nameof(ShowGlobalAgents));
+        OnPropertyChanged(nameof(WorkspaceHeading));
+        OnPropertyChanged(nameof(GlobalHeading));
+        OnPropertyChanged(nameof(WorkspaceWarning));
+        OnPropertyChanged(nameof(ShowWorkspaceWarning));
+        NotifyScopeChanged();
+        return true;
+    }
+}

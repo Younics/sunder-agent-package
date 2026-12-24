@@ -234,7 +234,8 @@ public sealed class AgentParentRunContinuationService(
         var key = dispatch.Run.Key;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var parentSession = _sessionService.GetSession(key.SessionId);
-        var parentProfile = ResolveProfile(dispatch.Run.ProfileId);
+        var parentProfile = WorkspaceProfileId.Allows(dispatch.Run.ProfileId, parentSession?.WorkspaceId)
+            ? ResolveProfile(dispatch.Run.ProfileId) : null;
         var parentUserTurn = _sessionService.GetTurn(dispatch.Join.UserTurnId);
         var workspace = ResolveWorkspace(parentSession?.WorkspaceId);
         if (parentSession is null

@@ -57,8 +57,10 @@ public sealed partial class AgentRuntimeCatalog(
     public ValueTask<AgentProfileRecord?> GetSessionProfileAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var profileId = sessions.GetSession(sessionId)?.ProfileId;
-        return ValueTask.FromResult(string.IsNullOrWhiteSpace(profileId) ? null : profiles.GetProfile(profileId));
+        var session = sessions.GetSession(sessionId);
+        var profileId = session?.ProfileId;
+        return ValueTask.FromResult(string.IsNullOrWhiteSpace(profileId) || !WorkspaceProfileId.Allows(profileId, session?.WorkspaceId)
+            ? null : profiles.GetProfile(profileId));
     }
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
@@ -167,8 +169,10 @@ public sealed partial class AgentRuntimeCatalog(
     public ValueTask<AgentProfileModelBindingRecord?> GetSessionModelBindingAsync(Guid sessionId, string capabilityKind, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var profileId = sessions.GetSession(sessionId)?.ProfileId;
-        return ValueTask.FromResult(string.IsNullOrWhiteSpace(profileId) ? null : profiles.GetModelBinding(profileId, capabilityKind));
+        var session = sessions.GetSession(sessionId);
+        var profileId = session?.ProfileId;
+        return ValueTask.FromResult(string.IsNullOrWhiteSpace(profileId) || !WorkspaceProfileId.Allows(profileId, session?.WorkspaceId)
+            ? null : profiles.GetModelBinding(profileId, capabilityKind));
     }
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]

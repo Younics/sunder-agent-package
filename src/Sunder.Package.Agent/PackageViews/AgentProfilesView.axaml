@@ -10,6 +10,17 @@
              x:DataType="vm:AgentProfilesViewModel"
               mc:Ignorable="d" Classes="agent-page">
 
+  <UserControl.Resources>
+    <DataTemplate x:Key="AgentListItem" x:DataType="m:AgentProfileRecord">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="3" MinWidth="0" Tapped="OnProfileItemTapped">
+        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock Grid.Row="1" Text="{Binding Description}"
+                   Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
+                   FontSize="{DynamicResource Sunder.FontSize.Caption}" TextTrimming="CharacterEllipsis" />
+      </Grid>
+    </DataTemplate>
+  </UserControl.Resources>
+
   <UserControl.Styles>
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
     <StyleInclude Source="/Presentation/ModelBindingStyles.axaml" />
@@ -118,6 +129,15 @@
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
     </Style>
+    <Style Selector="Button.profile-group">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="3,6,0,9" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
 
     <Style Selector="ListBox.profile-list ListBoxItem">
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Base}" />
@@ -136,17 +156,6 @@
     <Style Selector="ListBox.profile-list ListBoxItem:selected">
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Info.Soft}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
-    </Style>
-
-    <Style Selector="Button.profile-add-action">
-      <Setter Property="Width" Value="36" />
-      <Setter Property="MinWidth" Value="36" />
-      <Setter Property="Height" Value="34" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.PageTitle}" />
-      <Setter Property="FontWeight" Value="Regular" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
 
     <Style Selector="Border.profile-card">
@@ -234,11 +243,14 @@
                          Classes="profile-title"
                          Text="Agents"
                          VerticalAlignment="Center" />
-              <Button Grid.Column="1"
-                      Classes="secondary-action compact-action profile-add-action"
-                      Content="+"
-                      Command="{Binding CreateProfileCommand}"
-                      ToolTip.Tip="New profile" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                <Button Classes="secondary-action compact-action" IsVisible="{Binding CanCreateHere}"
+                        Content="+ Workspace" Command="{Binding CreateWorkspaceProfileCommand}"
+                        ToolTip.Tip="Create an agent in .sunder/agents" />
+                <Button Classes="secondary-action compact-action"
+                        Content="+ Global" Command="{Binding CreateProfileCommand}"
+                        ToolTip.Tip="Create an agent for all workspaces" />
+              </StackPanel>
             </Grid>
           </Border>
 
@@ -246,28 +258,20 @@
                   Classes="profile-list-body">
             <ScrollViewer HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto">
-              <ListBox Classes="profile-list"
-                       IsEnabled="{Binding CanNavigateProfiles}"
-                       ItemsSource="{Binding Profiles}"
-                       SelectedItem="{Binding SelectedProfile, Mode=TwoWay}">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="m:AgentProfileRecord">
-                    <Grid RowDefinitions="Auto,Auto"
-                          RowSpacing="3"
-                          MinWidth="0"
-                          Tapped="OnProfileItemTapped">
-                      <TextBlock Text="{Binding DisplayName}"
-                                 FontWeight="SemiBold"
-                                 TextTrimming="CharacterEllipsis" />
-                      <TextBlock Grid.Row="1"
-                                 Text="{Binding Description}"
-                                 Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
-                                 FontSize="{DynamicResource Sunder.FontSize.Caption}"
-                                 TextTrimming="CharacterEllipsis" />
-                    </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+              <StackPanel>
+                <TextBlock Classes="profile-status-message" Text="{Binding WorkspaceWarning}"
+                           IsVisible="{Binding ShowWorkspaceWarning}" Margin="0,0,0,8" />
+                <Button Classes="profile-group" Content="{Binding WorkspaceHeading}"
+                        Command="{Binding ToggleWorkspaceCommand}" IsVisible="{Binding HasWorkspaceAgents}" />
+                <ListBox x:Name="WorkspaceAgentList" Classes="profile-list" IsEnabled="{Binding CanNavigateProfiles}"
+                         ItemsSource="{Binding WorkspaceAgents}" IsVisible="{Binding ShowWorkspaceAgents}"
+                         SelectedItem="{Binding SelectedLocal, Mode=TwoWay}" ItemTemplate="{StaticResource AgentListItem}" />
+                <Button Classes="profile-group" Content="{Binding GlobalHeading}"
+                        Command="{Binding ToggleGlobalCommand}" IsVisible="{Binding HasWorkspaceAgents}" />
+                <ListBox x:Name="GlobalAgentList" Classes="profile-list" IsEnabled="{Binding CanNavigateProfiles}"
+                         ItemsSource="{Binding GlobalAgents}" IsVisible="{Binding ShowGlobalAgents}"
+                         SelectedItem="{Binding SelectedGlobal, Mode=TwoWay}" ItemTemplate="{StaticResource AgentListItem}" />
+              </StackPanel>
             </ScrollViewer>
           </Border>
           <TextBlock Grid.Row="2" Margin="12,4" TextWrapping="Wrap"
@@ -287,6 +291,10 @@
             <StackPanel Spacing="8">
               <TextBlock Classes="profile-title"
                           Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Classes="profile-caption" IsVisible="{Binding IsWorkspaceAgent}"
+                         Text="{Binding AgentFileName}" />
+              <TextBlock Classes="profile-field-help warning-text" IsVisible="{Binding NeedsReview}"
+                         Text="Review these settings before enabling this agent for this workspace." />
             </StackPanel>
           </Border>
 
@@ -501,6 +509,10 @@
                                   ItemTemplate="{StaticResource CapabilityGroupTemplate}" />
                   </StackPanel>
                 </Border>
+                <Expander Header="Original file settings" IsVisible="{Binding NeedsReview}">
+                  <SelectableTextBlock Text="{Binding ReviewText}" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+                </Expander>
               </StackPanel>
             </Border>
           </ScrollViewer>
@@ -541,7 +553,7 @@
                         IsVisible="{Binding IsCompactLayout}" />
                 <Button
                         Classes="primary-action"
-                        Content="Save"
+                        Content="{Binding SaveAction}"
                         Command="{Binding SaveProfileCommand}" />
                 </StackPanel>
               </p:EditorFooter>

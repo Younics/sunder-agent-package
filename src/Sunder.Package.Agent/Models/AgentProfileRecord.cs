@@ -11,7 +11,7 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ProfileId">The opaque, stable profile identifier.</param>
 /// <param name="DisplayName">The user-facing profile name.</param>
 /// <param name="Description">An optional user-facing explanation of the profile's purpose.</param>
-/// <param name="Instructions">Optional trusted profile instructions composed into the system-instruction channel by the base host.</param>
+/// <param name="Instructions">Optional user-provided standing instructions included in the supplementary user context.</param>
 /// <param name="ChatProviderId">The selected chat provider identifier, or <see langword="null"/> when unconfigured.</param>
 /// <param name="ChatModelId">The selected provider-specific chat model identifier, or <see langword="null"/> when unconfigured.</param>
 /// <param name="EmbeddingProviderId">The selected embedding provider identifier, or <see langword="null"/> when unconfigured.</param>

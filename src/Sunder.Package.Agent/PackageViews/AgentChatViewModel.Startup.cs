@@ -336,18 +336,18 @@ public sealed partial class AgentChatViewModel
                                 ?? await storedProfileIdTask.ConfigureAwait(false);
         var selectedWorkspaceId = NormalizeSelection(request.PreferredWorkspaceId)
                                   ?? await storedWorkspaceIdTask.ConfigureAwait(false);
-        var profiles = _profileService.ListProfiles();
+        var global = _profileService.ListProfiles();
         var workspaces = _workspaceService.ListWorkspaces();
-        var selectedProfile = profiles.FirstOrDefault(profile => string.Equals(
-                                  profile.ProfileId,
-                                  selectedProfileId,
-                                  StringComparison.OrdinalIgnoreCase))
-                              ?? profiles.FirstOrDefault();
         var selectedWorkspace = workspaces.FirstOrDefault(workspace => string.Equals(
                                     workspace.WorkspaceId,
                                     selectedWorkspaceId,
                                     StringComparison.OrdinalIgnoreCase))
                                 ?? workspaces.FirstOrDefault();
+        var profiles = selectedWorkspace is null ? global
+            : _profileService.ListWorkspaceChatProfiles(selectedWorkspace.WorkspaceId, cancellationToken)
+                .Select(p => p with { DisplayName = $"{p.DisplayName} · Workspace" }).Concat(global).ToArray();
+        var selectedProfile = profiles.FirstOrDefault(p => string.Equals(p.ProfileId, selectedProfileId,
+            StringComparison.OrdinalIgnoreCase)) ?? global.FirstOrDefault() ?? profiles.FirstOrDefault();
         var storedSessionId = selectedWorkspace is null || _selectionState is null
             ? null
             : await _selectionState.GetSelectedSessionIdAsync(

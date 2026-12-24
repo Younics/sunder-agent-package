@@ -28,9 +28,8 @@ public sealed partial class AgentLocalStore
         connection.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
 
-        var profileItems = ListProfiles(connection, transaction);
+        var globalProfiles = ListProfiles(connection, transaction);
         var workspaceItems = ListChatWorkspaceRecords(connection, transaction);
-        var selectedProfile = FindById(profileItems, request.PreferredProfileId);
         var selectedWorkspaceBase = FindById(workspaceItems, request.PreferredWorkspaceId);
         var selectedWorkspace = selectedWorkspaceBase is null
             ? null
@@ -117,6 +116,14 @@ public sealed partial class AgentLocalStore
 
         transaction.Commit();
 
+        // Never hold the snapshot transaction across workspace I/O. Preserve
+        // the existing global default when a workspace has its own agents.
+        var scoped = WorkspaceProfiles(selectedWorkspace, false, cancellationToken);
+        var profileItems = scoped.Profiles.Concat(globalProfiles).ToArray();
+        var selectedProfile = WorkspaceProfileId.IsScoped(request.PreferredProfileId)
+            ? scoped.Profiles.FirstOrDefault(p => p.ProfileId == request.PreferredProfileId)
+            : null;
+        selectedProfile ??= FindById(globalProfiles, request.PreferredProfileId) ?? scoped.Profiles.FirstOrDefault();
         var projectedProfiles = SelectBoundedIncluding(
                 profileItems,
                 selectedProfile,
@@ -349,7 +356,8 @@ public sealed partial class AgentLocalStore
     private static AgentProfileRecord SanitizeProfile(AgentProfileRecord profile)
         => profile with
         {
-            DisplayName = Truncate(profile.DisplayName, 256),
+            DisplayName = WorkspaceProfileId.IsScoped(profile.ProfileId)
+                ? $"{profile.DisplayName} · Workspace" : Truncate(profile.DisplayName, 256),
             Description = null,
             Instructions = null,
             EmbeddingProviderId = null,

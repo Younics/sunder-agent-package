@@ -68,6 +68,72 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 
 public sealed partial class AgentRunCoordinatorTests
 {
+    [Fact]
+    public async Task WorkspaceAgent_RestrictsRunsAndToolDispatchToApprovedInstructionsAndTheirWorkspace()
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("done"));
+        var tool = new TestTool("fetch_page");
+        using var runtime = AgentTestRuntime.Create(provider, tool);
+        var local = runtime.WorkspaceService.CreateWorkspace("Project").WorkspaceId;
+        var root = Directory.CreateDirectory(Path.Combine(runtime.RootPath, "checkout")).FullName;
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        runtime.WorkspaceService.SaveWorkspaceAggregate(local, "Project", null,
+            [new("checkout", local, root, true, 0, default, default)], [], null);
+        var workspace = runtime.WorkspaceService.GetWorkspace(local)!;
+        var other = runtime.WorkspaceService.CreateWorkspace("Other");
+        var otherSession = runtime.SessionService.CreateSession("Other session", workspaceId: other.WorkspaceId);
+        var profiles = runtime.ProfileService;
+        var id = (await profiles.CreateWorkspaceProfileAsync(local)).ProfileId;
+        const string instructions = "Check the project-specific release notes before proposing a change.";
+        profiles.SaveProfile(id, "Reviewer", null, instructions, "test-provider", "test-model", null, null,
+            [new(AgentProfileSelectableCapabilityKinds.Tool, "fetch_page", "installed-packages")]);
+        var session = runtime.SessionService.CreateSession("Project session", profileId: id, workspaceId: local);
+        var catalog = new AgentRuntimeCatalog(runtime.SessionService, profiles, runtime.WorkspaceService);
+        Assert.DoesNotContain(await catalog.ListProfilesAsync(), p => p.ProfileId == id);
+        Assert.Equal(id, (await catalog.GetSessionProfileAsync(session.SessionId))?.ProfileId);
+        Assert.Equal(id, (await catalog.GetProfileAsync(id))?.ProfileId);
+        using (var chat = RegressionTestAppViews.Chat(profiles, runtime.WorkspaceService, runtime.SessionService,
+            runtime.PermissionService, runtime.RunCoordinator))
+        {
+            await chat.InitializeAsync();
+            var global = Assert.Single(profiles.ListProfiles());
+            chat.SelectedWorkspace = chat.Workspaces.Single(w => w.WorkspaceId == local);
+            await WaitUntilAsync(() => chat.Profiles.Count == 2);
+            Assert.Equal("Reviewer · Workspace", chat.Profiles[0].DisplayName);
+            Assert.Equal(global.ProfileId, chat.SelectedProfile?.ProfileId);
+            chat.SelectedProfile = chat.Profiles[0];
+            chat.SelectedWorkspace = chat.Workspaces.Single(w => w.WorkspaceId == other.WorkspaceId);
+            await WaitUntilAsync(() => chat.Profiles.Count == 1 && chat.SelectedProfile?.ProfileId == global.ProfileId);
+        }
+
+        var denied = await runtime.RunCoordinator.QueueUserMessageAsync(otherSession.SessionId, id, "Review", other.WorkspaceId);
+        Assert.Equal(AgentRunStatus.Failed, denied.Status);
+        Assert.Empty(provider.Requests);
+        var blocked = await runtime.ToolService.ExecuteAsync("fetch_page", "{}", otherSession.SessionId, id, other);
+        Assert.True(blocked.IsError);
+        Assert.True((await runtime.ToolService.ExecuteAsync("fetch_page", "{}", otherSession.SessionId, id, workspace)).IsError);
+        Assert.Equal(0, tool.ExecutionCount);
+
+        var completed = await runtime.RunCoordinator.QueueUserMessageAsync(session.SessionId, id, "Review", local);
+        Assert.Equal(AgentRunStatus.Completed, completed.Status);
+        var request = Assert.Single(provider.Requests);
+        Assert.DoesNotContain(instructions, request.SystemInstructions ?? string.Empty, StringComparison.Ordinal);
+        var context = Assert.Single(request.Turns, t => RenderTurnText(t).Contains(instructions, StringComparison.Ordinal));
+        Assert.Equal(AgentMessageRole.User, context.Role);
+        Assert.Contains("\"trust\":\"UserProvided\"", RenderTurnText(context), StringComparison.Ordinal);
+        Assert.Contains("\"usage\":\"StandingInstruction\"", RenderTurnText(context), StringComparison.Ordinal);
+        var allowed = await runtime.ToolService.ExecuteAsync("fetch_page", "{}", session.SessionId, id, workspace);
+        Assert.False(allowed.IsError, allowed.Summary);
+        Assert.Equal(1, tool.ExecutionCount);
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents")));
+        await File.AppendAllTextAsync(path, "\n");
+        Assert.Null(await catalog.GetSessionProfileAsync(session.SessionId));
+        Assert.True((await runtime.ToolService.ExecuteAsync("fetch_page", "{}", session.SessionId, id, workspace)).IsError);
+        Assert.Equal(1, tool.ExecutionCount);
+        var stale = await runtime.RunCoordinator.QueueUserMessageAsync(session.SessionId, id, "Repeat", local);
+        Assert.Equal(AgentRunStatus.Failed, stale.Status);
+        Assert.Single(provider.Requests);
+    }
 
     [Fact]
     public async Task AgentProfilesViewModel_CompactLayout_UsesRowActivationAndReturnsToList()

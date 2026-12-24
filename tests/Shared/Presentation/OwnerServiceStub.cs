@@ -78,6 +78,12 @@ internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, I
         => ValueTask.FromException<byte[]>(new NotSupportedException());
     public virtual ValueTask DiscardAttachmentAsync(AgentAttachmentUploadHandle handle, CancellationToken token) => ValueTask.CompletedTask;
 
+    public virtual Task<WorkspaceProfileList> ListWorkspaceProfilesAsync(string workspaceId, CancellationToken token = default)
+        => Task.FromResult(new WorkspaceProfileList(false, []));
+    public virtual Task<AgentProfileRecord> CreateWorkspaceProfileAsync(string workspaceId, CancellationToken token = default)
+        => throw new NotSupportedException();
+    public virtual Task<AgentProfileRecord> ApproveWorkspaceProfileAsync(string profileId, CancellationToken token = default)
+        => throw new NotSupportedException();
     public virtual async Task<IReadOnlyList<AgentProfileRecord>> ListProfilesAsync(CancellationToken token = default)
         => (await GetDashboardAsync(new(), token)).Profiles;
     public async Task<AgentProfileRecord?> GetProfileAsync(string id, CancellationToken token = default)

@@ -15,6 +15,7 @@ public sealed partial class AgentLocalStore
 
     public AgentProfileRecord? GetProfile(string profileId)
     {
+        if (WorkspaceProfileId.IsScoped(profileId)) return GetWorkspaceProfile(profileId);
         using var connection = CreateConnection();
         connection.Open();
 
@@ -42,6 +43,9 @@ public sealed partial class AgentLocalStore
 
     public AgentProfileModelBindingRecord? GetProfileModelBinding(string profileId, string capabilityKind)
     {
+        if (WorkspaceProfileId.IsScoped(profileId))
+            return ListProfileModelBindings(profileId).FirstOrDefault(binding =>
+                string.Equals(binding.CapabilityKind, capabilityKind, StringComparison.OrdinalIgnoreCase));
         using var connection = CreateConnection();
         connection.Open();
         return GetProfileModelBinding(connection, profileId, capabilityKind);
@@ -49,6 +53,7 @@ public sealed partial class AgentLocalStore
 
     public IReadOnlyList<AgentProfileModelBindingRecord> ListProfileModelBindings(string profileId)
     {
+        if (WorkspaceProfileId.IsScoped(profileId)) return GetWorkspaceProfile(profileId)?.ModelBindings ?? [];
         using var connection = CreateConnection();
         connection.Open();
         return ListProfileModelBindings(connection, profileId);
@@ -65,6 +70,8 @@ public sealed partial class AgentLocalStore
 
     private static void SaveProfile(SqliteConnection connection, SqliteTransaction transaction, AgentProfileRecord profile)
     {
+        if (WorkspaceProfileId.IsScoped(profile.ProfileId))
+            throw new InvalidOperationException("A workspace agent cannot be imported as a global profile.");
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
