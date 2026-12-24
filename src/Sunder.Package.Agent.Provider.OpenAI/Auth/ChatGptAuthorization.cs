@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Auth;
@@ -8,6 +10,7 @@ namespace Sunder.Package.Agent.Provider.OpenAI.Auth;
 internal sealed class ChatGptAuthorization
 {
     private readonly ChatGptRegistrationStore _store;
+    private readonly IPackageSettings _settings;
     private readonly CodexSessionStore _legacySessions;
     private readonly ChatGptOAuthClient _oauth;
     private readonly TimeProvider _clock;
@@ -20,6 +23,7 @@ internal sealed class ChatGptAuthorization
     internal ChatGptAuthorization(IPackageContext context, Func<HttpClient> createClient, TimeProvider clock)
     {
         _store = new(context);
+        _settings = context.Settings;
         _legacySessions = new(context.Secrets);
         _oauth = new(createClient, clock);
         _clock = clock;
@@ -125,6 +129,18 @@ internal sealed class ChatGptAuthorization
         return registrations?.Find(registrations.ActiveClientId);
     }
 
+    // A model lookup can outlive a change of payer, login or billing mode.
+    // Recheck the current grant without starting a second token exchange.
+    internal async Task<bool> IsCurrentPlanAsync(ChatGptRegistration account, CancellationToken token)
+    {
+        var current = await _store.ReadAsync(token);
+        return current?.ActiveClientId == account.ClientId
+            && current.Find(account.ClientId) is { Tokens.CanUsePlan: true } active
+            && active.Subject == account.Subject && active.Tokens.AccessToken == account.Tokens?.AccessToken
+            && active.Tokens.ExpiresAtUtc > _clock.GetUtcNow()
+            && await OpenAiAuthMode.GetSelectedAsync(_settings, token) == OpenAiAuthMode.CodexConnected;
+    }
+
     internal async Task<ChatGptRegistrations?> RefreshActiveAsync(CancellationToken token)
     {
         var registrations = await _store.ReadAsync(token);
@@ -155,6 +171,25 @@ internal sealed class ChatGptAuthorization
         catch (ChatGptTokenException ex) when (ex.Unusable)
         {
             refreshed = account with { Tokens = null };
+        }
+        catch (ChatGptTokenException ex)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new AgentChatProviderException("ChatGPT could not refresh the saved connection.", ex.Message, "openai-refresh-rejected")
+            {
+                StatusCode = ex.StatusCode,
+                FailureKind = AgentProviderFailureClassifier.Classify(null, ex.StatusCode),
+                RetryAfterMilliseconds = ex.RetryAfterMilliseconds,
+            };
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or DecoderFallbackException)
+        {
+            // Only translate the issuer's response here. Failures reading or
+            // persisting protected state must still reach the worker.
+            token.ThrowIfCancellationRequested();
+            throw new AgentChatProviderException("ChatGPT returned an invalid refresh response.",
+                "The saved ChatGPT connection could not be verified. Try again later.", "openai-refresh-invalid")
+                { FailureKind = AgentChatProviderFailureKind.InvalidRequest };
         }
         // Rotation has already occurred. Caller cancellation must not discard the replacement.
         // Only token operations on this account wait for the exchange. A payer

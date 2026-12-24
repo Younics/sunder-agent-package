@@ -149,25 +149,13 @@ internal sealed class AgentRunExecutionService(
         var presentation = AgentFailurePresentationPolicy.Create(exception, delegating);
         try
         {
-            var openAssistantTurn = _sessionService.ListTurns(plan.RunKey.SessionId)
-                .LastOrDefault(turn =>
-                    turn.RunId == plan.RunKey.RunId
-                    && turn.RunRevision == plan.RunKey.RunRevision
-                    && turn.Role == AgentMessageRole.Assistant
-                    && turn.Kind == AgentTurnKind.Message
-                    && turn.IsStreaming);
-            assistantTurn = openAssistantTurn is null
-                ? _sessionService.AppendTextTurn(
-                    plan.RunHandle.DurableLease!,
-                    AgentMessageRole.Assistant,
-                    presentation.Markdown)
-                : _sessionService.UpdateTextTurn(
-                    plan.RunHandle.DurableLease!,
-                    openAssistantTurn.TurnId,
-                    presentation.Markdown);
-            assistantTurn = _sessionService.CompleteTextTurn(
-                plan.RunHandle.DurableLease!,
-                assistantTurn.TurnId);
+            // A failed loop can leave an unfinished draft. Replace only that
+            // draft; the loop has already finalized any usable partial reply.
+            var key = plan.RunKey;
+            var draft = _sessionService.ListTurns(key.SessionId).LastOrDefault(turn =>
+                turn.RunId == key.RunId && turn.RunRevision == key.RunRevision && turn.IsStreaming
+                && turn.Role == AgentMessageRole.Assistant && turn.Kind == AgentTurnKind.Message);
+            assistantTurn = _sessionService.WriteRunNotice(plan.RunHandle.DurableLease!, presentation.Markdown, draft);
         }
         catch (AgentRunTranscriptWriteRejectedException)
         {

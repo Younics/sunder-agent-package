@@ -34,10 +34,14 @@ internal sealed partial class SubagentManagementService(SubagentService service,
             if (contribution is null) return new(Providers: []);
             var models = await SubagentCatalogSelection.InvokeOptionalAsync(contribution, token, static (provider, cancellation) => provider.ListModelsAsync(cancellation)).ConfigureAwait(false);
             var readiness = await SubagentCatalogSelection.InvokeOptionalAsync(contribution, token, static (provider, cancellation) => provider.GetReadinessAsync(cancellation)).ConfigureAwait(false);
+            // Keep the provider's explanation if it can still report why it is
+            // unavailable. A successful readiness check alone cannot supply models.
+            var status = readiness.IsAvailable && (models.IsAvailable || readiness.Value.Status != AgentProviderReadinessStatus.Ready)
+                ? readiness.Value
+                : new AgentProviderReadiness { ProviderId = contribution.Metadata.ProviderId,
+                    Status = AgentProviderReadinessStatus.Failed, Message = "Could not check the chat provider. Try again in a moment." };
             return new(Providers: [new(contribution.Metadata.ProviderId, contribution.Metadata.DisplayName, contribution.PackageId,
-                Models: models.IsAvailable ? models.Value : [],
-                Readiness: models.IsAvailable && readiness.IsAvailable ? readiness.Value : new AgentProviderReadiness
-                { ProviderId = contribution.Metadata.ProviderId, Status = AgentProviderReadinessStatus.Failed, Message = "The chat provider package is no longer available." })]);
+                Models: models.IsAvailable ? models.Value : [], Readiness: status)]);
         });
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["subagents.owner.operation-failed"])]

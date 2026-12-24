@@ -58,6 +58,42 @@ public sealed partial class EditorSharedStateTests
     }
 
     [Fact]
+    public async Task EmptyCatalog_PreservesSelectionAndShowsProviderFailureUntilReload()
+    {
+        using var dispatcher = new DedicatedPresentationDispatcher();
+        var token = TestContext.Current.CancellationToken;
+        var healthy = SelectionCatalog();
+        var result = await healthy.LoadAsync("provider", token);
+        var catalog = new ProviderModelCatalogAdapter(healthy.ListProvidersAsync, (_, _) => Task.FromResult(result));
+        using var state = new ModelBindingEditorState(new ProviderModelLoader(catalog), Options(), dispatcher);
+        await state.RefreshAsync(new("provider", "model", "{\"reasoningVariantId\":\"max\",\"speedOptionId\":\"fast\",\"modeOptionId\":\"pro\"}"), token);
+        var saved = state.Selection;
+        Assert.Equal("pro", state.SelectedModeOption?.ModeOptionId);
+
+        result = new([], "Failed", "The connection timed out. Try again.");
+        await state.RefreshAsync(saved, token);
+        Assert.Equal(saved, state.Selection);
+        Assert.Equal(result.WarningText, state.WarningText);
+        Assert.Equal(state.WarningText, state.StatusText);
+
+        result = new([], "Ready");
+        await state.RefreshAsync(state.Selection, token);
+        Assert.Equal(saved, state.Selection);
+        Assert.Contains("try again", state.WarningText, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(state.WarningText, state.StatusText);
+
+        result = await healthy.LoadAsync("provider", token);
+        await state.RefreshAsync(state.Selection, token);
+        Assert.False(state.HasWarning);
+        Assert.Equal(saved, state.Selection);
+        Assert.True(state.SelectedModel?.IsAvailable);
+
+        result = new([new("replacement", "Replacement")], "Ready");
+        await state.RefreshAsync(state.Selection, token);
+        Assert.Contains("Select a supported model", state.WarningText);
+    }
+
+    [Fact]
     public async Task ProviderListFailure_DoesNotReplaceSavedBindingWithAnUnrelatedDefault()
     {
         using var dispatcher = new DedicatedPresentationDispatcher();
@@ -100,5 +136,5 @@ public sealed partial class EditorSharedStateTests
         _ => Task.FromResult<IReadOnlyList<ProviderCatalogOption>>([new("provider", "Provider")]),
         (_, _) => Task.FromResult(new ProviderModelCatalogResult([new("model", "Model",
             Variants: [new("none", "None"), new("low", "Low"), new("high", "High"), new("max", "Max")],
-            SpeedOptions: [new("fast", "Fast")])], "Ready")));
+            SpeedOptions: [new("fast", "Fast")], ModeOptions: [new("pro", "Pro")])], "Ready")));
 }

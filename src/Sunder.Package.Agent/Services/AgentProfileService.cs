@@ -16,7 +16,7 @@ namespace Sunder.Package.Agent.Services;
 public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable, IAgentProfileGateway
 {
     private const string ProviderUnavailableMessage =
-        "The selected package became unavailable while the operation was running.";
+        "Could not check the provider. Try again in a moment.";
     private readonly AgentLocalStore _store;
     private readonly AgentToolService _toolService;
     private readonly IServiceProviders<AgentServices.IChatProviderService> _chatProviders;
@@ -216,36 +216,10 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             .OrderBy(loop => loop.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-    internal async Task<IReadOnlyList<(ServiceProvider<AgentServices.IBehaviorLoopService> Provider, AgentBehaviorLoopDescriptor Descriptor)>>
+    internal Task<IReadOnlyList<(ServiceProvider<AgentServices.IBehaviorLoopService> Provider, AgentBehaviorLoopDescriptor Descriptor)>>
         ListBehaviorProvidersAsync(CancellationToken cancellationToken, bool omitUnavailable = false)
-    {
-        ServiceProviderCatalog<AgentServices.IBehaviorLoopService> catalog;
-        try
-        {
-            catalog = await _behaviorLoops.ListAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind == SunderRpcErrorKind.Unavailable)
-        {
-            return [];
-        }
-        var result = new List<(ServiceProvider<AgentServices.IBehaviorLoopService>, AgentBehaviorLoopDescriptor)>();
-        foreach (var provider in catalog.Providers)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (provider.State != ServiceProviderState.Active) continue;
-            try
-            {
-                var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
-                result.Add((provider, descriptor));
-            }
-            catch (SunderRpcException exception) when (omitUnavailable && !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-            {
-            }
-        }
-        return result;
-    }
+        => DescribeProvidersAsync(_behaviorLoops, static (service, token) => service.DescribeAsync(token),
+            cancellationToken, omitUnavailable, optionalCatalog: true);
 
     public AgentProfileModelBindingRecord? GetModelBinding(string profileId, string capabilityKind)
         => _store.GetProfileModelBinding(profileId, capabilityKind);
@@ -322,10 +296,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
                 if (descriptor.Capabilities.Any(capability => string.Equals(capability.CapabilityKind, capabilityKind, StringComparison.OrdinalIgnoreCase)))
                     return true;
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-            {
-            }
+            catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { }
         }
 
         return false;
@@ -345,11 +316,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             {
                 capabilities.AddRange(await provider.Provider.Service.ListAsync(profile, cancellationToken).ConfigureAwait(false));
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-            {
-                continue;
-            }
+            catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { }
         }
 
         return capabilities
@@ -413,15 +380,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
 
     public async Task<IReadOnlyList<AgentModelDescriptor>> ListChatModelsAsync(string? providerId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(providerId))
-        {
-            return [];
-        }
-
-        var provider = (await ListChatProvidersAsync(cancellationToken, omitUnavailable: true).ConfigureAwait(false)).FirstOrDefault(x => string.Equals(
-            x.Descriptor.ProviderId,
-            providerId,
-            StringComparison.OrdinalIgnoreCase));
+        var provider = await FindChatProviderAsync(providerId, cancellationToken).ConfigureAwait(false);
         return await ListChatModelsAsync(provider.Provider, cancellationToken).ConfigureAwait(false);
     }
 
@@ -429,35 +388,19 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         ServiceProvider<AgentServices.IChatProviderService>? provider,
         CancellationToken cancellationToken)
     {
-        if (provider is null)
-        {
-            return [];
-        }
-
+        if (provider is null) return [];
         try
         {
             return (await provider.Service.ListModelsAsync(cancellationToken).ConfigureAwait(false))
                 .OrderNewestFirst()
                 .ToArray();
         }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-        {
-            return [];
-        }
+        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { return []; }
     }
 
     public async Task<IReadOnlyList<AgentEmbeddingModelDescriptor>> ListEmbeddingModelsAsync(string? providerId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(providerId))
-        {
-            return [];
-        }
-
-        var provider = (await ListEmbeddingProvidersAsync(cancellationToken, omitUnavailable: true).ConfigureAwait(false)).FirstOrDefault(x => string.Equals(
-            x.Descriptor.ProviderId,
-            providerId,
-            StringComparison.OrdinalIgnoreCase));
+        var provider = await FindEmbeddingProviderAsync(providerId, cancellationToken).ConfigureAwait(false);
         return await ListEmbeddingModelsAsync(provider.Provider, cancellationToken).ConfigureAwait(false);
     }
 
@@ -465,36 +408,19 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         ServiceProvider<AgentServices.IEmbeddingProviderService>? provider,
         CancellationToken cancellationToken)
     {
-        if (provider is null)
-        {
-            return [];
-        }
-
+        if (provider is null) return [];
         try
         {
             return (await provider.Service.ListModelsAsync(cancellationToken).ConfigureAwait(false))
                 .OrderBy(model => model.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
-        catch (SunderRpcException exception) when (
-            !cancellationToken.IsCancellationRequested
-            && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-        {
-            return [];
-        }
+        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { return []; }
     }
 
     public async Task<AgentProviderReadiness?> GetChatProviderReadinessAsync(string? providerId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(providerId))
-        {
-            return null;
-        }
-
-        var provider = (await ListChatProvidersAsync(cancellationToken, omitUnavailable: true).ConfigureAwait(false)).FirstOrDefault(x => string.Equals(
-            x.Descriptor.ProviderId,
-            providerId,
-            StringComparison.OrdinalIgnoreCase));
+        var provider = await FindChatProviderAsync(providerId, cancellationToken).ConfigureAwait(false);
         return await GetChatProviderReadinessAsync(provider.Provider, provider.Descriptor?.ProviderId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -503,36 +429,17 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         string? providerId,
         CancellationToken cancellationToken)
     {
-        if (provider is null)
+        if (provider is null) return null;
+        try { return await provider.Service.GetReadinessAsync(cancellationToken).ConfigureAwait(false); }
+        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken))
         {
-            return null;
-        }
-
-        try
-        {
-            return await provider.Service.GetReadinessAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-        {
-            return new AgentProviderReadiness(
-                providerId!,
-                AgentProviderReadinessStatus.Failed,
-                ProviderUnavailableMessage);
+            return new(providerId!, AgentProviderReadinessStatus.Failed, ProviderUnavailableMessage);
         }
     }
 
     public async Task<AgentEmbeddingProviderReadiness?> GetEmbeddingProviderReadinessAsync(string? providerId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(providerId))
-        {
-            return null;
-        }
-
-        var provider = (await ListEmbeddingProvidersAsync(cancellationToken, omitUnavailable: true).ConfigureAwait(false)).FirstOrDefault(x => string.Equals(
-            x.Descriptor.ProviderId,
-            providerId,
-            StringComparison.OrdinalIgnoreCase));
+        var provider = await FindEmbeddingProviderAsync(providerId, cancellationToken).ConfigureAwait(false);
         return await GetEmbeddingProviderReadinessAsync(provider.Provider, provider.Descriptor?.ProviderId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -541,97 +448,73 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         string? providerId,
         CancellationToken cancellationToken)
     {
-        if (provider is null)
+        if (provider is null) return null;
+        try { return await provider.Service.GetReadinessAsync(cancellationToken).ConfigureAwait(false); }
+        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken))
         {
-            return null;
-        }
-
-        try
-        {
-            return await provider.Service.GetReadinessAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (SunderRpcException exception) when (
-            !cancellationToken.IsCancellationRequested
-            && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-        {
-            return new AgentEmbeddingProviderReadiness(
-                providerId!,
-                AgentProviderReadinessStatus.Failed,
-                ProviderUnavailableMessage);
+            return new(providerId!, AgentProviderReadinessStatus.Failed, ProviderUnavailableMessage);
         }
     }
 
-    internal async Task<IReadOnlyList<(ServiceProvider<AgentServices.IChatProviderService> Provider, AgentProviderDescriptor Descriptor)>>
-        ListChatProvidersAsync(
-            CancellationToken cancellationToken = default,
-            bool omitUnavailable = false)
+    private async Task<(ServiceProvider<AgentServices.IChatProviderService>? Provider, AgentProviderDescriptor? Descriptor)>
+        FindChatProviderAsync(string? id, CancellationToken token)
+        => string.IsNullOrWhiteSpace(id) ? default
+            : (await ListChatProvidersAsync(token, omitUnavailable: true).ConfigureAwait(false))
+                .FirstOrDefault(p => string.Equals(p.Descriptor.ProviderId, id, StringComparison.OrdinalIgnoreCase));
+
+    private async Task<(ServiceProvider<AgentServices.IEmbeddingProviderService>? Provider, AgentEmbeddingProviderDescriptor? Descriptor)>
+        FindEmbeddingProviderAsync(string? id, CancellationToken token)
+        => string.IsNullOrWhiteSpace(id) ? default
+            : (await ListEmbeddingProvidersAsync(token, omitUnavailable: true).ConfigureAwait(false))
+                .FirstOrDefault(p => string.Equals(p.Descriptor.ProviderId, id, StringComparison.OrdinalIgnoreCase));
+
+    internal Task<IReadOnlyList<(ServiceProvider<AgentServices.IChatProviderService> Provider, AgentProviderDescriptor Descriptor)>>
+        ListChatProvidersAsync(CancellationToken cancellationToken = default, bool omitUnavailable = false)
+        => DescribeProvidersAsync(_chatProviders, DescribeChatAsync, cancellationToken, omitUnavailable);
+
+    private static async ValueTask<AgentProviderDescriptor> DescribeChatAsync(
+        AgentServices.IChatProviderService service, CancellationToken token)
     {
-        var result = new List<(ServiceProvider<AgentServices.IChatProviderService>, AgentProviderDescriptor)>();
-        var catalog = await _chatProviders.ListAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var provider in catalog.Providers)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (provider.State != ServiceProviderState.Active) continue;
-            try
-            {
-                var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
-                result.Add((provider, descriptor with { SupportedAuthModes = descriptor.SupportedAuthModes.ToArray() }));
-            }
-            catch (SunderRpcException exception) when (omitUnavailable && !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable) { }
-        }
-        return result;
+        var descriptor = await service.DescribeAsync(token).ConfigureAwait(false);
+        return descriptor with { SupportedAuthModes = descriptor.SupportedAuthModes.ToArray() };
     }
 
-    internal async Task<IReadOnlyList<(ServiceProvider<AgentServices.ISelectableCapabilityProviderService> Provider, AgentServiceIdentity Descriptor)>>
+    internal Task<IReadOnlyList<(ServiceProvider<AgentServices.ISelectableCapabilityProviderService> Provider, AgentServiceIdentity Descriptor)>>
         ListSelectableProvidersAsync(CancellationToken cancellationToken)
-    {
-        var result = new List<(ServiceProvider<AgentServices.ISelectableCapabilityProviderService>, AgentServiceIdentity)>();
-        var catalog = await _selectableProviders.ListAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var provider in catalog.Providers)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (provider.State != ServiceProviderState.Active) continue;
-            try { result.Add((provider, await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false))); }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable) { }
-        }
-        return result;
-    }
+        => DescribeProvidersAsync(_selectableProviders, static (service, token) => service.DescribeAsync(token),
+            cancellationToken, omitUnavailable: true);
 
-    internal async Task<IReadOnlyList<(ServiceProvider<AgentServices.IEmbeddingProviderService> Provider, AgentEmbeddingProviderDescriptor Descriptor)>>
+    internal Task<IReadOnlyList<(ServiceProvider<AgentServices.IEmbeddingProviderService> Provider, AgentEmbeddingProviderDescriptor Descriptor)>>
         ListEmbeddingProvidersAsync(CancellationToken cancellationToken, bool omitUnavailable = false)
+        => DescribeProvidersAsync(_embeddingProviders, static (service, token) => service.DescribeAsync(token),
+            cancellationToken, omitUnavailable, optionalCatalog: true);
+
+    internal static bool IsUnavailable(SunderRpcException error, CancellationToken token = default)
+        => !token.IsCancellationRequested && error.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable;
+
+    // Optional catalogs can be absent entirely. Omission of an individual
+    // contributor is a separate choice made only by read-only projections.
+    private static async Task<IReadOnlyList<(ServiceProvider<T> Provider, TDescriptor Descriptor)>> DescribeProvidersAsync<T, TDescriptor>(
+        IServiceProviders<T> providers, Func<T, CancellationToken, ValueTask<TDescriptor>> describe,
+        CancellationToken token, bool omitUnavailable, bool optionalCatalog = false) where T : class
     {
-        ServiceProviderCatalog<AgentServices.IEmbeddingProviderService> catalog;
-        try
-        {
-            catalog = await _embeddingProviders.ListAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (SunderRpcException exception) when (
-            !cancellationToken.IsCancellationRequested
-            && exception.Error.Kind == SunderRpcErrorKind.Unavailable)
+        ServiceProviderCatalog<T> catalog;
+        try { catalog = await providers.ListAsync(token).ConfigureAwait(false); }
+        catch (SunderRpcException error) when (optionalCatalog && !token.IsCancellationRequested
+            && error.Error.Kind == SunderRpcErrorKind.Unavailable)
         {
             return [];
         }
 
-        var providers = new List<(ServiceProvider<AgentServices.IEmbeddingProviderService>, AgentEmbeddingProviderDescriptor)>();
+        var result = new List<(ServiceProvider<T>, TDescriptor)>();
         foreach (var provider in catalog.Providers)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             if (provider.State != ServiceProviderState.Active) continue;
-            try
-            {
-                var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
-                providers.Add((provider, descriptor));
-            }
-            catch (SunderRpcException exception) when (omitUnavailable
-                && !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-            {
-                // Optional catalog entries that retired during discovery are omitted.
-            }
+            try { result.Add((provider, await describe(provider.Service, token).ConfigureAwait(false))); }
+            catch (SunderRpcException error) when (omitUnavailable && IsUnavailable(error, token)) { }
         }
-        return providers;
+        return result;
     }
 
     private static IReadOnlyList<AgentProfileModelBindingRecord> BuildModelBindings(

@@ -67,10 +67,7 @@ public sealed partial class OpenAiAgentProvider(
         cancellationToken.ThrowIfCancellationRequested();
         var authMode = await OpenAiAuthMode.GetSelectedAsync(_packageContext.Settings, cancellationToken);
         if (authMode == OpenAiAuthMode.ApiKey) return OpenAiModelCatalog.Models;
-        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
-        if (registrations?.Find(registrations.ActiveClientId) is { } account)
-            return account.Tokens?.CanUsePlan == true ? await _planTransport.ListModelsAsync(account, cancellationToken) : [];
-        if (registrations?.UsesLegacy == false) return [];
+        if (await DiscoverPlanAsync(cancellationToken) is { } plan) return plan.Models;
         return await codexConnectedAuthStrategy.GetCachedSessionAsync(cancellationToken) is null ? [] : OpenAiModelCatalog.CodexModels;
     }
 
@@ -80,11 +77,9 @@ public sealed partial class OpenAiAgentProvider(
         var configured = await _packageContext.Settings.GetValueAsync(OpenAiProviderConfiguration.UtilityModelKey, cancellationToken);
         var model = string.IsNullOrWhiteSpace(configured) ? OpenAiProviderConfiguration.DefaultUtilityModelId : configured.Trim();
         var models = await ListModelsAsync(cancellationToken);
-        var available = models.FirstOrDefault(m => string.Equals(m.ModelId, model, StringComparison.OrdinalIgnoreCase));
-        if (available is not null) return available.ModelId;
-        throw new AgentChatProviderException($"Background model {model} is unavailable on the active OpenAI connection.",
-            "Choose an available background model in OpenAI settings. Chat billing and the agent’s chat model are unchanged.",
-            "openai-utility-model-unavailable") { FailureKind = AgentChatProviderFailureKind.InvalidRequest };
+        // A title or continuity request can be skipped. It must never select another
+        // model or take down the provider that is serving the foreground turn.
+        return models.FirstOrDefault(m => string.Equals(m.ModelId, model, StringComparison.OrdinalIgnoreCase))?.ModelId;
     }
 
     public async ValueTask<AgentProviderReadiness> GetReadinessAsync(CancellationToken cancellationToken = default)
@@ -105,16 +100,8 @@ public sealed partial class OpenAiAgentProvider(
             };
         }
 
-        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
-        if (registrations?.Find(registrations.ActiveClientId) is { } active)
-        {
-            var ready = active.Tokens?.CanUsePlan == true;
-            return new() { ProviderId = Descriptor.ProviderId,
-                Status = ready ? AgentProviderReadinessStatus.Ready : AgentProviderReadinessStatus.NeedsConfiguration,
-                Message = ready ? "ChatGPT plan billing is active." : "Sign in to the selected account in OpenAI settings and enable plan usage." };
-        }
-        var session = registrations?.UsesLegacy == false ? null
-            : await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
+        if (await DiscoverPlanAsync(cancellationToken) is { } plan) return plan.Readiness;
+        var session = await codexConnectedAuthStrategy.TryEnsureAuthenticatedSilentlyAsync(cancellationToken);
         return new()
         {
             ProviderId = Descriptor.ProviderId,

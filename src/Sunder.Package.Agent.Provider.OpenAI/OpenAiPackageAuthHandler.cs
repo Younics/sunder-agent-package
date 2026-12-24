@@ -31,7 +31,15 @@ public sealed class OpenAiPackageAuthHandler(
                 CanDisconnect: false);
         }
 
-        var registrations = await _chatGpt.RefreshActiveAsync(cancellationToken);
+        Auth.ChatGptRegistrations? registrations;
+        try { registrations = await _chatGpt.RefreshActiveAsync(cancellationToken); }
+        catch (Contracts.Models.AgentChatProviderException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(_packageContext.PackageId, PackageAuthStatusKind.Failed,
+                "The saved ChatGPT connection could not be checked. Try again later.",
+                CanAuthorize: true, CanDisconnect: true);
+        }
         if (registrations?.Find(registrations.ActiveClientId) is { } active)
             return ChatGptStatus(active);
         var session = registrations?.UsesLegacy == false ? null

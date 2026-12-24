@@ -259,7 +259,9 @@ public sealed class AgentParentRunContinuationService(
             if (!providerSelection.IsAvailable || string.IsNullOrWhiteSpace(providerSelection.ChatBinding?.ModelId))
             {
                 return FailDispatch(dispatch.Work.WorkId, lease,
-                    "No installed provider matches the durable parent profile, or no model is selected.");
+                    providerSelection.IsTemporarilyUnavailable
+                        ? "The chat provider could not be reached to continue the parent run."
+                        : "No installed provider matches the durable parent profile, or no model is selected.");
             }
             metadata = await _providerResolver
                 .ResolveRunMetadataAsync(providerSelection, cancellationToken)
