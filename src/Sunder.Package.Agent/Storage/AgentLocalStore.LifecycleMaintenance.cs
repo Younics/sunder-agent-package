@@ -2,6 +2,8 @@ namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
 {
+    private static readonly string LifecycleMaintenanceSql = ReadMigration("lifecycle-maintenance.sql");
+
     internal const int MaxLifecycleMaintenanceBatchSize = 256;
     internal static readonly TimeSpan LifecycleSubscriptionRetirementAge = TimeSpan.FromDays(30);
     internal static readonly TimeSpan LifecycleCompactionRetention = TimeSpan.FromDays(7);
@@ -77,44 +79,7 @@ public sealed partial class AgentLocalStore
         using (var select = connection.CreateCommand())
         {
             select.Transaction = transaction;
-            select.CommandText = """
-                SELECT candidate.Sequence
-                FROM AgentLifecycleOutbox candidate
-                WHERE candidate.CreatedAtUtc < $createdBefore
-                  AND (candidate.PayloadState = 'Erased'
-                       OR candidate.EventType IN ('SessionDeleted', 'WorkspaceDeleted'))
-                  AND (
-                      candidate.EventType IN ('SessionDeleted', 'WorkspaceDeleted')
-                      OR
-                      (candidate.SessionId IS NOT NULL AND NOT EXISTS (
-                          SELECT 1 FROM AgentSessions session
-                          WHERE session.SessionId = candidate.SessionId))
-                      OR
-                      (candidate.WorkspaceId IS NOT NULL AND NOT EXISTS (
-                          SELECT 1 FROM AgentWorkspaces workspace
-                          WHERE workspace.WorkspaceId = candidate.WorkspaceId))
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM AgentLifecycleSubscriptions subscription
-                      WHERE subscription.RetiredAtUtc IS NULL
-                        AND (subscription.ContractKind = 'Durable'
-                             OR candidate.EventType IN (
-                                 'UserTurnAdded', 'AssistantTurnCompleted', 'ToolResultRecorded',
-                                 'RunInterrupted', 'RunStopped', 'RunFailed'))
-                        AND (candidate.PayloadState = 'Available'
-                             OR subscription.MembershipGeneration <= candidate.PayloadErasureGeneration)
-                        AND NOT EXISTS (
-                            SELECT 1
-                            FROM AgentLifecycleDeliveries delivery
-                            WHERE delivery.SubscriptionId = subscription.SubscriptionId
-                              AND delivery.EventSequence = candidate.Sequence
-                              AND delivery.MembershipGeneration = subscription.MembershipGeneration
-                              AND delivery.Status = 'Delivered')
-                  )
-                ORDER BY candidate.Sequence
-                LIMIT $limit;
-                """;
+            select.CommandText = LifecycleMaintenanceSql;
             select.Parameters.AddWithValue("$createdBefore", createdBefore.ToString("O"));
             select.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, MaxLifecycleMaintenanceBatchSize));
             using var reader = select.ExecuteReader();
