@@ -4,6 +4,11 @@ namespace Sunder.Package.Agent.PackageViews;
 
 public sealed partial class AgentChatViewModel
 {
+    public bool HasWorkspaceAgents => Profiles.Any(p => WorkspaceProfileId.IsScoped(p.ProfileId));
+
+    public string? SelectedAgentLabel => WorkspaceProfileId.IsScoped(SelectedProfile?.ProfileId)
+        ? $"{SelectedProfile!.DisplayName} · Workspace" : SelectedProfile?.DisplayName;
+
     partial void OnSelectedProfileChanged(AgentProfileRecord? value)
     {
         if (_isApplyingChatSnapshot)
@@ -40,5 +45,6 @@ public sealed partial class AgentChatViewModel
     {
         OnPropertyChanged(nameof(HasProfiles));
         OnPropertyChanged(nameof(HasNoProfiles));
+        OnPropertyChanged(nameof(HasWorkspaceAgents));
     }
 }

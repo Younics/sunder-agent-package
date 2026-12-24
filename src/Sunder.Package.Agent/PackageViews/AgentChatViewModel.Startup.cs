@@ -345,7 +345,7 @@ public sealed partial class AgentChatViewModel
                                 ?? workspaces.FirstOrDefault();
         var profiles = selectedWorkspace is null ? global
             : _profileService.ListWorkspaceChatProfiles(selectedWorkspace.WorkspaceId, cancellationToken)
-                .Select(p => p with { DisplayName = $"{p.DisplayName} · Workspace" }).Concat(global).ToArray();
+                .Concat(global).ToArray();
         var selectedProfile = profiles.FirstOrDefault(p => string.Equals(p.ProfileId, selectedProfileId,
             StringComparison.OrdinalIgnoreCase)) ?? global.FirstOrDefault() ?? profiles.FirstOrDefault();
         var storedSessionId = selectedWorkspace is null || _selectionState is null

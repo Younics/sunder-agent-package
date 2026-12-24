@@ -226,7 +226,7 @@ public sealed partial class AgentLocalStore
                 throw new AgentProfileOperationException("Workspace agents require a name of up to 128 characters and a file of up to 64 KiB.");
             ParseAgent(bytes);
             var hash = Digest(bytes);
-            // On Save & enable, only the user's edited bytes may become active.
+            // Saving a reviewed draft may enable only the user's edited bytes.
             if (!create && (id != canonical || File.ReadAllText(stamp) != hash)) ResetWorkspaceAccess(canonical, stamp);
             directory.Write(name, bytes, create, original);
             Directory.CreateDirectory(Path.GetDirectoryName(stamp)!);

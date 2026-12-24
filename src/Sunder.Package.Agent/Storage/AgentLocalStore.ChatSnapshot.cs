@@ -356,8 +356,7 @@ public sealed partial class AgentLocalStore
     private static AgentProfileRecord SanitizeProfile(AgentProfileRecord profile)
         => profile with
         {
-            DisplayName = WorkspaceProfileId.IsScoped(profile.ProfileId)
-                ? $"{profile.DisplayName} · Workspace" : Truncate(profile.DisplayName, 256),
+            DisplayName = Truncate(profile.DisplayName, 256),
             Description = null,
             Instructions = null,
             EmbeddingProviderId = null,

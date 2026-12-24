@@ -97,6 +97,9 @@ public sealed class ProfileHydrationTests
             Assert.Equal("review", model.SelectedBehaviorLoop?.LoopId);
             Assert.False(model.IsDirty);
             Assert.DoesNotContain(profiles.ListWorkspaceChatProfiles(workspace.WorkspaceId, default), p => p.DisplayName == "Reviewer");
+            var save = Assert.Single(view.GetVisualDescendants().OfType<Button>(), b => b.Command == model.SaveProfileCommand);
+            Assert.Equal("Save", save.Content);
+            Assert.True(save.IsEffectivelyEnabled && save.IsEffectivelyVisible);
             UiCapture.Save(window, "workspace-review");
             name.Text = "Code reviewer";
             model.Description = "Review code before merging";

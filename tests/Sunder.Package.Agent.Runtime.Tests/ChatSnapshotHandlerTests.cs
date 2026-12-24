@@ -45,8 +45,8 @@ public sealed class ChatSnapshotHandlerTests
         var snapshot = await handler.HandleAsync(new(PreferredWorkspaceId: workspace, PreferredProfileId: created.ProfileId));
         Assert.Equal(created.ProfileId, snapshot.SelectedProfile?.ProfileId);
         Assert.Equal(2, snapshot.Profiles.Count);
-        Assert.Equal(global.DisplayName + " · Workspace", snapshot.Profiles[0].DisplayName);
-        Assert.Equal(global.DisplayName, snapshot.Profiles[1].DisplayName);
+        Assert.Equal([created.ProfileId, global.ProfileId], snapshot.Profiles.Select(p => p.ProfileId));
+        Assert.All(snapshot.Profiles, p => Assert.Equal(global.DisplayName, p.DisplayName));
         Assert.Null(snapshot.Profiles[0].Instructions);
         Assert.Equal(global.ProfileId, (await handler.HandleAsync(new(PreferredWorkspaceId: workspace))).SelectedProfile?.ProfileId);
         var switched = await handler.HandleAsync(new(PreferredWorkspaceId: other.WorkspaceId, PreferredProfileId: created.ProfileId));

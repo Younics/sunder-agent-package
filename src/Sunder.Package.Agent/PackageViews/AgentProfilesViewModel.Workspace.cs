@@ -21,7 +21,6 @@ public sealed partial class AgentProfilesViewModel
     public string WorkspaceHeading => $"{(_workspaceOpen ? "▾" : "▸")}   Workspace   {WorkspaceAgents.Count}";
     public string GlobalHeading => $"{(_globalOpen ? "▾" : "▸")}   Global   {GlobalAgents.Count}";
     public bool NeedsReview => WorkspaceProfileId.IsReview(SelectedProfile?.ProfileId);
-    public string SaveAction => NeedsReview ? "Save & enable" : "Save";
     public string? ReviewText => NeedsReview ? SelectedProfile?.Instructions : null;
     public bool IsWorkspaceAgent => WorkspaceProfileId.IsScoped(SelectedProfile?.ProfileId);
     public string? AgentFileName => IsWorkspaceAgent
@@ -44,7 +43,6 @@ public sealed partial class AgentProfilesViewModel
         OnPropertyChanged(nameof(SelectedLocal));
         OnPropertyChanged(nameof(SelectedGlobal));
         OnPropertyChanged(nameof(NeedsReview));
-        OnPropertyChanged(nameof(SaveAction));
         OnPropertyChanged(nameof(ReviewText));
         OnPropertyChanged(nameof(IsWorkspaceAgent));
         OnPropertyChanged(nameof(AgentFileName));

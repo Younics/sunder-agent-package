@@ -294,7 +294,7 @@
               <TextBlock Classes="profile-caption" IsVisible="{Binding IsWorkspaceAgent}"
                          Text="{Binding AgentFileName}" />
               <TextBlock Classes="profile-field-help warning-text" IsVisible="{Binding NeedsReview}"
-                         Text="Review these settings before enabling this agent for this workspace." />
+                         Text="Review these settings. Saving enables this agent for this workspace." />
             </StackPanel>
           </Border>
 
@@ -553,7 +553,7 @@
                         IsVisible="{Binding IsCompactLayout}" />
                 <Button
                         Classes="primary-action"
-                        Content="{Binding SaveAction}"
+                        Content="Save"
                         Command="{Binding SaveProfileCommand}" />
                 </StackPanel>
               </p:EditorFooter>

@@ -20,12 +20,17 @@ For example, save this as `.sunder/agents/reviewer.json`:
 
 Open **Agents** and select **Reviewer**. The editor has the same name,
 description, instructions, model, behavior and capability controls as a global
-agent. Review the settings and make any changes before choosing **Save & enable**.
+agent. Review the settings and make any changes before choosing **Save**.
 Expand **Original file settings** to inspect the complete configuration, including
-options from packages that are unavailable here. With no edits, enabling keeps
-the original file intact. With edits, only the saved version is enabled.
-Future edits use **Save**. The **Workspace** section appears above **Global**.
-When there are no workspace agents the view shows the global list directly.
+options from packages that are unavailable here. Saving enables the agent for
+this workspace. With no edits, the original file stays intact. With edits,
+only the saved version is enabled.
+
+In **Agents**, expand or collapse **Workspace** and **Global** independently.
+The chat picker keeps both groups open, with **Workspace** first. Chat omits files
+awaiting review and shows a flat global list when there are no enabled workspace
+agents. After selection, the **· Workspace** label distinguishes a local agent
+from a global agent with the same name.
 
 Use a UTF-8 JSON object with a nonempty `displayName` (up to 128 characters).
 The other fields are optional:

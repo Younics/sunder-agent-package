@@ -94,13 +94,15 @@ or choose **Stop session work** from the session menu to keep your draft.
 
 Open **Agents** with a workspace selected. **+ Workspace** saves an agent
 in `.sunder/agents` in the workspace's default folder. **+ Global** creates
-one for use in any workspace. When local profiles exist, expand or collapse
-**Workspace** and **Global** independently. The chat picker labels workspace
-agents so you can distinguish two agents with the same name.
+one for use in any workspace. Both **Agents** and the agent picker in chat
+show **Workspace** above **Global**. In **Agents**, you can collapse each group
+independently. Chat keeps both groups open and lists only enabled agents.
+With no enabled workspace agents, the picker shows a single list of global agents.
 
 Workspace and global agents share the same settings editor. An agent file added
 or changed outside Sunder needs review. Select the entry marked **Review required**,
-edit the settings and choose **Save & enable** only if you trust them.
+review the settings and choose **Save** only if you trust them. Saving enables
+the agent for this workspace.
 See [workspace agent files](docs/workspace-agents.md)
 for the JSON format, scope and approval rules.
 

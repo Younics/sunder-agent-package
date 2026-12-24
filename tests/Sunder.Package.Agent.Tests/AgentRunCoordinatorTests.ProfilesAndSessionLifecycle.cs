@@ -99,9 +99,10 @@ public sealed partial class AgentRunCoordinatorTests
             var global = Assert.Single(profiles.ListProfiles());
             chat.SelectedWorkspace = chat.Workspaces.Single(w => w.WorkspaceId == local);
             await WaitUntilAsync(() => chat.Profiles.Count == 2);
-            Assert.Equal("Reviewer · Workspace", chat.Profiles[0].DisplayName);
+            Assert.Equal("Reviewer", chat.Profiles[0].DisplayName);
             Assert.Equal(global.ProfileId, chat.SelectedProfile?.ProfileId);
             chat.SelectedProfile = chat.Profiles[0];
+            Assert.Equal("Reviewer · Workspace", chat.SelectedAgentLabel);
             chat.SelectedWorkspace = chat.Workspaces.Single(w => w.WorkspaceId == other.WorkspaceId);
             await WaitUntilAsync(() => chat.Profiles.Count == 1 && chat.SelectedProfile?.ProfileId == global.ProfileId);
         }
