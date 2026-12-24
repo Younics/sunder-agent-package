@@ -31,6 +31,65 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 public sealed class AgentChatToolExpansionTests
 {
     [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetachedShellUpdatesTheExpandedReceiptAndRestoresItsResult(bool detailed)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var session = Assert.Single(services.SessionService.ListSessions());
+        const string command = "python scripts/check_server.py --port 8188";
+        var (notice, callId, resultId) = QueueShellCommand(services.SessionService, session.SessionId,
+            Assert.Single(profiles.ListProfiles()).ProfileId, command);
+        const string output = "Connected to 127.0.0.1:8188\nServer is ready.";
+        foreach (var reload in new[] { false, true })
+        {
+            using var view = CreateAgentChatView(scope, services, profiles);
+            var window = new Window { Width = 790, Height = 660, Content = view };
+            window.Show();
+            try
+            {
+                await view.OnNavigatedToAsync(new("younics.ai.agent.chat", new Dictionary<string, string?>()));
+                var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
+                model.IsDetailedTranscript = detailed;
+                await WaitForPendingCoordinatorOperationsAsync(view);
+                await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+                if (!detailed) await RevealCompactCallsAsync(view, model.TranscriptItems.OfType<AgentActivityGroupRowViewModel>().ToArray());
+                var row = Assert.Single(model.Messages.OfType<AgentToolInvocationRowViewModel>());
+                Assert.Equal(command, row.HeaderDetailText);
+                Assert.Equal(reload ? "Completed" : "Queued", row.StatusText);
+                var header = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                    button => button.Classes.Contains("tool-step-header") && ReferenceEquals(button.DataContext, row));
+                header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(() => row.IsExpanded || row.IsDetailLoadFailed);
+                Assert.True(row.IsExpanded, row.DetailLoadFailureText);
+                if (!reload)
+                {
+                    Assert.Equal("Waiting for launch", row.ExpandedDetails!.OutputText);
+                    await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+                    UiCapture.Save(window, "shell-queued");
+                    Assert.True(services.SessionService.TryObserveCommand(notice, new("Running", "Running", "Connecting…", false, null)));
+                    await WaitUntilAsync(() => row.StatusText == "Running" && row.ExpandedDetails?.OutputText == "Connecting…",
+                        () => $"status={row.StatusText}, output={row.ExpandedDetails?.OutputText}, details={row.DetailLoadFailureText}");
+                    Assert.True(services.SessionService.TryObserveCommand(notice, new("Completed", "Exited with code 0", output, false, null)));
+                    await WaitUntilAsync(() => row.IsCompleted && row.ExpandedDetails?.OutputText == output);
+                    Assert.Same(row, Assert.Single(model.Messages.OfType<AgentToolInvocationRowViewModel>()));
+                    await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+                    UiCapture.Save(window, "shell-completed");
+                }
+                // Compact pages retain only the original call cursor.
+                Assert.Equal(callId, row.RowId);
+                Assert.Equal(resultId, Assert.Single(services.SessionService.Store.ListTurns(session.SessionId),
+                    turn => turn.Kind == AgentTurnKind.ToolResult).TurnId);
+                Assert.Equal(output, row.ExpandedDetails!.OutputText);
+                Assert.DoesNotContain(services.SessionService.Store.ListTurns(session.SessionId), AgentToolNotice.IsNotice);
+            }
+            finally { window.Close(); }
+        }
+    }
+
+    [AvaloniaTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

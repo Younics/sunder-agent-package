@@ -148,8 +148,11 @@ public sealed partial class AgentRunShellCommands
             if (row.IsDetached)
             {
                 // A natural exit may have won the race with Cancel.
-                page = await issuer.Service.ReadCommandAsync(ticket, 0, 2, 0, token).ConfigureAwait(false);
-                if (!IsTerminal(page.State)) return;
+                page = await issuer.Service.ReadCommandAsync(ticket, 0, 51_200, 0, token).ConfigureAwait(false);
+                if (page.StartOffset < 0 || page.NextOffset - page.StartOffset != page.Text.Length
+                    || page.NextOffset > page.EndOffset || page.Text.Length > 51_200
+                    || (page.State == "completed") != (page.Result is not null)) return;
+                if (page.State == "reserved") return; // Preserve the original queued or uncertain admission.
             }
         }
         catch (SunderRpcException error) when (AgentShellCommandReservation.IsTicketUnavailable(error))
@@ -163,21 +166,38 @@ public sealed partial class AgentRunShellCommands
                 || current.Command != command) return;
             // The transcript and owner journal commit independently. The stable
             // command ID makes delivery idempotent if deletion needs to be retried.
-            if (current.IsDetached && !sessions.TryRecordToolNotice(current.Notice, CompletionText(command.CommandId, page))) return;
+            if (current.IsDetached)
+            {
+                var observation = Observe(page);
+                if (!sessions.TryObserveCommand(current.Notice, observation) || observation.Active) return;
+            }
             await ForgetAsync(command, token).ConfigureAwait(false);
         }
     }
 
-    private static string CompletionText(Guid id, AgentCommandPage? page)
+    private static ShellObservation Observe(AgentCommandPage? page)
     {
-        var outcome = page switch
+        if (page is null)
+            return new("Unavailable", "Final status unavailable", "The command issuer no longer retains this ticket.", false, "shell-command-unavailable");
+        var state = page switch
         {
-            { State: "completed", Result: { TimedOut: true } } => "timed out",
-            { State: "completed", Result: { } result } => $"exited with code {result.ExitCode}",
-            { State: "canceled" } => "was canceled",
-            { State: "failed" } => "failed",
-            _ => "has no confirmed final status",
+            { Result.TimedOut: true } => "Timed out",
+            { Result.ExitCode: 0 } => "Completed",
+            { State: "running" } => "Running",
+            { State: "canceled" } => "Canceled",
+            _ => "Failed",
         };
-        return $"Shell command {id:D} {outcome}. Open Commands for its output.";
+        var result = page.State == "running" ? null : FinalResult("shell", null, page);
+        var output = page.Result?.Output ?? page.Text;
+        if (page.Failure is { Length: > 0 } failure) output += "\n" + failure;
+        if (string.IsNullOrWhiteSpace(output)) output = result?.Content ?? "Waiting for output…";
+        var truncated = page.Result?.WasTruncated ?? (page.StartOffset > 0 || page.NextOffset < page.EndOffset);
+        if (output.Length > 51_200)
+        {
+            var start = output.Length - 51_200;
+            output = output[(char.IsLowSurrogate(output[start]) ? start + 1 : start)..];
+            truncated = true;
+        }
+        return new(state, result?.Summary ?? "Shell command running", output, truncated, result?.ErrorCode);
     }
 }

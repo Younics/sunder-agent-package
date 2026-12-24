@@ -15,10 +15,12 @@ public sealed partial class AgentSessionService
 
     // Only a pending receipt needs a retry. An already recorded or removed
     // invocation needs no further work from its owner.
-    internal bool TryRecordToolNotice(AgentToolNotice notice, string text)
+    internal bool TryObserveCommand(AgentToolNotice notice, ShellObservation observation)
     {
-        var (pending, turn) = _store.AppendToolNotice(notice, text);
-        if (turn is not null) NotifyTurnAndSessionChanged(turn.SessionId, turn);
+        var (pending, turn) = _store.ObserveCommand(notice, observation);
+        if (turn is not null)
+            NotifyTurnAndSessionChanged(turn.SessionId, turn, new AgentTurnMutation(turn.SessionId, turn.TurnId,
+                turn.ContentRevision, AgentTurnMutationKind.Replace, 0, null, turn.UpdatedAtUtc, turn));
         return !pending;
     }
 

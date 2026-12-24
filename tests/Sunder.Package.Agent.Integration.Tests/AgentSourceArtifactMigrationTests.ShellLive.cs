@@ -71,7 +71,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var pending = Assert.Single((await Query(owner, "list", new { })).EnumerateArray());
             var id = pending.GetProperty("commandId").GetGuid();
             Assert.Equal("starting", pending.GetProperty("state").GetString());
-            Assert.Equal(command[..160] + "…", pending.GetProperty("command").GetString());
+            Assert.Equal(command[..480] + "…", pending.GetProperty("command").GetString());
             Assert.Equal(context.SessionId, pending.GetProperty("sessionId").GetGuid());
             Assert.False(File.Exists(attempts));
             var reservation = Assert.Single(target.Calls, item => item.Method == "reserve-command").Response;
@@ -87,6 +87,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var detail = await ReadUntil(owner, id, "output before exit",
                 item => item.GetProperty("output").GetString()!.Contains("pre-exit", StringComparison.Ordinal));
             Assert.Equal("running", detail.GetProperty("item").GetProperty("state").GetString());
+            Assert.True(detail.GetProperty("canStop").GetBoolean());
             Assert.Equal(command, detail.GetProperty("item").GetProperty("command").GetString());
             Assert.DoesNotContain("finished", detail.GetProperty("output").GetString()!);
             // A new panel client and a retried tool call must join the original job.
@@ -97,6 +98,22 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var outsider = new RegressionTestRpcClient(state, "example.unrelated");
             await Assert.ThrowsAsync<SunderRpcException>(() => Query(outsider, "list", new { }));
             await Assert.ThrowsAsync<SunderRpcException>(() => Query(outsider, "detail", id));
+            await Assert.ThrowsAsync<SunderRpcException>(() => Query(outsider, "stop", id));
+            Assert.False((await Query(owner, "stop", Guid.NewGuid())).GetBoolean());
+            // A replacement with the same package and provider must never get
+            // the old ticket. Simulate a journal from another issuer epoch.
+            var key = "shell.command.v1." + id.ToString("N");
+            var original = (await shell.Storage.State.GetValueAsync(key, token))!;
+            var stale = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(original)!;
+            stale["TargetEpoch"] = JsonSerializer.SerializeToElement(stale["TargetEpoch"].GetInt64() + 1);
+            var before = target.Calls.Count;
+            try
+            {
+                await shell.Storage.State.SetValueAsync(key, JsonSerializer.Serialize(stale), token);
+                Assert.False((await Query(owner, "stop", id)).GetBoolean());
+                Assert.DoesNotContain(target.Calls.Skip(before), call => call.Method == "cancel-command");
+            }
+            finally { await shell.Storage.State.SetValueAsync(key, original, token); }
             // The tool already returned to Agent. An independent session using
             // this same workspace must still wait to write, but can read now.
             var otherSession = new AgentExecutionTargetContext(Guid.NewGuid(), execution.ProfileId, execution.Workspace!, execution.ExecutionBinding!);
@@ -118,6 +135,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var final = await ReadUntil(reattached, id, "completion after release",
                 item => item.GetProperty("item").GetProperty("state").GetString() == "completed");
             Assert.Equal(23, final.GetProperty("item").GetProperty("exitCode").GetInt32());
+            Assert.False(final.GetProperty("canStop").GetBoolean());
+            Assert.True((await Query(owner, "stop", id)).GetBoolean());
+            Assert.Equal(23, (await Query(owner, "detail", id)).GetProperty("item").GetProperty("exitCode").GetInt32());
             Assert.Contains("finished", final.GetProperty("output").GetString());
             Assert.Equal("launch", Assert.Single(await File.ReadAllLinesAsync(attempts, token)).Trim());
             Assert.Single(target.Calls, item => item.Method == "start-command");
@@ -137,6 +157,21 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(0, recovered.GetProperty("item").GetProperty("exitCode").GetInt32());
             Assert.Equal("once", Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "lost-launch"), token)).Trim());
             Assert.Equal(2, target.Calls.Count(item => item.Method == "start-command"));
+            var cancel = await PrepareGatedExitAsync(root, "stop", token);
+            var cancelResult = await execute("shell", new { command = cancel.Command, foregroundWaitSeconds = 0 },
+                ShellRunContext(execution, "panel-stop", shell.PackageId), token);
+            using var stopReceipt = JsonDocument.Parse(cancelResult.StructuredPayloadJson!);
+            var running = stopReceipt.RootElement.GetProperty("commandId").GetGuid();
+            await ReadUntil(owner, running, "start", item => item.GetProperty("output").GetString()!.Contains("pre-exit"));
+            var waitingResult = await execute("shell", new { command = "echo waiting", foregroundWaitSeconds = 0 },
+                ShellRunContext(execution, "panel-stop-queued", shell.PackageId), token);
+            using var queued = JsonDocument.Parse(waitingResult.StructuredPayloadJson!);
+            var waiting = queued.RootElement.GetProperty("commandId").GetGuid();
+            Assert.True((await Query(owner, "stop", waiting)).GetBoolean());
+            Assert.Equal("canceled", (await Query(owner, "detail", waiting)).GetProperty("item").GetProperty("state").GetString());
+            Assert.Equal("running", (await Query(owner, "detail", running)).GetProperty("item").GetProperty("state").GetString());
+            Assert.True((await Query(owner, "stop", running)).GetBoolean());
+            Assert.Equal("canceled", (await Query(owner, "detail", running)).GetProperty("item").GetProperty("state").GetString());
         }
         finally
         {

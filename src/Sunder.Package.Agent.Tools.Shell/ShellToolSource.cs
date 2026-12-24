@@ -93,7 +93,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             DetailMarkdown = parsed
                 ? BuildShellDetailMarkdown(args)
                 : AgentToolPresentationMarkdown.BuildRawRequestMarkdown(request.ArgumentsJson, error),
-            OutputText = request.TextContent,
+            OutputText = request.TextContent is { } text ? ShellDisplayText.Clean(text) : null,
         };
     }
 

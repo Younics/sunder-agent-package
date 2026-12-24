@@ -57,6 +57,22 @@ public sealed class ShellToolContractTests
     }
 
     [Fact]
+    public async Task ShellPresentation_KeepsTheFullCommandAndCleansOnlyDisplayedOutput()
+    {
+        const string output = "\u001b[32mok\u001b[0m\n\u001b]0;window title\a\tready\r\n\u009b31mfailed\u009b0m";
+        var command = "first line\n" + new string('x', 630) + "\nfinal line";
+        var request = new ShellModels.AgentToolPresentationRequest
+        {
+            ToolId = "shell", ArgumentsJson = System.Text.Json.JsonSerializer.Serialize(new { command }),
+            TextContent = output, IsError = false,
+        };
+        var result = await new ShellToolSource().PresentationAsync(request);
+        Assert.Equal("ok\n\tready\r\nfailed", result!.OutputText);
+        Assert.Contains(command, result.DetailMarkdown!.ReplaceLineEndings("\n"));
+        Assert.Equal(output, request.TextContent);
+    }
+
+    [Fact]
     public async Task InvalidRequestPresentation_UsesSharedMarkdownShape()
     {
         var detail = (await new ShellToolSource().PresentationAsync(new ShellModels.AgentToolPresentationRequest

@@ -94,19 +94,29 @@ if (shell)
     var command = view.FindControl<TextBox>("CommandText")!;
     var output = view.FindControl<TextBox>("Output")!;
     var status = view.FindControl<TextBlock>("Status")!;
+    var stop = view.FindControl<Button>("Stop")!;
+    var back = view.FindControl<Button>("Back")!;
     var window = new Window { Content = view, Width = 500, Height = 350 };
     try
     {
         window.Show();
-        PumpUntil(() => picker.ItemCount == 2 && output.Text == "earlier command");
+        PumpUntil(() => picker.IsEffectivelyVisible && picker.ItemCount == 2);
+        if (output.IsEffectivelyVisible || blocked!.CommandDetails != 0)
+            throw new Exception("A narrow command list fetched details before selection.");
+        picker.SelectedIndex = 0;
+        PumpUntil(() => output.IsEffectivelyVisible && output.Text == "earlier command");
+        if (stop.IsEffectivelyVisible) throw new Exception("A finished command offered Stop.");
+        back.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => picker.IsEffectivelyVisible && !output.IsEffectivelyVisible);
         picker.SelectedIndex = 1;
-        PumpUntil(() => output.Text == "output before exit" && status.Text!.Contains("Running"));
-        if (command.Text != "live\nsecond line" || picker.IsEffectivelyVisible || !view.FindControl<Button>("Back")!.IsEffectivelyVisible)
+        PumpUntil(() => output.Text == "output before exit" && status.Text == "Running" && stop.IsEffectivelyVisible);
+        if (command.Text != "live\nsecond line" || picker.IsEffectivelyVisible || !back.IsEffectivelyVisible)
             throw new Exception("Commands did not switch from preview to full command.");
         window.Width = 850;
         PumpUntil(() => picker.IsEffectivelyVisible && output.IsEffectivelyVisible);
-        blocked!.CommandFinished = true;
-        PumpUntil(() => output.Text == "final output" && status.Text!.Contains("exit 23"));
+        stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => blocked.CommandFinished && output.Text == "final output" && status.Text == "Failed · exit 23");
+        if (stop.IsEffectivelyVisible || back.IsEffectivelyVisible) throw new Exception("Unexpected controls after exit.");
         if (picker.SelectedIndex != 1) throw new Exception("The Commands panel lost the open run on completion.");
     }
     finally { window.Close(); }
@@ -753,6 +763,7 @@ public sealed class DormantBackgroundQueue : IBackgroundTaskQueue
 public class BlockedOwnerRpc : DispatchProxy
 {
     public bool CommandFinished { get; set; }
+    public int CommandDetails;
     public static BlockedOwnerRpc? Latest { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _calls = new();
     public string Diagnostic => $"started={Started}, active={Active}, watches={Watches}, activeWatches={ActiveWatches}; calls={string.Join(';', _calls)}";
@@ -857,16 +868,25 @@ public class CommandsViewScope : DispatchProxy
         if (method?.Name == "get_DeadlineUtc") return DateTimeOffset.UtcNow.AddMinutes(1);
         if (method?.Name == "GetProviderAsync") return Client.GetProviderAsync((SunderRpcEndpointReference)args![0]!, (CancellationToken)args[1]!);
         if (method?.Name != "InvokeAsync" || (string)args![1]! != "commands") throw new Exception("Unexpected Commands call: " + method?.Name);
-        var finished = ((BlockedOwnerRpc)Client).CommandFinished;
+        var owner = (BlockedOwnerRpc)Client;
+        var finished = owner.CommandFinished;
         var rows = new[] {
             new { commandId = Earlier, sessionId = Session, workspaceId = "test", command = "earlier", state = "completed", exitCode = (int?)0 },
             new { commandId = Live, sessionId = Session, workspaceId = "test", command = "live", state = finished ? "completed" : "running", exitCode = finished ? (int?)23 : null },
         };
         if ((string)args[2]! == "list") return ValueTask.FromResult(JsonSerializer.SerializeToElement(rows));
+        if ((string)args[2]! == "stop")
+        {
+            if (((JsonElement)args[3]!).GetGuid() != Live || finished)
+                throw new Exception("Stop must address only the selected live command.");
+            owner.CommandFinished = true; // The process exited with 23 before cancellation took effect.
+            return ValueTask.FromResult(JsonSerializer.SerializeToElement(true));
+        }
         if ((string)args[2]! != "detail") throw new Exception("Unexpected Commands method.");
+        Interlocked.Increment(ref owner.CommandDetails);
         var row = rows.Single(row => row.commandId == ((JsonElement)args[3]!).GetGuid());
         var output = row.commandId == Earlier ? "earlier command" : finished ? "final output" : "output before exit";
         var item = row.commandId == Live ? row with { command = "live\nsecond line" } : row;
-        return ValueTask.FromResult(JsonSerializer.SerializeToElement(new { item, output, wasTruncated = false }));
+        return ValueTask.FromResult(JsonSerializer.SerializeToElement(new { item, output, wasTruncated = false, canStop = item.state == "running" }));
     }
 }

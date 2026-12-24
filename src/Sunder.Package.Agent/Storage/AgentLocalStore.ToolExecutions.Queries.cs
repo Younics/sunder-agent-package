@@ -77,7 +77,7 @@ public sealed partial class AgentLocalStore
             reader.GetInt64(8) != 0,
             reader.IsDBNull(9) ? null : reader.GetString(9),
             reader.IsDBNull(10) ? null : reader.GetString(10),
-            reader.IsDBNull(11) ? null : reader.GetString(11))
+            reader.IsDBNull(11) ? null : Models.ShellObservation.OriginalPresentation(reader.GetString(11)))
         {
             RequiresPromptContextRefresh = reader.GetInt64(1) == 0,
         };

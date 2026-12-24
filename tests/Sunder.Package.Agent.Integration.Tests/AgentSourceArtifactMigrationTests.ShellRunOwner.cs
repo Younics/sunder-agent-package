@@ -91,16 +91,14 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 AssertCancelled(ticket);
                 AssertCancelled(uncertainTicket);
                 Assert.Equal(AgentInputState.Cancelled, _store.GetInputReceipt(AgentLocalStore.HumanCaller, queue.RequestId)!.State);
-                var notice = Assert.IsType<AgentTurnRecord>(_store.GetTurn(commandId));
-                Assert.Equal(run.SessionId, notice.SessionId);
-                Assert.Equal(AgentMessageRole.System, notice.Role);
-                Assert.Contains($"{commandId:D} was canceled", Assert.Single(notice.Items).TextContent);
-                Assert.Contains("no confirmed final status", Assert.Single(_store.GetTurn(uncertain.Id)!.Items).TextContent);
+                Assert.Equal("Shell command canceled", CommandDetail(run.SessionId, commandId).ResultSummary);
+                Assert.Equal("Final status unavailable", CommandDetail(run.SessionId, uncertain.Id).ResultSummary);
+                Assert.Equal("Shell command canceled", CommandDetail(run.SessionId, queued.Id).ResultSummary);
                 await VerifyUnavailableCommandAsync(state, uncertain.Id, uncertainTicket);
                 Assert.Empty(await owner.Storage.State.ListKeysAsync(prefix, token));
                 var stops = reopened.Services.GetRequiredService<AgentRunStopCoordinator>();
                 Assert.Equal(AgentRunStatus.Completed, (await stops.StopAsync(run.SessionId))!.Status);
-                Assert.Equal(3, _store.ListTurns(run.SessionId).Count(AgentToolNotice.IsNotice));
+                Assert.DoesNotContain(_store.ListTurns(run.SessionId), AgentToolNotice.IsNotice);
                 Assert.Equal(initialStarts + 3, Starts);
             }
             finally
@@ -255,6 +253,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(3, (await owner.Storage.State.ListKeysAsync(prefix, token)).Count);
         }
 
+        private AgentTranscriptToolDetailRecord CommandDetail(Guid sessionId, Guid commandId)
+        {
+            var receipt = Assert.Single(_store.ListTurns(sessionId).SelectMany(turn => turn.Items),
+                item => item.Kind == AgentTurnItemKind.ToolResult && item.StructuredPayloadJson?.Contains(commandId.ToString()) == true);
+            return _store.GetTranscriptToolDetail(new(sessionId, receipt.ToolExecutionId))!;
+        }
+
         internal async Task VerifyDetachedCompletionAsync()
         {
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -280,12 +285,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
                 Assert.Equal("Live site", await client.GetStringAsync($"http://127.0.0.1:{port}/", token));
                 await File.WriteAllTextAsync(probe.Release, "finish", token);
-                while (_store.GetTurn(exit.Id) is null || _store.GetTurn(server.Id) is null)
+                while (CommandDetail(run.SessionId, exit.Id).Status != AgentToolExecutionStatus.Failed
+                    || CommandDetail(run.SessionId, server.Id).Status != AgentToolExecutionStatus.Failed)
                 {
                     await commands.ReconcileAsync(token);
                     await Task.Delay(200, token);
                 }
-                Assert.Contains("timed out", Assert.Single(_store.GetTurn(server.Id)!.Items).TextContent);
+                Assert.Contains("timed out", CommandDetail(run.SessionId, server.Id).ResultSummary);
                 Assert.Equal("launch", Assert.Single(await File.ReadAllLinesAsync(probe.Launches, token)).Trim());
                 var page = target.Calls.Last(call => call.Method == "read-command"
                     && call.Request.GetProperty("ticket").GetProperty("ticketId").GetGuid() == ticket).Response;
@@ -294,11 +300,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.False(result.GetProperty("timedOut").GetBoolean(), result.ToString());
                 Assert.Equal(23, result.GetProperty("exitCode").GetInt32());
                 Assert.Contains("untrusted-output", result.GetProperty("output").GetString());
-                var text = Assert.Single(_store.GetTurn(exit.Id)!.Items).TextContent!;
-                Assert.Contains("exited with code 23", text);
-                Assert.DoesNotContain("untrusted-output", text);
+                var detail = CommandDetail(run.SessionId, exit.Id);
+                Assert.Contains("exited with code 23", detail.ResultSummary);
+                Assert.Contains("untrusted-output", detail.OutputText);
+                Assert.DoesNotContain("untrusted-output", _store.GetToolExecutionResult(detail.ToolExecutionId!.Value)!.Content);
                 Assert.False(await commands.ReconcileAsync(token));
-                Assert.Equal(2, _store.ListTurns(run.SessionId).Count(AgentToolNotice.IsNotice));
+                Assert.DoesNotContain(_store.ListTurns(run.SessionId), AgentToolNotice.IsNotice);
             }
             finally { await StopAsync(run); }
         }

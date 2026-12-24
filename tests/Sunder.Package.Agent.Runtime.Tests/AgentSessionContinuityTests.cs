@@ -70,13 +70,22 @@ public sealed class AgentSessionContinuityTests
         Assert.NotNull(store.TryCompleteToolExecution(run, epoch, execution.ExecutionId, AgentToolExecutionStatus.Completed,
             new("shell", "Running", StructuredPayloadJson: JsonSerializer.Serialize(new { commandId = notice.Id })), "completed"));
         Assert.NotNull(store.TryTransitionRun(run, epoch, AgentRunStatus.Completed, "Done"));
-        Assert.NotNull(store.AppendToolNotice(notice, "Transcript-only update").Turn);
+        // Historical System notices remain valid transcript anchors after upgrading.
+        var legacy = store.AppendTextTurn(fixture.SessionId, AgentMessageRole.System, "Transcript-only update");
+        using (var connection = OpenDatabase(store.DatabasePath))
+        using (var update = connection.CreateCommand())
+        {
+            update.CommandText = "UPDATE AgentTurnItems SET PresentationPayloadJson = $payload WHERE TurnId = $turn;";
+            update.Parameters.AddWithValue("$payload", AgentToolNotice.Presentation);
+            update.Parameters.AddWithValue("$turn", legacy.TurnId.ToString());
+            Assert.Equal(1, update.ExecuteNonQuery());
+        }
 
         store.AppendTextTurn(fixture.SessionId, AgentMessageRole.User, "What changed?");
         var instruction = store.AppendTextTurn(fixture.SessionId, AgentMessageRole.System, "Keep this instruction.");
         fixture.StartRun();
         var full = await fixture.BuildProjectionAsync(compactContext: false);
-        Assert.DoesNotContain(full.PromptTurns, turn => turn.TurnId == notice.Id);
+        Assert.DoesNotContain(full.PromptTurns, turn => turn.TurnId == legacy.TurnId);
         Assert.Contains(full.PromptTurns, turn => turn.TurnId == instruction.TurnId);
         Assert.Single(AgentToolExchangeAnalyzer.Analyze(full.PromptTurns).Pairs);
 
@@ -87,7 +96,7 @@ public sealed class AgentSessionContinuityTests
         Assert.Equal("Keep this instruction.", Assert.Single(messages, message => message.Role == Microsoft.Extensions.AI.ChatRole.System).Text);
 
         var compact = await fixture.BuildProjectionAsync();
-        Assert.Equal(notice.Id, compact.ContextCheckpoint!.LastOmittedTurnId);
+        Assert.Equal(legacy.TurnId, compact.ContextCheckpoint!.LastOmittedTurnId);
         Assert.DoesNotContain("Transcript-only update", compact.ContextCheckpoint.SummaryText);
         Assert.Equal(compact.ContextCheckpoint.ContextCheckpointId,
             (await fixture.BuildProjectionAsync(compactContext: false)).ContextCheckpoint?.ContextCheckpointId);

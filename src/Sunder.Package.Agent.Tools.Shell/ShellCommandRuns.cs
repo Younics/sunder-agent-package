@@ -69,7 +69,38 @@ internal sealed partial class ShellCommandRuns
         if (row is null) return null;
         row = await RefreshAsync(row, token).ConfigureAwait(false);
         var command = await _journal.ReadCommandAsync(row, token).ConfigureAwait(false);
-        return command is null ? null : new(row.Item with { Command = command }, row.Output, row.WasTruncated);
+        return command is null ? null : new(row.Item with { Command = command }, row.Output, row.WasTruncated,
+            !row.IsFinal && row.TicketId is not null && row.BindingId is not null);
+    }
+
+    internal async Task<bool> StopAsync(Guid id, CancellationToken token)
+    {
+        var row = await _journal.FindAsync(id, token).ConfigureAwait(false);
+        if (row is null) return false;
+        if (row.IsFinal) return true;
+#if SUNDER_AGENT_LIVE_COMMANDS
+        if (row.TicketId is { } ticket && row.BindingId is { } binding)
+        {
+            var catalog = await _commandTargets.ListAsync(token).ConfigureAwait(false);
+            if (Issuer(row, catalog) is not { } issuer) return false;
+            try
+            {
+                await issuer.Service.CancelCommandAsync(new()
+                {
+                    TicketId = ticket, SessionId = row.Item.SessionId, WorkspaceId = row.Item.WorkspaceId, BindingId = binding,
+                }, token).ConfigureAwait(false);
+            }
+            catch (Sunder.Sdk.Rpc.SunderRpcException error) when (AgentShellCommandReservation.IsTicketUnavailable(error))
+            {
+                await RefreshLiveAsync(row, catalog, token).ConfigureAwait(false);
+                return false;
+            }
+            // Cancellation can race a natural exit. Only the issuer knows the outcome.
+            var observed = await RefreshLiveAsync(row, catalog, token).ConfigureAwait(false);
+            return observed.IsFinal && observed.Item.State != "unavailable";
+        }
+#endif
+        return false;
     }
 
     internal async Task<IReadOnlyList<ShellCommandListItem>> ListAsync(CancellationToken token)
