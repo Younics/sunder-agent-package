@@ -7,6 +7,8 @@ namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
 {
+    private static readonly string InterruptRequestsSql = ReadMigration("interrupt-requests.sql");
+
     internal Action? AfterUserTurnAdmissionCommit { get; set; }
 
     internal AgentUserTurnAdmissionResult AdmitUserTurn(AgentUserTurnAdmissionRequest request)
@@ -483,28 +485,7 @@ public sealed partial class AgentLocalStore
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            UPDATE AgentPendingPermissionRequests
-            SET Status = CASE
-                    WHEN ToolExecutionId IS NOT NULL AND EXISTS (
-                        SELECT 1 FROM AgentToolExecutions execution
-                        WHERE execution.ExecutionId = AgentPendingPermissionRequests.ToolExecutionId
-                          AND execution.Status = 'Completed') THEN 'Executed'
-                    WHEN ToolExecutionId IS NOT NULL AND EXISTS (
-                        SELECT 1 FROM AgentToolExecutions execution
-                        WHERE execution.ExecutionId = AgentPendingPermissionRequests.ToolExecutionId
-                          AND execution.Status IN ('Started', 'Failed', 'Ambiguous')) THEN 'Failed'
-                    WHEN ToolExecutionId IS NULL AND ExecutionStartedAtUtc IS NOT NULL THEN 'Failed'
-                    ELSE 'Expired'
-                END,
-                DecidedAtUtc = $now,
-                DecisionSummary = $summary,
-                ClaimLeaseExpiresAtUtc = NULL
-            WHERE RunId = $runId
-              AND SessionId = $sessionId
-              AND RunRevision = $runRevision
-              AND Status IN ('Pending', 'Claimed');
-            """;
+        command.CommandText = InterruptRequestsSql;
         command.Parameters.AddWithValue("$now", now.ToString("O"));
         command.Parameters.AddWithValue("$summary", summary);
         command.Parameters.AddWithValue("$runId", key.RunId.ToString());
