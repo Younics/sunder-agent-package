@@ -142,7 +142,8 @@ public sealed partial class AgentLocalStore
         AgentDurableRunKey runKey,
         long expectedEpoch,
         Guid turnId,
-        string content)
+        string content,
+        bool runNotice = false)
     {
         BeforeFencedTranscriptTransaction?.Invoke(AgentTranscriptMutationKind.AssistantText);
         using var connection = CreateConnection();
@@ -186,7 +187,7 @@ public sealed partial class AgentLocalStore
             previousContent = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
         }
 
-        var mutationKind = content.StartsWith(previousContent, StringComparison.Ordinal)
+        var mutationKind = !runNotice && content.StartsWith(previousContent, StringComparison.Ordinal)
             ? AgentTurnMutationKind.Append
             : AgentTurnMutationKind.Replace;
         var mutationText = mutationKind == AgentTurnMutationKind.Append
@@ -214,9 +215,14 @@ public sealed partial class AgentLocalStore
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = mutationKind == AgentTurnMutationKind.Append
-                ? "UPDATE AgentTurnItems SET TextContent = COALESCE(TextContent, '') || $content WHERE TurnId = $turnId AND SequenceNumber = 0 AND Kind = 'Text';"
-                : "UPDATE AgentTurnItems SET TextContent = $content WHERE TurnId = $turnId AND SequenceNumber = 0 AND Kind = 'Text';";
+            const string filter = " WHERE TurnId = $turnId AND SequenceNumber = 0 AND Kind = 'Text';";
+            command.CommandText = runNotice
+                ? "UPDATE AgentTurnItems SET TextContent = $content, IsError = 1, ErrorCode = $notice" + filter
+                : mutationKind == AgentTurnMutationKind.Append
+                    ? "UPDATE AgentTurnItems SET TextContent = COALESCE(TextContent, '') || $content" + filter
+                    : "UPDATE AgentTurnItems SET TextContent = $content" + filter;
+            if (runNotice)
+                command.Parameters.AddWithValue("$notice", AgentTranscriptNotice.RunErrorCode);
             command.Parameters.AddWithValue("$content", mutationText);
             command.Parameters.AddWithValue("$turnId", turnId.ToString());
             if (command.ExecuteNonQuery() != 1)

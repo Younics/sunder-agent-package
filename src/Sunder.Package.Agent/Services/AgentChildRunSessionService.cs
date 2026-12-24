@@ -1,5 +1,6 @@
 using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -94,7 +95,7 @@ public sealed class AgentChildRunSessionService(
     internal string? RenderLastAssistantText(Guid sessionId, long? revision = null)
         => _sessionService.ListTurns(sessionId)
             .Where(turn => turn.Role == AgentMessageRole.Assistant && turn.Kind == AgentTurnKind.Message
-                && (revision is null || turn.RunRevision == revision))
+                && (revision is null || turn.RunRevision == revision) && !AgentTranscriptNotice.IsNotice(turn))
             .OrderByDescending(turn => turn.CreatedAtUtc)
             .ThenByDescending(turn => turn.TurnId)
             .Select(turn => string.Join("\n\n", turn.Items

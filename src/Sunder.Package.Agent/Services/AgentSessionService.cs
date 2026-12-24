@@ -528,16 +528,13 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     internal AgentTurnRecord UpdateTextTurn(
         AgentDurableRunLease lease,
         Guid turnId,
-        string content)
+        string content,
+        bool runNotice = false)
     {
         AgentTurnWriteResult? result;
         lock (lease.SyncRoot)
         {
-            result = _store.TryUpdateTextTurn(
-                lease.Key,
-                lease.Epoch,
-                turnId,
-                content);
+            result = _store.TryUpdateTextTurn(lease.Key, lease.Epoch, turnId, content, runNotice);
             if (result is not null)
             {
                 EnqueueLeaseNotification(lease, () =>

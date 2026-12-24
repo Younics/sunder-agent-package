@@ -278,6 +278,7 @@ public sealed class AgentFailurePresentationTests
         Assert.Equal(partialTurn.TurnId, assistantTurn.TurnId);
         Assert.Equal(partialTurn.ContentRevision + 2, assistantTurn.ContentRevision);
         Assert.False(assistantTurn.IsStreaming);
+        Assert.True(AgentTranscriptNotice.IsNotice(assistantTurn));
         Assert.Equal(expectedMarkdown, RenderText(assistantTurn));
 
         var lifecycle = Assert.Single(

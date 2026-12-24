@@ -93,6 +93,45 @@ public sealed class AgentSessionContinuityTests
             (await fixture.BuildProjectionAsync(compactContext: false)).ContextCheckpoint?.ContextCheckpointId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunNoticeIsACompactionAnchorButOnlyActualAssistantTextReachesTheModel(bool replaceBlockedDraft)
+    {
+        using var fixture = ContinuityFixture.Create();
+        fixture.StartRun();
+        var store = fixture.Store;
+        var snapshot = fixture.ReadSnapshot();
+        var partial = fixture.AppendCurrentRunAssistantText("Useful draft");
+        const string message = "Provider connection interrupted";
+        var notice = replaceBlockedDraft
+            ? store.TryUpdateTextTurn(snapshot.SourceRun, snapshot.SourceRunEpoch,
+                fixture.AppendCurrentRunAssistantText("Provider").TurnId, message, runNotice: true)!.Turn
+            : store.TryAppendTextTurn(snapshot.SourceRun, snapshot.SourceRunEpoch,
+                AgentMessageRole.Assistant, message, runNotice: true)!;
+        Assert.True(AgentTranscriptNotice.IsNotice(store.GetTranscriptHeader(notice.TurnId)!));
+        Assert.NotNull(store.TryTransitionRun(snapshot.SourceRun, snapshot.SourceRunEpoch, AgentRunStatus.Failed, "Failed"));
+
+        store.AppendTextTurn(fixture.SessionId, AgentMessageRole.User, "Quote the notice.");
+        var quote = store.AppendTextTurn(fixture.SessionId, AgentMessageRole.Assistant, message);
+        fixture.StartRun();
+        var full = await fixture.BuildProjectionAsync(compactContext: false);
+        Assert.Equal(new[] { partial.TurnId, quote.TurnId },
+            full.PromptTurns.Where(turn => turn.Role == AgentMessageRole.Assistant).Select(turn => turn.TurnId));
+
+        var pipeline = new AgentPromptPreparationPipeline(new AgentSystemPromptComposer(null!));
+        var current = fixture.ReadSnapshot();
+        var messages = await pipeline.BuildPromptMessagesAsync(current.Turns, current.SourceUserTurnId, false, false,
+            DefaultCapabilities, default, current.SourceRun.RunId, current.SourceRun.RunRevision);
+        Assert.Single(messages, item => item.Text == message);
+
+        var compact = await fixture.BuildProjectionAsync();
+        Assert.Equal(notice.TurnId, compact.ContextCheckpoint!.LastOmittedTurnId);
+        Assert.Contains("Useful draft", compact.ContextCheckpoint.SummaryText);
+        Assert.DoesNotContain(message, compact.ContextCheckpoint.SummaryText);
+        Assert.Contains(compact.PromptTurns, turn => turn.TurnId == quote.TurnId);
+    }
+
     [Fact]
     public async Task ExplicitCompaction_RetainsTwoRecentUserDelimitedExchanges()
     {
