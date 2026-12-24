@@ -138,6 +138,42 @@ public sealed class ChatSnapshotHandlerTests
     }
 
     [Fact]
+    public async Task WorkspaceAgents_ResolveSharedSubagentNamesOnlyWithinTheApprovedCheckout()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateSnapshotRuntime(scope.Context);
+        using var profiles = runtime.Profiles;
+        using var changes = runtime.Changes;
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "checkout")).FullName;
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var workspace = runtime.Workspaces.CreateWorkspace("Local").WorkspaceId;
+        void SetRoot(string id) => runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new(id, workspace, root, true, 0, default, default)], [], null);
+        SetRoot("first");
+        var created = await profiles.CreateWorkspaceProfileAsync(workspace);
+        static string Scout(string id) => id[..(id.LastIndexOf('/') + 1)] + "scout";
+        var original = Scout(created.ProfileId);
+        const string source = "younics.ai.agent.subagents";
+        profiles.SaveProfile(created.ProfileId, "Planner", null, null, null, null, null, null,
+            [new("subagent", original, source), new("subagent", "global-reviewer", source)]);
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents")));
+        var json = await File.ReadAllTextAsync(path);
+        Assert.Contains("workspace:scout", json);
+        Assert.DoesNotContain(workspace, json);
+        SetRoot("second");
+        var pending = Assert.Single((await profiles.ListWorkspaceProfilesAsync(workspace)).Profiles);
+        Assert.True(WorkerModels.WorkspaceProfileId.IsReview(pending.ProfileId));
+        var approved = await profiles.ApproveWorkspaceProfileAsync(pending.ProfileId);
+        Assert.NotEqual(original, Scout(approved.ProfileId));
+        Assert.Equal([Scout(approved.ProfileId), "global-reviewer"],
+            approved.SelectableCapabilityAssignments!.Select(a => a.CapabilityId));
+        Assert.Throws<AgentProfileOperationException>(() =>
+            profiles.SaveProfile(approved.ProfileId, "Planner", null, null, null, null, null, null,
+                [new("subagent", original, source)]));
+        Assert.Equal(json, await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
     public async Task WorkspaceAgents_BoundDiscoveryAndRejectMalformedOrPrivilegedFilesBeforeReview()
     {
         using var scope = RegressionTestPackageScope.Create();

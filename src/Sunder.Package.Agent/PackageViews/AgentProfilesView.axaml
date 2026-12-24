@@ -214,10 +214,11 @@
   </UserControl.Styles>
 
   <Border Classes="profile-shell">
-    <Grid x:Name="ProfileAdaptiveLayout"
-          RowDefinitions="Auto,*"
-          ColumnDefinitions="360,*"
-          ColumnSpacing="4">
+    <Grid x:Name="ProfileAdaptiveLayout" RowDefinitions="Auto,*" ColumnSpacing="4">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MaxWidth="360" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
       <Border x:Name="ProfileRuntimeNoticeBanner"
               Grid.Row="0"
               Grid.ColumnSpan="2"
@@ -235,22 +236,16 @@
         <Grid RowDefinitions="Auto,*,Auto">
           <Border Grid.Row="0"
                   Classes="profile-pane-header">
-            <Grid ColumnDefinitions="*,Auto"
-                  RowDefinitions="Auto,Auto"
-                  ColumnSpacing="12"
-                  RowSpacing="8">
-              <TextBlock Grid.Column="0"
-                         Classes="profile-title"
-                         Text="Agents"
-                         VerticalAlignment="Center" />
-              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                <Button Classes="secondary-action compact-action" IsVisible="{Binding CanCreateHere}"
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+              <TextBlock Classes="profile-title" Text="Agents" VerticalAlignment="Center" />
+              <WrapPanel Grid.Column="1" HorizontalAlignment="Right" ItemSpacing="6" LineSpacing="6">
+                <Button Classes="secondary-action compact-action" Padding="7,0" IsVisible="{Binding CanCreateHere}"
                         Content="+ Workspace" Command="{Binding CreateWorkspaceProfileCommand}"
                         ToolTip.Tip="Create an agent in .sunder/agents" />
-                <Button Classes="secondary-action compact-action"
+                <Button Classes="secondary-action compact-action" Padding="7,0"
                         Content="+ Global" Command="{Binding CreateProfileCommand}"
                         ToolTip.Tip="Create an agent for all workspaces" />
-              </StackPanel>
+              </WrapPanel>
             </Grid>
           </Border>
 

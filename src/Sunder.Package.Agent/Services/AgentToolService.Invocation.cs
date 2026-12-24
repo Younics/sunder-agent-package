@@ -102,7 +102,7 @@ public sealed partial class AgentToolService
         lock (_workspaceService.GetExecutionContextSyncRoot(workspace.WorkspaceId))
         {
             // Readiness and Shell reservation can both outlive a file approval.
-            if (profile is not null && WorkspaceProfileId.IsScoped(profile.ProfileId)
+            if (profile is not null && WorkspaceProfileId.IsBound(profile.ProfileId)
                 && (ResolveProfile(profile.ProfileId) is not { } current
                     || CreateGeneration("agent", profile) != CreateGeneration("agent", current)))
                 return ValueTask.FromResult(contextChangedResult);

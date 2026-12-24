@@ -55,7 +55,8 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         _listDetail = new KeyedAdaptiveListDetailState<string, SubagentRecord>(
             Subagents,
             static subagent => subagent.SubagentId,
-            keyComparer: StringComparer.OrdinalIgnoreCase);
+            keyComparer: StringComparer.OrdinalIgnoreCase,
+            itemComparer: new SubagentSnapshotComparer());
         _listDetail.SelectionChanging += OnSubagentSelectionChanging;
         _listDetail.PropertyChanged += OnListDetailPropertyChanged;
         _runtimeRefresh = new SerializedRefreshLoop(ReloadAsync, ReportRuntimeRefreshFailure);
@@ -286,7 +287,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         var request = _requests.Begin(ListRefreshChannel, linkedCancellation.Token);
         try
         {
-            var subagents = await _gateway.ListSubagentsAsync(request.CancellationToken)
+            var editor = await _gateway.LoadEditorAsync(request.CancellationToken)
                 .WaitAsync(request.CancellationToken);
             await _uiDispatcher.InvokeAsync(() =>
             {
@@ -295,7 +296,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                     return;
                 }
 
-                _listDetail.Reconcile(subagents);
+                ApplyEditor(editor);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (request.CancellationToken.IsCancellationRequested)
@@ -431,7 +432,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         await RunOnUiThreadAsync(() =>
         {
             subagent = SelectedSubagent;
-            if (subagent is null)
+            if (subagent is null || IsMutating)
             {
                 return;
             }
@@ -558,6 +559,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         NotifyDescriptionStateChanged();
         DeleteSubagentCommand.NotifyCanExecuteChanged();
         CreateSubagentCommand.NotifyCanExecuteChanged();
+        CreateWorkspaceSubagentCommand.NotifyCanExecuteChanged();
         BackToSubagentListCommand.NotifyCanExecuteChanged();
     }
 
@@ -640,6 +642,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         if (e.PropertyName == nameof(KeyedAdaptiveListDetailState<string, SubagentRecord>.SelectedItem))
         {
             OnPropertyChanged(nameof(SelectedSubagent));
+            NotifyScopeChanged();
             OnPropertyChanged(nameof(HasSelectedSubagent));
             OnPropertyChanged(nameof(IsDirty));
             if (_listDetail.IsExistingDetail && SelectedSubagent is { } selected)
@@ -663,6 +666,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
     {
         _requests.Invalidate(MutationChannel);
         _operation.CancelCurrent();
+        FlushDeferredRefresh();
     }
 
     private void ShowSubagentListFromUserIntent()

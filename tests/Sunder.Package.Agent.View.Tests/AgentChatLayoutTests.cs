@@ -114,10 +114,14 @@ public sealed class AgentChatLayoutTests
             await Layout();
             Assert.Empty(Rows());
             await Click(Picker());
+            await Click(Rows().Single(r => AutomationProperties.GetName(r) == "Reviewer, Workspace"));
+            Assert.Equal(local.ProfileId, model.SelectedProfile?.ProfileId);
+            await Click(Picker());
             model.SelectedWorkspace = model.Workspaces.Single(w => w.WorkspaceId == other);
             await WaitUntilAsync(() => !model.HasWorkspaceAgents && model.SelectedSession?.Session.WorkspaceId == other);
             await Layout();
             Assert.Empty(Rows());
+            Assert.Contains(profiles.ListProfiles(), p => p.ProfileId == model.SelectedProfile?.ProfileId);
             var flat = Assert.IsAssignableFrom<ComboBox>(Picker());
             Assert.Equal(2, flat.Items.Count);
             Assert.Same(model.SelectedProfile, flat.SelectedItem);

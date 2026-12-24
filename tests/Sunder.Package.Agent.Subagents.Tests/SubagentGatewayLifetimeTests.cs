@@ -50,6 +50,9 @@ public sealed class SubagentGatewayLifetimeTests
     {
         internal static NullOwnerClient Instance { get; } = new();
 
+        public ValueTask<SunderContent> EditorAsync(CancellationToken token) => ManagementAsync(token);
+        public ValueTask<SunderContent> ChangeWorkspaceAsync(WorkspaceSubagentChange change, CancellationToken token) => Unavailable();
+
         public ValueTask<SunderContent> ManagementAsync(CancellationToken cancellationToken = default)
             => Unavailable();
 

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -6,6 +5,8 @@ using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
+using Sunder.Package.Agent.Shared.Storage;
+using static Sunder.Package.Agent.Shared.Storage.WorkspaceAgentDirectory;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -13,16 +14,10 @@ public sealed partial class AgentLocalStore
 {
     private readonly object _workspaceAgentWrites = new();
 
-    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private string ApprovalDirectory => Path.Combine(Path.GetDirectoryName(DatabasePath)!, "workspace-agents");
     private string Approval(string id) => Path.Combine(ApprovalDirectory, Digest(Encoding.UTF8.GetBytes(id)));
     private static string Prefix(AgentWorkspacePathRecord path) =>
-        $"workspace:{path.WorkspaceId}:{Digest(Encoding.UTF8.GetBytes(path.PathId + "\n" + path.HostPath))[..24]}/";
-
-    private static bool ValidSlug(string slug) => slug.Length is >= 1 and <= 64 && char.IsAsciiLetterOrDigit(slug[0])
-        && slug.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_')
-        && slug is not ("con" or "aux" or "prn" or "nul")
-        && !(slug.Length == 4 && slug[..3] is "com" or "lpt" && char.IsAsciiDigit(slug[3]));
+        WorkspaceAgentDirectory.Prefix(path.WorkspaceId, path.PathId, path.HostPath);
 
     private static AgentWorkspacePathRecord? AgentRoot(AgentWorkspaceRecord? workspace)
         => workspace is null ? null : AgentRoot(workspace.Paths);
@@ -95,15 +90,20 @@ public sealed partial class AgentLocalStore
         }
     }
 
-    // Exact-ID lookup must enforce the same limits and filename spelling as
-    // discovery, including after a case-only rename on a case-insensitive disk.
-    private static void CheckEntry(WorkspaceAgentDirectory directory, string name, bool create = false)
+    // A durable admission can outlive the originating Subagents RPC. Keep its
+    // immutable history, but require the approved source bytes at execution.
+    internal bool CurrentWorkspaceChild(string id, SqliteTransaction? transaction = null)
     {
-        var names = directory.Names().ToArray();
-        if (names.Length > (create ? 255 : 256)
-            || names.Count(n => n.EndsWith(".json", StringComparison.Ordinal)) > (create ? 31 : 32)
-            || names.Contains(name, StringComparer.Ordinal) == create)
-            throw new InvalidDataException();
+        try
+        {
+            var parts = id.Split(':');
+            if (parts.Length != 4 || parts[3].Length != 81 || parts[3][64] != '-') return false;
+            var (root, _, name) = Locate(id["subagent-".Length..id.LastIndexOf(':')], transaction);
+            using var directory = new WorkspaceAgentDirectory(root.HostPath, false, subagents: true);
+            directory.CheckEntry(name);
+            return Digest(directory.Read(name)) == parts[3][..64];
+        }
+        catch (Exception error) when (FileError(error)) { return false; }
     }
 
     private static WorkspaceAgentFile ParseAgent(byte[] bytes)
@@ -111,7 +111,8 @@ public sealed partial class AgentLocalStore
         var file = JsonSerializer.Deserialize<WorkspaceAgentFile>(bytes, WorkspaceAgentFile.Options);
         if (file is null || string.IsNullOrWhiteSpace(file.DisplayName) || file.DisplayName.Length > 128
             || file.DisplayName.Any(char.IsControl) || file.Capabilities is { Length: > 128 }
-            || file.Capabilities?.Any(c => c is null || string.IsNullOrWhiteSpace(c.Kind) || string.IsNullOrWhiteSpace(c.CapabilityId)) == true)
+            || file.Capabilities?.Any(c => c is null || string.IsNullOrWhiteSpace(c.Kind) || string.IsNullOrWhiteSpace(c.CapabilityId)
+                || WorkspaceAgentFile.IsLocalSubagent(c) && !ValidSlug(c.CapabilityId[WorkspaceAgentFile.Local.Length..])) == true)
             throw new InvalidDataException();
         foreach (var json in new[] { file.ChatModelSettingsJson, file.BehaviorLoopSettingsJson })
             if (json is not null && JsonSerializer.Deserialize<JsonElement>(json, WorkspaceAgentFile.Options).ValueKind != JsonValueKind.Object)
@@ -135,7 +136,7 @@ public sealed partial class AgentLocalStore
         return new(id, file.DisplayName, file.Description, file.Instructions, file.ChatProviderId, file.ChatModelId,
             file.EmbeddingProviderId, file.EmbeddingModelId, time, time,
             AgentProfileService.BuildModelBindings(id, file.ChatProviderId, file.ChatModelId, file.ChatModelSettingsJson,
-                file.EmbeddingProviderId, file.EmbeddingModelId, null, time), file.Capabilities ?? [],
+                file.EmbeddingProviderId, file.EmbeddingModelId, null, time), file.ResolveCapabilities(id),
             file.BehaviorLoopId, file.BehaviorLoopSourceId, file.BehaviorLoopSettingsJson);
     }
 
@@ -160,7 +161,7 @@ public sealed partial class AgentLocalStore
             if (!editor && WorkspaceProfileId.IsReview(id)) return null;
             var (root, canonical, name) = Locate(id, transaction);
             using var directory = new WorkspaceAgentDirectory(root.HostPath, false);
-            CheckEntry(directory, name);
+            directory.CheckEntry(name);
             var profile = ReadAgent(directory.Read(name), canonical);
             return profile.ProfileId == id ? profile : null;
         }
@@ -174,7 +175,7 @@ public sealed partial class AgentLocalStore
         {
             var (root, canonical, name) = Locate(id);
             using var directory = new WorkspaceAgentDirectory(root.HostPath, false);
-            CheckEntry(directory, name);
+            directory.CheckEntry(name);
             if (!WorkspaceProfileId.IsReview(id) || ReadAgent(directory.Read(name), canonical).ProfileId != id)
                 throw new InvalidDataException();
             var stamp = Approval(canonical);
@@ -205,7 +206,7 @@ public sealed partial class AgentLocalStore
         {
             var (root, canonical, name) = Locate(id);
             using var directory = new WorkspaceAgentDirectory(root.HostPath, create);
-            CheckEntry(directory, name, create);
+            directory.CheckEntry(name, create);
             var original = create ? null : directory.Read(name);
             if (original is null ? id != canonical : ReadAgent(original, canonical).ProfileId != id)
                 throw new AgentProfileOperationException("This file changed. Refresh Agents and review it before saving.");
@@ -216,9 +217,13 @@ public sealed partial class AgentLocalStore
                 ResetWorkspaceAccess(canonical, stamp);
                 return;
             }
+            var scope = Prefix(root);
+            var capabilities = NormalizeSelectableAssignments(profile).Select(a =>
+                WorkspaceAgentFile.IsLocalSubagent(a) && a.CapabilityId.StartsWith(scope, StringComparison.Ordinal)
+                    ? a with { CapabilityId = WorkspaceAgentFile.Local + a.CapabilityId[scope.Length..] } : a).ToArray();
             var file = new WorkspaceAgentFile(profile.DisplayName, profile.Description, profile.Instructions, profile.ChatProviderId,
                 profile.ChatModelId, profile.ModelBindings?.FirstOrDefault(b => b.CapabilityKind == AgentModelCapabilityKinds.Chat)?.SettingsJson,
-                profile.EmbeddingProviderId, profile.EmbeddingModelId, NormalizeSelectableAssignments(profile).ToArray(),
+                profile.EmbeddingProviderId, profile.EmbeddingModelId, capabilities,
                 profile.BehaviorLoopId, profile.BehaviorLoopSourceId, profile.BehaviorLoopSettingsJson);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(file, WorkspaceAgentFile.Options);
             if (bytes.Length > 65536 || string.IsNullOrWhiteSpace(file.DisplayName) || file.DisplayName.Length > 128

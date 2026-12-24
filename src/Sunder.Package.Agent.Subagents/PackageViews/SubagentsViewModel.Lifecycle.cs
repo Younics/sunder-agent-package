@@ -43,6 +43,13 @@ public sealed partial class SubagentsViewModel
         }
 
         await ReloadAsync(cancellationToken);
+        // An initial change-stream reset must not cancel the read that warmup awaits.
+        await RunOnUiThreadAsync(() =>
+        {
+            _initialized = true;
+            FlushDeferredRefresh();
+        });
+        await _runtimeRefresh.WhenIdle.WaitAsync(cancellationToken);
         Task detailLoad = Task.CompletedTask;
         await RunOnUiThreadAsync(() => detailLoad = _currentDetailLoad);
         await detailLoad.WaitAsync(cancellationToken);

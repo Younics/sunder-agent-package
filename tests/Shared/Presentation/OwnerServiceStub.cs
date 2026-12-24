@@ -12,6 +12,7 @@ namespace Sunder.Package.Agent.Tests;
 // replacement transport. Their common stub implements the real generated interface.
 internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, IAgentOwnerResources, AgentServices.IAgentProfileService
 {
+    public Task InvalidateWorkspaceSelectionAsync(CancellationToken token) => Task.CompletedTask;
     public virtual AgentTransportProfile TransportProfile => AgentTransportProfile.StandardFallback;
     public virtual ValueTask<AgentTransportProfile> GetTransportProfileAsync(CancellationToken cancellationToken)
         => ValueTask.FromResult(TransportProfile);

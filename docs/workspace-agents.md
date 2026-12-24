@@ -1,4 +1,4 @@
-# Workspace agent files
+# Workspace agents and subagents
 
 Use **Agents → + Workspace** to create a profile for the current project.
 Configure the model, instructions and tools as usual, then choose **Save**.
@@ -49,16 +49,48 @@ packages. Keep keys, tokens and other secrets out of every field. The file
 cannot set profile identity, internal status, workspace bindings or permission
 grants. Duplicate and unknown properties are rejected.
 
+## Share a subagent
+
+Open **Subagents → + Workspace** or save a file such as
+`.sunder/subagents/scout.json` in the project's default host folder:
+
+```json
+{
+  "displayName": "Scout",
+  "description": "Trace gameplay code and report where it is used.",
+  "instructions": "Give file and line references. Flag anything you could not verify."
+}
+```
+
+Open **Subagents** and choose **Scout** under **Workspace**. Review the
+instructions, model and capabilities in the same editor you use for global
+subagents. **Save** approves this version for the current workspace. A description
+is required for delegation and can contain up to 2,048 characters. The optional
+`chatProviderId`, `chatModelId`, `chatModelSettingsJson` and `capabilities`
+fields work as above. Leave out the chat binding to inherit the parent's model.
+Subagent files cannot set a behavior loop, an embedding override or nested
+subagent assignments.
+
+To use Scout, select it in the parent agent's capabilities with a behavior loop
+that supports delegation. The parent can then delegate work in this workspace.
+When both files are in the project, the agent file records the assignment as
+`{"kind":"subagent","capabilityId":"workspace:scout","sourceId":"younics.ai.agent.subagents"}`.
+This points to `scout.json` in the same checkout. Each user reviews and approves
+both files locally. A global parent stores the assignment for this workspace only.
+
+The chat picker only lists agents. Global subagents stay in the Subagents
+package's own local storage. Switching projects leaves them available.
+
 ## Location and trust
 
-- Sunder reads direct children of `.sunder/agents` under the workspace's
+- Sunder reads direct children of `.sunder/agents` and `.sunder/subagents` under the workspace's
   default **host** folder, even for Docker. Without a marked default, the
   first folder in workspace order is used. Opening Agents does not create
   directories. Application-wide agents remain in the local Agent database.
 - Use lowercase names such as `reviewer.json` or `build-helper.json`. The stem
   is 1–64 ASCII letters, digits, hyphens or underscores and starts with a
   letter or digit. Avoid reserved device names. Each file can be up to 64 KiB.
-  Keep at most 32 `.json` files and 256 total entries in the directory. If
+  Keep at most 32 `.json` files and 256 total entries in each directory. If
   the encoded profiles exceed the editor response limit, the list displays
   a warning so you can reduce file sizes.
   Use regular files with one link. Links and reparse points along the path
@@ -67,9 +99,9 @@ grants. Duplicate and unknown properties are rejected.
   the filename. Changing the display name preserves that identity. Moving
   the file or changing the workspace folder can require a fresh approval.
 - Enabling a file approves the exact file bytes for that identity. The approval
-  is stored separately in local Agent storage. A checkout cannot carry it to
+  is stored separately in the owning package's local storage. A checkout cannot carry it to
   another user. An externally edited file becomes unavailable for new runs
-  until reviewed. Reopen Agents to refresh the file list. If the file changes
+  until reviewed. Reopen Agents or Subagents to refresh the file list. If the file changes
   while you review it, review the new contents before enabling it.
 - Files created or saved in the editor are approved as part of that action.
   As with global agents, Sunder includes approved instructions as standing

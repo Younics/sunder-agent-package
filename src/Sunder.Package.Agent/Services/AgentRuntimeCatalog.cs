@@ -51,7 +51,16 @@ public sealed partial class AgentRuntimeCatalog(
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
     public async ValueTask<AgentWorkspaceRecord?> GetWorkspaceAsync(string workspaceId, CancellationToken cancellationToken = default)
-        => await workspaces.GetWorkspaceAsync(workspaceId, cancellationToken).ConfigureAwait(false);
+    {
+        if (workspaceId == AgentDelegationProtocol.SelectedWorkspace)
+        {
+            var selected = await sessions.Store.SelectionState.GetValueAsync(WorkspaceProfileId.SelectionKey, cancellationToken)
+                .ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(selected)) return null;
+            workspaceId = selected;
+        }
+        return await workspaces.GetWorkspaceAsync(workspaceId, cancellationToken).ConfigureAwait(false);
+    }
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
     public ValueTask<AgentProfileRecord?> GetSessionProfileAsync(Guid sessionId, CancellationToken cancellationToken = default)
@@ -206,6 +215,9 @@ public sealed partial class AgentRuntimeCatalog(
         void Profile(string id) => Publish(next => new AgentProfileCatalogEvent(next, id));
         void Activity(Guid id, AgentRunActivityUpdate activity) => Publish(next => new AgentRunActivityCatalogEvent(next, id, activity));
         void Reset(Guid _) => Publish(next => new AgentRuntimeCatalogResetEvent(next));
+        void Workspace() => Reset(Guid.Empty);
+        profiles.WorkspaceSelectionChanged += Workspace;
+        workspaces.WorkspacesChanged += Workspace;
         Publish(next => new AgentRuntimeCatalogResetEvent(next));
         sessions.SessionChanged += Session;
         sessions.TurnChanged += Turn;
@@ -223,6 +235,8 @@ public sealed partial class AgentRuntimeCatalog(
         }
         finally
         {
+            profiles.WorkspaceSelectionChanged -= Workspace;
+            workspaces.WorkspacesChanged -= Workspace;
             sessions.SessionChanged -= Session;
             sessions.TurnChanged -= Turn;
             sessions.TranscriptReset -= Reset;

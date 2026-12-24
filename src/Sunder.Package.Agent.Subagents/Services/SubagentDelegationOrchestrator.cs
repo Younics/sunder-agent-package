@@ -46,7 +46,9 @@ internal sealed class SubagentDelegationOrchestrator(
             return preparationFailure!.ToolResult;
         }
 
-        if (!TryResolveSubagent(environment!.ParentProfile, task, SubagentConstants.TaskToolId, out var subagent, out var resolutionFailure))
+        var enabled = await _descriptors.ListEnabledAsync(environment.ParentProfile, context.Workspace?.WorkspaceId, false, cancellationToken)
+            .ConfigureAwait(false);
+        if (!TryResolveSubagent(enabled, task, SubagentConstants.TaskToolId, out var subagent, out var resolutionFailure))
         {
             return resolutionFailure!.ToolResult;
         }
@@ -83,11 +85,13 @@ internal sealed class SubagentDelegationOrchestrator(
             return _permissionStatusAdapter.CreateError(SubagentConstants.DelegateTasksToolId,
                 "This parent run does not support background delegation.", "subagent-background-unavailable");
         }
+        var enabled = await _descriptors.ListEnabledAsync(environment.ParentProfile, context.Workspace?.WorkspaceId, false, cancellationToken)
+            .ConfigureAwait(false);
         var resolvedTasks = new List<(SubagentTaskRequest Request, SubagentRecord Subagent)>(batch.Tasks.Count);
         foreach (var task in batch.Tasks)
         {
             if (!TryResolveSubagent(
-                    environment!.ParentProfile,
+                    enabled,
                     task,
                     SubagentConstants.DelegateTasksToolId,
                     out var subagent,
@@ -130,18 +134,18 @@ internal sealed class SubagentDelegationOrchestrator(
     }
 
     private bool TryResolveSubagent(
-        AgentProfileRecord parentProfile,
+        IReadOnlyList<SubagentRecord> enabled,
         SubagentTaskRequest request,
         string resultToolId,
         out SubagentRecord? subagent,
         out SubagentTaskResult? failure)
     {
-        subagent = _descriptors.ResolveEnabledSubagent(parentProfile, request.SubagentType, requireUsable: false);
+        subagent = SubagentDescriptorSchema.ResolveEnabledSubagent(enabled, request.SubagentType);
         if (subagent is null)
         {
             failure = _permissionStatusAdapter.CreateTaskFailure(
                 resultToolId,
-                $"Subagent '{request.SubagentType}' is not enabled for this profile.",
+                $"Subagent '{request.SubagentType}' is not enabled for this profile or its name is ambiguous. Use an enabled subagent ID.",
                 "subagent-not-enabled");
             return false;
         }

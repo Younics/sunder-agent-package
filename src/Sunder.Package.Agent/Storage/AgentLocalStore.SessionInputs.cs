@@ -270,6 +270,9 @@ public sealed partial class AgentLocalStore
         {
             while (reader.Read()) inputs.Add((Guid.Parse(reader.GetString(0)), reader.GetString(1), reader.GetString(2), Guid.Parse(reader.GetString(3))));
         }
+        if (inputs.Count != 0 && WorkspaceProfileId.IsChild(run.ProfileId)
+            && !EnabledForInput(transaction, run.ProfileId, run.WorkspaceId))
+            throw new AgentUserTurnAdmissionException("The workspace subagent changed before steering could be delivered.");
         if (inputs.Any(i => IsSubmissionPackageId(i.Caller)) && !EnabledForInput(transaction, run.ProfileId, run.WorkspaceId))
         {
             RevokeWorkspaceGrants(transaction, run.ProfileId);

@@ -59,7 +59,8 @@ internal sealed class AgentRunPreparationService(
             return Failed("The selected session belongs to a different workspace.");
         }
 
-        if (!WorkspaceProfileId.Allows(profileId, workspace.WorkspaceId))
+        if (!WorkspaceProfileId.Allows(profileId, workspace.WorkspaceId)
+            || WorkspaceProfileId.IsChild(profileId) && (session.ParentSessionId is null || session.ProfileId != profileId))
             return Failed("Select an enabled agent for this workspace.");
         var profile = ResolveProfile(profileId);
         if (profile is null)

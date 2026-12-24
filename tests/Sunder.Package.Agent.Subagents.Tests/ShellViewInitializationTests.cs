@@ -32,8 +32,10 @@ public sealed class ShellViewInitializationTests
     private static SunderRpcOffsetDateTime RpcTimestamp(DateTimeOffset value)
         => new(value.ToString("O", CultureInfo.InvariantCulture));
 
-    [Fact]
-    public async Task SubagentsViewModel_ConstructionIsColdAndInitializationIsShared()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubagentsViewModel_ConstructionIsColdAndInitializationIsShared(bool resetDuringInitialRead)
     {
         var gateway = new BlockingSubagentGateway();
         using var viewModel = new SubagentsViewModel(gateway);
@@ -47,11 +49,17 @@ public sealed class ShellViewInitializationTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledWait);
         Assert.Equal(1, gateway.ListCount);
+        if (resetDuringInitialRead)
+        {
+            gateway.ChangeWorkspace();
+            gateway.ChangeWorkspace();
+        }
         gateway.ReleaseList.TrySetResult();
-        await warmup;
+        await warmup.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(resetDuringInitialRead, viewModel.CanCreateHere);
         await viewModel.InitializeAsync();
 
-        Assert.Equal(1, gateway.ListCount);
+        Assert.Equal(resetDuringInitialRead ? 2 : 1, gateway.ListCount);
     }
 
     [Fact]
@@ -402,6 +410,7 @@ public sealed class ShellViewInitializationTests
     private sealed class BlockingSubagentGateway : ISubagentManagementGateway
     {
         private int _listCount;
+        private string? _scope;
 
         public int ListCount => Volatile.Read(ref _listCount);
         public TaskCompletionSource ListStarted { get; } =
@@ -409,10 +418,18 @@ public sealed class ShellViewInitializationTests
         public TaskCompletionSource ReleaseList { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public event Action? SubagentsChanged
+        public event Action? SubagentsChanged;
+
+        public void ChangeWorkspace()
         {
-            add { }
-            remove { }
+            _scope = "workspace:game:root/";
+            SubagentsChanged?.Invoke();
+        }
+
+        public async Task<SubagentProjection> LoadEditorAsync(CancellationToken token)
+        {
+            var scope = _scope;
+            return new(Subagents: await ListSubagentsAsync(token), CreationScope: scope);
         }
 
         public event Action? CatalogChanged
@@ -1067,6 +1084,8 @@ public sealed class ShellViewInitializationTests
 
     private abstract class SubagentManagementClientStub : SubagentManagementServices.ISubagentsManagementService
     {
+        public ValueTask<SunderContent> EditorAsync(CancellationToken token) => ManagementAsync(token);
+        public ValueTask<SunderContent> ChangeWorkspaceAsync(WorkspaceSubagentChange change, CancellationToken token) => Unavailable();
         public virtual ValueTask<SunderContent> ManagementAsync(CancellationToken cancellationToken = default) => Unavailable();
         public virtual ValueTask<SunderContent> ProviderModelsAsync(string providerId, CancellationToken cancellationToken = default) => Unavailable();
         public virtual ValueTask<SunderContent> RuntimeCatalogAsync(CancellationToken cancellationToken = default) => Unavailable();

@@ -321,7 +321,7 @@ public sealed partial class AgentProfilesViewModel
             return new(file.DisplayName, file.Description ?? "", file.Instructions ?? "",
                 new(file.ChatProviderId, file.ChatModelId, file.ChatModelSettingsJson),
                 new(file.EmbeddingProviderId, file.EmbeddingModelId),
-                file.BehaviorLoopId, file.BehaviorLoopSourceId, file.Capabilities ?? []);
+                file.BehaviorLoopId, file.BehaviorLoopSourceId, file.ResolveCapabilities(profile.ProfileId));
         var chatBinding = FindModelBinding(profile, AgentModelCapabilityKinds.Chat);
         var embeddingBinding = FindModelBinding(profile, AgentModelCapabilityKinds.Embedding);
         return new ProfileEditorDraft(

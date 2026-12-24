@@ -217,7 +217,6 @@ public sealed class AgentExtensionInvocationRetirementTests
             new SubagentRequestParser(),
             permissionAdapter);
         var coordinator = new SubagentChildRunCoordinator(
-            runtimeCatalogs,
             bindings.Providers<IChildRunExecutorService>(),
             descriptors,
             permissionAdapter,

@@ -102,6 +102,13 @@ internal sealed record SubagentSaveRequest(
     string? ChatModelSettingsJson);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal enum WorkspaceSubagentOperation { Create, Approve, Save, Delete }
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+internal sealed record WorkspaceSubagentChange(WorkspaceSubagentOperation Operation, string ScopeOrId,
+    string? ExpectedDigest = null, SubagentSaveRequest? Settings = null);
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum SubsessionPageDirection
 {
     Recent,
@@ -132,7 +139,9 @@ internal sealed record SubagentProjection(
     AgentTranscriptToolDetailRecord? ToolDetail = null,
     AgentCompactTranscriptPage? CompactTranscript = null,
     AgentTranscriptActivityMembersPage? ActivityMembers = null,
-    IReadOnlyList<SubsessionRunActivity>? Activities = null);
+    IReadOnlyList<SubsessionRunActivity>? Activities = null,
+    string? CreationScope = null,
+    string? WorkspaceWarning = null);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum SubagentChangeKind

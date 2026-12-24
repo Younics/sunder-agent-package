@@ -235,7 +235,7 @@ public sealed partial class AgentToolService
             return null;
         }
 
-        if (WorkspaceProfileId.IsScoped(context.ProfileId)
+        if (WorkspaceProfileId.IsBound(context.ProfileId)
             && (!WorkspaceProfileId.Allows(context.ProfileId, context.Workspace?.WorkspaceId)
                 || context.SessionId is not { } id || _sessionService.GetSession(id)?.WorkspaceId != context.Workspace!.WorkspaceId))
             return null;

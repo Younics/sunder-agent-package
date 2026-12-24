@@ -40,6 +40,8 @@
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentToolMedia.cs" Link="Services\AgentToolMedia.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Storage\SqliteWalCheckpointMaintenance.cs"
               Link="Storage\SqliteWalCheckpointMaintenance.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Storage\WorkspaceAgentDirectory.cs"
+             Link="Storage\WorkspaceAgentDirectory.cs" />
     <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderErrorDiagnosticExtractor.cs"
              Link="Services\ProviderErrorDiagnosticExtractor.cs" />
   </ItemGroup>

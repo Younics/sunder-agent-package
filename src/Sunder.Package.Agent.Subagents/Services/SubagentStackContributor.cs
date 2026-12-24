@@ -323,7 +323,8 @@ internal sealed partial class SubagentStackContributor(
         try
         {
             payload = JsonSerializer.Deserialize<SubagentStackPayload>(fragment.JsonPayload, JsonOptions);
-            if (payload is null || string.IsNullOrWhiteSpace(payload.SubagentId) || string.IsNullOrWhiteSpace(payload.DisplayName))
+            if (payload is null || string.IsNullOrWhiteSpace(payload.SubagentId) || SubagentRecord.IsScoped(payload.SubagentId)
+                || string.IsNullOrWhiteSpace(payload.DisplayName))
             {
                 warnings.Add($"Stack fragment '{fragment.FragmentId}' does not contain a valid subagent payload.");
                 payload = null;

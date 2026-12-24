@@ -197,12 +197,12 @@ public sealed class HistorySearchPresentationTests
 
     private static ServiceProvider CreateServices(
         RegressionTestPackageScope scope,
-        AgentServices.IAgentRuntimeService runtime)
+        PresentationHistoryRuntimeClient runtime)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IPackageContext>(scope.Context);
-        services.AddSingleton(runtime);
         services.AddSingleton<AgentServices.IAgentRuntimeService>(runtime);
+        services.AddSingleton<AgentServices.IAgentProfileService>(runtime);
         services.AddSingleton(new AgentAppRuntimeGateway(runtime));
         services.AddSingleton<IPackageShellViewService, PresentationShellViewService>();
         services.AddSingleton<IPackageNotificationService>(NullPackageNotificationService.Instance);

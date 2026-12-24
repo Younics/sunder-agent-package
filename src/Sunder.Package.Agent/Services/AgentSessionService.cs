@@ -48,7 +48,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     {
         workspaceId = ResolveWorkspaceId(parentSessionId, workspaceId);
         if (!WorkspaceProfileId.Allows(profileId, workspaceId)
-            || WorkspaceProfileId.IsScoped(profileId) && _store.GetProfile(profileId!) is null)
+            || WorkspaceProfileId.IsChild(profileId) && parentSessionId is null
+            || WorkspaceProfileId.IsBound(profileId) && _store.GetProfile(profileId!) is null)
             throw new AgentSessionOperationException("Select an enabled agent for this workspace.");
         var session = _store.CreateSession(title, parentSessionId, rootSessionId, parentRunId, parentRunRevision, parentToolCallId, taskId, profileId, behaviorLoopId, agentKind, workspaceId);
         NotifySessionChanged(session.SessionId);

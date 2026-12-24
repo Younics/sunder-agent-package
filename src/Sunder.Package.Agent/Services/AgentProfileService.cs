@@ -53,6 +53,15 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
     public event Action<string>? ProfileChanged;
 
     public event Action? SelectableCapabilitiesChanged;
+    internal event Action? WorkspaceSelectionChanged;
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public Task InvalidateWorkspaceSelectionAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        WorkspaceSelectionChanged?.Invoke();
+        return Task.CompletedTask;
+    }
 
     public IReadOnlyList<AgentProfileRecord> ListProfiles() => _store.ListProfiles();
 

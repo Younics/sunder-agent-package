@@ -186,6 +186,8 @@ public sealed partial class AgentLocalStore
                 ?? throw new InvalidOperationException("The delegating session is no longer available.");
             EnsureSessionMatchesWorkspace(connection, transaction, parentSession.SessionId, request.WorkspaceId);
             var profile = request.ChildProfile with { IsInternal = true };
+            if (!EnabledForInput(transaction, profile.ProfileId, request.WorkspaceId))
+                throw new InvalidOperationException("The workspace subagent changed before admission.");
             SaveProfile(connection, transaction, profile);
             if (child is null)
                 child = CreateSession(connection, transaction,

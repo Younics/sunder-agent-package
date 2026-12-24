@@ -1,5 +1,6 @@
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Shared.Presentation;
+using Sunder.Package.Agent.Subagents.Models;
 
 namespace Sunder.Package.Agent.Subagents.PackageViews;
 
@@ -17,6 +18,17 @@ internal sealed record SubagentEditorDraft(
     string Instructions,
     ModelBindingSelection ChatBinding,
     IReadOnlyList<AgentProfileSelectableCapabilityAssignmentRecord> CapabilityAssignments);
+
+// RPC creates a fresh list for each snapshot. Keep an unchanged editor and its draft in place.
+internal sealed class SubagentSnapshotComparer : IEqualityComparer<SubagentRecord>
+{
+    public bool Equals(SubagentRecord? x, SubagentRecord? y)
+        => ReferenceEquals(x, y) || x is not null && y is not null
+            && x with { SelectableCapabilityAssignments = y.SelectableCapabilityAssignments } == y
+            && (x.SelectableCapabilityAssignments ?? []).SequenceEqual(y.SelectableCapabilityAssignments ?? []);
+
+    public int GetHashCode(SubagentRecord obj) => HashCode.Combine(obj.SubagentId, obj.UpdatedAtUtc);
+}
 
 internal sealed class SubagentEditorDraftComparer : IEqualityComparer<SubagentEditorDraft>
 {

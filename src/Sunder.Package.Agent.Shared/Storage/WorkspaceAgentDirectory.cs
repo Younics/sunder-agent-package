@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace Sunder.Package.Agent.Storage;
+namespace Sunder.Package.Agent.Shared.Storage;
 
 // This is configuration belonging to the desktop workspace, including when
 // the execution target runs in a container. Only direct children are accepted.
@@ -16,12 +18,23 @@ internal sealed class WorkspaceAgentDirectory : IDisposable
     private static int DirectoryFlag => Darwin ? 0x100000 : Arm ? 1 << 14 : 1 << 16;
     private static int Cloexec => Darwin ? 0x1000000 : 0x80000;
 
-    internal WorkspaceAgentDirectory(string root, bool create)
+    internal static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    internal static string Prefix(string workspace, string pathId, string hostPath)
+        => $"workspace:{workspace}:{Digest(Encoding.UTF8.GetBytes(pathId + "\n" + hostPath))[..24]}/";
+
+    internal static bool ValidSlug(string slug) => slug.Length is >= 1 and <= 64 && char.IsAsciiLetterOrDigit(slug[0])
+        && slug.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_')
+        && slug is not ("con" or "aux" or "prn" or "nul")
+        && !(slug.Length == 4 && slug[..3] is "com" or "lpt" && char.IsAsciiDigit(slug[3]));
+
+    internal WorkspaceAgentDirectory(string root, bool create, bool subagents = false)
     {
         if (RuntimeInformation.ProcessArchitecture is not (Architecture.Arm64 or Architecture.X64))
             throw new PlatformNotSupportedException();
         var path = Path.GetFullPath(root);
-        _directory = Path.Combine(path, ".sunder", "agents");
+        var folder = subagents ? "subagents" : "agents";
+        _directory = Path.Combine(path, ".sunder", folder);
         try
         {
             var prefix = Path.GetPathRoot(path)!;
@@ -31,7 +44,7 @@ internal sealed class WorkspaceAgentDirectory : IDisposable
             try
             {
                 Pin(".sunder", create);
-                Pin("agents", create);
+                Pin(folder, create);
             }
             catch (DirectoryNotFoundException) when (!create)
             {
@@ -88,6 +101,15 @@ internal sealed class WorkspaceAgentDirectory : IDisposable
             return names;
         }
         finally { CloseDir(directory); }
+    }
+
+    internal void CheckEntry(string name, bool create = false)
+    {
+        var names = Names().ToArray();
+        if (names.Length > (create ? 255 : 256)
+            || names.Count(n => n.EndsWith(".json", StringComparison.Ordinal)) > (create ? 31 : 32)
+            || names.Contains(name, StringComparer.Ordinal) == create)
+            throw new InvalidDataException();
     }
 
     internal byte[] Read(string name)

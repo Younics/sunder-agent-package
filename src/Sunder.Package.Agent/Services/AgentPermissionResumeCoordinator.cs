@@ -407,7 +407,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 approvedToolOutcome.Result?.Summary ?? "Approved tool executed.").ConfigureAwait(false);
 
             var refreshed = ResolveProfile(pending.ProfileId);
-            if (refreshed is null && WorkspaceProfileId.IsScoped(pending.ProfileId))
+            if (refreshed is null && WorkspaceProfileId.IsBound(pending.ProfileId))
             {
                 var interrupted = TransitionOrLatest(AgentRunStatus.Interrupted,
                     "Approved tool completed. Review the workspace agent before continuing.");

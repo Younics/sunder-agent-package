@@ -174,7 +174,7 @@ public sealed partial class AgentProfileStackContributor(
         try
         {
             payload = JsonSerializer.Deserialize<AgentProfileStackPayload>(fragment.JsonPayload, JsonOptions);
-            if (payload is null || string.IsNullOrWhiteSpace(payload.ProfileId) || WorkspaceProfileId.IsScoped(payload.ProfileId)
+            if (payload is null || string.IsNullOrWhiteSpace(payload.ProfileId) || WorkspaceProfileId.IsBound(payload.ProfileId)
                 || string.IsNullOrWhiteSpace(payload.DisplayName))
             {
                 warnings.Add($"Stack fragment '{fragment.FragmentId}' does not contain a valid agent profile payload.");

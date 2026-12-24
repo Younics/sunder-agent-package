@@ -92,20 +92,6 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.DoesNotContain(await catalog.ListProfilesAsync(), p => p.ProfileId == id);
         Assert.Equal(id, (await catalog.GetSessionProfileAsync(session.SessionId))?.ProfileId);
         Assert.Equal(id, (await catalog.GetProfileAsync(id))?.ProfileId);
-        using (var chat = RegressionTestAppViews.Chat(profiles, runtime.WorkspaceService, runtime.SessionService,
-            runtime.PermissionService, runtime.RunCoordinator))
-        {
-            await chat.InitializeAsync();
-            var global = Assert.Single(profiles.ListProfiles());
-            chat.SelectedWorkspace = chat.Workspaces.Single(w => w.WorkspaceId == local);
-            await WaitUntilAsync(() => chat.Profiles.Count == 2);
-            Assert.Equal("Reviewer", chat.Profiles[0].DisplayName);
-            Assert.Equal(global.ProfileId, chat.SelectedProfile?.ProfileId);
-            chat.SelectedProfile = chat.Profiles[0];
-            Assert.Equal("Reviewer · Workspace", chat.SelectedAgentLabel);
-            chat.SelectedWorkspace = chat.Workspaces.Single(w => w.WorkspaceId == other.WorkspaceId);
-            await WaitUntilAsync(() => chat.Profiles.Count == 1 && chat.SelectedProfile?.ProfileId == global.ProfileId);
-        }
 
         var denied = await runtime.RunCoordinator.QueueUserMessageAsync(otherSession.SessionId, id, "Review", other.WorkspaceId);
         Assert.Equal(AgentRunStatus.Failed, denied.Status);

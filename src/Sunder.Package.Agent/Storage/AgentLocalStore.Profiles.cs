@@ -16,6 +16,7 @@ public sealed partial class AgentLocalStore
     public AgentProfileRecord? GetProfile(string profileId)
     {
         if (WorkspaceProfileId.IsScoped(profileId)) return GetWorkspaceProfile(profileId);
+        if (WorkspaceProfileId.IsChild(profileId) && !CurrentWorkspaceChild(profileId)) return null;
         using var connection = CreateConnection();
         connection.Open();
 
@@ -43,7 +44,7 @@ public sealed partial class AgentLocalStore
 
     public AgentProfileModelBindingRecord? GetProfileModelBinding(string profileId, string capabilityKind)
     {
-        if (WorkspaceProfileId.IsScoped(profileId))
+        if (WorkspaceProfileId.IsBound(profileId))
             return ListProfileModelBindings(profileId).FirstOrDefault(binding =>
                 string.Equals(binding.CapabilityKind, capabilityKind, StringComparison.OrdinalIgnoreCase));
         using var connection = CreateConnection();
@@ -53,7 +54,7 @@ public sealed partial class AgentLocalStore
 
     public IReadOnlyList<AgentProfileModelBindingRecord> ListProfileModelBindings(string profileId)
     {
-        if (WorkspaceProfileId.IsScoped(profileId)) return GetWorkspaceProfile(profileId)?.ModelBindings ?? [];
+        if (WorkspaceProfileId.IsBound(profileId)) return GetProfile(profileId)?.ModelBindings ?? [];
         using var connection = CreateConnection();
         connection.Open();
         return ListProfileModelBindings(connection, profileId);
@@ -70,7 +71,8 @@ public sealed partial class AgentLocalStore
 
     private static void SaveProfile(SqliteConnection connection, SqliteTransaction transaction, AgentProfileRecord profile)
     {
-        if (WorkspaceProfileId.IsScoped(profile.ProfileId))
+        var snapshot = WorkspaceProfileId.IsChild(profile.ProfileId);
+        if (WorkspaceProfileId.IsScoped(profile.ProfileId) || snapshot && !profile.IsInternal)
             throw new InvalidOperationException("A workspace agent cannot be imported as a global profile.");
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -89,7 +91,8 @@ public sealed partial class AgentLocalStore
                 BehaviorLoopSourceId = excluded.BehaviorLoopSourceId,
                 BehaviorLoopSettingsJson = excluded.BehaviorLoopSettingsJson,
                 IsInternal = excluded.IsInternal,
-                UpdatedAtUtc = excluded.UpdatedAtUtc;
+                UpdatedAtUtc = excluded.UpdatedAtUtc
+            WHERE $snapshot = 0;
             """;
         command.Parameters.AddWithValue("$id", profile.ProfileId);
         command.Parameters.AddWithValue("$name", profile.DisplayName);
@@ -105,7 +108,10 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$behaviorLoopSourceId", (object?)profile.BehaviorLoopSourceId ?? DBNull.Value);
         command.Parameters.AddWithValue("$behaviorLoopSettingsJson", (object?)profile.BehaviorLoopSettingsJson ?? DBNull.Value);
         command.Parameters.AddWithValue("$isInternal", profile.IsInternal ? 1 : 0);
-        command.ExecuteNonQuery();
+        // A second task using the same scoped snapshot must not rotate the
+        // timestamp or replace bindings under a running sibling.
+        command.Parameters.AddWithValue("$snapshot", snapshot ? 1 : 0);
+        if (command.ExecuteNonQuery() == 0) return;
 
         var selectableAssignments = NormalizeSelectableAssignments(profile);
         ReplaceProfileModelBindings(connection, transaction, profile.ProfileId, NormalizeModelBindings(profile));

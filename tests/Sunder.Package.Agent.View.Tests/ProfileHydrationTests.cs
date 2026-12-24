@@ -76,6 +76,12 @@ public sealed class ProfileHydrationTests
             var global = view.FindControl<ListBox>("GlobalAgentList")!;
             Assert.True(local.IsEffectivelyVisible && global.IsEffectivelyVisible);
             UiCapture.Save(window, "workspace-agents");
+            window.Width = 320;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.InRange(view.FindControl<Border>("ProfileListPane")!.Bounds.Width, 319, 320);
+            UiCapture.Save(window, "agent-narrow");
+            window.Width = 486;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
             model.ToggleWorkspaceCommand.Execute(null);
             Assert.False(local.IsVisible);
             Assert.True(global.IsVisible);

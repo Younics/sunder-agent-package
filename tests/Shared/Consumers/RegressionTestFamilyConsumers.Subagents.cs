@@ -1,6 +1,8 @@
 extern alias SubagentsWorker;
 
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Services;
+using ChildConsumerModels = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using IBehaviorLoopService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Behavior_Loop.IBehaviorLoopService;
 using IChatProviderService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Chat_Provider.IChatProviderService;
 using IChildRunExecutorService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Child_Run_Executor.IChildRunExecutorService;
@@ -17,6 +19,16 @@ internal static partial class RegressionTestFamilyConsumers
     internal static GeneratedServiceTestScope Subagents(this RegressionTestExtensionCatalog catalog)
         => catalog.Receiver("younics.ai.agent.subagents");
 
+    internal static async Task<AgentChildRunResult> InvokeChildRunAsync(this GeneratedServiceTestScope receiver,
+        IChildRunExecutorService client, AgentChildRunRequest request, CancellationToken token)
+    {
+        var projection = RegressionTestGeneratedProviderProjection.FromBuild(RegressionTestBindings.ChildRunExecutor);
+        var input = (ChildConsumerModels.AgentChildRunRequest)(await projection.ProjectAsync(
+            request, typeof(ChildConsumerModels.AgentChildRunRequest), receiver, token))!;
+        var result = await client.RunChildAsync(input, token);
+        return (AgentChildRunResult)(await projection.ProjectAsync(result, typeof(AgentChildRunResult), receiver, token))!;
+    }
+
     internal static SubagentDomain.SubagentFeature CreateSubagentFeature(
         this RegressionTestExtensionCatalog catalog, SubagentDomain.SubagentService service)
     {
@@ -27,7 +39,7 @@ internal static partial class RegressionTestFamilyConsumers
         var renderer = new SubagentDomain.SubagentBatchResultRenderer(service, parser, permission);
         var descriptors = new SubagentDomain.SubagentDescriptorSchema(service, permission, runtimes,
             receiver.Providers<IBehaviorLoopService>());
-        var children = new SubagentDomain.SubagentChildRunCoordinator(runtimes,
+        var children = new SubagentDomain.SubagentChildRunCoordinator(
             receiver.Providers<IChildRunExecutorService>(), descriptors, permission, renderer);
         var orchestrator = new SubagentDomain.SubagentDelegationOrchestrator(parser, descriptors, children, permission, renderer);
         return new(service, descriptors, orchestrator, renderer);

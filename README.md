@@ -90,7 +90,7 @@ available. During a run the button shows **Stop** while the prompt is empty.
 Type a message to switch it to **Send**. Clear the prompt to bring back **Stop**,
 or choose **Stop session work** from the session menu to keep your draft.
 
-## Workspace agents
+## Workspace agents and subagents
 
 Open **Agents** with a workspace selected. **+ Workspace** saves an agent
 in `.sunder/agents` in the workspace's default folder. **+ Global** creates
@@ -103,7 +103,12 @@ Workspace and global agents share the same settings editor. An agent file added
 or changed outside Sunder needs review. Select the entry marked **Review required**,
 review the settings and choose **Save** only if you trust them. Saving enables
 the agent for this workspace.
-See [workspace agent files](docs/workspace-agents.md)
+
+Use **Subagents → + Workspace** for a project-specific helper in
+`.sunder/subagents`. The Subagents editor lists workspace helpers first,
+then global ones. Assign helpers to a parent agent for delegation. The chat
+picker continues to list agents only.
+See [workspace agents and subagents](docs/workspace-agents.md)
 for the JSON format, scope and approval rules.
 
 ## Agent settings
