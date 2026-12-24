@@ -111,11 +111,7 @@ internal static class HostSecureFileSearch
     {
         foreach (var name in session.EnumerateRawNames(directory))
         {
-            state.VisitEntry(depth, name);
-            if (state.WasTruncated)
-            {
-                return;
-            }
+            if (state.WasTruncated || !state.VisitEntry(depth, name)) return;
             if (HostSecurePathEngine.IsReservedName(name))
             {
                 continue;
@@ -328,8 +324,13 @@ internal static class HostSecureFileSearch
 #endif
         }
 
-        public void VisitEntry(int depth, string name)
-            => _traversalBudget.Visit(depth, name);
+        public bool VisitEntry(int depth, string name)
+        {
+            if (_traversalBudget.TryVisit(depth, name, HostFileSystemLimits.MaxSearchEntries) is null) return true;
+            // Traversal and content scans share the public scan-limit reason.
+            MarkTruncated("scan-limit");
+            return false;
+        }
 
         public bool TryReserveScan(long bytes)
         {

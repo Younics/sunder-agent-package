@@ -412,11 +412,13 @@ public sealed class StrictMutationReauditTests : IDisposable
     [Theory]
     [InlineData("*config*")]
     [InlineData("**/*config*")]
+    [InlineData("**/config*.json")]
+    [InlineData("{.mcp.json,opencode.json,**/*config*.json,src/**/*.log}")]
     public void FilenameGlobs_SearchThousandsOfOrdinaryEntriesWithinOneBudget(string pattern)
     {
         var budget = new LocalGlobMatcher.LocalGlobMatchBudget(CancellationToken.None);
         var glob = LocalGlobMatcher.Compile(pattern, budget, posixPaths: true, includeHidden: false);
-        for (var index = 0; index < 10_000; index++)
+        for (var index = 0; index < 150_000; index++)
         {
             var path = $"src/project-{index}/subdirectory/some-other-filename.cs";
             Assert.False(glob.Matches(path, budget));
@@ -426,6 +428,18 @@ public sealed class StrictMutationReauditTests : IDisposable
         Assert.False(glob.Matches("src/.config.json", budget));
         Assert.False(glob.Matches("src/.cache/config.json", budget));
         Assert.False(glob.MayMatchDescendants("src/.cache", budget));
+        if (pattern.StartsWith('{'))
+        {
+            Assert.True(glob.Matches("src/.mcp.json", budget));
+            Assert.True(glob.Matches("src/app/build/test.log", budget));
+            Assert.False(glob.Matches("src/.env/build/test.log", budget));
+            Assert.False(glob.Matches("other/app/build/test.log", budget));
+            var hidden = LocalGlobMatcher.Compile(".studio/**/*模型*模型*.log", budget, posixPaths: true, includeHidden: false);
+            Assert.True(hidden.MayMatchDescendants(".studio", budget));
+            Assert.True(hidden.Matches(".studio/测试/模型-模型.log", budget));
+            Assert.False(hidden.Matches(".studio/测试/模型.log", budget));
+            Assert.False(hidden.Matches(".studio/.cache/模型-模型.log", budget));
+        }
     }
 
     [Fact]

@@ -25,20 +25,79 @@ internal static class LocalGlobMatcher
     internal static CompiledPattern Compile(string pattern, LocalGlobMatchBudget budget, bool posixPaths, bool includeHidden = true)
     {
         var normalized = NormalizeSeparators(pattern.Trim(), posixPaths);
-        return new(ExpandBraces(normalized, budget).ToArray(), posixPaths, FileSearchRequestValidation.IsDirectoryGlob(pattern), includeHidden);
+        return new(ExpandBraces(normalized, budget).Select(Alternative.Parse).ToArray(),
+            posixPaths, FileSearchRequestValidation.IsDirectoryGlob(pattern), includeHidden);
     }
 
-    internal sealed class CompiledPattern(string[] patterns, bool posixPaths, bool directoriesOnly, bool includeHidden = true)
+    internal sealed class CompiledPattern(Alternative[] patterns, bool posixPaths, bool directoriesOnly, bool includeHidden)
     {
         internal bool DirectoriesOnly => directoriesOnly;
 
         internal bool Matches(string relativePath, LocalGlobMatchBudget budget)
-            => patterns.Any(pattern => MatchesPattern(pattern.TrimEnd('/'), NormalizeSeparators(relativePath, posixPaths).TrimStart('/'),
-                budget, descendants: false, anchored: pattern.EndsWith('/'), includeHidden));
+            => Evaluate(relativePath, budget, descendants: false);
 
         internal bool MayMatchDescendants(string relativeDirectory, LocalGlobMatchBudget budget)
-            => patterns.Any(pattern => MatchesPattern(pattern.TrimEnd('/'), NormalizeSeparators(relativeDirectory, posixPaths).TrimStart('/'),
-                budget, descendants: true, anchored: pattern.EndsWith('/'), includeHidden));
+            => Evaluate(relativeDirectory, budget, descendants: true);
+
+        private bool Evaluate(string path, LocalGlobMatchBudget budget, bool descendants)
+        {
+            budget.CheckCancellation();
+            path = NormalizeSeparators(path, posixPaths).TrimStart('/');
+            string[]? segments = null;
+            foreach (var pattern in patterns)
+            {
+                if (pattern.Leaf is { } leaf)
+                {
+                    var rest = path.AsSpan();
+                    if (pattern.Prefix is { } prefix)
+                    {
+                        budget.Compare();
+                        if (!rest.StartsWith(prefix, StringComparison.Ordinal))
+                        {
+                            if (descendants && prefix.StartsWith(path + "/", StringComparison.Ordinal)) return true;
+                            continue;
+                        }
+                        rest = rest[prefix.Length..];
+                    }
+                    var name = rest[(rest.LastIndexOf('/') + 1)..];
+                    if (!includeHidden && rest.Length > name.Length)
+                    {
+                        var parent = rest[..^name.Length];
+                        if (parent[0] == '.' || parent.Contains("/.", StringComparison.Ordinal)) continue;
+                    }
+                    if (descendants)
+                    {
+                        if (includeHidden || !name.StartsWith(".")) return true;
+                    }
+                    else if ((includeHidden || !name.StartsWith(".") || leaf.StartsWith('.'))
+                             && MatchesSegment(leaf, name, budget)) return true;
+                    continue;
+                }
+                segments ??= path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (MatchesPattern(pattern.Segments, segments, budget, descendants, includeHidden)) return true;
+            }
+            return false;
+        }
+    }
+
+    // A literal prefix followed by **/name only needs a prefix and a basename
+    // check, irrespective of directory depth. Do the pattern work once per search.
+    internal sealed record Alternative(IReadOnlyList<string> Segments, string? Prefix, string? Leaf)
+    {
+        internal static Alternative Parse(string value)
+        {
+            var anchored = value.EndsWith('/');
+            var pattern = value.StartsWith("./", StringComparison.Ordinal) ? value[2..] : value.TrimStart('/');
+            var segments = CollapseRecursiveWildcards(pattern.Split('/', StringSplitOptions.RemoveEmptyEntries));
+            if (segments.Count == 1 && !anchored) return new(segments, null, segments[0]);
+            if (segments.Count >= 2 && segments[^2] == "**"
+                && segments.Take(segments.Count - 2).All(s => s.AsSpan().IndexOfAny('*', '?') < 0))
+            {
+                var prefix = segments.Count == 2 ? null : string.Join('/', segments.Take(segments.Count - 2)) + "/";
+                return new(segments, prefix, segments[^1]);
+            }
+            return new(segments, null, null);
+        }
     }
 
     private static string NormalizeSeparators(string value, bool posixPaths)
@@ -46,31 +105,20 @@ internal static class LocalGlobMatcher
             ? value.Replace('\\', '/')
             : value;
 
-    private static bool MatchesPattern(string pattern, string path, LocalGlobMatchBudget budget, bool descendants = false, bool anchored = false, bool includeHidden = true)
+    private static bool MatchesPattern(IReadOnlyList<string> patternSegments, string[] pathSegments,
+        LocalGlobMatchBudget budget, bool descendants, bool includeHidden)
     {
-        pattern = pattern.StartsWith("./", StringComparison.Ordinal) ? pattern[2..] : pattern.TrimStart('/');
-        // **/name needs only the basename plus the visibility of the ancestors.
-        // Avoid exploring every possible split of the recursive prefix.
-        var recursiveLeaf = pattern.StartsWith("**/", StringComparison.Ordinal) && pattern.LastIndexOf('/') == 2;
-        if (recursiveLeaf || !anchored && !pattern.Contains('/', StringComparison.Ordinal))
+        if (!patternSegments.Contains("**"))
         {
-            budget.CheckCancellation();
-            var name = path.AsSpan(path.LastIndexOf('/') + 1);
-            if (!includeHidden && path.Length > name.Length)
+            if (descendants ? pathSegments.Length >= patternSegments.Count : pathSegments.Length != patternSegments.Count)
+                return false;
+            for (var i = 0; i < pathSegments.Length; i++)
             {
-                var parent = path.AsSpan(0, path.Length - name.Length);
-                if (parent[0] == '.' || parent.Contains("/.", StringComparison.Ordinal)) return false;
+                if (!includeHidden && pathSegments[i].StartsWith('.') && !patternSegments[i].StartsWith('.')) return false;
+                if (!MatchesSegment(patternSegments[i], pathSegments[i], budget)) return false;
             }
-            if (descendants) return includeHidden || !name.StartsWith(".");
-            var leaf = recursiveLeaf ? pattern.AsSpan(3) : pattern.AsSpan();
-            return (!recursiveLeaf || !name.IsEmpty)
-                && (includeHidden || !name.StartsWith(".") || leaf.StartsWith("."))
-                && MatchesSegment(leaf, name, budget);
+            return true;
         }
-
-        var patternSegments = CollapseRecursiveWildcards(
-            pattern.Split('/', StringSplitOptions.RemoveEmptyEntries));
-        var pathSegments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var pending = new Stack<(int Pattern, int Path)>();
         var visited = new HashSet<(int Pattern, int Path)>();
         pending.Push((0, 0));
@@ -113,16 +161,29 @@ internal static class LocalGlobMatcher
 
     private static bool MatchesSegment(ReadOnlySpan<char> pattern, ReadOnlySpan<char> value, LocalGlobMatchBudget budget)
     {
-        // These forms can be decided with one ordinal comparison/search. Charge one
-        // state per decision; branching expressions still share the full search budget.
-        var literal = pattern.Trim('*');
-        if (literal.IndexOfAny('*', '?') < 0)
+        // Without '?' each literal between stars can take its earliest possible
+        // position. Reserve the suffix first so duplicate literals cannot overlap.
+        if (!pattern.Contains('?'))
         {
-            budget.Visit();
-            if (literal.Length == pattern.Length) return value.SequenceEqual(literal);
-            if (pattern[0] != '*') return value.StartsWith(literal, StringComparison.Ordinal);
-            if (pattern[^1] != '*') return value.EndsWith(literal, StringComparison.Ordinal);
-            return value.Contains(literal, StringComparison.Ordinal);
+            budget.Compare();
+            var first = pattern.IndexOf('*');
+            if (first < 0) return value.SequenceEqual(pattern);
+            var suffix = pattern[(pattern.LastIndexOf('*') + 1)..];
+            if (value.Length < first + suffix.Length || !value.StartsWith(pattern[..first], StringComparison.Ordinal)
+                || !value.EndsWith(suffix, StringComparison.Ordinal)) return false;
+            value = value[first..^suffix.Length];
+            pattern = pattern[first..^suffix.Length].Trim('*');
+            while (!pattern.IsEmpty)
+            {
+                budget.Compare();
+                var next = pattern.IndexOf('*');
+                if (next < 0) return value.Contains(pattern, StringComparison.Ordinal);
+                var at = value.IndexOf(pattern[..next], StringComparison.Ordinal);
+                if (at < 0) return false;
+                value = value[(at + next)..];
+                pattern = pattern[next..].TrimStart('*');
+            }
+            return true;
         }
 
         var pending = new Stack<(int Pattern, int Value)>();
@@ -214,7 +275,16 @@ internal static class LocalGlobMatcher
     {
         private int _states;
 
+        // Deterministic comparisons scale with the bounded traversal. They must
+        // not spend the much smaller budget reserved for exploring alternatives.
+        private int _comparisons;
         internal void CheckCancellation() => cancellationToken.ThrowIfCancellationRequested();
+        internal void Compare()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (++_comparisons > 16 * HostFileSystemLimits.MaxSearchEntries)
+                throw new LocalSecurePathException("Glob comparison limit reached. Narrow the path or reduce brace alternatives.");
+        }
 
         public void Visit()
         {

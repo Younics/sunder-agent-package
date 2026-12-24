@@ -278,11 +278,18 @@ internal static partial class HostFileSystemExecutor
                 return FileOperation.ReadFailure(path, AgentFileReadErrorCodes.TooLarge,
                     $"Directory contains more than {HostFileSystemLimits.MaxDirectoryEntries} entries; choose a narrower directory. A complete paged listing is unavailable.");
             }
-            using var child = session.OpenChild(directory, name);
-            entries.Add(EscapeEntryName(name)
-                        + (child.Kind == LocalSecureNodeKind.Directory
-                            ? GetDirectorySuffix(path)
-                            : string.Empty));
+            try
+            {
+                using var child = session.OpenChild(directory, name);
+                entries.Add(EscapeEntryName(name)
+                            + (child.Kind == LocalSecureNodeKind.Directory ? GetDirectorySuffix(path) : string.Empty));
+            }
+            catch (LocalSecureSymbolicLinkException)
+            {
+                // Only disclose the entry name already obtained from the pinned directory.
+                entries.Add(EscapeEntryName(name) + " [link, not followed]");
+            }
+            catch (LocalSecurePathNotFoundException) { } // An enumerated entry disappeared.
         }
 
         var offset = checked((int)(request.Offset ?? 1));

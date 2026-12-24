@@ -9,6 +9,7 @@ internal static class HostFileSystemLimits
     public const int MaxDirectoryEntries = 10_000;
     public const int MaxTraversalDepth = 256;
     public const int MaxTraversalEntries = 100_000;
+    public const int MaxSearchEntries = 250_000;
     public const long MaxTraversalNameBytes = 16L * 1024 * 1024;
     public const long MaxRangedReadBytes = 16L * 1024 * 1024;
     public const long MaxSearchFileBytes = 16L * 1024 * 1024;
@@ -23,23 +24,27 @@ internal sealed class HostTraversalBudget(CancellationToken cancellationToken)
 
     public void Visit(int depth, string name)
     {
+        if (TryVisit(depth, name, HostFileSystemLimits.MaxTraversalEntries) is { } failure)
+            throw new LocalSecurePathException(failure);
+    }
+
+    internal string? TryVisit(int depth, string name, int maxEntries)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         if (depth > HostFileSystemLimits.MaxTraversalDepth)
         {
-            throw new LocalSecurePathException(
-                $"Secure traversal exceeds the {HostFileSystemLimits.MaxTraversalDepth}-directory depth limit.");
+            return $"Secure traversal exceeds the {HostFileSystemLimits.MaxTraversalDepth}-directory depth limit.";
         }
-        if (++_entries > HostFileSystemLimits.MaxTraversalEntries)
+        if (++_entries > maxEntries)
         {
-            throw new LocalSecurePathException(
-                $"Secure traversal exceeds the {HostFileSystemLimits.MaxTraversalEntries}-entry limit.");
+            return $"Secure traversal exceeds the {maxEntries}-entry limit.";
         }
         _nameBytes += Encoding.UTF8.GetByteCount(name);
         if (_nameBytes > HostFileSystemLimits.MaxTraversalNameBytes)
         {
-            throw new LocalSecurePathException(
-                $"Secure traversal exceeds the {HostFileSystemLimits.MaxTraversalNameBytes}-byte name budget.");
+            return $"Secure traversal exceeds the {HostFileSystemLimits.MaxTraversalNameBytes}-byte name budget.";
         }
+        return null;
     }
 }
 

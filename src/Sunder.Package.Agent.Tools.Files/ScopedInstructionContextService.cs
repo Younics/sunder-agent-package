@@ -11,7 +11,7 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
     private const int MaxMutationPaths = 64;
     private const int MaxRenderedDocuments = 20;
     private const int MaxRenderedChars = 48_000;
-    private const int MaxDocumentChars = 12_000;
+    private const int MaxDocumentChars = 32_000;
     private const int MaxVisibleErrorChars = 600;
     private const string PendingFingerprint = "0000000000000000000000000000000000000000000000000000000000000000";
     private readonly ScopedInstructionClaimStore _store = new(packageContext);
@@ -70,20 +70,19 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
         var probes = rootPaths
             .Select(path => new AgentScopedInstructionProbe { Path = path, IsDirectory = true, FollowFinalSymbolicLink = true })
             .Concat(tentativeClaims.Select(claim => new AgentScopedInstructionProbe { Path = claim.Directory, IsDirectory = true, FollowFinalSymbolicLink = true }))
-            .Concat(pendingProbes.Select(probe => probe.ToProbe()))
             .DistinctBy(ProbeKey)
             .ToArray();
-        if (probes.Length == 0)
+        if (probes.Length == 0 && pendingProbes.Count == 0)
         {
             return [];
         }
 
-        var discovery = await DiscoverBatchedAsync(
+        var (discovery, blocked) = await DiscoverBatchedAsync(
             target,
             targetContext,
             probes,
+            pendingProbes,
             cancellationToken).ConfigureAwait(false);
-        ValidateCompleteDiscovery(discovery, probes.Length);
         var state = loaded.State is { } current
                     && MatchesIdentity(
                         current,
@@ -102,7 +101,7 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
                 request.TranscriptEpoch,
                 discovery);
         var acceptedScopes = discovery.Scopes.ToArray();
-        state = UpdateClaims(state, acceptedScopes).State with { PendingAccessProbes = [] };
+        state = UpdateClaims(state, acceptedScopes).State with { PendingAccessProbes = blocked };
         await SaveIfChangedAsync(loaded, state, cancellationToken).ConfigureAwait(false);
         return RenderBlocks(acceptedScopes, BuildContextIdentity(state));
     }
@@ -230,13 +229,12 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
                     requiresRefresh: hadPendingRecovery);
             }
             await SaveIfChangedAsync(loaded, stagedState!, cancellationToken).ConfigureAwait(false);
-            var discoveryProbes = stagedState!.PendingAccessProbes.Select(probe => probe.ToProbe()).ToArray();
-            var discovery = await DiscoverBatchedAsync(
+            var (discovery, blocked) = await DiscoverBatchedAsync(
                 target,
                 targetContext,
-                discoveryProbes,
+                probes,
+                recoveryState.PendingAccessProbes,
                 cancellationToken).ConfigureAwait(false);
-            ValidateCompleteDiscovery(discovery, discoveryProbes.Length);
             var identityChanged = loaded.State is not { } currentIdentity
                                   || !MatchesIdentity(
                                       currentIdentity,
@@ -264,9 +262,9 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
                     context.TranscriptEpoch,
                     discovery);
             var update = UpdateClaims(state, discovery.Scopes);
-            var completedState = update.State with { PendingAccessProbes = [] };
+            var completedState = update.State with { PendingAccessProbes = blocked };
             await _store.SaveAsync(completedState, cancellationToken).ConfigureAwait(false);
-            if (!hadPendingRecovery && !identityChanged && !update.HasUnpresentedInstructionChange)
+            if (recoveryState.PendingAccessProbes.Count == blocked.Length && !identityChanged && !update.HasUnpresentedInstructionChange)
             {
                 return null;
             }
@@ -346,20 +344,18 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
             context.ExecutionBinding!,
             target,
             context.TranscriptEpoch);
-        var hadPendingRecovery = recoveryState.PendingAccessProbes.Count > 0;
         if (!TryAddPendingProbes(recoveryState, probes, out var stagedState))
         {
             throw new InvalidOperationException(
                 $"Scoped instruction recovery supports at most {ScopedInstructionClaimStore.MaxPendingProbes} pending paths.");
         }
         await SaveIfChangedAsync(loaded, stagedState!, cancellationToken).ConfigureAwait(false);
-        var discoveryProbes = stagedState!.PendingAccessProbes.Select(probe => probe.ToProbe()).ToArray();
-        var discovery = await DiscoverBatchedAsync(
+        var (discovery, blocked) = await DiscoverBatchedAsync(
             target,
             targetContext,
-            discoveryProbes,
+            probes,
+            recoveryState.PendingAccessProbes,
             cancellationToken).ConfigureAwait(false);
-        ValidateCompleteDiscovery(discovery, discoveryProbes.Length);
         var identityChanged = loaded.State is not { } currentIdentity
                               || !MatchesIdentity(
                                   currentIdentity,
@@ -388,9 +384,9 @@ internal sealed partial class ScopedInstructionContextService(IPackageContext pa
                 discovery);
         var update = UpdateClaims(state, discovery.Scopes);
         await _store.SaveAsync(
-            update.State with { PendingAccessProbes = [] },
+            update.State with { PendingAccessProbes = blocked },
             cancellationToken).ConfigureAwait(false);
-        return hadPendingRecovery || identityChanged || update.HasUnpresentedInstructionChange
+        return recoveryState.PendingAccessProbes.Count != blocked.Length || identityChanged || update.HasUnpresentedInstructionChange
             ? ScopedInstructionAccessClaimResult.RefreshRequired
             : ScopedInstructionAccessClaimResult.Ready;
     }
