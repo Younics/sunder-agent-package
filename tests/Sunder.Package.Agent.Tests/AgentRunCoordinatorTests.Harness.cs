@@ -1467,7 +1467,7 @@ public sealed partial class AgentRunCoordinatorTests
             _utilityModelId = utilityModelId;
             _readinessHandler = readinessHandler;
             _beforeExecutionHandler = beforeExecutionHandler;
-            Descriptor = new AgentProviderDescriptor(
+            _descriptor = new AgentProviderDescriptor(
                 "test-provider",
                 "Test Provider",
                 [],
@@ -1479,7 +1479,12 @@ public sealed partial class AgentRunCoordinatorTests
             };
         }
 
-        public AgentProviderDescriptor Descriptor { get; }
+        private readonly AgentProviderDescriptor _descriptor;
+        public SunderRpcErrorKind? DescriptorFailure { get; set; }
+        public AgentProviderDescriptor Descriptor => DescriptorFailure is { } error
+            ? throw new SunderRpcException(new SunderRpcError(error, "test.describe", "Provider could not describe itself.",
+                SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Safe))
+            : _descriptor;
 
         public List<AgentProviderRequest> Requests { get; } = [];
 

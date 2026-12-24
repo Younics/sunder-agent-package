@@ -10,6 +10,19 @@ internal sealed record AgentToolNotice(Guid Id, AgentDurableRunKey Run, string C
 
     internal static bool IsNotice(AgentTurnRecord turn)
         => turn.Role == AgentMessageRole.System && turn.Items is [{ PresentationPayloadJson: Presentation }];
+}
+
+internal static class AgentTranscriptNotice
+{
+    internal const string RunErrorCode = "agent-run-notice";
+
+    // A model can quote a notice verbatim. Only the host marks presentation turns.
+    internal static bool IsNotice(AgentTurnRecord turn)
+        => AgentToolNotice.IsNotice(turn) || turn is
+        {
+            Role: AgentMessageRole.Assistant,
+            Items: [{ Kind: AgentTurnItemKind.Text, IsError: true, ErrorCode: RunErrorCode }]
+        };
 
     internal static IReadOnlyList<AgentTurnRecord> ExcludeFromPrompt(IReadOnlyList<AgentTurnRecord> turns)
         => turns.Any(IsNotice) ? turns.Where(turn => !IsNotice(turn)).ToArray() : turns;

@@ -127,7 +127,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
     {
         var provider = (await InvokeAsync(_client.ProviderModelsAsync(providerId, cancellationToken), cancellationToken))
             .Providers?.FirstOrDefault();
-        if (provider is null) return new([], "Chat provider is no longer installed.");
+        if (provider is null) return new([], "The chat provider is unavailable. Try again in a moment.");
         var readiness = provider.Readiness;
         return new(
             (provider.Models ?? []).OrderNewestFirst().Select(ProviderModelCatalogAdapter.ToCatalogOption).ToArray(),

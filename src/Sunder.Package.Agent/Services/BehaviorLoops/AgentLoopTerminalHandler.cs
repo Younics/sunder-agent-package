@@ -77,8 +77,7 @@ internal sealed class AgentLoopTerminalHandler
         string checkpointSummary,
         CancellationToken cancellationToken)
     {
-        assistantTurnState.Turn = host.UpsertAssistantTurn(assistantTurnState.Turn, visibleContent);
-        assistantTurnState.Turn = host.CompleteAssistantTurn(assistantTurnState.Turn);
+        assistantTurnState.Turn = WriteNotice(host, visibleContent, assistantTurnState.Turn);
         var checkpoint = host.SaveCheckpoint(AgentRunStatus.Failed, checkpointSummary);
         await host.PublishLifecycleEventAsync(
             AgentLifecycleEventKind.RunFailed,
@@ -99,22 +98,11 @@ internal sealed class AgentLoopTerminalHandler
         CancellationToken cancellationToken)
     {
         if (!host.IsCurrentRun())
-        {
-            host.LogEvent(
-                PackageLogLevel.Information,
-                "behavior.loop.interrupted",
-                "Run was replaced or stopped after transient provider failure.",
-                elapsedMilliseconds);
-            return new AgentBehaviorLoopResult(
-                context.RunningCheckpoint,
-                AgentBehaviorLoopCompletionKind.Interrupted);
-        }
+            return RunEnded(host, context, elapsedMilliseconds, "transient provider failure");
 
         PreservePartialTurn(host, assistantTurnState);
-        var interruptedTurn = host.UpsertAssistantTurn(
-            assistantTurnState.Turn,
+        var interruptedTurn = WriteNotice(host,
             $"### Provider connection interrupted\n\nThe provider connection was interrupted after retrying. You can retry or continue this session.\n\n{message}");
-        interruptedTurn = host.CompleteAssistantTurn(interruptedTurn);
         assistantTurnState.Turn = interruptedTurn;
         var checkpoint = host.SaveCheckpoint(
             AgentRunStatus.Interrupted,
@@ -143,16 +131,7 @@ internal sealed class AgentLoopTerminalHandler
         long elapsedMilliseconds)
     {
         if (!host.IsCurrentRun())
-        {
-            host.LogEvent(
-                PackageLogLevel.Information,
-                "behavior.loop.interrupted",
-                "Run was replaced or stopped after provider failure.",
-                elapsedMilliseconds);
-            return new AgentBehaviorLoopResult(
-                context.RunningCheckpoint,
-                AgentBehaviorLoopCompletionKind.Interrupted);
-        }
+            return RunEnded(host, context, elapsedMilliseconds, "provider failure");
 
         PreservePartialTurn(host, assistantTurnState);
         var result = await FailAsync(
@@ -178,23 +157,11 @@ internal sealed class AgentLoopTerminalHandler
         long elapsedMilliseconds)
     {
         if (!host.IsCurrentRun())
-        {
-            host.LogEvent(
-                PackageLogLevel.Information,
-                "behavior.loop.interrupted",
-                "Run was replaced or stopped after failure.",
-                elapsedMilliseconds);
-            return new AgentBehaviorLoopResult(
-                context.RunningCheckpoint,
-                AgentBehaviorLoopCompletionKind.Interrupted);
-        }
+            return RunEnded(host, context, elapsedMilliseconds, "failure");
 
         var presentation = AgentFailurePresentationPolicy.Create(exception);
         PreservePartialTurn(host, assistantTurnState);
-        assistantTurnState.Turn = host.UpsertAssistantTurn(
-            assistantTurnState.Turn,
-            presentation.Markdown);
-        assistantTurnState.Turn = host.CompleteAssistantTurn(assistantTurnState.Turn);
+        assistantTurnState.Turn = WriteNotice(host, presentation.Markdown);
         var checkpoint = host.SaveCheckpoint(
             presentation.Status,
             presentation.CheckpointSummary);
@@ -214,6 +181,19 @@ internal sealed class AgentLoopTerminalHandler
         return new AgentBehaviorLoopResult(checkpoint, ToCompletionKind(checkpoint.Status));
     }
 
+    private static AgentBehaviorLoopResult RunEnded(IAgentBehaviorLoopRuntime host,
+        AgentBehaviorLoopContext context, long elapsedMilliseconds, string reason)
+    {
+        host.LogEvent(PackageLogLevel.Information, "behavior.loop.interrupted",
+            $"Run was replaced or stopped after {reason}.", elapsedMilliseconds);
+        return new(context.RunningCheckpoint, AgentBehaviorLoopCompletionKind.Interrupted);
+    }
+
+    private static AgentTurnRecord WriteNotice(IAgentBehaviorLoopRuntime host, string text, AgentTurnRecord? replace = null)
+        => host is AgentBehaviorLoopHost owner
+            ? owner.WriteRunNotice(text, replace)
+            : host.CompleteAssistantTurn(host.UpsertAssistantTurn(replace, text));
+
     internal static void PreservePartialTurn(IAgentBehaviorLoopRuntime host, AgentAssistantTurnState state)
     {
         if (state.Turn is { } partial)
@@ -227,7 +207,7 @@ internal sealed class AgentLoopTerminalHandler
         AgentAssistantTurnState state, string visibleContent, string summary, CancellationToken cancellationToken)
     {
         PreservePartialTurn(host, state);
-        state.Turn = host.CompleteAssistantTurn(host.UpsertAssistantTurn(null, visibleContent));
+        state.Turn = WriteNotice(host, visibleContent);
         var checkpoint = host.SaveCheckpoint(AgentRunStatus.Interrupted, summary);
         await host.PublishLifecycleEventAsync(AgentLifecycleEventKind.RunInterrupted, AgentRunStatus.Interrupted,
             triggerTurn: state.Turn, checkpoint: checkpoint, isInterrupted: true, cancellationToken: cancellationToken);

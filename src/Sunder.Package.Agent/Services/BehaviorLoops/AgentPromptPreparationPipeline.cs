@@ -214,7 +214,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         if (_sessionContextProjectionService is null)
         {
             projection = new AgentSessionPromptProjection(
-                AgentToolNotice.ExcludeFromPrompt(host.ListRecentTurns(MaxPromptContextTurns)),
+                AgentTranscriptNotice.ExcludeFromPrompt(host.ListRecentTurns(MaxPromptContextTurns)),
                 SummaryUpdated: false,
                 OmittedHistoricalTurnCount: 0);
         }
@@ -308,7 +308,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         AgentProviderRunCapabilities runCapabilities,
         CancellationToken cancellationToken, Guid runId, long runRevision)
     {
-        var promptTurns = BuildPromptTurns(AgentToolNotice.ExcludeFromPrompt(turns), activeUserTurnId, useBoundedHistoricalWindow);
+        var promptTurns = BuildPromptTurns(AgentTranscriptNotice.ExcludeFromPrompt(turns), activeUserTurnId, useBoundedHistoricalWindow);
         var newestImage = FindNewestToolImage(promptTurns, activeUserTurnId, runId, runRevision);
         var messages = new List<ChatMessage>(promptTurns.Count);
         foreach (var turn in promptTurns)

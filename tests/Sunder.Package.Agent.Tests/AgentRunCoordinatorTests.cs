@@ -51,7 +51,9 @@ using FilesWorker::Sunder.Package.Agent.Tools.Files;
 using ShellWorker::Sunder.Package.Agent.Tools.Shell;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
+using Sunder.Sdk.Services;
 using Xunit;
+using ChatService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.IChatProviderService;
 using AgentPresentationDispatcher = AgentCore::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher;
 using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentToolPresentationService = AgentCore::Sunder.Package.Agent.Services.AgentToolPresentationService;
@@ -1090,7 +1092,9 @@ public sealed partial class AgentRunCoordinatorTests
     [Fact]
     public async Task QueueUserMessageAsync_PersistsTerminalProviderFailureAndPublishesLifecycle()
     {
-        var provider = new ScriptedProvider((_, _) => TerminalStreamError());
+        var provider = new ScriptedProvider((_, index) => index == 1
+            ? [Delta("Useful partial answer"), TerminalStreamError()]
+            : [Complete("Recovered")]);
         using var runtime = AgentTestRuntime.Create(provider);
         var memoryFeature = new CapturingMemoryFeature();
         runtime.AddMemoryFeature(memoryFeature);
@@ -1111,6 +1115,16 @@ public sealed partial class AgentRunCoordinatorTests
                     && RenderTurnText(turn).Contains("The provider rejected the request.", StringComparison.Ordinal));
         Assert.Equal(AgentLifecycleEventKind.RunFailed, memoryFeature.LastLifecycleEvent?.Kind);
         Assert.Equal(checkpoint.CheckpointId, memoryFeature.LastLifecycleEvent?.Payload.Checkpoint?.CheckpointId);
+        var child = new AgentChildRunSessionService(runtime.SessionService, runtime.ProfileService)
+            .BuildResult(runtime.SessionService.GetSession(sessionId)!, checkpoint);
+        Assert.Equal("Useful partial answer", child.Content);
+
+        var next = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Continue.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Completed, next.Status);
+        Assert.Equal(2, provider.Requests.Count);
+        var replies = provider.Requests[1].Turns.Where(turn => turn.Role == AgentMessageRole.Assistant);
+        Assert.Equal("Useful partial answer", RenderTurnText(Assert.Single(replies)));
     }
 
     [Fact]
@@ -1923,6 +1937,90 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task QueueUserMessageAsync_DistinguishesFailedDiscoveryFromRemovedProvider()
+    {
+        var provider = new ScriptedProvider((_, _) => Complete("Done."));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var session = await runtime.CreateSessionAsync("noop");
+        async Task<AgentRunStatus> SendAsync(string text) => (await runtime.RunCoordinator.QueueUserMessageAsync(
+            session, runtime.CurrentProfileId, text, runtime.CurrentWorkspaceId)).Status;
+        AgentSendSetupNotice LastNotice() => AgentSendSetupNotice.Read(
+            runtime.SessionService.ListTurns(session).Last(turn => turn.Role == AgentMessageRole.User))!;
+
+        provider.DescriptorFailure = SunderRpcErrorKind.Unavailable;
+        Assert.Equal(AgentRunStatus.Failed, await SendAsync("Lookup failed"));
+        var outage = LastNotice();
+        Assert.Null(outage.ProfileId);
+        Assert.Null(outage.ProviderPackageId);
+        Assert.Contains("try again", outage.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(provider.Requests);
+
+        provider.DescriptorFailure = null;
+        Assert.Equal(AgentRunStatus.Completed, await SendAsync("Recovered"));
+        Assert.Single(provider.Requests);
+
+        await runtime.ExtensionCatalog.RetireProviderAsync(provider);
+        Assert.Equal(AgentRunStatus.Failed, await SendAsync("Provider removed"));
+        Assert.Equal(runtime.CurrentProfileId, LastNotice().ProfileId);
+        Assert.Single(provider.Requests);
+    }
+
+    [Fact]
+    public async Task ProviderDiscovery_ContinuesPastStaleCandidateButHonorsDenialAndCancellation()
+    {
+        var first = new ScriptedProvider((_, _) => Complete("Unexpected."));
+        using var runtime = AgentTestRuntime.Create(first);
+        await runtime.CreateSessionAsync("noop");
+        var second = new ScriptedProvider((_, _) => Complete("Unexpected."), packageId: "test.other");
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ChatProviders, second, "test.other", providerId: "another.chat");
+        var resolver = new AgentRunProviderResolver(runtime.ProfileService, runtime.ExtensionCatalog.ChatProviders);
+        var profile = runtime.CurrentProfile;
+
+        first.DescriptorFailure = SunderRpcErrorKind.StaleEndpoint;
+        var selection = await resolver.ResolveChatProviderAsync(profile);
+        Assert.Equal("test.other", selection.OwnerPackageId);
+        Assert.True(selection.IsAvailable);
+        Assert.False(selection.IsTemporarilyUnavailable);
+
+        first.DescriptorFailure = SunderRpcErrorKind.PermissionDenied;
+        var denied = await Assert.ThrowsAsync<SunderRpcException>(() => resolver.ResolveChatProviderAsync(profile).AsTask());
+        Assert.Equal(SunderRpcErrorKind.PermissionDenied, denied.Error.Kind);
+        var token = new CancellationToken(canceled: true);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resolver.ResolveChatProviderAsync(profile, token).AsTask());
+        Assert.Equal(token, canceled.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ProviderDiscovery_FailedCatalogPreservesTheBindingAndConcurrentCallerCancellation()
+    {
+        using var runtime = AgentTestRuntime.Create(new ScriptedProvider((_, _) => Complete("Unexpected.")));
+        await runtime.CreateSessionAsync("noop");
+        var profile = runtime.CurrentProfile;
+        using var cancellation = new CancellationTokenSource();
+        var resolver = new AgentRunProviderResolver(runtime.ProfileService, new UnavailableChatCatalog(cancellation));
+
+        var selection = await resolver.ResolveChatProviderAsync(profile);
+        Assert.True(selection.IsTemporarilyUnavailable);
+        Assert.False(selection.IsAvailable);
+        Assert.Equal(runtime.ProfileService.GetChatBinding(profile.ProfileId), selection.ChatBinding);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            resolver.ResolveChatProviderAsync(profile, cancellation.Token).AsTask());
+        Assert.Equal(cancellation.Token, canceled.CancellationToken);
+    }
+
+    private sealed class UnavailableChatCatalog(CancellationTokenSource caller) : IServiceProviders<ChatService>
+    {
+        public ValueTask<ServiceProviderCatalog<ChatService>> ListAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken == caller.Token) caller.Cancel();
+            throw new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.discover", "Catalog unavailable."));
+        }
+
+        public IAsyncEnumerable<ServiceProviderCatalogEvent<ChatService>> WatchAsync(
+            long afterRevision, long afterSequence, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    [Fact]
     public async Task QueueUserMessageAsync_ReturnsFailedCheckpoint_WhenProviderPreparationFails()
     {
         const string readinessMessage = "Configure the test provider before running.";
@@ -2469,7 +2567,7 @@ public sealed partial class AgentRunCoordinatorTests
     public async Task QueueUserMessageAsync_RecordsExecutionFailureThroughFacade()
     {
         var provider = new ScriptedProvider(
-            (_, _) => ThrowExecutionFailure("execution exploded"));
+            (_, index) => index == 1 ? ThrowExecutionFailure("execution exploded") : Complete("Recovered"));
         using var runtime = AgentTestRuntime.Create(provider);
         var sessionId = await runtime.CreateSessionAsync("noop");
 
@@ -2482,13 +2580,20 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(AgentRunStatus.Failed, checkpoint.Status);
         Assert.Equal(AgentFailurePresentationPolicy.GenericFailureSummary, checkpoint.Summary);
         Assert.Single(provider.Requests);
-        Assert.Contains(
-            runtime.SessionService.ListTurns(sessionId),
-            turn => turn.Role == AgentMessageRole.Assistant
-                && string.Equals(
-                    RenderTurnText(turn),
-                    AgentFailurePresentationPolicy.GenericFailureMarkdown,
-                    StringComparison.Ordinal));
+        var notice = Assert.Single(runtime.SessionService.ListTurns(sessionId), turn => turn.Role == AgentMessageRole.Assistant);
+        Assert.False(notice.IsStreaming);
+        Assert.Equal(AgentFailurePresentationPolicy.GenericFailureMarkdown, RenderTurnText(notice));
+        Assert.Equal(RenderTurnText(notice), RenderTurnText(runtime.Store.GetTranscriptHeader(notice.TurnId)!));
+        var child = new AgentChildRunSessionService(runtime.SessionService, runtime.ProfileService)
+            .BuildResult(runtime.SessionService.GetSession(sessionId)!, checkpoint);
+        Assert.Null(child.Content);
+
+        var next = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Try again.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Completed, next.Status);
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.DoesNotContain(provider.Requests[1].Turns, turn => turn.Role == AgentMessageRole.Assistant);
+        Assert.Contains(provider.Requests[1].Turns, turn => RenderTurnText(turn) == "Trigger execution failure.");
     }
 
     [Fact]

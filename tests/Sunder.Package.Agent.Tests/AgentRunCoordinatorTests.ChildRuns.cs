@@ -356,8 +356,10 @@ public sealed partial class AgentRunCoordinatorTests
         }
     }
 
-    [Fact]
-    public async Task ParentRunContinuation_UsesCoreSessionProjection_WhenChildCompletes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ParentRunContinuation_UsesCoreSessionProjection_WhenChildCompletes(bool providerUnavailable)
     {
         const string toolId = "fetch_page";
         var provider = new ScriptedProvider(
@@ -444,6 +446,7 @@ public sealed partial class AgentRunCoordinatorTests
         runtime.SessionService.AppendTextTurn(childSession.SessionId, AgentMessageRole.Assistant, "Child task result.");
         var childCheckpoint = runtime.SessionService.SaveCheckpoint(childSession.SessionId, 1, AgentRunStatus.Completed, "Child completed.");
 
+        if (providerUnavailable) provider.DescriptorFailure = SunderRpcErrorKind.StaleEndpoint;
         var resumedCheckpoint = await runtime.ParentRunContinuationService.TryResumeAfterChildCompletionAsync(
             childSession,
             childCheckpoint,
@@ -451,10 +454,18 @@ public sealed partial class AgentRunCoordinatorTests
             CancellationToken.None);
 
         Assert.NotNull(resumedCheckpoint);
-        Assert.True(
-            resumedCheckpoint!.Status == AgentRunStatus.Completed,
-            resumedCheckpoint.Summary);
+        Assert.Empty(runtime.Store.ListDispatchableParentContinuationWork());
         Assert.Contains(runtime.SessionService.ListTurns(parentSessionId), turn => turn.TurnId == parentUserTurn.TurnId);
+        Assert.Equal(providerUnavailable ? 1 : 2, provider.Requests.Count);
+        if (providerUnavailable)
+        {
+            Assert.Equal(AgentRunStatus.Failed, resumedCheckpoint.Status);
+            Assert.Contains("could not be reached", resumedCheckpoint.Summary);
+        }
+        else
+        {
+            Assert.True(resumedCheckpoint.Status == AgentRunStatus.Completed, resumedCheckpoint.Summary);
+        }
     }
 
     [Fact]
