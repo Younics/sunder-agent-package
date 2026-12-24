@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Tools_Shell_Services;
+using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Packaging;
 using Sunder.Sdk.Rpc;
@@ -32,7 +33,7 @@ internal sealed record CommandPreview(ShellCommandListItem Item)
 public sealed partial class CommandsView : UserControl, IPackageViewNavigationTarget, IDisposable
 {
     private readonly ICommandsService? _commands;
-    private CancellationTokenSource? _visible;
+    private PresentationTaskScope? _visible;
     private ShellCommandListItem[] _rows = [];
     private Guid? _selected;
     private bool _applying;
@@ -66,8 +67,8 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
         base.OnAttachedToVisualTree(e);
         if (_commands is not null && _visible is null)
         {
-            _visible = new();
-            _ = DisplayAsync(_visible);
+            _visible = new(PresentationTaskScope.IgnoreExpectedFailure, PresentationDispatcher.Capture().ShutdownToken);
+            _visible.Run(DisplayAsync);
         }
     }
 
@@ -77,9 +78,8 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
         base.OnDetachedFromVisualTree(e);
     }
 
-    private async Task DisplayAsync(CancellationTokenSource visible)
+    private async Task DisplayAsync(CancellationToken token)
     {
-        var token = visible.Token;
         try
         {
             while (!token.IsCancellationRequested)
@@ -97,13 +97,18 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
                             ApplyDetail(_detail);
                         else if (Details.IsVisible && _selected is { } selected)
                         {
+                            var previous = _detail;
                             var detail = await _commands.DetailAsync(selected, token);
                             token.ThrowIfCancellationRequested();
-                            if (_selected == selected && detail?.Item.CommandId == selected) ApplyDetail(detail);
-                            else if (_selected == selected) ClearDetail("Command no longer available.");
+                            // A Stop response can replace the detail while this read is in flight.
+                            if (_selected == selected && _detail == previous)
+                            {
+                                if (detail?.Item.CommandId == selected) ApplyDetail(detail);
+                                else ClearDetail("Command no longer available.");
+                            }
                         }
                     }
-                    catch (SunderRpcException) when (!token.IsCancellationRequested)
+                    catch (Exception error) when (!token.IsCancellationRequested && PresentationExceptionPolicy.IsExpectedOperationFailure(error))
                     {
                         Empty.Text = Status.Text = "History unavailable";
                     }
@@ -116,7 +121,6 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (SunderRpcException) when (token.IsCancellationRequested) { }
-        finally { visible.Dispose(); }
     }
 
     private void ApplyDetail(ShellCommandDetail detail)
@@ -140,24 +144,27 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
         _detail = detail;
     }
 
-    private async void OnStop(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    private void OnStop(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        => _visible?.Run(StopSelectedAsync);
+
+    private async Task StopSelectedAsync(CancellationToken token)
     {
-        if (_commands is null || _visible is not { } visible || _selected is not { } id
+        if (_commands is null || _selected is not { } id
             || _detail?.Item.CommandId != id || !Stop.IsVisible || !_stopping.Add(id)) return;
         ApplyDetail(_detail);
         Notice.Text = "";
-        var token = visible.Token;
         try
         {
             var stopped = await _commands.StopAsync(id, token);
             if (_selected == id && !token.IsCancellationRequested)
             {
                 if (!stopped) Notice.Text = "Stop could not be confirmed.";
-                else if (await _commands.DetailAsync(id, token) is { } detail && _selected == id && !token.IsCancellationRequested)
+                else if (await _commands.DetailAsync(id, token) is { } detail && detail.Item.CommandId == id
+                    && _selected == id && !token.IsCancellationRequested)
                     ApplyDetail(detail);
             }
         }
-        catch (Exception error) when (error is OperationCanceledException or SunderRpcException)
+        catch (Exception error) when (PresentationExceptionPolicy.IsExpectedOperationFailure(error))
         {
             if (_selected == id && !token.IsCancellationRequested) Notice.Text = "Stop could not be confirmed.";
         }
@@ -245,6 +252,6 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
     {
         var visible = _visible;
         _visible = null;
-        visible?.Cancel();
+        visible?.Dispose();
     }
 }

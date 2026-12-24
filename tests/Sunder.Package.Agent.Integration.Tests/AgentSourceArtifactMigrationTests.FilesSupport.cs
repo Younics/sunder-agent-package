@@ -18,13 +18,20 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal Action? AfterReserve;
         internal FilesCallGate? BlockRead;
         internal FilesCallGate? BlockCommandStart;
+        internal FilesCallGate? BlockNextCancel;
         internal bool LoseCommandStartReply;
         internal Guid? UnretainedCommand;
         internal ConcurrentQueue<(string Method, JsonElement Request, JsonElement Response)> Calls { get; } = new();
         public IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> DeclaredErrors => ((ISunderRpcDeclaredErrorMetadata)inner).DeclaredErrors;
         public async ValueTask<JsonElement> InvokeUnaryAsync(SunderRpcInvocationContext context, string serviceId, string methodId, JsonElement request, CancellationToken token = default)
         {
-            var gate = methodId switch { "read-file" => BlockRead, "start-command" => BlockCommandStart, _ => null };
+            var gate = methodId switch
+            {
+                "read-file" => BlockRead,
+                "start-command" => BlockCommandStart,
+                "cancel-command" => Interlocked.Exchange(ref BlockNextCancel, null),
+                _ => null,
+            };
             if (gate is not null)
             {
                 gate.Started.TrySetResult();

@@ -121,6 +121,8 @@ A detached receipt says `queued` when the target has accepted Start but has not 
 
 **Commands → Stop** cancels one waiting or running ticket with its original issuer. If the process has already exited, its own result wins. Legacy targets without a live ticket have no individual Stop control. The full input and output remain selectable after completion; Back returns to the list in a narrow pane.
 
+When stopping a whole session, Agent checks the current state of its tickets. It sends cancellations for waiting commands before stopping running writers, since releasing a writer can start the next command. Recovery follows the same order when an issuer reconnects. A command can still exit during the request; the transcript shows the outcome reported by its issuer.
+
 If the provider disconnects, **Commands** shows `unconfirmed` and resumes checking when the original provider returns. If that provider confirms it no longer has the ticket, the panel shows `final status unavailable` and stops checking. Neither state authorizes another launch.
 
 ### Serving a static site while editing

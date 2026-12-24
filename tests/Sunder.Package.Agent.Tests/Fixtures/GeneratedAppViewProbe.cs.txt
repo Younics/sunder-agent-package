@@ -94,6 +94,7 @@ if (shell)
     var command = view.FindControl<TextBox>("CommandText")!;
     var output = view.FindControl<TextBox>("Output")!;
     var status = view.FindControl<TextBlock>("Status")!;
+    var notice = view.FindControl<TextBlock>("Notice")!;
     var stop = view.FindControl<Button>("Stop")!;
     var back = view.FindControl<Button>("Back")!;
     var window = new Window { Content = view, Width = 500, Height = 350 };
@@ -115,8 +116,16 @@ if (shell)
         window.Width = 850;
         PumpUntil(() => picker.IsEffectivelyVisible && output.IsEffectivelyVisible);
         stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        PumpUntil(() => blocked.CommandStops == 1 && !stop.IsEnabled);
+        stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        blocked.FirstStop.SetException(new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.unavailable", "Unreachable")));
+        PumpUntil(() => stop.IsEnabled && notice.Text == "Stop could not be confirmed.");
+        if (blocked.CommandStops != 1 || status.Text != "Running" || output.Text != "output before exit")
+            throw new Exception("A failed Stop was replayed or replaced the observed command.");
+        stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         PumpUntil(() => blocked.CommandFinished && output.Text == "final output" && status.Text == "Failed · exit 23");
-        if (stop.IsEffectivelyVisible || back.IsEffectivelyVisible) throw new Exception("Unexpected controls after exit.");
+        if (stop.IsEffectivelyVisible || back.IsEffectivelyVisible || !string.IsNullOrEmpty(notice.Text) || blocked.CommandStops != 2)
+            throw new Exception("Unexpected controls or cancellation after exit.");
         if (picker.SelectedIndex != 1) throw new Exception("The Commands panel lost the open run on completion.");
     }
     finally { window.Close(); }
@@ -762,6 +771,8 @@ public sealed class DormantBackgroundQueue : IBackgroundTaskQueue
 
 public class BlockedOwnerRpc : DispatchProxy
 {
+    public TaskCompletionSource<JsonElement> FirstStop { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int CommandStops;
     public bool CommandFinished { get; set; }
     public int CommandDetails;
     public static BlockedOwnerRpc? Latest { get; set; }
@@ -879,6 +890,7 @@ public class CommandsViewScope : DispatchProxy
         {
             if (((JsonElement)args[3]!).GetGuid() != Live || finished)
                 throw new Exception("Stop must address only the selected live command.");
+            if (Interlocked.Increment(ref owner.CommandStops) == 1) return new ValueTask<JsonElement>(owner.FirstStop.Task);
             owner.CommandFinished = true; // The process exited with 23 before cancellation took effect.
             return ValueTask.FromResult(JsonSerializer.SerializeToElement(true));
         }
