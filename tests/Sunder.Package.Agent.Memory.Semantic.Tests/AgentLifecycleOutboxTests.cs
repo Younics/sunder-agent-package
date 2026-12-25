@@ -1025,6 +1025,11 @@ public sealed class AgentLifecycleOutboxTests
         catalog.AddProvider(RegressionTestBindings.SessionCleaners, first, "package.cleaner");
         await using var dispatcher = new AgentSessionCleanupDispatcher(store, catalog.SessionCleaners);
         await dispatcher.FlushAsync();
+        var descriptions = first.Descriptions;
+        Assert.True(descriptions > 0);
+        await dispatcher.FlushAsync();
+        Assert.Equal(descriptions, first.Descriptions);
+        Assert.False(store.HasDueSessionCleanupJobs(DateTimeOffset.UtcNow));
         catalog.RemoveProvider(RegressionTestBindings.SessionCleaners, first);
         var sessions = new AgentSessionService(store, catalog.SessionCleaners);
         var workspace = new AgentWorkspaceService(store).CreateWorkspace("Cleaner reactivation workspace");
@@ -1038,11 +1043,19 @@ public sealed class AgentLifecycleOutboxTests
 
         Assert.Empty(first.SessionIds);
         Assert.Equal("Pending", Assert.Single(store.ListSessionCleanupJobs()).Status);
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(store.HasDueSessionCleanupJobs(now));
+        var claim = store.TryClaimSessionCleanupJob(new("package.cleaner", "stable-cleaner"), now, TimeSpan.FromSeconds(30));
+        Assert.NotNull(claim);
+        Assert.False(store.HasDueSessionCleanupJobs(now));
+        Assert.True(store.HasDueSessionCleanupJobs(now.AddSeconds(30)));
+        Assert.True(store.ReleaseSessionCleanupJob(claim, now));
         var replacement = new RecordingSessionDataCleaner("stable-cleaner");
         catalog.AddProvider(RegressionTestBindings.SessionCleaners, replacement, "package.cleaner");
         await dispatcher.FlushAsync();
         Assert.Equal([session.SessionId], replacement.SessionIds);
         Assert.Equal("Completed", Assert.Single(store.ListSessionCleanupJobs()).Status);
+        Assert.False(store.HasDueSessionCleanupJobs(DateTimeOffset.UtcNow));
     }
 
     [Fact]
@@ -1910,7 +1923,8 @@ public sealed class AgentLifecycleOutboxTests
 
     private sealed class RecordingSessionDataCleaner(string cleanerId) : IAgentSessionDataCleaner
     {
-        public string CleanerId { get; } = cleanerId;
+        public int Descriptions { get; private set; }
+        public string CleanerId { get { Descriptions++; return cleanerId; } }
 
         public List<Guid> SessionIds { get; } = [];
 

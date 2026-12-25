@@ -207,10 +207,9 @@ public sealed partial class AgentProfilesViewModel
         var operation = BeginOperation(AgentProfileOperation.ReloadProviders);
         try
         {
-            await Task.WhenAll(
+            await AgentViewReads.WaitAsync(_lifetimeCancellation.Token,
                     ChatBinding.RefreshAsync(ChatBinding.Selection, _lifetimeCancellation.Token),
                     EmbeddingBinding.RefreshAsync(EmbeddingBinding.Selection, _lifetimeCancellation.Token))
-                .WaitAsync(_lifetimeCancellation.Token)
                 .ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
@@ -282,10 +281,9 @@ public sealed partial class AgentProfilesViewModel
         var initializationTask = _profileNotifications is IAgentPresentationInitialization initialization
             ? initialization.InitializeAsync(cancellationToken)
             : Task.CompletedTask;
-        await Task.WhenAll(
+        await AgentViewReads.WaitAsync(cancellationToken,
                 initializationTask,
                 _profileService.ListInstalledLocalToolsAsync(cancellationToken))
-            .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         while (!await TryRefreshProfileListAsync(cancellationToken).ConfigureAwait(false))

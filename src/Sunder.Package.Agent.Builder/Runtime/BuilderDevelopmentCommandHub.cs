@@ -11,13 +11,17 @@ namespace Sunder.Package.Agent.Builder;
 internal sealed class BuilderDevelopmentCommandHub(TimeProvider? timeProvider = null) : IDisposable
 {
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private static readonly TimeSpan AppLease = TimeSpan.FromSeconds(15);
+    // A queued command wakes the reader immediately. Empty reads only renew
+    // ownership; leave half the lease for RPC delivery and scheduling delays.
+    internal static readonly TimeSpan IdleReadTimeout = AppLease / 2;
     private readonly object _sync = new();
     private readonly Channel<Pending> _queue = Channel.CreateBounded<Pending>(32);
     private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private string? _appId;
     private long _observed;
     private bool _disposed;
-    internal bool IsConnected { get { lock (_sync) return !_disposed && _appId is not null && _clock.GetElapsedTime(_observed) < TimeSpan.FromSeconds(15); } }
+    internal bool IsConnected { get { lock (_sync) return !_disposed && _appId is not null && _clock.GetElapsedTime(_observed) < AppLease; } }
 
     internal string Connect(string appId)
     {
@@ -70,7 +74,7 @@ internal sealed class BuilderDevelopmentCommandHub(TimeProvider? timeProvider = 
             _observed = _clock.GetTimestamp();
         }
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-        wait.CancelAfter(TimeSpan.FromSeconds(1));
+        wait.CancelAfter(IdleReadTimeout);
         try
         {
             while (await _queue.Reader.WaitToReadAsync(wait.Token).ConfigureAwait(false))
@@ -87,6 +91,7 @@ internal sealed class BuilderDevelopmentCommandHub(TimeProvider? timeProvider = 
                         continue;
                     }
                     pending.Dispatched = true;
+                    _observed = _clock.GetTimestamp();
                     return pending.Command;
                 }
             }

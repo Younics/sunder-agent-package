@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
@@ -5,6 +7,29 @@ public sealed partial class AgentLocalStore
     internal const int MaxSessionCleanupJobsPerPass = 256;
 
     internal event Action? SessionCleanupJobsChanged;
+
+    internal bool HasDueSessionCleanupJobs(DateTimeOffset now)
+        => WithRecoveryConnection(connection => HasDueSessionCleanupJobs(connection, now));
+
+    private bool HasDueSessionCleanupJobs(SqliteConnection connection, DateTimeOffset now)
+    {
+        EnsureRuntimeGenerationCurrent(connection, transaction: null);
+        using var command = connection.CreateCommand();
+        // Probe the dispatch index per known cleaner and the recovery index
+        // separately. Completed receipts can vastly outnumber outstanding work.
+        command.CommandText = """
+            SELECT EXISTS (
+                SELECT 1 FROM AgentSessionDataCleaners c WHERE EXISTS (
+                    SELECT 1 FROM AgentSessionCleanupJobs j
+                    WHERE j.PackageId = c.PackageId AND j.CleanerId = c.CleanerId
+                      AND j.Status = 'Pending' AND j.NextAttemptAtUtc <= $now))
+                OR EXISTS (
+                    SELECT 1 FROM AgentSessionCleanupJobs
+                    WHERE Status = 'InFlight' AND (LeaseExpiresAtUtc IS NULL OR LeaseExpiresAtUtc <= $now));
+            """;
+        command.Parameters.AddWithValue("$now", now.ToString("O"));
+        return (long)command.ExecuteScalar()! != 0;
+    }
 
     internal void RegisterSessionDataCleaners(
         IReadOnlyList<AgentSessionDataCleanerIdentity> cleaners,

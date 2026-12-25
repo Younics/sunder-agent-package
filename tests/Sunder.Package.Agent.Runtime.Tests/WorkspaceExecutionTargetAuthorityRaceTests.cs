@@ -99,6 +99,37 @@ public sealed class WorkspaceExecutionTargetAuthorityRaceTests
         => new("test", id, id, null, SupportsShell: false, SupportsFiles: false);
 
     [Fact]
+    public async Task WorkspaceInitialization_ServiceCancellationBeforeQuitDoesNotEscapeToDispatcher()
+    {
+        var gateway = new BlockingInitializationWorkspaceGateway();
+        await using var editors = new FakeServiceCatalog<AppServices.IWorkspaceEditorService>(
+            CurrentPublicRpcDescriptors.Get(RegressionTestAppBindings.WorkspaceEditors));
+        using var view = new AgentWorkspacesViewModel(gateway, new CatalogReplayExecutionGateway(),
+            editors, null, new InlineWorkspaceDispatcher());
+        var scope = (AppPresentationScope)typeof(AgentWorkspacesViewModel)
+            .GetField("_tasks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var context = new PausedInitializationContext();
+        using var service = new CancellationTokenSource();
+
+        // Reconnection starts initialization inside the view's own task scope.
+        // Let discovery stop before Quit cancels that scope on the UI thread.
+        await context.Start(() =>
+        {
+            gateway.RaiseConnected();
+            return gateway.InitializationStarted.Task;
+        }).WaitAsync(TimeSpan.FromSeconds(2));
+        service.Cancel();
+        gateway.ReleaseInitialization.SetCanceled(service.Token);
+        var resume = await context.Pending.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        view.Dispose();
+        resume();
+        await scope.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0, context.FollowUp.PostCount);
+        Assert.False(view.HasStatusText);
+    }
+
+    [Fact]
     public async Task Reconnect_UsesDisplayedWorkspaceBindingsWhileDashboardIsReloading()
     {
         var workspace = new AgentWorkspaceRecord("ws", "Workspace", null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
@@ -270,7 +301,7 @@ public sealed class WorkspaceExecutionTargetAuthorityRaceTests
         }
     }
 
-    private sealed class BlockingInitializationWorkspaceGateway : EmptyWorkspaceGateway
+    private sealed class BlockingInitializationWorkspaceGateway : RuntimeWorkspaceGateway
     {
         public TaskCompletionSource InitializationStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -278,10 +309,10 @@ public sealed class WorkspaceExecutionTargetAuthorityRaceTests
         public TaskCompletionSource ReleaseInitialization { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public override async Task InitializeAsync(CancellationToken cancellationToken = default)
+        public override Task InitializeAsync(CancellationToken cancellationToken = default)
         {
             InitializationStarted.TrySetResult();
-            await ReleaseInitialization.Task.WaitAsync(cancellationToken);
+            return ReleaseInitialization.Task.WaitAsync(cancellationToken);
         }
     }
 

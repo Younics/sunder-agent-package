@@ -197,9 +197,10 @@ public sealed partial class AgentLocalStore
     }
 
     internal IReadOnlyList<AgentDurableRunRecord> ListPreparingAdmissions(int limit)
+        => WithRecoveryConnection(connection => ListPreparingAdmissions(connection, limit));
+
+    private static IReadOnlyList<AgentDurableRunRecord> ListPreparingAdmissions(SqliteConnection connection, int limit)
     {
-        using var connection = CreateConnection();
-        connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT {DurableRunColumns}

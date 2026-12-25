@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "releaseVersion": "2.4.1",
+  "releaseVersion": "2.4.2",
   "packages": [
     {
       "key": "agent",
