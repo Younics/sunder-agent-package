@@ -315,15 +315,8 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
         using var viewModel = CreateViewModel(gateway, new ManualTimerTimeProvider());
         using var caller = new CancellationTokenSource();
         using var service = new CancellationTokenSource();
-        var context = new PausedContext();
-        var previous = SynchronizationContext.Current;
-        Task initialization;
-        try
-        {
-            SynchronizationContext.SetSynchronizationContext(context);
-            initialization = viewModel.InitializeAsync(caller.Token);
-        }
-        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        var context = new PausedInitializationContext();
+        var initialization = context.Start(() => viewModel.InitializeAsync(caller.Token));
 
         // Older desktop versions can cancel service discovery before the view
         // stops. Hold its continuation until the presentation owner has stopped.
@@ -335,16 +328,8 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
         viewModel.Dispose();
         resume();
         await initialization.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, context.FollowUp.PostCount);
         Assert.False(viewModel.HasStatusText);
-    }
-
-    private sealed class PausedContext : SynchronizationContext
-    {
-        public TaskCompletionSource<Action> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override void Post(SendOrPostCallback callback, object? state)
-        {
-            if (!Pending.TrySetResult(() => callback(state))) base.Post(callback, state);
-        }
     }
 
     [Fact]
