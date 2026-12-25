@@ -218,7 +218,7 @@ Local shell/process execution has host-user authority and is outside structured 
 - Only exact `AGENTS.md` entries on a configured-root-to-target ancestor chain apply; similarly named files, sibling trees, and approved external paths are intentionally ignored.
 - Root instructions are eager even for shell-only profiles. Nested instructions appear only after a structured read/search target or mutation reaches their subtree; listing a parent or naming a path inside arbitrary shell text does not claim children.
 - A `files-prompt-context-refresh-required` mutation result means no file operation started. Let the next provider cycle rebuild context, then replan instead of blindly replaying the same call.
-- Discovery rejects more than 64 probes per batch, ancestor chains over 64 directories, documents over 12,000 characters, or reserved prompt overflow. Partial policy is never accepted.
+- Discovery rejects more than 64 probes per batch, ancestor chains over 64 directories, documents over 32,000 characters, or reserved prompt overflow. Older targets and Files versions have a 12,000-character document limit. Partial policy is never accepted.
 - Exact hashes are acknowledged only after final prompt serialization. Required discovery/acknowledgment failure prevents provider progression. Shell mutations do not have the structured Files guarantee.
 - Corrupt current claim state is quarantined and rebuilt; future-version state remains untouched and fails closed. Session deletion removes package-owned claims; transcript rollback invalidates old receipts.
 

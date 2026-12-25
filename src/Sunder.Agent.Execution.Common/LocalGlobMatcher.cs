@@ -5,164 +5,157 @@ internal static class LocalGlobMatcher
     private const int MaxBraceExpansions = FileSearchRequestValidation.MaxBraceExpansions;
     private const int MaxMatchStates = 65_536;
 
-    public static bool Matches(
-        string pattern,
-        string relativePath,
-        CancellationToken cancellationToken = default)
-        => Matches(
-            pattern,
-            relativePath,
-            new LocalGlobMatchBudget(cancellationToken),
-            posixPaths: !OperatingSystem.IsWindows());
-
-    internal static bool Matches(
-        string pattern,
-        string relativePath,
-        LocalGlobMatchBudget budget,
-        bool posixPaths)
-        => Compile(pattern, budget, posixPaths).Matches(relativePath, budget);
+    public static bool Matches(string pattern, string relativePath, CancellationToken cancellationToken = default)
+        => Compile(pattern, new LocalGlobMatchBudget(cancellationToken), !OperatingSystem.IsWindows())
+            .MatchPath(relativePath).Matches;
 
     internal static CompiledPattern Compile(string pattern, LocalGlobMatchBudget budget, bool posixPaths, bool includeHidden = true)
+        => new(pattern, budget, posixPaths, includeHidden);
+
+    // A search walks depth first. Keep the possible next segments of each
+    // alternative at each open directory, reusing the child list for siblings.
+    // No entry needs to split and match its entire ancestry again.
+    internal sealed class CompiledPattern
     {
-        var normalized = NormalizeSeparators(pattern.Trim(), posixPaths);
-        return new(ExpandBraces(normalized, budget).ToArray(), posixPaths, FileSearchRequestValidation.IsDirectoryGlob(pattern), includeHidden);
-    }
+        private readonly record struct Position(string[] Parts, int Index);
+        private readonly List<List<Position>> _levels = [[]];
+        private readonly LocalGlobMatchBudget _budget;
+        private readonly bool _posixPaths;
+        private readonly bool _includeHidden;
+        internal bool DirectoriesOnly { get; }
 
-    internal sealed class CompiledPattern(string[] patterns, bool posixPaths, bool directoriesOnly, bool includeHidden = true)
-    {
-        internal bool DirectoriesOnly => directoriesOnly;
-
-        internal bool Matches(string relativePath, LocalGlobMatchBudget budget)
-            => patterns.Any(pattern => MatchesPattern(pattern.TrimEnd('/'), NormalizeSeparators(relativePath, posixPaths).TrimStart('/'),
-                budget, descendants: false, anchored: pattern.EndsWith('/'), includeHidden));
-
-        internal bool MayMatchDescendants(string relativeDirectory, LocalGlobMatchBudget budget)
-            => patterns.Any(pattern => MatchesPattern(pattern.TrimEnd('/'), NormalizeSeparators(relativeDirectory, posixPaths).TrimStart('/'),
-                budget, descendants: true, anchored: pattern.EndsWith('/'), includeHidden));
-    }
-
-    private static string NormalizeSeparators(string value, bool posixPaths)
-        => !posixPaths && OperatingSystem.IsWindows()
-            ? value.Replace('\\', '/')
-            : value;
-
-    private static bool MatchesPattern(string pattern, string path, LocalGlobMatchBudget budget, bool descendants = false, bool anchored = false, bool includeHidden = true)
-    {
-        pattern = pattern.StartsWith("./", StringComparison.Ordinal) ? pattern[2..] : pattern.TrimStart('/');
-        // **/name needs only the basename plus the visibility of the ancestors.
-        // Avoid exploring every possible split of the recursive prefix.
-        var recursiveLeaf = pattern.StartsWith("**/", StringComparison.Ordinal) && pattern.LastIndexOf('/') == 2;
-        if (recursiveLeaf || !anchored && !pattern.Contains('/', StringComparison.Ordinal))
+        internal CompiledPattern(string pattern, LocalGlobMatchBudget budget, bool posixPaths, bool includeHidden)
         {
-            budget.CheckCancellation();
-            var name = path.AsSpan(path.LastIndexOf('/') + 1);
-            if (!includeHidden && path.Length > name.Length)
+            _budget = budget;
+            _posixPaths = posixPaths;
+            _includeHidden = includeHidden;
+            DirectoriesOnly = FileSearchRequestValidation.IsDirectoryGlob(pattern);
+            foreach (var alternative in ExpandBraces(NormalizeSeparators(pattern.Trim()), budget))
             {
-                var parent = path.AsSpan(0, path.Length - name.Length);
-                if (parent[0] == '.' || parent.Contains("/.", StringComparison.Ordinal)) return false;
+                var text = alternative.StartsWith("./", StringComparison.Ordinal) ? alternative[2..] : alternative;
+                var parts = CollapseRecursiveWildcards(text.Split('/', StringSplitOptions.RemoveEmptyEntries));
+                // A bare filename matches at any depth. A trailing slash anchors
+                // a one-segment directory pattern (e.g. */) to the current root.
+                if (parts.Count == 1 && parts[0] != "**" && !alternative.EndsWith('/')) parts.Insert(0, "**");
+                Add(_levels[0], parts.ToArray(), 0);
             }
-            if (descendants) return includeHidden || !name.StartsWith(".");
-            var leaf = recursiveLeaf ? pattern.AsSpan(3) : pattern.AsSpan();
-            return (!recursiveLeaf || !name.IsEmpty)
-                && (includeHidden || !name.StartsWith(".") || leaf.StartsWith("."))
-                && MatchesSegment(leaf, name, budget);
         }
 
-        var patternSegments = CollapseRecursiveWildcards(
-            pattern.Split('/', StringSplitOptions.RemoveEmptyEntries));
-        var pathSegments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var pending = new Stack<(int Pattern, int Path)>();
-        var visited = new HashSet<(int Pattern, int Path)>();
-        pending.Push((0, 0));
-        while (pending.TryPop(out var state))
-        {
-            budget.Visit();
-            if (!visited.Add(state))
-            {
-                continue;
-            }
-            if (descendants && state.Path == pathSegments.Length && state.Pattern < patternSegments.Count)
-                return true;
-            if (state.Pattern == patternSegments.Count)
-            {
-                if (!descendants && state.Path == pathSegments.Length)
-                {
-                    return true;
-                }
-                continue;
-            }
+        private string NormalizeSeparators(string value)
+            => !_posixPaths && OperatingSystem.IsWindows() ? value.Replace('\\', '/') : value;
 
-            if (patternSegments[state.Pattern] == "**")
-            {
-                pending.Push((state.Pattern + 1, state.Path));
-                if (state.Path < pathSegments.Length && (includeHidden || !pathSegments[state.Path].StartsWith('.')))
-                {
-                    pending.Push((state.Pattern, state.Path + 1));
-                }
-                continue;
-            }
-            if (state.Path < pathSegments.Length
-                && (includeHidden || !pathSegments[state.Path].StartsWith('.') || patternSegments[state.Pattern].StartsWith('.'))
-                && MatchesSegment(patternSegments[state.Pattern], pathSegments[state.Path], budget))
-            {
-                pending.Push((state.Pattern + 1, state.Path + 1));
-            }
+        internal (bool Matches, bool Descend) MatchPath(string path)
+        {
+            var depth = 0;
+            (bool Matches, bool Descend) result = default;
+            foreach (var name in NormalizeSeparators(path).Split('/', StringSplitOptions.RemoveEmptyEntries))
+                result = MatchEntry(depth++, name);
+            return result;
         }
-        return false;
+
+        internal (bool Matches, bool Descend) MatchEntry(int depth, string name)
+        {
+            _budget.CheckCancellation();
+            if (depth + 1 == _levels.Count) _levels.Add([]);
+            var child = _levels[depth + 1];
+            child.Clear();
+            var matches = false;
+            var hidden = !_includeHidden && name.StartsWith('.');
+            foreach (var (parts, index) in _levels[depth])
+            {
+                var segment = parts[index];
+                _budget.Compare();
+                if (hidden && !segment.StartsWith('.')) continue;
+                if (segment == "**")
+                    matches |= Add(child, parts, index);
+                else if (MatchesSegment(segment, name, _budget))
+                    matches |= Add(child, parts, index + 1);
+            }
+            return (matches, child.Count != 0);
+        }
+
+        private static bool Add(List<Position> positions, string[] parts, int index)
+        {
+            // ** can consume a level or skip straight to the next segment.
+            // Positions arrive in order, so overlapping ** paths can be merged
+            // without retaining a visited set for every possible path split.
+            while (index < parts.Length)
+            {
+                if (positions.Count != 0 && positions[^1].Parts == parts && positions[^1].Index >= index) return false;
+                positions.Add(new(parts, index));
+                if (parts[index++] != "**") return false;
+            }
+            return true;
+        }
     }
 
     private static bool MatchesSegment(ReadOnlySpan<char> pattern, ReadOnlySpan<char> value, LocalGlobMatchBudget budget)
     {
-        // These forms can be decided with one ordinal comparison/search. Charge one
-        // state per decision; branching expressions still share the full search budget.
-        var literal = pattern.Trim('*');
-        if (literal.IndexOfAny('*', '?') < 0)
+        // Without '?' each literal between stars can take its earliest possible
+        // position. Reserve the suffix first so duplicate literals cannot overlap.
+        if (!pattern.Contains('?'))
         {
-            budget.Visit();
-            if (literal.Length == pattern.Length) return value.SequenceEqual(literal);
-            if (pattern[0] != '*') return value.StartsWith(literal, StringComparison.Ordinal);
-            if (pattern[^1] != '*') return value.EndsWith(literal, StringComparison.Ordinal);
-            return value.Contains(literal, StringComparison.Ordinal);
+            var first = pattern.IndexOf('*');
+            if (first < 0) return value.SequenceEqual(pattern);
+            var suffix = pattern[(pattern.LastIndexOf('*') + 1)..];
+            if (value.Length < first + suffix.Length || !value.StartsWith(pattern[..first], StringComparison.Ordinal)
+                || !value.EndsWith(suffix, StringComparison.Ordinal)) return false;
+            value = value[first..^suffix.Length];
+            pattern = pattern[first..^suffix.Length].Trim('*');
+            while (!pattern.IsEmpty)
+            {
+                budget.Compare();
+                var next = pattern.IndexOf('*');
+                if (next < 0) return value.Contains(pattern, StringComparison.Ordinal);
+                var at = value.IndexOf(pattern[..next], StringComparison.Ordinal);
+                if (at < 0) return false;
+                value = value[(at + next)..];
+                pattern = pattern[next..].TrimStart('*');
+            }
+            return true;
         }
 
-        var pending = new Stack<(int Pattern, int Value)>();
-        var visited = new HashSet<(int Pattern, int Value)>();
-        pending.Push((0, 0));
-        while (pending.TryPop(out var state))
+        // A '?' consumes exactly one character. Once we reach a later star,
+        // it can absorb any extra text an earlier one might have consumed.
+        // Retry only the most recent star, without allocating a search graph.
+        const int comparisonWidth = 64;
+        var token = 0;
+        var offset = 0;
+        var afterStar = -1;
+        var starEnd = 0;
+        var work = 0;
+        while (offset < value.Length)
         {
-            budget.Visit();
-            if (!visited.Add(state))
+            // Charge short masks in bounded blocks, including repeated text
+            // comparisons. Long masks retain the per-state complexity limit.
+            if (pattern.Length > comparisonWidth) budget.Visit();
+            else if (++work == comparisonWidth)
             {
-                continue;
-            }
-            if (state.Pattern == pattern.Length)
-            {
-                if (state.Value == value.Length)
-                {
-                    return true;
-                }
-                continue;
+                budget.Compare();
+                work = 0;
             }
 
-            var token = pattern[state.Pattern];
-            if (token == '*')
+            if (token < pattern.Length && pattern[token] == '*')
             {
-                pending.Push((state.Pattern + 1, state.Value));
-                if (state.Value < value.Length)
-                {
-                    pending.Push((state.Pattern, state.Value + 1));
-                }
+                afterStar = ++token;
+                starEnd = offset;
             }
-            else if (state.Value < value.Length
-                     && (token == '?' || token == value[state.Value]))
+            else if (token < pattern.Length && (pattern[token] == '?' || pattern[token] == value[offset]))
             {
-                pending.Push((state.Pattern + 1, state.Value + 1));
+                token++;
+                offset++;
             }
+            else if (afterStar >= 0)
+            {
+                token = afterStar;
+                offset = ++starEnd;
+            }
+            else return false;
         }
-        return false;
+        return pattern[token..].TrimStart('*').IsEmpty;
     }
 
-    private static IReadOnlyList<string> CollapseRecursiveWildcards(IEnumerable<string> segments)
+    private static List<string> CollapseRecursiveWildcards(IEnumerable<string> segments)
     {
         var collapsed = new List<string>();
         foreach (var segment in segments)
@@ -214,7 +207,16 @@ internal static class LocalGlobMatcher
     {
         private int _states;
 
+        // Deterministic comparisons scale with the bounded traversal. They must
+        // not spend the much smaller budget reserved for exploring alternatives.
+        private int _comparisons;
         internal void CheckCancellation() => cancellationToken.ThrowIfCancellationRequested();
+        internal void Compare()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (++_comparisons > 16 * HostFileSystemLimits.MaxSearchEntries)
+                throw new LocalSecurePathException("Glob comparison limit reached. Narrow the path or reduce brace alternatives.");
+        }
 
         public void Visit()
         {

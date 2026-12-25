@@ -498,7 +498,7 @@ public sealed class ScopedInstructionClaimTests
         var nested = Path.Combine(fixture.Root, "nested");
         Directory.CreateDirectory(nested);
         await File.WriteAllTextAsync(Path.Combine(fixture.Root, "AGENTS.md"), "root policy");
-        await File.WriteAllTextAsync(Path.Combine(nested, "AGENTS.md"), new string('x', 12_001));
+        await File.WriteAllTextAsync(Path.Combine(nested, "AGENTS.md"), new string('x', 32_001));
         await File.WriteAllTextAsync(Path.Combine(nested, "secret.txt"), "READ_SCOPE_SECRET");
         var source = fixture.CreateSource();
         await PresentAsync(source, fixture.PromptRequest(epoch: 1));
@@ -513,15 +513,32 @@ public sealed class ScopedInstructionClaimTests
         Assert.Null(withheld.StructuredPayloadJson);
         Assert.DoesNotContain("READ_SCOPE_SECRET", withheld.Content, StringComparison.Ordinal);
         Assert.Contains("pendingAccessProbes", await File.ReadAllTextAsync(fixture.ClaimPath(fixture.SessionId)), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("32000", withheld.Content);
+        var current = await PresentAsync(source, fixture.PromptRequest(epoch: 1));
+        Assert.Contains(current, block => block.Content.Contains("root policy", StringComparison.Ordinal));
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "safe.txt"), "safe");
+        var unrelated = await source.ExecuteAsync(fixture.ToolContext(epoch: 1), Request("read", new { path = "safe.txt" }));
+        Assert.False(unrelated.IsError, unrelated.Content);
+        var safeWrite = await source.ExecuteAsync(fixture.ToolContext(epoch: 1),
+            Request("write", new { path = "other.txt", content = "allowed" }));
+        await AssertMutationOutcomeAsync(safeWrite, Path.Combine(fixture.Root, "other.txt"), "allowed");
+        var blockedWrite = await source.ExecuteAsync(fixture.ToolContext(epoch: 1),
+            Request("write", new { path = "nested/output.txt", content = "blocked" }));
+        Assert.Equal("files-scoped-instruction-discovery-failed", blockedWrite.ErrorCode);
+        Assert.False(File.Exists(Path.Combine(nested, "output.txt")));
+        var stillBlocked = await source.ExecuteAsync(fixture.ToolContext(epoch: 1), Request("read", new { path = "nested/secret.txt" }));
+        Assert.True(stillBlocked.IsError);
+        Assert.DoesNotContain("READ_SCOPE_SECRET", stillBlocked.Content, StringComparison.Ordinal);
 
-        await File.WriteAllTextAsync(Path.Combine(nested, "AGENTS.md"), "recovered nested policy");
+        var recoveredPolicy = new string('x', 25_682);
+        await File.WriteAllTextAsync(Path.Combine(nested, "AGENTS.md"), recoveredPolicy);
         var restarted = fixture.CreateSource();
         var recovered = await PresentAsync(restarted, fixture.PromptRequest(epoch: 1));
         var rerun = await restarted.ExecuteAsync(
             fixture.ToolContext(epoch: 1),
             Request("read", new { path = "nested/secret.txt" }));
 
-        Assert.Contains(recovered, block => block.Content.Contains("recovered nested policy", StringComparison.Ordinal));
+        Assert.Contains(recovered, block => block.Content.EndsWith(recoveredPolicy, StringComparison.Ordinal));
         Assert.False(rerun.IsError, rerun.Content);
         Assert.Contains("READ_SCOPE_SECRET", rerun.Content, StringComparison.Ordinal);
     }

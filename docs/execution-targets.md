@@ -53,7 +53,19 @@ contract's descriptor and method semantics rather than guessing support from a C
 3. Inspect only exact, case-sensitive `AGENTS.md` entries on that root-to-target ancestor chain.
 4. Return target-visible canonical paths and subtree applicability, never substituted host paths for Docker or remote targets.
 5. Omit probes outside configured roots even when the enclosing operation has separate outside-scope approval.
-6. Reject requests over 64 probes, chains over 64 directories, and documents over 12,000 complete characters. Never return a partial policy.
+6. Reject requests over 64 probes and chains over 64 directories. Never return a partial policy.
+
+Local and Docker accept up to 32,000 characters per `AGENTS.md` file. Each scope
+can contain at most 20 documents and 48,000 rendered characters, including paths
+and labels. If any of these limits is exceeded, the target returns no documents
+for that scope and sets `WasTruncated` on both the scope and the batch. Files
+also checks the 20-document and 48,000-character limits across the combined
+prompt after removing duplicate paths.
+
+Files withholds results for a newly accessed path until it can verify the
+instructions. An unrelated operation can proceed if its own instructions, the
+workspace roots and previously claimed directories are complete. Older versions
+of Files and the execution targets use a 12,000-character document limit.
 
 Strict no-follow targets reject a linked root, ancestor, final probe, or `AGENTS.md` entry rather than deriving policy through it. First-party Local and Docker read each exact-case document through the pinned directory handle used for discovery. Target and scope fingerprints must change when persisted claims are no longer safe to reuse, such as a different structured namespace, configured root identity, or fingerprint scheme version. Discovery grants no file permission.
 
@@ -80,7 +92,7 @@ For every file and working-directory operation:
 1. Reject empty, malformed, unsupported, or target-incompatible paths.
 2. Resolve relative paths against the configured default execution directory.
 3. Normalize `.` and `..` segments using target path rules.
-4. For strict structured operations, reject every symbolic link, magic link, or reparse point; do not resolve even a contained link.
+4. Reject any requested path that traverses or ends at a symbolic link, magic link, or reparse point, even inside a configured root. Directory listings mark links and searches skip them without following them.
 5. Pin the configured root, existing absolute ancestors, and traversed child directories for the full operation.
 6. Reject device/volume transitions and perform mutation relative to the pinned parent.
 7. Reject outside-scope access unless the target supports it and Runtime supplied both compatibility context and an exact opaque resource identity for that invocation. First-party Docker never widens structured access beyond configured bind mounts.
@@ -89,7 +101,9 @@ For every file and working-directory operation:
 
 Never trust `AgentPermissionRequest.Path` or a previous resolution as the final path. The execution target performs the last check.
 
-`IAgentStructuredFileSearchExecutionTarget` accepts only structured grep/glob fields and returns structured matches. It is the only supported file-search facet; execution targets cannot delegate Files searches to caller-shaped processes. First-party Local and Docker perform managed, handle-relative traversal and never pass a validated path to `rg`, `grep`, or `find`. They reject links and device transitions anywhere traversed, skip binary files without returning partial matches, apply regex timeout/cancellation, and bound expression size/expansion, traversal, matches, and output. Reserved internal entries remain hidden but are charged to the same raw traversal budget before filtering, and every glob/include match in one request consumes one aggregate matcher-state budget. POSIX paths treat backslashes as literal filename characters, not separators.
+`IAgentStructuredFileSearchExecutionTarget` accepts structured grep/glob fields and returns structured matches. It is the only supported file-search facet; execution targets cannot delegate Files searches to caller-shaped processes. First-party Local and Docker perform managed, handle-relative traversal and never pass a validated path to `rg`, `grep`, or `find`. They skip links during enumeration, reject explicit link paths and device transitions, skip binary files without returning partial matches, apply regex timeout/cancellation, and bound expression size/expansion, traversal, matches, and output.
+
+Glob and grep include filters advance the pattern once per entry. For example, `**/src/**/config*.json` can match `src/config.json` and `project/src/settings/config-dev.json`. Each directory retains its own pattern positions while its children are searched. All alternatives and directories share the request's comparison and wildcard evaluation limits. Reserved internal entries count toward the raw traversal limit before filtering. On POSIX a backslash is a literal filename character.
 
 ## File Semantics
 

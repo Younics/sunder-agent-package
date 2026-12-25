@@ -1,16 +1,19 @@
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Tools.Files;
 
 internal sealed partial class ScopedInstructionContextService
 {
-    private static async ValueTask<AgentScopedInstructionDiscoveryResult> DiscoverBatchedAsync(
+    private static async ValueTask<(AgentScopedInstructionDiscoveryResult Result, ScopedInstructionPendingProbe[] Blocked)> DiscoverBatchedAsync(
         FileExecutionTarget target,
         AgentExecutionTargetContext context,
-        IReadOnlyList<AgentScopedInstructionProbe> probes,
+        IReadOnlyList<AgentScopedInstructionProbe> required,
+        IReadOnlyList<ScopedInstructionPendingProbe> pending,
         CancellationToken cancellationToken)
     {
-        if (probes.Count == 0)
+        var probes = required.Concat(pending.Select(p => p.ToProbe())).DistinctBy(ProbeKey).ToArray();
+        if (probes.Length == 0)
         {
             throw new InvalidOperationException("Scoped instruction discovery requires at least one probe.");
         }
@@ -18,10 +21,39 @@ internal sealed partial class ScopedInstructionContextService
         string? targetFingerprint = null;
         string? scopeFingerprint = null;
         var scopes = new List<AgentScopedInstructionScope>();
-        foreach (var batch in probes.Chunk(MaxMutationPaths))
+        var blocked = new List<ScopedInstructionPendingProbe>();
+        var blockedDirectories = new HashSet<string>(StringComparer.Ordinal);
+        // Keep repeated, JSON-escaped ancestor documents well under the
+        // standard RPC value budget, even for a full 64-path preflight.
+        foreach (var batch in probes.Chunk(16))
         {
-            var result = await target.Service.DiscoverInstructionsAsync(new()
-            { Context = context, Request = new() { Probes = batch } }, cancellationToken).ConfigureAwait(false);
+            AgentScopedInstructionDiscoveryResult result;
+            try
+            {
+                result = await target.Service.DiscoverInstructionsAsync(new()
+                { Context = context, Request = new() { Probes = batch } }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SunderRpcException ex) when (ex.Error is { Kind: SunderRpcErrorKind.Unavailable, Code: "rpc.provider.handler-fault" })
+            {
+                throw new InvalidOperationException("The execution target could not verify the applicable AGENTS.md files. Check their size and accessibility.", ex);
+            }
+            var refused = result.Scopes.Where(scope => scope.WasTruncated).ToArray();
+            if (result.WasTruncated && refused.Length > 0 && result.ProcessedProbeCount == batch.Length)
+            {
+                foreach (var scope in refused)
+                {
+                    // A previously withheld, unclaimed path may remain blocked. Never
+                    // waive a root, established claim, current access or mutation.
+                    var matches = batch.Where(p => p.Path == scope.RequestedPath).ToArray();
+                    if (matches.Length != 1 || required.Any(p => p.Path == scope.RequestedPath)
+                        || scope.Documents.Count != 0 || scope.OmittedAncestorCount != 0
+                        || result.Scopes.Count(s => s.RequestedPath == scope.RequestedPath) != 1)
+                        throw new InvalidOperationException($"Cannot verify AGENTS.md for '{scope.TargetDirectory}'. Check the {MaxDocumentChars}-character document and {MaxRenderedChars}-character scope limits.");
+                    blocked.Add(ScopedInstructionPendingProbe.FromProbe(matches[0]));
+                    blockedDirectories.Add(scope.TargetDirectory);
+                }
+                result = result with { Scopes = result.Scopes.Where(scope => !scope.WasTruncated).ToArray(), WasTruncated = false };
+            }
             ValidateCompleteDiscovery(result, batch.Length);
             targetFingerprint ??= result.TargetFingerprint;
             scopeFingerprint ??= result.ScopeFingerprint;
@@ -38,7 +70,8 @@ internal sealed partial class ScopedInstructionContextService
             .Select(group =>
             {
                 var selected = group.First();
-                if (group.Any(scope => !string.Equals(scope.ScopeRoot, selected.ScopeRoot, StringComparison.Ordinal)
+                if (blockedDirectories.Contains(selected.TargetDirectory)
+                    || group.Any(scope => !string.Equals(scope.ScopeRoot, selected.ScopeRoot, StringComparison.Ordinal)
                                        || !HaveSameDocuments(scope.Documents, selected.Documents)))
                 {
                     throw new InvalidOperationException("Scoped instruction aliases resolved to inconsistent canonical scope data.");
@@ -46,11 +79,11 @@ internal sealed partial class ScopedInstructionContextService
                 return selected;
             })
             .ToArray();
-        return new AgentScopedInstructionDiscoveryResult
+        return (new AgentScopedInstructionDiscoveryResult
         {
             TargetFingerprint = targetFingerprint!, ScopeFingerprint = scopeFingerprint!, Scopes = mergedScopes, WasTruncated = false,
-            ProcessedProbeCount = probes.Count,
-        };
+            ProcessedProbeCount = probes.Length - blocked.Count,
+        }, blocked.ToArray());
     }
 
     private static void ValidateCompleteDiscovery(

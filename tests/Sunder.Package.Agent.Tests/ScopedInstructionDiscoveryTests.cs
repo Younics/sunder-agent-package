@@ -56,13 +56,31 @@ public sealed class ScopedInstructionDiscoveryTests : IDisposable
     {
         var workspace = Path.Combine(_root, "oversized", targetKind);
         Directory.CreateDirectory(workspace);
-        await File.WriteAllTextAsync(Path.Combine(workspace, "AGENTS.md"), new string('x', 12_001));
+        var file = Path.Combine(workspace, "AGENTS.md");
+        var complete = new string('x', 32_000);
+        await File.WriteAllTextAsync(file, complete);
+        var accepted = await Discover();
+        Assert.False(accepted.WasTruncated);
+        Assert.Equal(complete, Assert.Single(Assert.Single(accepted.Scopes).Documents).Content);
 
-        var exception = targetKind == "local"
-            ? await Assert.ThrowsAsync<InvalidOperationException>(async () => await DiscoverLocalAsync([workspace], workspace))
-            : await Assert.ThrowsAsync<InvalidOperationException>(async () => await DiscoverDockerAsync(workspace, workspace));
+        await File.AppendAllTextAsync(file, "x");
+        var rejected = await Discover();
+        Assert.True(rejected.WasTruncated);
+        Assert.Empty(Assert.Single(rejected.Scopes).Documents);
 
-        Assert.Contains("12000-character limit", exception.Message, StringComparison.Ordinal);
+        // A chain of individually valid files must also fit, including headings.
+        await File.WriteAllTextAsync(file, complete);
+        var nested = Directory.CreateDirectory(Path.Combine(workspace, "nested")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(nested, "AGENTS.md"), new string('中', 16_000));
+        var chain = targetKind == "local"
+            ? ToProjection(await DiscoverLocalAsync([workspace], nested))
+            : ToProjection(await DiscoverDockerAsync(workspace, nested));
+        Assert.True(chain.WasTruncated);
+        Assert.Empty(Assert.Single(chain.Scopes).Documents);
+
+        async Task<DiscoveryProjection> Discover() => targetKind == "local"
+            ? ToProjection(await DiscoverLocalAsync([workspace], workspace))
+            : ToProjection(await DiscoverDockerAsync(workspace, workspace));
     }
 
     [FileSystemFact(
