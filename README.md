@@ -139,9 +139,8 @@ operations retain no-follow filesystem authority, reject links/hard links/device
 transitions and enforce exact scope/approval claims. General shell/process execution
 is outside that guarantee.
 
-On macOS, use **Set up App Management** in Local Execution settings if you
-intend to run commands that modify other apps. Completing the guide records
-that you reviewed setup. macOS controls the actual permission.
+Local Execution and Browser do not request macOS App Management access.
+macOS still enforces its permissions on commands that modify other apps.
 
 Docker accepts local daemon endpoints, binds reuse to daemon/image/mount identity,
 drops capabilities, enables no-new-privileges, bounds CPU/memory/PIDs and disables

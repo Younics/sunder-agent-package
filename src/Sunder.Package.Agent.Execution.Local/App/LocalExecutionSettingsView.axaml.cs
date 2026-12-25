@@ -9,10 +9,7 @@ namespace Sunder.Package.Agent.Execution.Local;
 [Sunder.Sdk.Packaging.SunderPackageSettingsView(ViewModel = typeof(LocalExecutionSettingsViewModel))]
 public partial class LocalExecutionSettingsView : UserControl, IDisposable
 {
-    private static readonly SystemPermissionTarget Management = new(SystemPermission.AppManagement);
-    private readonly IPackageSystemPermissions? _permissions;
-    private bool _setupAcknowledged;
-    private PresentationOperationObserver _operations;
+    private readonly PresentationOperationObserver _operations;
     private bool _disposed;
 
     public LocalExecutionSettingsView()
@@ -31,55 +28,14 @@ public partial class LocalExecutionSettingsView : UserControl, IDisposable
     public LocalExecutionSettingsView(
         LocalExecutionSettingsViewModel viewModel,
         IPackageContext packageContext,
-        IPackageNotificationService notifications,
-        IPackageSystemPermissions permissions)
+        IPackageNotificationService notifications)
         : this(viewModel)
     {
-        _permissions = permissions;
         _operations.Dispose();
         _operations = new PresentationOperationObserver(
             packageContext,
             notifications,
             "Local execution settings");
-    }
-
-    protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
-    {
-        base.OnAttachedToVisualTree(e);
-        if (_disposed || _permissions is null) return;
-        _operations.Submit(new("local-execution.check-management", "Could not check App Management availability."),
-            async token => ShowManagement(await _permissions.CheckAsync(Management, token)));
-    }
-
-    private void ShowManagement(SystemPermissionResult result)
-    {
-        if (_disposed) return;
-        AppManagementSection.IsVisible = result.CanOpenSettings;
-        _setupAcknowledged = result.SetupAcknowledged;
-        AppManagementButton.Content = _setupAcknowledged ? "Review in System Settings" : "Set up App Management";
-    }
-
-    private void OnAppManagementClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        if (_disposed || _permissions is null || !AppManagementSection.IsVisible || !AppManagementButton.IsEnabled) return;
-        _operations.Submit(new("local-execution.manage-apps", "Could not open App Management settings."), async token =>
-        {
-            AppManagementButton.IsEnabled = false;
-            try
-            {
-                // Done acknowledges the guide. macOS cannot confirm this grant silently.
-                if (_setupAcknowledged)
-                {
-                    if (!await _permissions.OpenSettingsAsync(Management, token))
-                        throw new InvalidOperationException("App Management settings are unavailable.");
-                }
-                else
-                {
-                    ShowManagement((await _permissions.RequestAsync([Management], cancellationToken: token)).Single());
-                }
-            }
-            finally { if (!_disposed) AppManagementButton.IsEnabled = true; }
-        });
     }
 
     public void Dispose()

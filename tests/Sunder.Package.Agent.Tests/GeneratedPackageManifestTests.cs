@@ -162,8 +162,7 @@ public sealed class GeneratedPackageManifestTests
                 Assert.Contains("core.v1", capabilities, StringComparer.Ordinal);
                 Assert.Contains("packaging.v1", capabilities, StringComparer.Ordinal);
                 Assert.DoesNotContain(capabilities, capability => capability.StartsWith("sdk-baseline-", StringComparison.Ordinal));
-                Assert.Equal(packageId == "younics.ai.agent.execution.local" && target.GetProperty("role").GetString() == "app",
-                    capabilities.Contains(SunderSdkCapabilities.SystemPermissionsV1, StringComparer.Ordinal));
+                Assert.DoesNotContain(SunderSdkCapabilities.SystemPermissionsV1, capabilities, StringComparer.Ordinal);
                 if (target.GetProperty("role").GetString() == "runtime")
                 {
                     Assert.Equal(packageId == "younics.ai.agent.execution.docker",
