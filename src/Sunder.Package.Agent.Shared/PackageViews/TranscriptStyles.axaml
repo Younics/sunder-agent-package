@@ -251,6 +251,7 @@
     <Setter Property="AutoSyntaxHighlight" Value="True" />
     <Setter Property="ColorTheme" Value="AtomOneDark" />
     <Setter Property="FontFamily" Value="Menlo,Consolas,monospace" />
+    <Setter Property="FontSize" Value="13" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="md:CodeBlock">
@@ -293,14 +294,14 @@
               <ScrollViewer x:Name="PART_ScrollViewer"
                             Grid.Row="1"
                             Background="{DynamicResource Sunder.Brush.Transparent}"
-                            HorizontalScrollBarVisibility="Disabled"
+                            HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
                             VerticalScrollBarVisibility="Auto">
-                <md:MarkdownTextBlock x:Name="PART_CodeTextBlock"
-                                      Margin="14,12"
-                                      FontFamily="{TemplateBinding FontFamily}"
-                                      TextWrapping="{TemplateBinding TextWrapping}"
-                                      SelectionBrush="{DynamicResource Sunder.Brush.Selection}"
-                                      SelectionForegroundBrush="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+                <!-- LiveMarkdown owns the text block used for highlighting, selection and copy. -->
+                <ContentPresenter x:Name="PART_ContentPresenter"
+                                  Margin="14,12"
+                                  Content="{TemplateBinding Content}"
+                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  HorizontalContentAlignment="Stretch" />
               </ScrollViewer>
             </Grid>
           </Border>
@@ -309,19 +310,13 @@
     </Setter>
   </Style>
 
-  <Style Selector="md|CodeBlock /template/ ScrollViewer#PART_ScrollViewer">
-    <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
-    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
-  </Style>
-
-  <Style Selector="md|CodeBlock /template/ md|MarkdownTextBlock#PART_CodeTextBlock">
+  <Style Selector="md|CodeBlock md|MarkdownTextBlock">
     <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
     <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
     <Setter Property="FontFamily" Value="Menlo,Consolas,monospace" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="LineHeight" Value="21" />
     <Setter Property="MinWidth" Value="0" />
-    <Setter Property="TextWrapping" Value="Wrap" />
     <Setter Property="SelectionBrush" Value="{DynamicResource Sunder.Brush.Selection}" />
     <Setter Property="SelectionForegroundBrush" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
   </Style>
