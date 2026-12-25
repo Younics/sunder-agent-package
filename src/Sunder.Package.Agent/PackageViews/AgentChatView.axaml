@@ -125,6 +125,7 @@
           <shared:SunderComboBox Classes="composer-select composer-agent"
                                  HorizontalAlignment="Right"
                                  MaxWidth="360"
+                                 IsVisible="{Binding !HasWorkspaceAgents}"
                                  ItemsSource="{Binding Profiles}"
                                  SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
                                  IsEnabled="{Binding HasProfiles}"
@@ -132,6 +133,19 @@
                                  ItemTemplate="{StaticResource AgentDropDownItemTemplate}"
                                  AutomationProperties.Name="Agent"
                                  ToolTip.Tip="Agent" />
+          <DropDownButton Classes="composer-select composer-agent"
+                          HorizontalAlignment="Right" MaxWidth="360"
+                          IsVisible="{Binding HasWorkspaceAgents}"
+                          Click="OnAgentPickerClick"
+                          AutomationProperties.Name="Agent"
+                          ToolTip.Tip="{Binding SelectedAgentLabel}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+              <Image Classes="header-select-image"
+                     Source="avares://Sunder.Package.Agent.App/Assets/profile-icon.png" />
+              <TextBlock Grid.Column="1" Text="{Binding SelectedAgentLabel}"
+                         MaxLines="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            </Grid>
+          </DropDownButton>
           <StackPanel Classes="composer-send-actions" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Classes="secondary-action composer-action cancel-rollback"
                     Content="Cancel Rollback"
@@ -382,6 +396,17 @@
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
+    <Style Selector="TextBlock.agent-scope">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
+    </Style>
+
+    <Style Selector="MenuItem.active-agent">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Selected}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
     <Style Selector="Path.header-select-icon.fill">
       <Setter Property="Fill" Value="{DynamicResource Sunder.Brush.Accent}" />
     </Style>
@@ -409,7 +434,7 @@
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
-    <Style Selector="ComboBox.header-select, ComboBox.composer-select">
+    <Style Selector="ComboBox.header-select, ComboBox.composer-select, DropDownButton.composer-select">
       <Setter Property="MinHeight" Value="36" />
       <Setter Property="Padding" Value="10,4" />
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Popover}" />
@@ -778,11 +803,11 @@
       <Setter Property="Spacing" Value="8" />
     </Style>
 
-    <Style Selector="ComboBox.composer-agent">
+    <Style Selector="ComboBox.composer-agent, DropDownButton.composer-agent">
       <Setter Property="Grid.Column" Value="1" />
     </Style>
 
-    <Style Selector="Grid.compact ComboBox.composer-agent">
+    <Style Selector="Grid.compact ComboBox.composer-agent, Grid.compact DropDownButton.composer-agent">
       <Setter Property="Grid.Column" Value="0" />
       <Setter Property="Grid.ColumnSpan" Value="2" />
       <Setter Property="Grid.Row" Value="1" />

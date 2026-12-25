@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <SunderSdkCapability Include="rpc.call-ownership.v1" />
+    <EmbeddedResource Include="Storage\*.sql" LogicalName="%(Filename)%(Extension)" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Data.Sqlite" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
@@ -39,6 +40,8 @@
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentToolMedia.cs" Link="Services\AgentToolMedia.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Storage\SqliteWalCheckpointMaintenance.cs"
               Link="Storage\SqliteWalCheckpointMaintenance.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Storage\WorkspaceAgentDirectory.cs"
+             Link="Storage\WorkspaceAgentDirectory.cs" />
     <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderErrorDiagnosticExtractor.cs"
              Link="Services\ProviderErrorDiagnosticExtractor.cs" />
   </ItemGroup>

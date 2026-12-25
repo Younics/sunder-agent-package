@@ -13,6 +13,16 @@ public sealed class SubagentService(SubagentStore store)
 
     public IReadOnlyList<SubagentRecord> ListSubagents() => _store.List();
 
+    internal SubagentProjection WorkspaceSubagents(AgentWorkspaceRecord? workspace, bool editor, CancellationToken token)
+        => _store.ListWorkspace(workspace, editor, token);
+
+    internal SubagentRecord? ChangeWorkspaceSubagent(AgentWorkspaceRecord? workspace, WorkspaceSubagentChange change)
+    {
+        var saved = _store.ChangeWorkspace(workspace, change);
+        NotifySubagentsChanged();
+        return saved;
+    }
+
     public IReadOnlyList<SubagentRecord> ListUsableSubagents()
         => _store.List().Where(IsUsable).ToArray();
 
@@ -20,9 +30,17 @@ public sealed class SubagentService(SubagentStore store)
 
     public SubagentRecord CreateSubagent(string displayName)
     {
+        var record = NewRecord(Guid.NewGuid().ToString("N"), displayName);
+        _store.Save(record);
+        NotifySubagentsChanged();
+        return record;
+    }
+
+    internal static SubagentRecord NewRecord(string id, string displayName)
+    {
         var now = DateTimeOffset.UtcNow;
-        var record = new SubagentRecord(
-            Guid.NewGuid().ToString("N"),
+        return new SubagentRecord(
+            id,
             string.IsNullOrWhiteSpace(displayName) ? "New Subagent" : displayName.Trim(),
             null,
             "You are a focused specialist. Complete the delegated task and return only the final result to the parent agent.",
@@ -31,9 +49,6 @@ public sealed class SubagentService(SubagentStore store)
             [],
             now,
             now);
-        _store.Save(record);
-        NotifySubagentsChanged();
-        return record;
     }
 
     public SubagentRecord SaveSubagent(
@@ -46,29 +61,31 @@ public sealed class SubagentService(SubagentStore store)
         IReadOnlyList<AgentProfileSelectableCapabilityAssignmentRecord>? selectableCapabilityAssignments,
         string? chatModelSettingsJson = null)
     {
-        if (string.IsNullOrWhiteSpace(description))
-        {
-            throw new SubagentOwnerOperationException(
-                "Subagent description is required before the subagent can be saved or used.");
-        }
-
         var existing = _store.Get(subagentId)
             ?? throw new SubagentOwnerOperationException($"Subagent '{subagentId}' was not found.");
-        var normalizedProviderId = Normalize(chatProviderId);
-        var saved = existing with
-        {
-            DisplayName = string.IsNullOrWhiteSpace(displayName) ? "Unnamed Subagent" : displayName.Trim(),
-            Description = Normalize(description),
-            Instructions = Normalize(instructions),
-            ChatProviderId = normalizedProviderId,
-            ChatModelId = normalizedProviderId is null ? null : Normalize(chatModelId),
-            ChatModelSettingsJson = normalizedProviderId is null ? null : Normalize(chatModelSettingsJson),
-            SelectableCapabilityAssignments = selectableCapabilityAssignments ?? [],
-            UpdatedAtUtc = DateTimeOffset.UtcNow,
-        };
+        var saved = Apply(existing, new(subagentId, displayName, description, instructions, chatProviderId,
+            chatModelId, selectableCapabilityAssignments, chatModelSettingsJson));
         _store.Save(saved);
         NotifySubagentsChanged();
         return saved;
+    }
+
+    internal static SubagentRecord Apply(SubagentRecord existing, SubagentSaveRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Description))
+            throw new SubagentOwnerOperationException("Subagent description is required before the subagent can be saved or used.");
+        var normalizedProviderId = Normalize(request.ChatProviderId);
+        return existing with
+        {
+            DisplayName = string.IsNullOrWhiteSpace(request.DisplayName) ? "Unnamed Subagent" : request.DisplayName.Trim(),
+            Description = Normalize(request.Description),
+            Instructions = Normalize(request.Instructions),
+            ChatProviderId = normalizedProviderId,
+            ChatModelId = normalizedProviderId is null ? null : Normalize(request.ChatModelId),
+            ChatModelSettingsJson = normalizedProviderId is null ? null : Normalize(request.ChatModelSettingsJson),
+            SelectableCapabilityAssignments = request.Assignments ?? [],
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+        };
     }
 
     public void DeleteSubagent(string subagentId)
@@ -147,5 +164,5 @@ public sealed class SubagentService(SubagentStore store)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public static bool IsUsable(SubagentRecord subagent)
-        => !string.IsNullOrWhiteSpace(subagent.Description);
+        => subagent.ReviewText is null && !string.IsNullOrWhiteSpace(subagent.Description);
 }

@@ -159,6 +159,7 @@ public sealed partial class AgentToolService(
             if (resolvedTool.Invocation.ObservedExecutionProvider is { } observed)
                 await observed.EnsureCurrentAsync(cancellationToken).ConfigureAwait(false);
             var result = await StartWorkspaceBoundInvocation(
+                resolvedTool.Profile,
                 workspace,
                 enforceExpectedExecutionContext ? expectedExecutionBinding : executionBinding,
                 PermissionContextChangedResult(toolId),
@@ -173,7 +174,7 @@ public sealed partial class AgentToolService(
                 // the actual launch, after both Shell and Agent have journaled the ticket.
                 ValueTask<AgentToolResult?> StartInWorkspace(AgentServices.IExecutionCommandsService issuer,
                     AgentCommandTicket ticket, CancellationToken token)
-                    => StartWorkspaceBoundInvocation<AgentToolResult?>(workspace, executionBinding, PermissionContextChangedResult(toolId),
+                    => StartWorkspaceBoundInvocation<AgentToolResult?>(resolvedTool.Profile, workspace, executionBinding, PermissionContextChangedResult(toolId),
                         async () => { await issuer.StartCommandAsync(ticket, token).ConfigureAwait(false); return null; });
                 return await shellCommands!.ExecuteReservedAsync(resolvedTool.Invocation, executionContext, result,
                     StartInWorkspace, cancellationToken).ConfigureAwait(false);
@@ -351,6 +352,7 @@ public sealed partial class AgentToolService(
                     canIssueOutsideAuthority: false),
             };
             result = await StartWorkspaceBoundInvocation<AgentToolResult?>(
+                resolvedTool.Profile,
                 workspace,
                 enforceExpectedExecutionContext ? expectedExecutionBinding : executionBinding,
                 PermissionContextChangedResult(toolId),

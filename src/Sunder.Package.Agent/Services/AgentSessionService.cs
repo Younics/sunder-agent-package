@@ -47,6 +47,10 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
         string? workspaceId = null)
     {
         workspaceId = ResolveWorkspaceId(parentSessionId, workspaceId);
+        if (!WorkspaceProfileId.Allows(profileId, workspaceId)
+            || WorkspaceProfileId.IsChild(profileId) && parentSessionId is null
+            || WorkspaceProfileId.IsBound(profileId) && _store.GetProfile(profileId!) is null)
+            throw new AgentSessionOperationException("Select an enabled agent for this workspace.");
         var session = _store.CreateSession(title, parentSessionId, rootSessionId, parentRunId, parentRunRevision, parentToolCallId, taskId, profileId, behaviorLoopId, agentKind, workspaceId);
         NotifySessionChanged(session.SessionId);
         return session;
@@ -55,6 +59,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     public void UpdateSession(AgentSessionRecord session)
     {
         session = NormalizeSessionWorkspaceForUpdate(session);
+        if (!WorkspaceProfileId.Allows(session.ProfileId, session.WorkspaceId))
+            throw new AgentSessionOperationException("The agent belongs to a different workspace.");
         _store.UpdateSession(session);
         NotifySessionChanged(session.SessionId);
     }

@@ -235,6 +235,10 @@ public sealed partial class AgentToolService
             return null;
         }
 
+        if (WorkspaceProfileId.IsBound(context.ProfileId)
+            && (!WorkspaceProfileId.Allows(context.ProfileId, context.Workspace?.WorkspaceId)
+                || context.SessionId is not { } id || _sessionService.GetSession(id)?.WorkspaceId != context.Workspace!.WorkspaceId))
+            return null;
         var profile = ResolveProfile(context.ProfileId);
         if (!string.IsNullOrWhiteSpace(context.ProfileId) && profile is null)
         {
@@ -292,7 +296,7 @@ public sealed partial class AgentToolService
             }
         }
 
-        return new ResolvedTool(descriptor, candidate.Invocation);
+        return new ResolvedTool(descriptor, candidate.Invocation, profile);
     }
 
     private async Task<IReadOnlyList<OwnedRuntimeToolCandidate>> ListOwnedRuntimeToolCandidatesAsync(

@@ -16,6 +16,7 @@ public sealed partial class AgentLocalStore : IDisposable, IAsyncDisposable
         EnsureSqliteNativeLibraryLoaded(packageContext.ContentRootPath);
         SQLitePCL.Batteries_V2.Init();
 
+        SelectionState = packageContext.Storage.State;
         DatabasePath = packageContext.Storage.RoleLocalWorkspace.GetLocalPath("agent/agent.db");
         Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
         ApplySchemaMigrations();
@@ -27,6 +28,7 @@ public sealed partial class AgentLocalStore : IDisposable, IAsyncDisposable
     }
 
     public string DatabasePath { get; }
+    internal IPackageKeyValueStore SelectionState { get; }
 
     internal int WalCheckpointAttemptCount => _walCheckpointMaintenance.AttemptCount;
 

@@ -10,6 +10,13 @@ namespace Sunder.Package.Agent.Tests;
 // the actual generated API. These defaults adapt local fake state, never RPC.
 internal interface IProfileServiceFixture : IAgentProfileGateway, AgentServices.IAgentProfileService
 {
+    Task AgentServices.IAgentProfileService.InvalidateWorkspaceSelectionAsync(CancellationToken token) => Task.CompletedTask;
+    Task<WorkspaceProfileList> AgentServices.IAgentProfileService.ListWorkspaceProfilesAsync(string workspaceId, CancellationToken token)
+        => Task.FromResult(new WorkspaceProfileList(false, []));
+    Task<AgentProfileRecord> AgentServices.IAgentProfileService.CreateWorkspaceProfileAsync(string workspaceId, CancellationToken token)
+        => throw new NotSupportedException();
+    Task<AgentProfileRecord> AgentServices.IAgentProfileService.ApproveWorkspaceProfileAsync(string profileId, CancellationToken token)
+        => throw new NotSupportedException();
     Task<IReadOnlyList<AgentProfileRecord>> AgentServices.IAgentProfileService.ListProfilesAsync(CancellationToken token)
         => Task.FromResult(ListProfiles());
     Task<AgentProfileRecord?> AgentServices.IAgentProfileService.GetProfileAsync(string id, CancellationToken token)

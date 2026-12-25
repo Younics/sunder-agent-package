@@ -12,6 +12,7 @@ namespace Sunder.Package.Agent.Tests;
 // replacement transport. Their common stub implements the real generated interface.
 internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, IAgentOwnerResources, AgentServices.IAgentProfileService
 {
+    public Task InvalidateWorkspaceSelectionAsync(CancellationToken token) => Task.CompletedTask;
     public virtual AgentTransportProfile TransportProfile => AgentTransportProfile.StandardFallback;
     public virtual ValueTask<AgentTransportProfile> GetTransportProfileAsync(CancellationToken cancellationToken)
         => ValueTask.FromResult(TransportProfile);
@@ -78,6 +79,12 @@ internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, I
         => ValueTask.FromException<byte[]>(new NotSupportedException());
     public virtual ValueTask DiscardAttachmentAsync(AgentAttachmentUploadHandle handle, CancellationToken token) => ValueTask.CompletedTask;
 
+    public virtual Task<WorkspaceProfileList> ListWorkspaceProfilesAsync(string workspaceId, CancellationToken token = default)
+        => Task.FromResult(new WorkspaceProfileList(false, []));
+    public virtual Task<AgentProfileRecord> CreateWorkspaceProfileAsync(string workspaceId, CancellationToken token = default)
+        => throw new NotSupportedException();
+    public virtual Task<AgentProfileRecord> ApproveWorkspaceProfileAsync(string profileId, CancellationToken token = default)
+        => throw new NotSupportedException();
     public virtual async Task<IReadOnlyList<AgentProfileRecord>> ListProfilesAsync(CancellationToken token = default)
         => (await GetDashboardAsync(new(), token)).Profiles;
     public async Task<AgentProfileRecord?> GetProfileAsync(string id, CancellationToken token = default)

@@ -29,8 +29,9 @@ namespace Sunder.Package.Agent.PackageViews
     public partial class AgentProfilesView
     {
         [ActivatorUtilitiesConstructor]
-        internal AgentProfilesView(AgentServices.IAgentProfileService profiles, AgentAppRuntimeGateway gateway, IPackageSettingsNavigationService navigation)
-            : this(profiles, (IAgentProfileGateway)gateway, navigation) { }
+        internal AgentProfilesView(AgentServices.IAgentProfileService profiles, AgentAppRuntimeGateway gateway,
+            IPackageSettingsNavigationService navigation, AgentChatSelectionStateService selection)
+            : this(profiles, (IAgentProfileGateway)gateway, navigation, selection) { }
     }
 
     public partial class AgentHistorySearchView

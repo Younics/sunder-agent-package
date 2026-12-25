@@ -89,7 +89,7 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
             try
             {
                 var snapshot = await _catalogs.ListAsync(_lifetime.Token).ConfigureAwait(false);
-                var provider = snapshot.Providers.FirstOrDefault(item => item.State == ServiceProviderState.Active);
+                var provider = SubagentCatalogSelection.Preferred(snapshot);
                 if (provider is null)
                 {
                     await foreach (var _ in _catalogs.WatchAsync(snapshot.Revision, snapshot.Sequence, _lifetime.Token).ConfigureAwait(false)) break;

@@ -53,8 +53,12 @@ public sealed partial class AgentLocalStore
         }
         else
         {
+            var scoped = WorkspaceProfileId.IsScoped(profileId);
+            if (scoped && !EnabledForInput(transaction, profileId, workspaceId))
+                throw new AgentUserTurnAdmissionException("Select an enabled agent for this workspace.");
+            command.Parameters.AddWithValue("$scoped", scoped ? 1 : 0);
             command.CommandText = """
-                SELECT EXISTS(SELECT 1 FROM AgentProfiles WHERE ProfileId = $profile AND IsInternal = 0)
+                SELECT ($scoped = 1 OR EXISTS(SELECT 1 FROM AgentProfiles WHERE ProfileId = $profile AND IsInternal = 0))
                     AND ((SELECT COUNT(*) FROM AgentSessionInputGrants WHERE SessionId = $session) < 32
                       OR EXISTS(SELECT 1 FROM AgentSessionInputGrants WHERE SessionId = $session AND Caller = $caller));
                 """;
@@ -80,7 +84,27 @@ public sealed partial class AgentLocalStore
         transaction.Commit();
     }
 
-    private static void RequireSubmissionGrant(SqliteConnection connection, SqliteTransaction transaction,
+    private bool EnabledForInput(SqliteTransaction transaction, string profileId, string? workspaceId)
+        => !WorkspaceProfileId.IsBound(profileId) || WorkspaceProfileId.Allows(profileId, workspaceId)
+            && (WorkspaceProfileId.IsChild(profileId) ? CurrentWorkspaceChild(profileId, transaction)
+                : GetWorkspaceProfile(profileId, transaction) is not null);
+
+    private static void RevokeWorkspaceGrants(SqliteTransaction transaction, string profileId)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE AgentSessionInputs SET State = 'Cancelled', Body = NULL
+            WHERE ProfileId = $profile AND State = 'Pending' AND Caller NOT IN ('', $background, $child);
+            DELETE FROM AgentSessionInputGrants WHERE ProfileId = $profile;
+            """;
+        command.Parameters.AddWithValue("$profile", profileId);
+        command.Parameters.AddWithValue("$background", BackgroundResultCaller);
+        command.Parameters.AddWithValue("$child", ChildSteerCaller);
+        command.ExecuteNonQuery();
+    }
+
+    private void RequireSubmissionGrant(SqliteConnection connection, SqliteTransaction transaction,
         Guid sessionId, string profileId, string workspaceId, string caller, AgentInputMode mode)
     {
         using var command = connection.CreateCommand();
@@ -97,7 +121,7 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$profile", profileId);
         command.Parameters.AddWithValue("$workspace", workspaceId);
         command.Parameters.AddWithValue("$queue", mode == AgentInputMode.Queue ? 1 : 0);
-        if (command.ExecuteScalar() is null)
+        if (command.ExecuteScalar() is null || !EnabledForInput(transaction, profileId, workspaceId))
             throw new AgentSubmissionAccessException();
     }
 

@@ -53,8 +53,20 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
     public event Action<string>? ProfileChanged;
 
     public event Action? SelectableCapabilitiesChanged;
+    internal event Action? WorkspaceSelectionChanged;
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public Task InvalidateWorkspaceSelectionAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        WorkspaceSelectionChanged?.Invoke();
+        return Task.CompletedTask;
+    }
 
     public IReadOnlyList<AgentProfileRecord> ListProfiles() => _store.ListProfiles();
+
+    public IReadOnlyList<AgentProfileRecord> ListWorkspaceChatProfiles(string workspaceId, CancellationToken token)
+        => _store.WorkspaceProfiles(_store.GetWorkspace(workspaceId), false, token).Profiles;
 
     public AgentProfileRecord? GetProfile(string profileId) => _store.GetProfile(profileId);
 
@@ -64,6 +76,46 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(_store.ListProfiles());
     }
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public Task<WorkspaceProfileList> ListWorkspaceProfilesAsync(string workspaceId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(_store.WorkspaceProfiles(_store.GetWorkspace(workspaceId), true, cancellationToken));
+    }
+
+    [SunderMethod(Errors = ["agent.owner.operation-failed"])]
+    public Task<AgentProfileRecord> CreateWorkspaceProfileAsync(string workspaceId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var id = _store.NewWorkspaceProfileId(workspaceId);
+            var now = DateTimeOffset.UtcNow;
+            var profile = new AgentProfileRecord(id, "New Agent", null, null, null, null, null, null, now, now);
+            _store.WriteWorkspaceProfile(id, profile, create: true);
+            NotifyProfileChanged(id);
+            return Task.FromResult(profile);
+        }
+        catch (AgentProfileOperationException ex) { throw ProfileError(ex); }
+    }
+
+    [SunderMethod(Errors = ["agent.owner.operation-failed"])]
+    public Task<AgentProfileRecord> ApproveWorkspaceProfileAsync(string profileId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var profile = _store.ApproveWorkspaceProfile(profileId);
+            NotifyProfileChanged(profile.ProfileId);
+            return Task.FromResult(profile);
+        }
+        catch (AgentProfileOperationException ex) { throw ProfileError(ex); }
+    }
+
+    private static SunderRpcException ProfileError(AgentProfileOperationException ex)
+        => new(new(SunderRpcErrorKind.Domain, "agent.owner.operation-failed",
+            ex.Message.Length > 2048 ? ex.Message[..2048] : ex.Message));
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
     public Task<AgentProfileRecord?> GetProfileAsync(string profileId, CancellationToken cancellationToken = default)
@@ -134,12 +186,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
                 behaviorLoopSourceId, behaviorLoopSettingsJson, chatModelSettingsJson);
             return Task.CompletedTask;
         }
-        catch (AgentProfileOperationException exception)
-        {
-            var message = exception.Message;
-            throw new SunderRpcException(new(SunderRpcErrorKind.Domain, "agent.owner.operation-failed",
-                message.Length > 2048 ? message[..2048] : message));
-        }
+        catch (AgentProfileOperationException ex) { throw ProfileError(ex); }
     }
 
     [SunderMethod(Errors = ["agent.owner.operation-failed"])]
@@ -147,8 +194,8 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
     {
         cancellationToken.ThrowIfCancellationRequested();
         RequireProfileId(profileId);
-        _store.DeleteProfile(profileId);
-        NotifyProfileChanged(profileId);
+        try { DeleteProfile(profileId); }
+        catch (AgentProfileOperationException ex) { throw ProfileError(ex); }
         return Task.CompletedTask;
     }
 
@@ -173,8 +220,12 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         string? behaviorLoopSettingsJson = null,
         string? chatModelSettingsJson = null)
     {
-        var existing = _store.GetProfile(profileId)
-                       ?? throw new AgentProfileOperationException($"Profile '{profileId}' was not found.");
+        var existing = (WorkspaceProfileId.IsReview(profileId)
+            ? _store.GetWorkspaceProfile(profileId, editor: true)
+            : _store.GetProfile(profileId))
+            ?? throw new AgentProfileOperationException(WorkspaceProfileId.IsScoped(profileId)
+                ? "This file changed or was removed. Refresh Agents and review it before saving."
+                : $"Profile '{profileId}' was not found.");
         var now = DateTimeOffset.UtcNow;
         var existingChatBinding = FindModelBinding(existing, AgentModelCapabilityKinds.Chat);
         var existingEmbeddingBinding = FindModelBinding(existing, AgentModelCapabilityKinds.Embedding);
@@ -182,7 +233,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             ? existingChatBinding?.SettingsJson
             : NormalizeNullable(chatModelSettingsJson);
 
-        _store.SaveProfile(existing with
+        var updated = existing with
         {
             DisplayName = displayName,
             Description = description,
@@ -205,8 +256,10 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             BehaviorLoopId = behaviorLoopId is null ? existing.BehaviorLoopId : NormalizeNullable(behaviorLoopId),
             BehaviorLoopSourceId = behaviorLoopSourceId is null ? existing.BehaviorLoopSourceId : NormalizeNullable(behaviorLoopSourceId),
             BehaviorLoopSettingsJson = behaviorLoopSettingsJson is null ? existing.BehaviorLoopSettingsJson : NormalizeNullable(behaviorLoopSettingsJson),
-        });
-        NotifyProfileChanged(profileId);
+        };
+        if (WorkspaceProfileId.IsScoped(profileId)) _store.WriteWorkspaceProfile(profileId, updated);
+        else _store.SaveProfile(updated);
+        NotifyProfileChanged(WorkspaceProfileId.Canonical(profileId));
     }
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
@@ -229,8 +282,9 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
 
     public void DeleteProfile(string profileId)
     {
-        _store.DeleteProfile(profileId);
-        NotifyProfileChanged(profileId);
+        if (WorkspaceProfileId.IsScoped(profileId)) _store.WriteWorkspaceProfile(profileId, null);
+        else _store.DeleteProfile(profileId);
+        NotifyProfileChanged(WorkspaceProfileId.Canonical(profileId));
     }
 
     public void SaveRuntimeProfile(AgentProfileRecord profile)
@@ -306,6 +360,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         AgentProfileRecord? profile = null,
         CancellationToken cancellationToken = default)
     {
+        if (WorkspaceProfileId.IsReview(profile?.ProfileId)) profile = null;
         StartCapabilityObservation();
         var capabilities = new List<AgentProfileSelectableCapabilityDescriptor>();
         var providers = await ListSelectableProvidersAsync(cancellationToken).ConfigureAwait(false);
@@ -517,7 +572,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         return result;
     }
 
-    private static IReadOnlyList<AgentProfileModelBindingRecord> BuildModelBindings(
+    internal static IReadOnlyList<AgentProfileModelBindingRecord> BuildModelBindings(
         string? profileId,
         string? chatProviderId,
         string? chatModelId,

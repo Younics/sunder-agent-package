@@ -116,10 +116,6 @@ internal sealed partial class AgentBehaviorLoopHost(
         CancellationToken cancellationToken = default)
         => _defaultBehaviorLoop.RunAsync(context, this, cancellationToken);
 
-    public IReadOnlyList<AgentTurnRecord> ListTurns() => _sessionService.ListTurns(_session.SessionId);
-
-    public IReadOnlyList<AgentTurnRecord> ListRecentTurns(int limit) => _sessionService.ListRecentTurns(_session.SessionId, limit);
-
     public ValueTask<IChatClient> CreateChatClientAsync(
         AgentChatClientContext context,
         CancellationToken cancellationToken = default)
@@ -129,7 +125,14 @@ internal sealed partial class AgentBehaviorLoopHost(
         {
             EventLogger = _eventLogger,
             CorrelationAttributes = BuildProviderCorrelationAttributes(context.CorrelationAttributes),
-        }, _provider.Provider!.Service.StreamChatAsync));
+        }, (request, token) =>
+        {
+            // A reusable client may span several provider cycles and tool calls.
+            if (WorkspaceProfileId.IsBound(_profile.ProfileId)
+                && _sessionService.Store.GetProfile(_profile.ProfileId)?.UpdatedAtUtc != _profile.UpdatedAtUtc)
+                throw new InvalidOperationException("The workspace configuration changed. Review it before continuing.");
+            return _provider.Provider!.Service.StreamChatAsync(request, token);
+        }));
     }
 
     public AgentRunCheckpointRecord SaveCheckpoint(AgentRunStatus status, string? summary)

@@ -335,13 +335,14 @@ internal sealed class AgentChatSnapshotHandler(
         var revision = changes.Revision;
         var maximumBytes = AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current);
         var key = new ChatSnapshotCacheKey(revision, request, maximumBytes);
-        lock (_cacheGate)
-        {
-            if (_cache is { } cached && cached.Key == key)
-            {
-                return cached.Snapshot;
-            }
-        }
+        ChatSnapshotCacheEntry? cached;
+        lock (_cacheGate) cached = _cache;
+        // External edits do not advance the runtime revision. Revalidate on
+        // demand, outside the lock, without a timer or per-workspace watchers.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (cached?.Key == key && store.WorkspaceProfilesMatch(cached.Snapshot, cancellationToken)
+            && changes.Revision == revision)
+            return cached.Snapshot;
 
         var snapshot = await store.ReadChatSnapshotAsync(
             revision,

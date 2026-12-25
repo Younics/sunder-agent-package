@@ -122,6 +122,24 @@ The orchestrated loop delegates to the base default loop through run control. It
 does not rediscover or recursively decorate another loop. Child profiles explicitly
 select the default loop, preventing accidental orchestration recursion.
 
+### Workspace and global subagents
+
+The [Subagents editor](workspace-agents.md#share-a-subagent) shows configurations
+under `.sunder/subagents` for the selected workspace, followed by global
+subagents. The groups collapse independently. Project files require local
+approval. Only approved configurations appear in the parent capability editor.
+
+The editor asks the Agent runtime catalog for `@selected`. Delegation always
+uses the parent session's workspace ID, even after the user selects a different
+project. `task` and `delegate_tasks` resolve an assigned ID first and accept
+a display name only when it identifies one eligible subagent. A missing
+workspace ID cannot fall back to a same-named global subagent.
+
+The child snapshot includes the project, configured root, filename and source
+digest in its identity. A source change requires review before more work can
+start. Existing child transcripts remain available. Reassign a subagent after
+moving it to another folder or renaming its file.
+
 ### Profile And Capability Inheritance
 
 A child profile snapshot:

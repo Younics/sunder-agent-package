@@ -1,5 +1,6 @@
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
+using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 
 namespace Sunder.Package.Agent.Subagents.Services;
 
@@ -7,6 +8,28 @@ namespace Sunder.Package.Agent.Subagents.Services;
 // retain their classifications rather than becoming empty editor catalogs.
 internal static class SubagentCatalogSelection
 {
+    internal static bool IsOwner(ServiceProvider<IRuntimeCatalogService> provider)
+        => provider.PackageId == "younics.ai.agent" && provider.ProviderId == "agent.runtime.catalog";
+
+    internal static ServiceProvider<IRuntimeCatalogService>? Preferred(ServiceProviderCatalog<IRuntimeCatalogService> snapshot)
+        => snapshot.Providers.Where(p => p.State == ServiceProviderState.Active && !p.RetirementToken.IsCancellationRequested)
+            .OrderByDescending(IsOwner).FirstOrDefault();
+
+    // Neither a tool payload nor a third-party catalog may supply a filesystem root.
+    internal static async ValueTask<AgentWorkspaceRecord?> WorkspaceAsync(
+        IServiceProviders<IRuntimeCatalogService> catalogs, string id, CancellationToken token)
+    {
+        var provider = (await catalogs.ListAsync(token).ConfigureAwait(false)).Providers.SingleOrDefault(p =>
+            IsOwner(p) && p.State == ServiceProviderState.Active);
+        if (provider is null) return null;
+        var result = await InvokeOptionalAsync(provider, token, async (runtime, cancellation) =>
+            new WorkspaceLookup(await runtime.GetWorkspaceAsync(id, cancellation).ConfigureAwait(false))).ConfigureAwait(false);
+        var workspace = result.IsAvailable ? result.Value.Workspace : null;
+        return id == Contracts.Models.AgentDelegationProtocol.SelectedWorkspace || workspace?.WorkspaceId == id ? workspace : null;
+    }
+
+    private sealed record WorkspaceLookup(AgentWorkspaceRecord? Workspace);
+
     internal static async ValueTask<IReadOnlyList<SubagentCatalogEntry<TService, TMetadata>>> SnapshotAsync<TService, TMetadata>(
         IServiceProviders<TService> providers, CancellationToken token, Func<TService, CancellationToken, ValueTask<TMetadata>> describe)
         where TService : class where TMetadata : notnull

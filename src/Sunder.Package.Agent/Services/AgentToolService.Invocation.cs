@@ -86,6 +86,7 @@ public sealed partial class AgentToolService
     }
 
     private ValueTask<TResult> StartWorkspaceBoundInvocation<TResult>(
+        AgentProfileRecord? profile,
         AgentWorkspaceRecord? workspace,
         AgentWorkspaceBindingRecord? expectedExecutionBinding,
         TResult contextChangedResult,
@@ -100,6 +101,11 @@ public sealed partial class AgentToolService
 
         lock (_workspaceService.GetExecutionContextSyncRoot(workspace.WorkspaceId))
         {
+            // Readiness and Shell reservation can both outlive a file approval.
+            if (profile is not null && WorkspaceProfileId.IsBound(profile.ProfileId)
+                && (ResolveProfile(profile.ProfileId) is not { } current
+                    || CreateGeneration("agent", profile) != CreateGeneration("agent", current)))
+                return ValueTask.FromResult(contextChangedResult);
             return IsCurrentWorkspaceExecutionContext(workspace, expectedExecutionBinding)
                 ? start()
                 : ValueTask.FromResult(contextChangedResult);
@@ -110,7 +116,7 @@ public sealed partial class AgentToolService
         => new(
             toolId,
             "The workspace execution context changed before the tool could run.",
-            Content: "### Tool not dispatched\n\nThe workspace paths or execution binding changed. Retry the tool against the current workspace configuration.",
+            Content: "### Tool not dispatched\n\nThe workspace paths, agent or execution binding changed. Review the current workspace configuration before retrying.",
             IsError: true,
             ErrorCode: AgentToolSecurityErrorCodes.PermissionContextChanged);
 
@@ -507,7 +513,8 @@ public sealed partial class AgentToolService
 
     private sealed record ResolvedTool(
         AgentToolDescriptor Descriptor,
-        AgentToolInvocationReference Invocation);
+        AgentToolInvocationReference Invocation,
+        AgentProfileRecord? Profile);
 
     private sealed record PreparedResourceAuthority(
         IReadOnlyList<string> Capabilities,

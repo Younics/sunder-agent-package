@@ -10,7 +10,6 @@ using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Worker;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 using IChildRunExecutorService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Child_Run_Executor.IChildRunExecutorService;
-using ChildConsumerModels = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Xunit;
 
 namespace Sunder.Package.Agent.Tests;
@@ -117,7 +116,7 @@ public sealed partial class AgentPublicSourceMigrationTests
         await using var consumer = new GeneratedServiceTestScope(recorder);
         var selected = Assert.Single((await consumer.Providers<IChildRunExecutorService>().ListAsync()).Providers);
         await selected.EnsureCurrentAsync();
-        await InvokeChildRunAsync(selected.Service, consumer, request, default);
+        await consumer.InvokeChildRunAsync(selected.Service, request, default);
         Assert.True(JsonElement.DeepEquals(RunJson(request), RunJson(probe.Request)));
         var recordedCall = Assert.Single(recorder.CreatedScopes);
         Assert.True(recordedCall.Options?.DeadlineUtc is not null,
@@ -157,18 +156,8 @@ public sealed partial class AgentPublicSourceMigrationTests
         public object Implementation { get; } = implementation;
         public SunderRpcEndpointReference Source { get; } = source;
         public async Task<AgentChildRunResult> Run(AgentChildRunRequest request, CancellationToken token = default)
-            => await InvokeChildRunAsync(client, receiver, request, token);
+            => await receiver.InvokeChildRunAsync(client, request, token);
         public async ValueTask DisposeAsync() { await receiver.DisposeAsync(); State.Dispose(); }
-    }
-
-    private static async Task<AgentChildRunResult> InvokeChildRunAsync(IChildRunExecutorService client,
-        GeneratedServiceTestScope receiver, AgentChildRunRequest request, CancellationToken token)
-    {
-        var projection = RegressionTestGeneratedProviderProjection.FromBuild(RegressionTestBindings.ChildRunExecutor);
-        var input = (ChildConsumerModels.AgentChildRunRequest)(await projection.ProjectAsync(
-            request, typeof(ChildConsumerModels.AgentChildRunRequest), receiver, token))!;
-        var result = await client.RunChildAsync(input, token);
-        return (AgentChildRunResult)(await projection.ProjectAsync(result, typeof(AgentChildRunResult), receiver, token))!;
     }
 
     private sealed class ChildRunProbe : IAgentChildRunExecutor

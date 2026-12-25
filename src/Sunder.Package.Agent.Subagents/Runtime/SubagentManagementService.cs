@@ -1,7 +1,9 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using IChatProviderService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Chat_Provider.IChatProviderService;
 using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 using Sunder.Package.Agent.Subagents.Services;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
@@ -13,6 +15,47 @@ namespace Sunder.Package.Agent.Subagents.Runtime;
 internal sealed partial class SubagentManagementService(SubagentService service, SubagentEditorCapabilityCatalog capabilities,
     IServiceProviders<IChatProviderService> chats, IServiceProviders<IRuntimeCatalogService> runtimes, SubagentRuntimeChangeStream changes)
 {
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["subagents.owner.operation-failed"])]
+    public ValueTask<SunderContent> EditorAsync(CancellationToken token = default)
+        => ProjectAsync(async () =>
+        {
+            var workspace = await SubagentCatalogSelection.WorkspaceAsync(runtimes, AgentDelegationProtocol.SelectedWorkspace, token)
+                .ConfigureAwait(false);
+            var local = service.WorkspaceSubagents(workspace, true, token);
+            return FitEditor(local, service.ListSubagents());
+        });
+
+    internal static SubagentProjection FitEditor(SubagentProjection local, IReadOnlyList<Models.SubagentRecord> global)
+    {
+        // Reserve room for all global profiles. A review copy includes escaped
+        // settings, so the on-disk file size alone cannot bound the response.
+        var remaining = SubsessionAroundTurnPayload.MaximumResponseBytes
+            - JsonSerializer.SerializeToUtf8Bytes(local with { Subagents = global }, SubagentOwnerJson.Options).Length;
+        if (remaining < 0) throw new SubagentOwnerOperationException("The global subagent list is too large.");
+        var rows = new List<Models.SubagentRecord>();
+        foreach (var row in local.Subagents ?? [])
+        {
+            remaining -= JsonSerializer.SerializeToUtf8Bytes(row, SubagentOwnerJson.Options).Length + 1;
+            if (remaining < 256)
+            {
+                local = local with { CreationScope = null, WorkspaceWarning = "Reduce the size or number of files in .sunder/subagents to see all subagents." };
+                break;
+            }
+            rows.Add(row);
+        }
+        return local with { Subagents = [.. rows, .. global] };
+    }
+
+    [SunderMethod(Errors = ["subagents.owner.operation-failed"])]
+    public ValueTask<SunderContent> ChangeWorkspaceAsync(WorkspaceSubagentChange change, CancellationToken token = default)
+        => ProjectAsync(async () =>
+        {
+            var workspace = await SubagentCatalogSelection.WorkspaceAsync(runtimes, AgentDelegationProtocol.SelectedWorkspace, token)
+                .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return new(Subagent: service.ChangeWorkspaceSubagent(workspace, change));
+        });
+
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["subagents.owner.operation-failed"])]
     public ValueTask<SunderContent> ManagementAsync(CancellationToken token = default)
         => ProjectAsync(async () =>
@@ -122,7 +165,7 @@ internal sealed partial class SubagentManagementService(SubagentService service,
 
     private async ValueTask<T> WithRuntimeAsync<T>(Func<IRuntimeCatalogService, CancellationToken, ValueTask<T>> invoke, CancellationToken token)
     {
-        var provider = (await runtimes.ListAsync(token).ConfigureAwait(false)).Providers.FirstOrDefault(value => value.State == ServiceProviderState.Active)
+        var provider = SubagentCatalogSelection.Preferred(await runtimes.ListAsync(token).ConfigureAwait(false))
             ?? throw new SubagentOwnerOperationException("The Agent runtime catalog is not available.");
         using var invocation = CancellationTokenSource.CreateLinkedTokenSource(token, provider.RetirementToken);
         try

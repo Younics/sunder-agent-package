@@ -35,6 +35,104 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 public sealed class AgentChatLayoutTests
 {
     [AvaloniaFact]
+    public async Task ChatAgentPickerGroupsApprovedAgentsAndRestoresFlatListWhenSwitchingWorkspaces()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var other = Assert.Single(services.SessionService.ListSessions()).WorkspaceId;
+        var workspace = services.WorkspaceService.CreateWorkspace("Game studio").WorkspaceId;
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "project")).FullName;
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        services.WorkspaceService.SaveWorkspaceAggregate(workspace, "Game studio", null,
+            [new("project", workspace, root, true, 0, default, default)], [], null);
+        services.SessionService.CreateSession("Review gameplay changes", workspaceId: workspace);
+        await new AgentChatSelectionStateService(scope.Context).SaveSelectedWorkspaceIdAsync(workspace);
+        var global = await profiles.CreateProfileAsync("Reviewer");
+        var local = await profiles.CreateWorkspaceProfileAsync(workspace);
+        profiles.SaveProfile(local.ProfileId, "Reviewer", null, null, null, null, null, null);
+        var developer = await profiles.CreateWorkspaceProfileAsync(workspace);
+        profiles.SaveProfile(developer.ProfileId, "Game developer", null, null, null, null, null, null);
+        await File.WriteAllTextAsync(Path.Combine(root, ".sunder", "agents", "pending.json"), """{"displayName":"Pending"}""");
+        using var view = CreateAgentChatView(scope, services, profiles);
+        var window = new Window { Width = 740, Height = 580, Content = view };
+        window.Show();
+        try
+        {
+            async Task Layout() => await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            async Task Click(Control control)
+            {
+                var point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+                window.MouseMove(point);
+                window.MouseDown(point, MouseButton.Left);
+                window.MouseUp(point, MouseButton.Left);
+                await Layout();
+            }
+            Control Picker() => Assert.Single(view.GetVisualDescendants().OfType<Control>(),
+                c => c.IsEffectivelyVisible && c.Classes.Contains("composer-agent"));
+            MenuItem[] Rows() => window.GetVisualDescendants().OfType<MenuItem>().Where(i => i.IsEffectivelyVisible).ToArray();
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            var model = Assert.IsType<AgentChatViewModel>(view.DataContext);
+            await Layout();
+            var initial = model.SelectedProfile!.ProfileId;
+            Assert.Contains(profiles.ListProfiles(), p => p.ProfileId == initial);
+            await Click(Assert.IsType<DropDownButton>(Picker()));
+            var rows = Rows();
+            Assert.Equal(6, rows.Length);
+            Assert.Equal("Workspace", Assert.IsType<TextBlock>(rows[0].Header).Text);
+            Assert.Equal("Global", Assert.IsType<TextBlock>(rows[3].Header).Text);
+            Assert.All(new[] { rows[0], rows[3] }, heading =>
+                Assert.False(heading.IsEffectivelyEnabled || heading.Focusable || heading.IsHitTestVisible));
+            var flatTemplate = view.GetVisualDescendants().OfType<ComboBox>()
+                .First(c => c.Classes.Contains("composer-agent")).ItemTemplate;
+            Assert.All(rows.Where(r => r.IsEffectivelyEnabled), r =>
+            {
+                Assert.Same(flatTemplate, r.HeaderTemplate);
+                Assert.NotNull(Assert.Single(r.GetVisualDescendants().OfType<Image>()).Source);
+            });
+            var reviewer = Assert.Single(rows[1..3], r => AutomationProperties.GetName(r) == "Reviewer, Workspace");
+            Assert.Contains(rows[4..], r => AutomationProperties.GetName(r) == "Reviewer, Global");
+            UiCapture.Save(window, "chat-agents");
+            await Click(rows[0]);
+            Assert.Equal(6, Rows().Length);
+            Assert.Equal(initial, model.SelectedProfile?.ProfileId);
+            await Click(reviewer);
+            Assert.Empty(Rows());
+            Assert.Equal(local.ProfileId, model.SelectedProfile?.ProfileId);
+            Assert.Equal("Reviewer · Workspace", model.SelectedAgentLabel);
+            window.Width = 430;
+            model.IsComposerExpanded = true;
+            await Layout();
+            await Click(Picker());
+            UiCapture.Save(window, "chat-agents-compact");
+            await Click(Rows().Single(r => AutomationProperties.GetName(r) == "Reviewer, Global"));
+            Assert.Equal(global.ProfileId, model.SelectedProfile?.ProfileId);
+            Assert.Equal("Reviewer", model.SelectedAgentLabel);
+            await Click(Picker());
+            profiles.SaveProfile(developer.ProfileId, "Level designer", null, null, null, null, null, null);
+            await WaitUntilAsync(() => model.Profiles.Any(p => p.DisplayName == "Level designer"));
+            await Layout();
+            Assert.Empty(Rows());
+            await Click(Picker());
+            await Click(Rows().Single(r => AutomationProperties.GetName(r) == "Reviewer, Workspace"));
+            Assert.Equal(local.ProfileId, model.SelectedProfile?.ProfileId);
+            await Click(Picker());
+            model.SelectedWorkspace = model.Workspaces.Single(w => w.WorkspaceId == other);
+            await WaitUntilAsync(() => !model.HasWorkspaceAgents && model.SelectedSession?.Session.WorkspaceId == other);
+            await Layout();
+            Assert.Empty(Rows());
+            Assert.Contains(profiles.ListProfiles(), p => p.ProfileId == model.SelectedProfile?.ProfileId);
+            var flat = Assert.IsAssignableFrom<ComboBox>(Picker());
+            Assert.Equal(2, flat.Items.Count);
+            Assert.Same(model.SelectedProfile, flat.SelectedItem);
+            flat.IsDropDownOpen = true;
+            await Layout();
+            UiCapture.Save(window, "chat-agents-global");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task AgentSettings_HideAndRestoreRulesAndUpdateCachedChatEnterBehavior()
     {
         using var scope = RegressionTestPackageScope.Create();

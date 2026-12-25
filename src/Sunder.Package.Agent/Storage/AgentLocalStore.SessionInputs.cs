@@ -56,6 +56,8 @@ public sealed partial class AgentLocalStore
         }
         if (caller != HumanCaller && caller != ChildSteerCaller)
             RequireSubmissionGrant(connection, transaction, sessionId, profileId, workspaceId, caller, mode);
+        else if (!EnabledForInput(transaction, profileId, workspaceId))
+            throw new AgentUserTurnAdmissionException("Select an enabled agent for this workspace.");
         if (!string.Equals(GetSession(connection, transaction, sessionId)?.WorkspaceId, workspaceId, StringComparison.OrdinalIgnoreCase))
             throw new AgentUserTurnAdmissionException("The selected session is unavailable in this workspace.");
         command.Parameters.AddWithValue("$session", sessionId.ToString());
@@ -228,6 +230,12 @@ public sealed partial class AgentLocalStore
             { CallerPackageId = reader.GetString(6) is { Length: > 0 } caller ? caller : null };
             requestId = Guid.Parse(reader.GetString(7));
         }
+        if (IsSubmissionPackageId(request.CallerPackageId) && !EnabledForInput(transaction, request.ProfileId, request.WorkspaceId))
+        {
+            RevokeWorkspaceGrants(transaction, request.ProfileId);
+            transaction.Commit();
+            return null;
+        }
         if (request.CallerPackageId is { } package)
             request = request with { UserMessage = RenderInput(connection, transaction, package, requestId, request.UserMessage) };
         var admission = AdmitUserTurn(connection, transaction, request, [], AgentDurableRunStatus.Preparing);
@@ -261,6 +269,14 @@ public sealed partial class AgentLocalStore
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read()) inputs.Add((Guid.Parse(reader.GetString(0)), reader.GetString(1), reader.GetString(2), Guid.Parse(reader.GetString(3))));
+        }
+        if (inputs.Count != 0 && WorkspaceProfileId.IsChild(run.ProfileId)
+            && !EnabledForInput(transaction, run.ProfileId, run.WorkspaceId))
+            throw new AgentUserTurnAdmissionException("The workspace subagent changed before steering could be delivered.");
+        if (inputs.Any(i => IsSubmissionPackageId(i.Caller)) && !EnabledForInput(transaction, run.ProfileId, run.WorkspaceId))
+        {
+            RevokeWorkspaceGrants(transaction, run.ProfileId);
+            inputs.RemoveAll(i => IsSubmissionPackageId(i.Caller));
         }
         var turns = new List<AgentTurnRecord>(inputs.Count);
         foreach (var (id, message, caller, requestId) in inputs)

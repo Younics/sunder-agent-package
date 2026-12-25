@@ -22,6 +22,177 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 public sealed class ProfileHydrationTests
 {
     [AvaloniaFact]
+    public async Task WorkspaceGroupsCollapseAndFollowTheSelectedWorkspaceWithoutLosingDrafts()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var extensions = new RegressionTestExtensionCatalog();
+        var provider = new DelayedChatProvider();
+        provider.Models.SetResult([new("fast", "Fast", 16000, 2000), new("deep", "Deep review", 32000, 4000)]);
+        extensions.AddProvider(RegressionTestBindings.ChatProviders, provider);
+        var skills = new ReviewSkills();
+        extensions.AddProvider(RegressionTestBindings.SelectableCapabilityProviders, skills);
+        using var profiles = CreateProfileService(scope, extensions);
+        using var store = new AgentLocalStore(scope.Context);
+        var selection = new AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService(scope.Context);
+        var workspace = Assert.Single(store.ListWorkspaces());
+        var other = new AgentWorkspaceService(store).CreateWorkspace("Other");
+        var root = Path.Combine(scope.RootPath, "project");
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var folder = Directory.CreateDirectory(Path.Combine(root, ".sunder", "agents")).FullName;
+        store.SaveWorkspaceAggregate(workspace, [new("project", workspace.WorkspaceId, root, true, 0, default, default)], [], null);
+        await selection.SaveSelectedWorkspaceIdAsync(workspace.WorkspaceId);
+        var created = await profiles.CreateWorkspaceProfileAsync(workspace.WorkspaceId);
+        profiles.SaveProfile(created.ProfileId, "Game developer", "Work on gameplay and tools", null, null, null, null, null);
+        var path = Path.Combine(folder, "reviewer.json");
+        const string original = """
+            {
+              "displayName":"Reviewer",
+              "description":"Review gameplay changes",
+              "instructions":"Review changes and report any regressions.",
+              "chatProviderId":"delayed-provider",
+              "chatModelId":"fast",
+              "embeddingProviderId":"uninstalled",
+              "embeddingModelId":"search",
+              "behaviorLoopId":"review",
+              "behaviorLoopSourceId":"team",
+              "behaviorLoopSettingsJson":"{\"limit\":2}",
+              "capabilities":[{"kind":"tool","capabilityId":"read","sourceId":"files"}]
+            }
+            """;
+        await File.WriteAllTextAsync(path, original);
+        await profiles.CreateProfileAsync("Research assistant");
+        using var model = RegressionTestAppViews.Profiles(profiles, selection: selection);
+        using var view = new AgentProfilesView { DataContext = model };
+        var window = new Window { Width = 486, Height = 686, Content = view };
+        window.Show();
+        try
+        {
+            await model.InitializeAsync();
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.True(model.HasWorkspaceAgents, model.StatusText);
+            Assert.Equal(2, model.WorkspaceAgents.Count);
+            Assert.Equal(2, model.GlobalAgents.Count);
+            var local = view.FindControl<ListBox>("WorkspaceAgentList")!;
+            var global = view.FindControl<ListBox>("GlobalAgentList")!;
+            Assert.True(local.IsEffectivelyVisible && global.IsEffectivelyVisible);
+            UiCapture.Save(window, "workspace-agents");
+            window.Width = 320;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.InRange(view.FindControl<Border>("ProfileListPane")!.Bounds.Width, 319, 320);
+            UiCapture.Save(window, "agent-narrow");
+            window.Width = 486;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            model.ToggleWorkspaceCommand.Execute(null);
+            Assert.False(local.IsVisible);
+            Assert.True(global.IsVisible);
+            model.ToggleWorkspaceCommand.Execute(null);
+            model.ToggleGlobalCommand.Execute(null);
+            Assert.False(global.IsVisible);
+            model.ActivateProfile(model.WorkspaceAgents.Single(p => p.DisplayName == "Reviewer"));
+            Assert.True(model.NeedsReview);
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            var name = view.FindControl<TextBox>("ProfileDisplayNameTextBox")!;
+            Assert.True(name.IsEffectivelyVisible && name.IsEffectivelyEnabled);
+            Assert.Equal("Review gameplay changes", model.Description);
+            Assert.Equal("Review changes and report any regressions.", model.Instructions);
+            Assert.Equal("fast", model.SelectedChatModel?.Id);
+            Assert.Equal("read", Assert.Single(model.Capabilities.Assignments).CapabilityId);
+            Assert.NotNull(skills.LastRequest);
+            Assert.Null(skills.LastRequest.Profile);
+            Assert.Equal("review", model.SelectedBehaviorLoop?.LoopId);
+            Assert.False(model.IsDirty);
+            Assert.DoesNotContain(profiles.ListWorkspaceChatProfiles(workspace.WorkspaceId, default), p => p.DisplayName == "Reviewer");
+            var save = Assert.Single(view.GetVisualDescendants().OfType<Button>(), b => b.Command == model.SaveProfileCommand);
+            Assert.Equal("Save", save.Content);
+            Assert.True(save.IsEffectivelyEnabled && save.IsEffectivelyVisible);
+            UiCapture.Save(window, "workspace-review");
+            name.Text = "Code reviewer";
+            model.Description = "Review code before merging";
+            model.Instructions = "Report regressions first. Include a test for each finding.";
+            model.SelectedChatModel = model.ChatModels.Single(m => m.Id == "deep");
+            model.PackageCapabilities.Single(o => o.CapabilityId == "tests").IsEnabled = true;
+            Assert.True(model.IsDirty);
+            Assert.Equal(original, await File.ReadAllTextAsync(path));
+            Assert.True(model.SaveProfileCommand.CanExecute(null));
+            await model.SaveProfileCommand.ExecuteAsync(null);
+            await model.CurrentRuntimeRefresh;
+            var saved = Assert.Single(profiles.ListWorkspaceChatProfiles(workspace.WorkspaceId, default),
+                p => p.DisplayName == "Code reviewer");
+            Assert.Equal("deep", saved.ChatModelId);
+            Assert.Equal(["read", "tests"], saved.SelectableCapabilityAssignments!.Select(a => a.CapabilityId).Order());
+            Assert.Equal("uninstalled", saved.EmbeddingProviderId);
+            Assert.Equal("search", saved.EmbeddingModelId);
+            Assert.Equal("review", saved.BehaviorLoopId);
+            Assert.Equal("team", saved.BehaviorLoopSourceId);
+            Assert.Equal("""{"limit":2}""", saved.BehaviorLoopSettingsJson);
+            Assert.DoesNotContain(profiles.ListProfiles(), p => p.ProfileId == saved.ProfileId);
+            model.ActivateProfile(model.WorkspaceAgents.Single(p => p.ProfileId == saved.ProfileId));
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
+            Assert.False(model.NeedsReview);
+            Assert.Equal("Review code before merging", model.Description);
+            Assert.Equal("Report regressions first. Include a test for each finding.", model.Instructions);
+            Assert.Equal("deep", model.SelectedChatModel?.Id);
+            Assert.True(model.PackageCapabilities.Single(o => o.CapabilityId == "tests").IsEnabled);
+            Assert.Equal(saved.ProfileId, skills.LastRequest?.Profile?.ProfileId);
+            Assert.False(model.IsDirty);
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            UiCapture.Save(window, "workspace-editor");
+            var scroll = name.GetVisualAncestors().OfType<ScrollViewer>().First();
+            window.Height = 866;
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            scroll.Offset = new Avalonia.Vector(0, scroll.Extent.Height);
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            UiCapture.Save(window, "workspace-models");
+            scroll.Offset = default;
+            window.Height = 686;
+            model.Instructions = "Check gameplay changes and run the relevant tests.";
+            await model.SaveProfileCommand.ExecuteAsync(null);
+            await model.CurrentRuntimeRefresh;
+            Assert.Equal("Check gameplay changes and run the relevant tests.", profiles.GetProfile(saved.ProfileId)?.Instructions);
+            Assert.Equal("search", profiles.GetProfile(saved.ProfileId)?.EmbeddingModelId);
+            Assert.Equal("team", profiles.GetProfile(saved.ProfileId)?.BehaviorLoopSourceId);
+            Assert.Equal(2, Directory.GetFiles(folder, "*.json").Length);
+            model.ActivateProfile(model.WorkspaceAgents.Single(p => p.ProfileId == created.ProfileId));
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsHydrating);
+            model.DisplayName = "Draft name";
+            Assert.True(model.IsDirty);
+            await selection.SaveSelectedWorkspaceIdAsync(other.WorkspaceId);
+            await RenderedViewWaits.WaitUntilAsync(() => !model.HasWorkspaceAgents);
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            Assert.True(global.IsEffectivelyVisible);
+            Assert.False(local.IsEffectivelyVisible);
+            Assert.Equal(2, model.Profiles.Count);
+            UiCapture.Save(window, "global-agents");
+            await selection.SaveSelectedWorkspaceIdAsync(workspace.WorkspaceId);
+            await RenderedViewWaits.WaitUntilAsync(() => model.HasWorkspaceAgents);
+            model.ActivateProfile(model.WorkspaceAgents.Single(p => p.ProfileId == created.ProfileId));
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsHydrating);
+            Assert.Equal("Draft name", model.DisplayName);
+
+            // A reviewed file changes key when it becomes active. Keep the
+            // selection on that agent in the split editor, with no rewrite.
+            window.Width = 1090;
+            window.Height = 800;
+            await RenderedViewWaits.WaitUntilAsync(() => model.ShowWideLayout && !model.IsBusy);
+            await File.WriteAllTextAsync(path, original);
+            await model.RefreshWorkspaceAsync(default);
+            model.ActivateProfile(model.WorkspaceAgents.Single(p => p.DisplayName == "Reviewer"));
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
+            Assert.True(model.NeedsReview && !model.IsDirty);
+            await model.SaveProfileCommand.ExecuteAsync(null);
+            await model.CurrentRuntimeRefresh;
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
+            Assert.False(model.NeedsReview);
+            Assert.Equal(saved.ProfileId, model.SelectedProfile?.ProfileId);
+            Assert.Equal(original, await File.ReadAllTextAsync(path));
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            UiCapture.Save(window, "workspace-wide");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task HydrationDisablesSaveAndNeverMarksConcurrentEditClean()
     {
         using var scope = RegressionTestPackageScope.Create();
@@ -246,6 +417,24 @@ public sealed class ProfileHydrationTests
                 viewModel.DisplayName,
                 PublicationCount: 0),
             viewModel);
+
+    private sealed class ReviewSkills : IAgentProfileSelectableCapabilityProvider
+    {
+        public string ProviderId => "review.skills";
+        public string DisplayName => "Review skills";
+        public AgentProfileSelectableCapabilityRequest? LastRequest { get; private set; }
+
+        public ValueTask<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>> ListCapabilitiesAsync(
+            AgentProfileSelectableCapabilityRequest request, CancellationToken cancellationToken = default)
+        {
+            LastRequest = request;
+            return ValueTask.FromResult<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>>(
+            [
+                new("skill", "tests", ProviderId, "Test coverage", "Find changes that need tests."),
+                new("skill", "docs", ProviderId, "Documentation", "Check examples and links."),
+            ]);
+        }
+    }
 
     private sealed class DelayedChatProvider : IAgentChatProvider
     {

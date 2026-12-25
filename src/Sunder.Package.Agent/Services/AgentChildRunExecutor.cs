@@ -17,6 +17,13 @@ public sealed partial class AgentChildRunExecutor(
         SunderRpcInvocationContext context, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // Only the Subagents owner can attest that this exact checkout file
+        // was approved. Enforce this for inline calls as well as durable ones.
+        if (WorkspaceProfileId.IsBound(request.ChildProfile.ProfileId)
+            && (context.CallerPackageId != AgentDelegationProtocol.SubagentsPackage
+                || !childRunSessionService.HasCurrentWorkspaceChild(request)))
+            return ValueTask.FromResult(new AgentChildRunResult(Guid.Empty, AgentRunStatus.Failed,
+                "The workspace subagent is unavailable for this request."));
         if (request.AgentKind == AgentDelegationProtocol.ChildSteering)
         {
             if (context.CallerPackageId != AgentDelegationProtocol.SubagentsPackage)
