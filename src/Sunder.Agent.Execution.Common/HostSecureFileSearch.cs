@@ -57,7 +57,7 @@ internal static class HostSecureFileSearch
                 cancellationToken);
             if (target.Handle.Kind == LocalSecureNodeKind.RegularFile)
             {
-                if (state.Glob?.Matches(Path.GetFileName(pathContext.HostPath), state.GlobBudget) != false)
+                if (state.Glob?.MatchEntry(0, Path.GetFileName(pathContext.HostPath)).Matches != false)
                     await SearchFileAsync(target.Handle, pathContext.ReportedPath, state, cancellationToken).ConfigureAwait(false);
             }
             else
@@ -116,17 +116,16 @@ internal static class HostSecureFileSearch
             {
                 continue;
             }
-            var relativePath = string.IsNullOrEmpty(relativeDirectory)
-                ? name
-                : Path.Combine(relativeDirectory, name);
-            var matches = state.Glob?.Matches(relativePath, state.GlobBudget) ?? true;
-            var descend = state.Glob?.MayMatchDescendants(relativePath, state.GlobBudget) ?? true;
+            var (matches, descend) = state.Glob?.MatchEntry(depth, name) ?? (true, true);
             if (!matches && !descend) continue;
             LocalSecureHandle child;
             try { child = session.OpenChild(directory, name); }
             catch (LocalSecureSymbolicLinkException) { continue; }
             catch (LocalSecurePathNotFoundException) { continue; } // An enumerated entry may disappear; the requested root must still exist.
             using var ownedChild = child;
+            if (!matches && child.Kind != LocalSecureNodeKind.Directory) continue;
+            var relativePath = string.IsNullOrEmpty(relativeDirectory) ? name
+                : state.UsesPosixPaths ? relativeDirectory + "/" + name : Path.Combine(relativeDirectory, name);
             if (child.Kind == LocalSecureNodeKind.Directory)
             {
                 if (matches && state.Request.Kind == AgentFileSearchKind.Glob && state.Glob!.DirectoriesOnly)
@@ -142,8 +141,7 @@ internal static class HostSecureFileSearch
                 continue;
             }
 
-            if (matches)
-                await SearchFileAsync(child, state.GetReportedPath(relativePath), state, cancellationToken).ConfigureAwait(false);
+            await SearchFileAsync(child, state.GetReportedPath(relativePath), state, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -268,11 +266,10 @@ internal static class HostSecureFileSearch
 
         public Regex? Regex { get; } = regex;
 
-        public LocalGlobMatcher.LocalGlobMatchBudget GlobBudget { get; } = new(cancellationToken);
-
         private LocalGlobMatcher.CompiledPattern? _glob;
         public LocalGlobMatcher.CompiledPattern? Glob => Request.Kind == AgentFileSearchKind.Glob || !string.IsNullOrWhiteSpace(Request.Include)
-            ? _glob ??= LocalGlobMatcher.Compile(Request.Kind == AgentFileSearchKind.Glob ? Request.Pattern : Request.Include!, GlobBudget, UsesPosixPaths,
+            ? _glob ??= LocalGlobMatcher.Compile(Request.Kind == AgentFileSearchKind.Glob ? Request.Pattern : Request.Include!,
+                new LocalGlobMatcher.LocalGlobMatchBudget(cancellationToken), UsesPosixPaths,
                 includeHidden: Request.Kind != AgentFileSearchKind.Glob || Request.Hidden)
             : null;
 

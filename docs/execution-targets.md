@@ -89,7 +89,9 @@ For every file and working-directory operation:
 
 Never trust `AgentPermissionRequest.Path` or a previous resolution as the final path. The execution target performs the last check.
 
-`IAgentStructuredFileSearchExecutionTarget` accepts only structured grep/glob fields and returns structured matches. It is the only supported file-search facet; execution targets cannot delegate Files searches to caller-shaped processes. First-party Local and Docker perform managed, handle-relative traversal and never pass a validated path to `rg`, `grep`, or `find`. They reject links and device transitions anywhere traversed, skip binary files without returning partial matches, apply regex timeout/cancellation, and bound expression size/expansion, traversal, matches, and output. Reserved internal entries remain hidden but are charged to the same raw traversal budget before filtering, and every glob/include match in one request consumes one aggregate matcher-state budget. POSIX paths treat backslashes as literal filename characters, not separators.
+`IAgentStructuredFileSearchExecutionTarget` accepts structured grep/glob fields and returns structured matches. It is the only supported file-search facet; execution targets cannot delegate Files searches to caller-shaped processes. First-party Local and Docker perform managed, handle-relative traversal and never pass a validated path to `rg`, `grep`, or `find`. They skip links during enumeration, reject explicit link paths and device transitions, skip binary files without returning partial matches, apply regex timeout/cancellation, and bound expression size/expansion, traversal, matches, and output.
+
+Glob and grep include filters advance the pattern once per entry. For example, `**/src/**/config*.json` can match `src/config.json` and `project/src/settings/config-dev.json`. Each directory retains its own pattern positions while its children are searched. All alternatives and directories share the request's comparison and wildcard evaluation limits. Reserved internal entries count toward the raw traversal limit before filtering. On POSIX a backslash is a literal filename character.
 
 ## File Semantics
 
