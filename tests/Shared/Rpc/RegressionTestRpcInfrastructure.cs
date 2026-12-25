@@ -284,7 +284,10 @@ internal sealed class RegressionTestRpcCallScope(
     public ValueTask<Stream> OpenContentAsync(
         SunderRpcContentReference reference,
         CancellationToken cancellationToken = default)
-        => OpenContentAsync(_responseContent, reference, endpoint: null, cancellationToken);
+    {
+        state.BeforeResponseContentOpen?.Invoke(cancellationToken);
+        return OpenContentAsync(_responseContent, reference, endpoint: null, cancellationToken);
+    }
 
     public ValueTask DisposeAsync()
     {
@@ -509,6 +512,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
 
     internal int InvocationAttemptCount => Volatile.Read(ref _invocationAttemptCount);
     internal int StreamInvocationAttemptCount => Volatile.Read(ref _streamInvocationAttemptCount);
+    internal Action<CancellationToken>? BeforeResponseContentOpen { get; set; }
     // Passive fixture readiness: signalled only after the real provider produced
     // and passed validation for a stream item. Invocation entry is too early.
     internal event Action<string, SunderRpcProviderSnapshot, string, string>? ProviderStreamItemObserved;

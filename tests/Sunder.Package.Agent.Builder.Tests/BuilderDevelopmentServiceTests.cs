@@ -3,6 +3,7 @@ extern alias BuilderApp;
 using System.Text.Json;
 using BuilderApp::Sunder.Package.Agent.Builder;
 using Sunder.Sdk.Rpc;
+using Sunder.Sdk.Services;
 using Xunit;
 
 namespace Sunder.Package.Agent.Tests;
@@ -10,6 +11,60 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class BuilderDevelopmentServiceTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("maker-admission-tests-").FullName;
+
+    [Fact]
+    public async Task ContentReadPreservesTheCallersTokenWithoutRelabelingAnUnrelatedRpcCancellation()
+    {
+        using var caller = new CancellationTokenSource();
+        using var transport = new CancellationTokenSource();
+        var content = BuilderContent.Create(new { value = 1 });
+        caller.Cancel();
+        var read = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            BuilderContent.ReadAsync<JsonDocument>(ValueTask.FromResult(content), caller.Token).AsTask());
+        Assert.Equal(caller.Token, read.CancellationToken);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => content.OpenReadAsync().AsTask());
+
+        transport.Cancel();
+        var rpc = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            BuilderContent.ReadAsync<JsonDocument>(ValueTask.FromCanceled<SunderContent>(transport.Token), caller.Token).AsTask());
+        Assert.Equal(transport.Token, rpc.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationDuringTheReadDoesNotHideStreamCleanupFailure(bool failRelease)
+    {
+        using var caller = new CancellationTokenSource();
+        var failure = failRelease ? new IOException("Unable to release stream.") : null;
+        var source = new CancelDuringRead(caller, failure);
+        await using var content = SunderContent.FromStream(source, length: 1);
+        var read = BuilderContent.ReadVerifiedBytesAsync(content, 1, "Invalid content.", caller.Token).AsTask();
+        if (failure is null)
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            Assert.Equal(caller.Token, error.CancellationToken);
+        }
+        else Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => read));
+        Assert.Equal(1, source.Releases);
+    }
+
+    private sealed class CancelDuringRead(CancellationTokenSource caller, IOException? failure) : MemoryStream
+    {
+        internal int Releases;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            caller.Cancel();
+            return ValueTask.FromCanceled<int>(cancellationToken);
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref Releases);
+            Dispose();
+            return failure is null ? ValueTask.CompletedTask : ValueTask.FromException(failure);
+        }
+    }
 
     [Fact]
     public async Task AcceptedApplyHasActivationOwnershipNotRpcContextAndDuplicateAdmissionOnlyObserves()

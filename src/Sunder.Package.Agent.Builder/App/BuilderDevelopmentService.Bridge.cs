@@ -47,6 +47,7 @@ public sealed partial class BuilderDevelopmentService
                             throw new InvalidDataException("Maker returned a different App bridge identity.");
                     }
                     var batch = await BuilderContent.ReadAsync<BuilderDevelopmentCommandBatch>(worker.Service.ReadDevelopmentCommandAsync(_appId, token), token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                     if (batch.Command is not { } command) continue;
                     string response = "null"; string? error = null;
                     try
