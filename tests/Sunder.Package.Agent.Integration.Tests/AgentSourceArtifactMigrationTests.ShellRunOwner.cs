@@ -33,6 +33,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var scenario = new ShellRunScenario(services, root, workspace, binding, profile, target, budget.Token);
         await scenario.VerifySteeringAndStopAsync(owner, state);
+        await scenario.VerifyConcurrentStopAsync();
         await scenario.VerifyDetachedCompletionAsync();
         await scenario.VerifyCallerCancellationAsync();
         await scenario.VerifyPackageCancellationAsync();
@@ -66,18 +67,24 @@ public sealed partial class AgentSourceArtifactMigrationTests
             target.LoseCommandStartReply = true;
             try
             {
-                var (commandId, ticket, queue) = await SteerAfterLostReplyAsync(owner, prefix, run, loop, gate, cancel.Token);
+                // Force the running writer to sort first in the owner journal. Canceling
+                // in key order would let the queued commands write during recovery.
+                var calls = new[] { "shell-a", "shell-b", "shell-c" }.OrderBy(id =>
+                    AgentShellCommandReservation.IdFor(run.SessionId, run.RunId, run.RunRevision, id).ToString("N"),
+                    StringComparer.Ordinal).ToArray();
+                var (commandId, ticket, queue) = await SteerAfterLostReplyAsync(owner, prefix, run, loop, calls[0], gate, cancel.Token);
                 Assert.Equal(initialStarts + 1, Starts);
                 Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "owned-live-launch"), token));
 
                 // Both Starts wait behind the same writer. Only the second reply arrives.
                 target.BlockCommandStart = null;
-                var uncertain = await InvokeDetached(loop, "lost-while-queued", "echo uncertain", 30);
+                var uncertain = await InvokeDetached(loop, calls[1], "echo uncertain >> unexpected-launch", 30);
                 Assert.Equal("unconfirmed", uncertain.State);
                 var uncertainTicket = LastReservation;
                 target.LoseCommandStartReply = false;
-                var queued = await InvokeDetached(loop, "queued", "echo queued", 30);
+                var queued = await InvokeDetached(loop, calls[2], "echo queued >> unexpected-launch", 30);
                 Assert.Equal("queued", queued.State);
+                var queuedTicket = LastReservation;
                 Assert.Equal(initialStarts + 3, Starts);
                 Assert.Equal(AgentRunStatus.Completed, loop.SaveCheckpoint(AgentRunStatus.Completed, "Finished the turn").Status);
                 _active.Complete(run.SessionId, run.RunId, run.RunRevision);
@@ -87,20 +94,24 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var reopened = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(state, owner.PackageId));
                 await using var lifetime = reopened.Lifetime;
                 // Recovery must honor the saved Stop without a second user request.
+                var before = target.Calls.Count;
                 Assert.True(await reopened.Services.GetRequiredService<AgentRunShellCommands>().ReconcileAsync(token));
-                AssertCancelled(ticket);
-                AssertCancelled(uncertainTicket);
+                var stopsSent = target.Calls.Skip(before).Where(call => call.Method == "cancel-command")
+                    .Select(call => call.Request.GetProperty("ticketId").GetGuid()).ToArray();
+                Assert.Equal(3, stopsSent.Length);
+                Assert.Equal(ticket, stopsSent[^1]);
+                Assert.Contains(uncertainTicket, stopsSent);
+                Assert.Contains(queuedTicket, stopsSent);
+                Assert.False(File.Exists(Path.Combine(root, "unexpected-launch")));
                 Assert.Equal(AgentInputState.Cancelled, _store.GetInputReceipt(AgentLocalStore.HumanCaller, queue.RequestId)!.State);
-                var notice = Assert.IsType<AgentTurnRecord>(_store.GetTurn(commandId));
-                Assert.Equal(run.SessionId, notice.SessionId);
-                Assert.Equal(AgentMessageRole.System, notice.Role);
-                Assert.Contains($"{commandId:D} was canceled", Assert.Single(notice.Items).TextContent);
-                Assert.Contains("no confirmed final status", Assert.Single(_store.GetTurn(uncertain.Id)!.Items).TextContent);
+                Assert.Equal("Shell command canceled", CommandDetail(run.SessionId, commandId).ResultSummary);
+                Assert.Equal("Final status unavailable", CommandDetail(run.SessionId, uncertain.Id).ResultSummary);
+                Assert.Equal("Shell command canceled", CommandDetail(run.SessionId, queued.Id).ResultSummary);
                 await VerifyUnavailableCommandAsync(state, uncertain.Id, uncertainTicket);
                 Assert.Empty(await owner.Storage.State.ListKeysAsync(prefix, token));
                 var stops = reopened.Services.GetRequiredService<AgentRunStopCoordinator>();
                 Assert.Equal(AgentRunStatus.Completed, (await stops.StopAsync(run.SessionId))!.Status);
-                Assert.Equal(3, _store.ListTurns(run.SessionId).Count(AgentToolNotice.IsNotice));
+                Assert.DoesNotContain(_store.ListTurns(run.SessionId), AgentToolNotice.IsNotice);
                 Assert.Equal(initialStarts + 3, Starts);
             }
             finally
@@ -135,10 +146,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
         private async Task<(Guid CommandId, Guid Ticket, AgentInputReceipt Queue)> SteerAfterLostReplyAsync(
             TestPackageContext owner, string prefix, AgentDurableRunKey run,
-            AgentBehaviorLoopHost loop, FilesCallGate gate, CancellationToken runToken)
+            AgentBehaviorLoopHost loop, string callId, FilesCallGate gate, CancellationToken runToken)
         {
             var inputs = services.GetRequiredService<AgentUserMessageRunCoordinator>();
-            var call = new AgentToolCallRequest("shell-with-steering", "shell", JsonSerializer.Serialize(new
+            var call = new AgentToolCallRequest(callId, "shell", JsonSerializer.Serialize(new
                 { command = BlockingCommand("owned-live-launch"), foregroundWaitSeconds = 60, timeoutSeconds = 50 }));
             var work = loop.InvokeToolAsync(call, null, runToken).AsTask();
             if (await Task.WhenAny(gate.Started.Task, work).WaitAsync(token) == work)
@@ -173,6 +184,43 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Task<AgentInputReceipt> Input(AgentRunCommandKind kind, string message)
                 => inputs.SubmitInputAsync(new(kind, run.SessionId, profile.ProfileId, message, workspace.WorkspaceId,
                     UserTurnId: Guid.NewGuid(), ExpectedRunRevision: run.RunRevision), token);
+        }
+
+        internal async Task VerifyConcurrentStopAsync()
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var (run, host) = Start("Stop during a foreground command", cancel, callerOwned: false);
+            var gate = new FilesCallGate();
+            try
+            {
+                var pending = host.InvokeToolAsync(new("foreground", "shell", JsonSerializer.Serialize(new
+                    { command = BlockingCommand("foreground-launch"), foregroundWaitSeconds = 45, timeoutSeconds = 50 })),
+                    null, cancel.Token).AsTask();
+                await Until(() => File.Exists(Path.Combine(root, "foreground-launch")), pending);
+                var ticket = LastReservation;
+                target.BlockNextCancel = gate;
+                var stop = _stops.StopAsync(run.SessionId);
+                await gate.Started.Task.WaitAsync(token);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(token));
+                // A recovery pass can see a partial batch while the explicit Stop
+                // is still working its way through the sessions in the tree.
+                var owner = services.GetRequiredService<AgentRunShellCommands>();
+                Assert.True(await owner.ReconcileAsync(token));
+                Assert.DoesNotContain(target.Calls, WasCancelled);
+                gate.Release.TrySetResult();
+                Assert.Equal(AgentRunStatus.Stopped, (await stop.WaitAsync(token))!.Status);
+                Assert.Single(target.Calls, WasCancelled);
+                Assert.False(await owner.ReconcileAsync(token));
+
+                bool WasCancelled((string Method, JsonElement Request, JsonElement Response) call) =>
+                    call.Method == "cancel-command" && call.Request.GetProperty("ticketId").GetGuid() == ticket;
+            }
+            finally
+            {
+                target.BlockNextCancel = null;
+                gate.Release.TrySetResult();
+                await StopAsync(run);
+            }
         }
 
         internal async Task VerifyCallerCancellationAsync()
@@ -255,6 +303,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(3, (await owner.Storage.State.ListKeysAsync(prefix, token)).Count);
         }
 
+        private AgentTranscriptToolDetailRecord CommandDetail(Guid sessionId, Guid commandId)
+        {
+            var receipt = Assert.Single(_store.ListTurns(sessionId).SelectMany(turn => turn.Items),
+                item => item.Kind == AgentTurnItemKind.ToolResult && item.StructuredPayloadJson?.Contains(commandId.ToString()) == true);
+            return _store.GetTranscriptToolDetail(new(sessionId, receipt.ToolExecutionId))!;
+        }
+
         internal async Task VerifyDetachedCompletionAsync()
         {
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -280,12 +335,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
                 Assert.Equal("Live site", await client.GetStringAsync($"http://127.0.0.1:{port}/", token));
                 await File.WriteAllTextAsync(probe.Release, "finish", token);
-                while (_store.GetTurn(exit.Id) is null || _store.GetTurn(server.Id) is null)
+                while (CommandDetail(run.SessionId, exit.Id).Status != AgentToolExecutionStatus.Failed
+                    || CommandDetail(run.SessionId, server.Id).Status != AgentToolExecutionStatus.Failed)
                 {
                     await commands.ReconcileAsync(token);
                     await Task.Delay(200, token);
                 }
-                Assert.Contains("timed out", Assert.Single(_store.GetTurn(server.Id)!.Items).TextContent);
+                Assert.Contains("timed out", CommandDetail(run.SessionId, server.Id).ResultSummary);
                 Assert.Equal("launch", Assert.Single(await File.ReadAllLinesAsync(probe.Launches, token)).Trim());
                 var page = target.Calls.Last(call => call.Method == "read-command"
                     && call.Request.GetProperty("ticket").GetProperty("ticketId").GetGuid() == ticket).Response;
@@ -294,11 +350,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.False(result.GetProperty("timedOut").GetBoolean(), result.ToString());
                 Assert.Equal(23, result.GetProperty("exitCode").GetInt32());
                 Assert.Contains("untrusted-output", result.GetProperty("output").GetString());
-                var text = Assert.Single(_store.GetTurn(exit.Id)!.Items).TextContent!;
-                Assert.Contains("exited with code 23", text);
-                Assert.DoesNotContain("untrusted-output", text);
+                var detail = CommandDetail(run.SessionId, exit.Id);
+                Assert.Contains("exited with code 23", detail.ResultSummary);
+                Assert.Contains("untrusted-output", detail.OutputText);
+                Assert.DoesNotContain("untrusted-output", _store.GetToolExecutionResult(detail.ToolExecutionId!.Value)!.Content);
                 Assert.False(await commands.ReconcileAsync(token));
-                Assert.Equal(2, _store.ListTurns(run.SessionId).Count(AgentToolNotice.IsNotice));
+                Assert.DoesNotContain(_store.ListTurns(run.SessionId), AgentToolNotice.IsNotice);
             }
             finally { await StopAsync(run); }
         }

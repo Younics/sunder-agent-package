@@ -120,13 +120,17 @@ internal sealed partial class ShellCommandRuns
     private async Task<ShellCommandRecord> RefreshLiveAsync(ShellCommandRecord row, CancellationToken token)
         => await RefreshLiveAsync(row, await _commandTargets.ListAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
 
-    private async Task<ShellCommandRecord> RefreshLiveAsync(ShellCommandRecord row,
-        ServiceProviderCatalog<IExecutionCommandsService> catalog, CancellationToken token)
-    {
-        var issuer = catalog.Providers.SingleOrDefault(candidate => candidate.State == ServiceProviderState.Active
+    private static ServiceProvider<IExecutionCommandsService>? Issuer(ShellCommandRecord row,
+        ServiceProviderCatalog<IExecutionCommandsService> catalog)
+        => catalog.Providers.SingleOrDefault(candidate => candidate.State == ServiceProviderState.Active
             && candidate.PackageId == row.TargetPackage && candidate.PackageVersion == row.TargetVersion && candidate.ProviderId == row.TargetProvider
             && candidate.ActivationId == row.TargetActivation && candidate.ActivationEpoch == row.TargetEpoch
             && candidate.SessionGeneration == row.TargetGeneration);
+
+    private async Task<ShellCommandRecord> RefreshLiveAsync(ShellCommandRecord row,
+        ServiceProviderCatalog<IExecutionCommandsService> catalog, CancellationToken token)
+    {
+        var issuer = Issuer(row, catalog);
         var state = "unconfirmed";
         if (issuer is not null)
         {

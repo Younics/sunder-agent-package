@@ -1,6 +1,8 @@
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
+using Sunder.Package.Agent.Shared.Presentation;
+using System.Text.Json;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -10,10 +12,10 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
-        return ReadToolCallState(connection, null, notice) != ToolCallState.Removed;
+        return ReadToolCallState(connection, null, notice) is not null;
     }
 
-    internal (bool Pending, AgentTurnRecord? Turn) AppendToolNotice(AgentToolNotice notice, string text)
+    internal (bool Pending, AgentTurnRecord? Turn) ObserveCommand(AgentToolNotice notice, ShellObservation observation)
     {
         using var connection = CreateConnection();
         connection.Open();
@@ -22,25 +24,56 @@ public sealed partial class AgentLocalStore
 
         // A fast exit can race the foreground receipt. Only a surviving receipt
         // for this command can make its completion visible in the transcript.
-        var state = ReadToolCallState(connection, transaction, notice);
-        if (state != ToolCallState.Returned) return (state == ToolCallState.Pending, null);
-        if (GetTranscriptHeader(connection, notice.Id, transaction) is not null) return (false, null);
-
-        var now = DateTimeOffset.UtcNow;
-        var turn = CreateTextTurn(notice.Id, notice.Run.SessionId, AgentMessageRole.System,
-            AgentTurnKind.Message, text, now, now);
-        turn = InsertTurn(connection, transaction, turn with
+        var receipt = ReadToolCallState(connection, transaction, notice);
+        if (receipt is null or DBNull) return (receipt is DBNull, null);
+        using var read = connection.CreateCommand();
+        read.Transaction = transaction;
+        read.CommandText = """
+            SELECT TurnId, ToolExecutionId, PresentationPayloadJson, ArgumentsJson
+            FROM AgentTurnItems WHERE ItemId = $item;
+            """;
+        read.Parameters.AddWithValue("$item", receipt);
+        Guid turnId, executionId;
+        string? hint;
+        using (var reader = read.ExecuteReader())
         {
-            Items = [turn.Items[0] with { PresentationPayloadJson = AgentToolNotice.Presentation }],
-        }, runKey: notice.Run);
-        TouchSession(connection, turn.SessionId, null, null, transaction);
+            if (!reader.Read()) return (false, null);
+            turnId = Guid.Parse(reader.GetString(0));
+            executionId = Guid.Parse(reader.GetString(1));
+            if (!reader.IsDBNull(2))
+            {
+                if (!ShellObservation.IsObservation(reader.GetString(2))) return (false, null);
+                var previous = JsonSerializer.Deserialize<ShellObservation>(reader.GetString(2));
+                if (previous is not { Active: true } || previous == observation
+                    || previous.State == "Running" && observation.State == "Queued") return (false, null);
+            }
+            hint = FileToolHeaderHint.FromArguments("shell", reader.IsDBNull(3) ? null : reader.GetString(3));
+        }
+        // Keep dispatch status and the provider-facing result immutable. Change
+        // the bounded header, lazy detail and group counters together.
+        using var write = connection.CreateCommand();
+        write.Transaction = transaction;
+        write.CommandText = """
+            UPDATE AgentTurnItems SET PresentationPayloadJson = $payload WHERE ItemId = $item;
+            UPDATE AgentToolExecutions SET HeaderHint = $hint, HeaderRevision = HeaderRevision + 1,
+                DetailRevision = DetailRevision + 1 WHERE ExecutionId = $execution;
+            UPDATE AgentTurns SET ContentRevision = ContentRevision + 1, UpdatedAtUtc = $now WHERE TurnId = $turn;
+            """;
+        write.Parameters.AddWithValue("$item", receipt);
+        write.Parameters.AddWithValue("$execution", executionId.ToString());
+        write.Parameters.AddWithValue("$turn", turnId.ToString());
+        write.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        write.Parameters.AddWithValue("$hint", observation.Header(hint));
+        write.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(observation));
+        write.ExecuteNonQuery();
+        UpdateInvocationIndexState(connection, transaction, executionId, observation.IndexState);
+        var turn = GetTranscriptHeader(connection, turnId, transaction);
         transaction.Commit();
         return (false, turn);
     }
 
-    private enum ToolCallState { Removed, Pending, Returned }
-
-    private static ToolCallState ReadToolCallState(SqliteConnection connection, SqliteTransaction? transaction,
+    // No row = removed, SQL NULL = pending, item id = surviving receipt.
+    private static object? ReadToolCallState(SqliteConnection connection, SqliteTransaction? transaction,
         AgentToolNotice notice)
     {
         using var query = connection.CreateCommand();
@@ -67,11 +100,6 @@ public sealed partial class AgentLocalStore
         query.Parameters.AddWithValue("$tool", notice.ToolId);
         query.Parameters.AddWithValue("$owner", notice.OwnerPackageId);
         query.Parameters.AddWithValue("$target", notice.ExecutionTargetOwnerPackageId);
-        return query.ExecuteScalar() switch
-        {
-            null => ToolCallState.Removed,
-            DBNull => ToolCallState.Pending,
-            _ => ToolCallState.Returned,
-        };
+        return query.ExecuteScalar();
     }
 }

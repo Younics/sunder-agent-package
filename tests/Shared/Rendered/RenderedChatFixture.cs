@@ -1,5 +1,6 @@
 extern alias AgentApp;
 
+using System.Text.Json;
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -10,6 +11,7 @@ using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Notifications;
+using Xunit;
 using AgentChatSelectionStateService = AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentToolPresentationService = AgentApp::Sunder.Package.Agent.Services.AgentToolPresentationService;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedTranscriptGeometry;
@@ -19,6 +21,28 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 internal static class RenderedChatFixture
 {
+    internal static (AgentToolNotice Notice, Guid CallId, Guid ResultId) QueueShellCommand(
+        AgentSessionService sessions, Guid sessionId, string profileId, string command)
+    {
+        var store = sessions.Store;
+        var run = store.ReserveRun(sessionId, profileId, "Check the server");
+        var epoch = store.TryStartRun(run.Key, run.Epoch, "Check the server", [], null, "Running")!.Transition.Run.Epoch;
+        const string owner = "younics.ai.agent.tools.shell";
+        const string target = "younics.ai.agent.execution.local";
+        var args = JsonSerializer.Serialize(new { command });
+        var prepared = Assert.Single(store.TryPrepareToolExecutions(run.Key, epoch,
+            [new(new("probe", "shell", args), false, AgentToolInvocationFingerprint.Create("shell", args),
+                owner, ExecutionTargetOwnerPackageId: target)])!);
+        var execution = prepared.Execution;
+        Assert.NotNull(store.TryStartToolExecution(run.Key, epoch, execution.ExecutionId, execution.InvocationFingerprint));
+        var notice = new AgentToolNotice(Guid.NewGuid(), run.Key, execution.CallId, "shell", owner, target);
+        var result = store.TryCompleteToolExecution(run.Key, epoch, execution.ExecutionId, AgentToolExecutionStatus.Completed,
+            new("shell", "Queued", Content: "Waiting for launch", StructuredPayloadJson:
+                JsonSerializer.Serialize(new { commandId = notice.Id, state = "queued" })), "completed")!;
+        Assert.NotNull(store.TryTransitionRun(run.Key, epoch, AgentRunStatus.Completed, "Done"));
+        return (notice, prepared.ToolCallTurn.TurnId, result.ToolResultTurn.TurnId);
+    }
+
     internal static AgentTurnRecord CreateTextTurn(
         Guid sessionId,
         DateTimeOffset createdAtUtc,
