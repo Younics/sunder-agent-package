@@ -57,6 +57,52 @@ public sealed class OwnerStreamObserverTests
     }
 
     [Fact]
+    public async Task RunAsync_AlreadyStoppedDoesNotSubscribe()
+    {
+        var attempts = 0;
+        var observer = new OwnerStreamObserver();
+        await observer.RunAsync((_, _) =>
+        {
+            attempts++;
+            return Task.CompletedTask;
+        }, new CancellationToken(canceled: true));
+        Assert.Equal(0, attempts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsync_RetirementBeforeReconnectDoesNotReportARetry(bool stopDuringBackoff)
+    {
+        using var stop = new CancellationTokenSource();
+        var attempts = 0;
+        var warnings = 0;
+        var waits = 0;
+        var observer = new OwnerStreamObserver(
+            (_, _) => warnings++,
+            (_, _) =>
+            {
+                waits++;
+                stop.Cancel();
+                // The delay can also win the race with cancellation.
+                return Task.CompletedTask;
+            },
+            static () => 0.5);
+        await observer.RunAsync((ready, _) =>
+        {
+            attempts++;
+            ready();
+            if (!stopDuringBackoff) stop.Cancel();
+            return Task.FromException(new ObjectDisposedException("connection"));
+        }, stop.Token);
+
+        Assert.Equal(1, attempts);
+        Assert.Equal(stopDuringBackoff ? 1 : 0, waits);
+        Assert.Equal(0, warnings);
+        Assert.False(observer.IsAvailable);
+    }
+
+    [Fact]
     public async Task RunAsync_DoesNotConvertFatalFailureIntoRetry()
     {
         var retryCount = 0;

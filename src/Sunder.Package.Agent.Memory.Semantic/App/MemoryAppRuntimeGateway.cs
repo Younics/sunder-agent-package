@@ -209,7 +209,7 @@ internal sealed partial class MemoryAppRuntimeGateway :
 
     private void LogObservationRetry(Exception exception, TimeSpan retryDelay)
         => _logger?.LogWarning(
-            "Semantic Memory owner change observation failed and will retry in {RetryDelayMilliseconds} ms ({ExceptionType}).",
+            "Retrying Semantic Memory owner change observation after {RetryDelayMilliseconds} ms ({ExceptionType}).",
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 

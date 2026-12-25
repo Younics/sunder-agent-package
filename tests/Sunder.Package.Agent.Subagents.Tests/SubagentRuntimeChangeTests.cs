@@ -378,10 +378,41 @@ public sealed class SubagentRuntimeChangeTests
     public async Task AppGateway_RuntimeSnapshotDoesNotRetrySecurityProtocolOrUnrelatedFailures(SunderRpcErrorKind kind, string code)
     {
         var failure = new SunderRpcException(new(kind, code, "Do not replace this failure."));
-        var client = new PublicationSnapshotClient((_, _) => Task.FromException<SunderContent>(failure));
+        var reply = new TaskCompletionSource<SunderContent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new PublicationSnapshotClient((_, _) => reply.Task);
         await using var gateway = new SubagentAppRuntimeGateway(client);
-        Assert.Same(failure, await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ListSessionsAsync()));
+        using var caller = new CancellationTokenSource();
+        var first = gateway.ListSessionsAsync(caller.Token);
+        var active = gateway.ListSessionsAsync();
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        // A caller joining an abandoned read must obey the same RPC retry policy.
+        var joined = gateway.ListLatestCheckpointsAsync();
+        reply.SetException(failure);
+        Assert.Same(failure, await Assert.ThrowsAsync<SunderRpcException>(() => active));
+        Assert.Same(failure, await Assert.ThrowsAsync<SunderRpcException>(() => joined));
         Assert.Equal(1, client.Reads);
+    }
+
+    [Fact]
+    public async Task AppGateway_QuitReleasesSnapshotWaitersEvenWhenTheTransportIgnoresCancellation()
+    {
+        var reply = new TaskCompletionSource<SunderContent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new PublicationSnapshotClient((_, _) => reply.Task);
+        var gateway = new SubagentAppRuntimeGateway(client);
+        var pending = gateway.ListSessionsAsync();
+        try
+        {
+            await gateway.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(3)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => gateway.ListLatestCheckpointsAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(1, client.Reads);
+        }
+        finally
+        {
+            reply.SetException(new IOException("Transport closed after Quit."));
+        }
     }
 
     [Fact]

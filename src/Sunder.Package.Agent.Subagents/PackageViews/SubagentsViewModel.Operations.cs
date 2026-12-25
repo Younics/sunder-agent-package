@@ -38,7 +38,7 @@ public sealed partial class SubagentsViewModel
             var created = await _gateway.CreateSubagentAsync(
                 "New Subagent",
                 mutation.CancellationToken)
-                .WaitAsync(mutation.CancellationToken);
+                .WaitAndObserveAsync(mutation.CancellationToken);
             DiscardPendingSubagentRefresh();
             await RunOnUiThreadAsync(() =>
             {
@@ -139,7 +139,7 @@ public sealed partial class SubagentsViewModel
         try
         {
             var saved = await _gateway.SaveSubagentAsync(request!, mutation.CancellationToken)
-                .WaitAsync(mutation.CancellationToken);
+                .WaitAndObserveAsync(mutation.CancellationToken);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(mutation)
@@ -240,7 +240,7 @@ public sealed partial class SubagentsViewModel
             var subagentId = selectedSubagent.SubagentId;
             var deletedName = selectedSubagent.DisplayName;
             await _gateway.DeleteSubagentAsync(subagentId, mutation.CancellationToken)
-                .WaitAsync(mutation.CancellationToken);
+                .WaitAndObserveAsync(mutation.CancellationToken);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(mutation)
@@ -325,7 +325,7 @@ public sealed partial class SubagentsViewModel
         try
         {
             await ChatBinding.RefreshAsync(selection!, _lifetimeCancellation.Token)
-                .WaitAsync(_lifetimeCancellation.Token);
+                .WaitAndObserveAsync(_lifetimeCancellation.Token);
             await RunOnUiThreadAsync(() =>
             {
                 UpdateCurrentDraft();

@@ -41,7 +41,7 @@ public sealed partial class AgentProfilesViewModel
                 BuildCapabilityRequestProfile(profile, draft),
                 cancellationToken);
 
-            await AgentViewReads.WaitAsync(cancellationToken,
+            await PresentationWait.WhenAllAsync(cancellationToken,
                     background && ChatBinding.Selection == draft.ChatBinding ? Task.CompletedTask
                         : ChatBinding.RefreshAsync(draft.ChatBinding, cancellationToken),
                     background && EmbeddingBinding.Selection == draft.EmbeddingBinding ? Task.CompletedTask
@@ -151,7 +151,7 @@ public sealed partial class AgentProfilesViewModel
             var packageCapabilitiesTask = _profileService.ListSelectableProfileCapabilitiesAsync(
                 requestProfile,
                 request.CancellationToken);
-            await AgentViewReads.WaitAsync(request.CancellationToken, localToolsTask, packageCapabilitiesTask).ConfigureAwait(false);
+            await PresentationWait.WhenAllAsync(request.CancellationToken, localToolsTask, packageCapabilitiesTask).ConfigureAwait(false);
             var localTools = await localToolsTask.ConfigureAwait(false);
             var packageCapabilities = await packageCapabilitiesTask.ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
