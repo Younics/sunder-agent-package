@@ -1,3 +1,5 @@
+using Sunder.Sdk.Rpc;
+
 namespace Sunder.Package.Agent.Shared.Presentation;
 
 internal interface IOwnerStreamAvailability
@@ -61,8 +63,19 @@ internal sealed class OwnerStreamObserver
                 SetAvailability(false);
                 if (cancellationToken.IsCancellationRequested) return;
 
-                // Revocation can close the stream before its owner is disposed.
-                // Only report a reconnect if the owner survives the backoff.
+                // Quit can close App admission well before this gateway is disposed.
+                // A replacement Runtime session cannot reopen this App activation.
+                if (failure is SunderRpcException
+                    {
+                        Error.Kind: SunderRpcErrorKind.Unavailable,
+                        Error.Code: "rpc.app.stopping",
+                        Error.DispatchState: SunderRpcDispatchState.NotDispatched,
+                        Error.RetrySafety: SunderRpcRetrySafety.Unsafe
+                    })
+                {
+                    return;
+                }
+
                 var retryDelay = CalculateRetryDelay(consecutiveFailures++, _nextJitter());
                 try
                 {

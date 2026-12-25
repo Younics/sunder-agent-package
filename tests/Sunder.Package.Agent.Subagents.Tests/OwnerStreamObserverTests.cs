@@ -1,5 +1,6 @@
 extern alias SubagentsPackage;
 
+using Sunder.Sdk.Rpc;
 using OwnerStreamObserver = SubagentsPackage::Sunder.Package.Agent.Shared.Presentation.OwnerStreamObserver;
 using Xunit;
 
@@ -99,6 +100,61 @@ public sealed class OwnerStreamObserverTests
         Assert.Equal(1, attempts);
         Assert.Equal(stopDuringBackoff ? 1 : 0, waits);
         Assert.Equal(0, warnings);
+        Assert.False(observer.IsAvailable);
+    }
+
+    [Fact]
+    public async Task RunAsync_AppAdmissionClosedBeforeDisposalEndsObservationWithoutBackoff()
+    {
+        var availability = new List<bool>();
+        var waits = 0;
+        var attempts = 0;
+        var warnings = 0;
+        using var owner = new CancellationTokenSource();
+        var observer = new OwnerStreamObserver(
+            (_, _) => warnings++,
+            (_, _) => { waits++; return Task.CompletedTask; },
+            static () => 0.5);
+        observer.AvailabilityChanged += availability.Add;
+
+        await observer.RunAsync((ready, _) =>
+        {
+            ready();
+            if (++attempts > 1) owner.Cancel();
+            return Task.FromException(new SunderRpcException(new(
+                SunderRpcErrorKind.Unavailable, "rpc.app.stopping", "Admission closed.",
+                SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Unsafe)));
+        }, owner.Token);
+
+        Assert.Equal((1, 0, 0), (attempts, waits, warnings));
+        Assert.False(owner.IsCancellationRequested);
+        Assert.False(observer.IsAvailable);
+        Assert.Equal([true, false], availability);
+    }
+
+    [Theory]
+    [InlineData("rpc.app-session.retired", SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Unsafe)]
+    [InlineData("rpc.app.stopping", SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe)]
+    [InlineData("rpc.app.stopping", SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Safe)]
+    public async Task RunAsync_ReplaceableSessionOrDifferentFailureStillReconnects(
+        string code, SunderRpcDispatchState dispatch, SunderRpcRetrySafety safety)
+    {
+        using var owner = new CancellationTokenSource();
+        var failure = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, code, "Unavailable.", dispatch, safety));
+        var retries = new List<Exception>();
+        var attempts = 0;
+        var observer = new OwnerStreamObserver(
+            (error, _) => retries.Add(error), static (_, _) => Task.CompletedTask, static () => 0.5);
+        await observer.RunAsync((ready, _) =>
+        {
+            if (++attempts == 1) return Task.FromException(failure);
+            ready();
+            owner.Cancel();
+            return Task.CompletedTask;
+        }, owner.Token);
+
+        Assert.Equal(2, attempts);
+        Assert.Same(failure, Assert.Single(retries));
         Assert.False(observer.IsAvailable);
     }
 

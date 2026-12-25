@@ -6,6 +6,7 @@
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentSharedTranscript>true</SunderAgentSharedTranscript>
+    <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <DefineConstants>$(DefineConstants);SUNDER_SUBAGENTS_WORKER;SUNDER_SUBAGENTS_APP</DefineConstants>
   </PropertyGroup>
 
