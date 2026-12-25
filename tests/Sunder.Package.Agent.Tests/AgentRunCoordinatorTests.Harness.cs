@@ -1498,9 +1498,11 @@ public sealed partial class AgentRunCoordinatorTests
 
         public bool ContinueAfterToolCall { get; set; }
 
+        public Func<IReadOnlyList<AgentModelDescriptor>>? ModelLookup { get; set; }
+
         public ValueTask<IReadOnlyList<AgentModelDescriptor>> GetAvailableModelsAsync(
             CancellationToken cancellationToken = default
-        ) => ValueTask.FromResult(_models);
+        ) => ValueTask.FromResult(ModelLookup?.Invoke() ?? _models);
 
         public ValueTask<string?> ResolveUtilityModelIdAsync(
             CancellationToken cancellationToken = default

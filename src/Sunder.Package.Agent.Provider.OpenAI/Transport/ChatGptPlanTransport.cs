@@ -11,12 +11,13 @@ using AgentModelDescriptor = Sunder.Generated.Packages.Younics_Ai_Agent_Models.A
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Transport;
 
-internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
+internal sealed partial class ChatGptPlanTransport(Func<HttpClient> createClient, TimeProvider? clock = null)
 {
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     internal ChatGptPlanTransport() : this(CodexHttpClientFactory.CreateAuthClient) { }
 
     private static readonly JsonSerializerOptions RequestOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly TimeSpan CatalogTimeout = TimeSpan.FromSeconds(30);
 
     internal Task<IReadOnlyList<AgentModelDescriptor>> ListModelsAsync(ChatGptRegistration account, CancellationToken token)
         => OpenAiExceptionMapper.ReadTransportAsync(ReadModelCatalogAsync(account, token), token);
@@ -26,11 +27,29 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
         using var client = createClient();
         using var request = Request(HttpMethod.Get, "models", account);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        deadline.CancelAfter(CatalogTimeout);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         await EnsureSuccessAsync(response, deadline.Token);
         await response.Content.LoadIntoBufferAsync(1024 * 1024, deadline.Token);
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(deadline.Token));
+        var content = await response.Content.ReadAsStreamAsync(deadline.Token);
+        try
+        {
+            using var document = JsonDocument.Parse(content);
+            return ParseModels(document);
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or InvalidOperationException)
+        {
+            token.ThrowIfCancellationRequested();
+            // Malformed JSON (including invalid Unicode in a string) belongs
+            // to the upstream response. Never forward the body or parser text.
+            throw new AgentChatProviderException("The ChatGPT model list was invalid.",
+                "ChatGPT returned an unreadable model list. Try again later.", "openai-catalog-malformed")
+                { FailureKind = AgentChatProviderFailureKind.InvalidRequest };
+        }
+    }
+
+    private static IReadOnlyList<AgentModelDescriptor> ParseModels(JsonDocument document)
+    {
         if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty("models", out var models)
             || models.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("ChatGPT did not return this account’s model catalog.");
@@ -67,8 +86,9 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
         return visible;
     }
 
-    internal async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(ChatGptRegistration account, AgentChatClientContext context,
-        IReadOnlyList<ChatMessage> messages, ChatOptions? options, [EnumeratorCancellation] CancellationToken token)
+    internal async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(ChatGptRegistration account, ChatGptAuthorization authorization,
+        AgentChatClientContext context, IReadOnlyList<ChatMessage> messages, ChatOptions? options,
+        [EnumeratorCancellation] CancellationToken token)
     {
         var id = OpenAiModelIds.Normalize(options?.ModelId ?? context.ModelId);
         var model = (await ListModelsAsync(account, token)).FirstOrDefault(m => m.ModelId == "openai/" + id)
@@ -91,6 +111,10 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
         if (tools.Count > 0) input.Add(new CodexAdditionalToolsInput(tools));
         input.AddRange(CodexResponsesInputNormalizer.BuildNativeInput(messages, useDeveloperInstructions: true));
         var effort = AgentChatModelOptions.ReasoningId(options);
+        if (!await authorization.IsCurrentPlanAsync(account, token))
+            throw new AgentChatProviderException("The ChatGPT connection changed.",
+                "Check the selected ChatGPT account before sending again.", "openai-auth-required")
+                { FailureKind = AgentChatProviderFailureKind.Authentication };
         using var request = Request(HttpMethod.Post, "responses", account);
         request.Headers.Accept.Clear();
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -128,12 +152,19 @@ internal sealed class ChatGptPlanTransport(Func<HttpClient> createClient)
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken token)
     {
         if (response.IsSuccessStatusCode) return;
-        var body = await OpenAiExceptionMapper.ReadTransportAsync(CodexOAuthClient.ReadTokenPayloadAsync(response.Content, token),
-            token, responseStatus: response.StatusCode);
-        JsonDocument? document = null;
-        try { document = JsonDocument.Parse(body); }
-        catch (JsonException) { }
-        using (document) throw Failure(response, document?.RootElement ?? default);
+        try
+        {
+            var body = await CodexOAuthClient.ReadTokenPayloadAsync(response.Content, token);
+            using var document = JsonDocument.Parse(body);
+            throw Failure(response, document.RootElement);
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or System.Text.DecoderFallbackException
+            || OpenAiExceptionMapper.IsTransportFailure(error))
+        {
+            // A broken error body must not discard the status or Retry-After header.
+            token.ThrowIfCancellationRequested();
+            throw Failure(response, default);
+        }
     }
 
     internal static AgentChatProviderException Failure(HttpResponseMessage response, JsonElement root)

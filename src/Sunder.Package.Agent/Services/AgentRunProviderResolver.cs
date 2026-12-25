@@ -73,17 +73,26 @@ public sealed class AgentRunProviderResolver(
         var provider = selection.Provider?.Service
             ?? throw new InvalidOperationException("The selected chat provider is unavailable.");
         var runCapabilities = await provider.GetCapabilitiesAsync(chatBinding.ModelId, cancellationToken).ConfigureAwait(false);
-        var model = await ResolveModelDescriptorAsync(provider, chatBinding.ModelId, cancellationToken).ConfigureAwait(false);
+        // A failed discovery call says nothing about the saved model. Preserve
+        // that failure instead of masking it with a second RPC on the binding.
+        var models = await provider.ListModelsAsync(cancellationToken).ConfigureAwait(false);
         await selection.Provider!.EnsureCurrentAsync(cancellationToken).ConfigureAwait(false);
-        runCapabilities = EnrichRunCapabilities(runCapabilities, model);
         if (!AgentChatModelSettingsJson.TryParse(chatBinding.SettingsJson, out var settings))
-            throw new InvalidOperationException("The selected model settings are invalid. Repair the model binding before starting a run.");
-        if (model is null)
-            throw new InvalidOperationException($"The selected model '{chatBinding.ModelId}' is unavailable. Choose a supported model before starting a run.");
+            throw new AgentModelBindingException("The selected model settings are invalid. Repair the model binding before starting a run.");
+        if (models.Count == 0)
+            throw new InvalidOperationException("The chat provider returned no available models. Check provider availability and try again.");
+        var model = models.FirstOrDefault(candidate =>
+            string.Equals(candidate.ModelId, chatBinding.ModelId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new AgentModelBindingException($"The selected model '{chatBinding.ModelId}' is unavailable. Choose a supported model before starting a run.");
+        runCapabilities = runCapabilities with
+        {
+            ContextWindowTokens = runCapabilities.ContextWindowTokens ?? model.ContextWindow,
+            MaxOutputTokens = runCapabilities.MaxOutputTokens ?? model.MaxOutputTokens,
+        };
         var modelModeOption = ResolveModelModeOption(model, settings);
         RequireKnown("mode", settings.ModeOptionId, modelModeOption);
         if (modelModeOption?.DisablesReasoning == true && !string.IsNullOrWhiteSpace(settings.ReasoningVariantId))
-            throw new InvalidOperationException("The selected operating mode does not support an explicit reasoning selection.");
+            throw new AgentModelBindingException("The selected operating mode does not support an explicit reasoning selection.");
         var modelVariant = modelModeOption?.DisablesReasoning == true ? null : ResolveModelVariant(model, settings);
         var modelSpeedOption = ResolveModelSpeedOption(model, settings);
         RequireKnown("reasoning", settings.ReasoningVariantId, modelVariant);
@@ -98,43 +107,6 @@ public sealed class AgentRunProviderResolver(
 
     private static AgentProviderDescriptor SnapshotDescriptor(AgentProviderDescriptor descriptor)
         => descriptor with { SupportedAuthModes = descriptor.SupportedAuthModes.ToArray() };
-
-    private static async ValueTask<AgentModelDescriptor?> ResolveModelDescriptorAsync(
-        AgentServices.IChatProviderService provider,
-        string? modelId,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(modelId))
-        {
-            return null;
-        }
-
-        try
-        {
-            var models = await provider.ListModelsAsync(cancellationToken).ConfigureAwait(false);
-            return models.FirstOrDefault(candidate =>
-                string.Equals(candidate.ModelId, modelId, StringComparison.OrdinalIgnoreCase));
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static AgentProviderRunCapabilities EnrichRunCapabilities(
-        AgentProviderRunCapabilities runCapabilities,
-        AgentModelDescriptor? model)
-        => model is null
-            ? runCapabilities
-            : runCapabilities with
-            {
-                ContextWindowTokens = runCapabilities.ContextWindowTokens ?? model.ContextWindow,
-                MaxOutputTokens = runCapabilities.MaxOutputTokens ?? model.MaxOutputTokens,
-            };
 
     private static AgentModelVariantDescriptor? ResolveModelVariant(
         AgentModelDescriptor? model,
@@ -152,7 +124,7 @@ public sealed class AgentRunProviderResolver(
     private static void RequireKnown(string kind, string? id, object? resolved)
     {
         if (!string.IsNullOrWhiteSpace(id) && resolved is null)
-            throw new InvalidOperationException($"The selected {kind} option '{id}' is unavailable for this model. Repair the model binding before starting a run.");
+            throw new AgentModelBindingException($"The selected {kind} option '{id}' is unavailable for this model. Repair the model binding before starting a run.");
     }
 
     private static AgentModelSpeedOptionDescriptor? ResolveModelSpeedOption(
@@ -172,6 +144,8 @@ public sealed class AgentRunProviderResolver(
                 string.Equals(option.ModeOptionId, settings.ModeOptionId, StringComparison.OrdinalIgnoreCase));
 
 }
+
+internal sealed class AgentModelBindingException(string message) : InvalidOperationException(message);
 
 public sealed record AgentRunProviderSelection(
     AgentProfileModelBindingRecord? ChatBinding,
