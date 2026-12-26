@@ -326,9 +326,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
         return replayPending;
     }
 
-    // The Host keeps a process provider active after a handler fault. Count that
-    // failure against the durable callback's backoff, even though its kind is
-    // Unavailable. A missing provider leaves the attempt count unchanged.
+    // Handler faults count as attempts even when reported as Unavailable.
     internal static bool ShouldReleaseDelivery(SunderRpcException exception)
         => exception.Error is { Kind: SunderRpcErrorKind.StaleEndpoint }
             or { Kind: SunderRpcErrorKind.Unavailable, Code: not "rpc.provider.handler-fault" };

@@ -139,8 +139,7 @@ public sealed partial class AgentLocalStore
         return completed;
     }
 
-    // Leave the job eligible for the next scan. Waking the dispatcher here
-    // creates a tight loop when Describe succeeds but Delete is unavailable.
+    // Waking on release would immediately reclaim the same job.
     internal bool ReleaseSessionCleanupJob(AgentSessionCleanupJobClaim claim, DateTimeOffset now)
         => UpdateClaimedSessionCleanupJob(
             claim,
