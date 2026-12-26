@@ -223,7 +223,7 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
                     throw;
                 }
                 catch (Exception exception) when (reference.RetirementToken.IsCancellationRequested
-                    || exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable })
+                    || exception is SunderRpcException rpc && AgentLifecycleDispatcher.ShouldReleaseDelivery(rpc))
                 {
                     _store.ReleaseSessionCleanupJob(claim, DateTimeOffset.UtcNow);
                     unavailable.Add(identity);

@@ -110,13 +110,18 @@ public sealed class AgentLifecycleOutboxTests
         Assert.Empty(store.ListLifecycleOutboxEvents());
     }
 
-    [Fact]
-    public async Task WorkspaceDeletion_CleanerFailure_RetriesDurableIdsOnlyJob()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkspaceDeletion_CleanerFailure_RetriesDurableIdsOnlyJob(bool workerFault)
     {
         using var scope = RegressionTestPackageScope.Create();
         var store = new AgentLocalStore(scope.Context);
         var catalog = new RegressionTestExtensionCatalog();
-        var cleaner = new ThrowingSessionDataCleaner();
+        var cleaner = new ThrowingSessionDataCleaner
+        {
+            FailureException = workerFault ? Unavailable("rpc.provider.handler-fault") : null,
+        };
         catalog.AddProvider(RegressionTestBindings.SessionCleaners, cleaner);
         var sessions = new AgentSessionService(store, catalog.SessionCleaners);
         var workspaces = new AgentWorkspaceService(store, catalog.SessionCleaners, sessions);
@@ -131,7 +136,7 @@ public sealed class AgentLifecycleOutboxTests
             command.CommandText = """
                 CREATE TRIGGER HoldFirstSessionCleanupRetry
                 AFTER UPDATE OF AttemptCount ON AgentSessionCleanupJobs
-                WHEN NEW.AttemptCount = 1 AND NEW.Status = 'Pending'
+                WHEN NEW.AttemptCount = 1 AND NEW.Status = 'Pending' AND NEW.NextAttemptAtUtc > NEW.UpdatedAtUtc
                 BEGIN
                     UPDATE AgentSessionCleanupJobs
                     SET NextAttemptAtUtc = '9999-12-31T23:59:59.9999999+00:00'
@@ -156,7 +161,8 @@ public sealed class AgentLifecycleOutboxTests
         Assert.Equal(session.SessionId, pending.SessionId);
         Assert.Equal("Pending", pending.Status);
         Assert.Equal(1, pending.AttemptCount);
-        Assert.Equal("cleanup_callback_failure (System.InvalidOperationException)", pending.LastError);
+        var failureType = workerFault ? typeof(SunderRpcException) : typeof(InvalidOperationException);
+        Assert.Equal($"cleanup_callback_failure ({failureType.FullName})", pending.LastError);
         Assert.Equal(DateTimeOffset.MaxValue, pending.NextAttemptAtUtc);
 
         using (var connection = Open(store.DatabasePath))
@@ -177,6 +183,53 @@ public sealed class AgentLifecycleOutboxTests
         Assert.Equal("Completed", Assert.Single(store.ListSessionCleanupJobs()).Status);
         Assert.Equal([session.SessionId, session.SessionId], cleaner.SessionIds);
     }
+
+    [Fact]
+    public async Task UnavailableDependency_ReleasesBothClaimsWithoutChargingAnAttemptOrWakingItself()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        await using var store = new AgentLocalStore(scope.Context);
+        await using var catalog = new RegressionTestExtensionCatalog();
+        var cleaner = new ThrowingSessionDataCleaner { FailureException = Unavailable("rpc.provider.unavailable") };
+        var observer = new RecordingObserver("unavailable-observer")
+        {
+            FailuresRemaining = 1, FailureException = Unavailable("rpc.provider.unavailable"),
+        };
+        catalog.AddProvider(RegressionTestBindings.SessionCleaners, cleaner);
+        catalog.AddProvider(RegressionTestBindings.DurableLifecycleObservers, observer);
+        var workspaces = new AgentWorkspaceService(store, catalog.SessionCleaners);
+        var workspace = workspaces.CreateWorkspace("Unavailable dependency");
+        var wakesAfterCallback = 0;
+        store.SessionCleanupJobsChanged += () => { if (cleaner.SessionIds.Count > 0) wakesAfterCallback++; };
+        await workspaces.DeleteWorkspaceAsync(workspace.WorkspaceId);
+        await using var dispatcher = new AgentLifecycleDispatcher(store, catalog.DurableLifecycleObservers);
+        await dispatcher.FlushAsync();
+
+        var job = Assert.Single(store.ListSessionCleanupJobs());
+        Assert.Equal(job.SessionId, Assert.Single(cleaner.SessionIds));
+        Assert.Equal("Pending", job.Status);
+        Assert.Equal(0, job.AttemptCount);
+        Assert.Null(job.LastError);
+        Assert.Equal(0, wakesAfterCallback);
+        var subscription = AgentLocalStore.BuildLifecycleSubscriptionId("test.package", observer.ObserverId, "Durable");
+        var first = Assert.Single(observer.Events);
+        var delivery = Assert.IsType<AgentLifecycleDeliveryState>(store.GetLifecycleDeliveryState(subscription, first.Sequence));
+        Assert.Equal("Pending", delivery.Status);
+        Assert.Equal(0, delivery.AttemptCount);
+        Assert.Null(delivery.LastError);
+
+        await using var cleanup = new AgentSessionCleanupDispatcher(store, catalog.SessionCleaners);
+        await cleanup.FlushAsync();
+        await dispatcher.FlushAsync();
+        Assert.Equal("Completed", Assert.Single(store.ListSessionCleanupJobs()).Status);
+        Assert.Equal("Delivered", store.GetLifecycleDeliveryState(subscription, first.Sequence)?.Status);
+        Assert.Equal([job.SessionId, job.SessionId], cleaner.SessionIds);
+        Assert.Equal([first.EventId, first.EventId], observer.EventIds);
+    }
+
+    private static SunderRpcException Unavailable(string code)
+        => new(new SunderRpcError(SunderRpcErrorKind.Unavailable, code, "private callback message",
+            SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
 
     [Fact]
     public void ExpiredLease_IsReclaimedWithoutAdvancingPastTheEvent()
@@ -1256,11 +1309,12 @@ public sealed class AgentLifecycleOutboxTests
         AssertDatabaseFilesHaveNoCanaries(store.DatabasePath, [secretCanary]);
     }
 
-    [Fact]
-    public async Task ObserverRpcFailure_LogsSafeKindAndCodeWithoutMessage()
+    [Theory]
+    [InlineData(SunderRpcErrorKind.Domain, "observer.domain-failure")]
+    [InlineData(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault")]
+    public async Task ObserverRpcFailure_LogsSafeKindAndCodeWithoutMessage(SunderRpcErrorKind kind, string rpcCode)
     {
         const string secretCanary = "rpc-secret-canary-never-log";
-        const string rpcCode = "observer.domain-failure";
         using var scope = RegressionTestPackageScope.Create();
         var store = new AgentLocalStore(scope.Context);
         CreateStartedRun(store);
@@ -1270,9 +1324,9 @@ public sealed class AgentLifecycleOutboxTests
             // Inject one failure so the log assertion does not depend on when the flush returns.
             FailuresRemaining = 1,
             FailureException = new SunderRpcException(new SunderRpcError(
-                SunderRpcErrorKind.Domain,
+                kind,
                 rpcCode,
-                secretCanary)),
+                secretCanary, SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe)),
         };
         var catalog = new RegressionTestExtensionCatalog();
         catalog.AddProvider(RegressionTestBindings.DurableLifecycleObservers, observer);
@@ -1284,7 +1338,7 @@ public sealed class AgentLifecycleOutboxTests
         var entry = Assert.Single(logger.Entries);
         Assert.Equal("lifecycle.delivery.retry", entry.EventName);
         Assert.Equal(1, entry.Attributes["lifecycle.attempt"]);
-        Assert.Equal(nameof(SunderRpcErrorKind.Domain), entry.Attributes["rpc.error_kind"]);
+        Assert.Equal(kind.ToString(), entry.Attributes["rpc.error_kind"]);
         Assert.Equal(rpcCode, entry.Attributes["rpc.error_code"]);
         Assert.Null(entry.Exception);
         Assert.DoesNotContain(secretCanary, entry.Message, StringComparison.Ordinal);
@@ -1910,13 +1964,14 @@ public sealed class AgentLifecycleOutboxTests
         public List<Guid> SessionIds { get; } = [];
 
         public int FailuresRemaining { get; set; } = 1;
+        public Exception? FailureException { get; init; }
 
         public void DeleteSessionData(Guid sessionId)
         {
             SessionIds.Add(sessionId);
             if (FailuresRemaining-- > 0)
             {
-                throw new InvalidOperationException("Cleaner fixture failure.");
+                throw FailureException ?? new InvalidOperationException("Cleaner fixture failure.");
             }
         }
     }

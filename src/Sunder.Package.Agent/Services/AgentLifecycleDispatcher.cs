@@ -247,7 +247,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
                     throw;
                 }
                 catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                    && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+                    && ShouldReleaseDelivery(exception))
                 {
                     _store.ReleaseLifecycleDelivery(claim, DateTimeOffset.UtcNow);
                     unavailableSubscriptions.Add(active.Subscription.SubscriptionId);
@@ -325,6 +325,13 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
         }
         return replayPending;
     }
+
+    // The Host keeps a process provider active after a handler fault. Count that
+    // failure against the durable callback's backoff, even though its kind is
+    // Unavailable. A missing provider leaves the attempt count unchanged.
+    internal static bool ShouldReleaseDelivery(SunderRpcException exception)
+        => exception.Error is { Kind: SunderRpcErrorKind.StaleEndpoint }
+            or { Kind: SunderRpcErrorKind.Unavailable, Code: not "rpc.provider.handler-fault" };
 
     // List and Describe are read-only. A canceled/pressure-limited discovery pass
     // supplies no identity or delivery acknowledgement; keep the outbox pending

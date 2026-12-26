@@ -123,7 +123,8 @@ public sealed partial class AgentLocalStore
     }
 
     internal bool CompleteSessionCleanupJob(AgentSessionCleanupJobClaim claim, DateTimeOffset now)
-        => UpdateClaimedSessionCleanupJob(
+    {
+        var completed = UpdateClaimedSessionCleanupJob(
             claim,
             """
             Status = 'Completed',
@@ -134,7 +135,12 @@ public sealed partial class AgentLocalStore
             UpdatedAtUtc = $now
             """,
             now);
+        if (completed) SignalSessionCleanupJobsChanged();
+        return completed;
+    }
 
+    // Leave the job eligible for the next scan. Waking the dispatcher here
+    // creates a tight loop when Describe succeeds but Delete is unavailable.
     internal bool ReleaseSessionCleanupJob(AgentSessionCleanupJobClaim claim, DateTimeOffset now)
         => UpdateClaimedSessionCleanupJob(
             claim,
@@ -337,10 +343,6 @@ public sealed partial class AgentLocalStore
         BindCleanupClaim(command, claim);
         var updated = command.ExecuteNonQuery() == 1;
         transaction.Commit();
-        if (updated)
-        {
-            SignalSessionCleanupJobsChanged();
-        }
         return updated;
     }
 
