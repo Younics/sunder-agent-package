@@ -120,7 +120,7 @@ public sealed class AgentLifecycleOutboxTests
         var catalog = new RegressionTestExtensionCatalog();
         var cleaner = new ThrowingSessionDataCleaner
         {
-            FailureException = workerFault ? Unavailable("rpc.provider.handler-fault") : null,
+            FailureException = workerFault ? CallbackFailure(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault") : null,
         };
         catalog.AddProvider(RegressionTestBindings.SessionCleaners, cleaner);
         var sessions = new AgentSessionService(store, catalog.SessionCleaners);
@@ -190,10 +190,13 @@ public sealed class AgentLifecycleOutboxTests
         using var scope = RegressionTestPackageScope.Create();
         await using var store = new AgentLocalStore(scope.Context);
         await using var catalog = new RegressionTestExtensionCatalog();
-        var cleaner = new ThrowingSessionDataCleaner { FailureException = Unavailable("rpc.provider.unavailable") };
+        var cleaner = new ThrowingSessionDataCleaner
+        {
+            FailureException = CallbackFailure(SunderRpcErrorKind.Unavailable, "rpc.provider.unavailable"),
+        };
         var observer = new RecordingObserver("unavailable-observer")
         {
-            FailuresRemaining = 1, FailureException = Unavailable("rpc.provider.unavailable"),
+            FailuresRemaining = 1, FailureException = CallbackFailure(SunderRpcErrorKind.Unavailable, "rpc.provider.unavailable"),
         };
         catalog.AddProvider(RegressionTestBindings.SessionCleaners, cleaner);
         catalog.AddProvider(RegressionTestBindings.DurableLifecycleObservers, observer);
@@ -227,9 +230,10 @@ public sealed class AgentLifecycleOutboxTests
         Assert.Equal([first.EventId, first.EventId], observer.EventIds);
     }
 
-    private static SunderRpcException Unavailable(string code)
-        => new(new SunderRpcError(SunderRpcErrorKind.Unavailable, code, "private callback message",
-            SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
+    // The Host marks both callbacks Safe because they are idempotent unary methods.
+    // Their handlers can still have committed a side effect before failing.
+    private static SunderRpcException CallbackFailure(SunderRpcErrorKind kind, string code, string message = "private callback message")
+        => new(new SunderRpcError(kind, code, message, SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Safe));
 
     [Fact]
     public void ExpiredLease_IsReclaimedWithoutAdvancingPastTheEvent()
@@ -1323,10 +1327,7 @@ public sealed class AgentLifecycleOutboxTests
             // A slow flush can outlast the first backoff and process a due retry.
             // Inject one failure so the log assertion does not depend on when the flush returns.
             FailuresRemaining = 1,
-            FailureException = new SunderRpcException(new SunderRpcError(
-                kind,
-                rpcCode,
-                secretCanary, SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe)),
+            FailureException = CallbackFailure(kind, rpcCode, secretCanary),
         };
         var catalog = new RegressionTestExtensionCatalog();
         catalog.AddProvider(RegressionTestBindings.DurableLifecycleObservers, observer);
