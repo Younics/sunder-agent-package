@@ -18,12 +18,19 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var package = RegressionTestPackageScope.Create();
         using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
         var cleaned = new ConcurrentQueue<Guid>();
-        var cleaner = AddCleanupCleaner(state, "durable.cleaner", cleaned.Enqueue);
+        const string caller = "younics.ai.agent";
+        var cleaner = AddCleanupCleaner(state, "durable.cleaner", sessionId =>
+        {
+            cleaned.Enqueue(sessionId);
+            // The first invocation fails after its side effect. A slow commit can
+            // outlast backoff, so deny the next lookup until the store reopens.
+            if (cleaned.Count == 1) state.SetProviderLookupFailure(caller, SunderRpcErrorKind.Unavailable);
+        });
         cleaner.FailuresRemaining = 1;
         var observer = new CleanupObserver();
         var lifecycle = AddCleanupLifecycleProvider(state, observer);
         lifecycle.FailuresRemaining = 1;
-        var rpc = new RegressionTestRpcClient(state, "younics.ai.agent");
+        var rpc = new RegressionTestRpcClient(state, caller);
         await using var receiver = new GeneratedServiceTestScope(rpc);
         var cleaners = receiver.Providers(owner.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Services.ISessionCleanerService", true)!);
         var observers = receiver.Providers(owner.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Services.IDurableLifecycleObserverService", true)!);
@@ -36,7 +43,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var sessionId = await CreateAndDelete("First cleanup");
         var job = Assert.Single(Values(Call(store, "ListSessionCleanupJobs")));
         Assert.Equal("Pending", Property<string>(job, "Status")); Assert.Equal(1, Property<int>(job, "AttemptCount"));
-        Assert.DoesNotContain("private-cleanup-failure", Property<string>(job, "LastError"), StringComparison.Ordinal);
+        Assert.Equal(sessionId, Property<Guid>(job, "SessionId"));
+        Assert.Equal("cleanup_callback_failure (Sunder.Sdk.Rpc.SunderRpcException)", Property<string>(job, "LastError"));
         Assert.Equal(sessionId, Assert.Single(cleaned));
         var firstEvent = Assert.Single(Values(Call(store, "ListLifecycleOutboxEvents")));
         var envelope = (AgentDurableLifecycleEventEnvelope)Call(firstEvent, "ToEnvelope")!;
@@ -48,6 +56,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         await ((IAsyncDisposable)store).DisposeAsync();
         store = Activator.CreateInstance(storeType, package.Context)!;
         await using var storeLifetime = (IAsyncDisposable)store;
+        Assert.Equal(job, Assert.Single(Values(Call(store, "ListSessionCleanupJobs"))));
+        state.SetProviderLookupFailure(caller, null);
         var cleanup = AgentRoleBoundary.Create(owner.GetType("Sunder.Package.Agent.Services.AgentSessionCleanupDispatcher", true)!, store,
             cleaners);
         await using var cleanupLifetime = (IAsyncDisposable)cleanup;
