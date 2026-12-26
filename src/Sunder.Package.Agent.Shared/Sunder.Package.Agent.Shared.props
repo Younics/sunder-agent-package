@@ -3,7 +3,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Composition\*.cs"
              Link="Composition\%(Filename)%(Extension)" />
     <Compile Include="$(MSBuildThisFileDirectory)Presentation\*.cs"
-             Exclude="$(MSBuildThisFileDirectory)Presentation\PackageCallbackFlowRunner.cs"
+             Exclude="$(MSBuildThisFileDirectory)Presentation\PackageCallbackFlowRunner.cs;$(MSBuildThisFileDirectory)Presentation\OwnerStreamObserver.cs"
              Link="Presentation\%(Filename)%(Extension)" />
     <Compile Include="$(MSBuildThisFileDirectory)Threading\*.cs"
              Link="Threading\%(Filename)%(Extension)" />
@@ -16,6 +16,11 @@
   <ItemGroup Condition="'$(SunderAgentSharedCallbackFlow)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)Presentation\PackageCallbackFlowRunner.cs"
              Link="Presentation\PackageCallbackFlowRunner.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(SunderAgentSharedOwnerStream)' == 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)Presentation\OwnerStreamObserver.cs"
+             Link="Presentation\OwnerStreamObserver.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(SunderAgentSharedTranscript)' == 'true'">

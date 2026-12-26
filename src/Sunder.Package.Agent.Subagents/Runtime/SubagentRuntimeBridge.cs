@@ -41,18 +41,16 @@ internal sealed partial class SubagentAppRuntimeGateway :
     IAsyncDisposable
 {
     private readonly ISubagentsManagementService _client;
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly object _runtimeSnapshotLock = new();
     private Task<SubagentProjection>? _runtimeSnapshot;
     private Task<SubagentProjection>? _abandonedRuntimeSnapshot;
-    private Task? _observationTask;
+    private Task? _observationStartup;
     private Task? _ownerObservationTask;
     private readonly ILogger<SubagentAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
     private long _changeRevision;
     private string? _changeRuntimeInstanceId;
-    private int _disposed;
-    private int _lifetimeDisposed;
 
     internal SubagentAppRuntimeGateway(ISubagentsManagementService client)
         : this(client, loggerFactory: null)
@@ -71,17 +69,19 @@ internal sealed partial class SubagentAppRuntimeGateway :
     public Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         lock (_runtimeSnapshotLock)
         {
-            return _observationTask ??= StartObservingChangesAsync();
+            ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
+            return _observationStartup ??= _lifetime.RunAsync(StartObservingChangesAsync);
         }
     }
 
-    private async Task StartObservingChangesAsync()
+    private async Task StartObservingChangesAsync(CancellationToken _)
     {
-        await Task.Yield();
-        _ownerObservationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
+        // Register startup before yielding. Quit must be able to drain both
+        // startup and the subscription after the UI dispatcher has stopped.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        _ownerObservationTask = _lifetime.Track(token => _observer.RunAsync(ObserveChangesOnceAsync, token));
     }
 
     public event Action? SubagentsChanged;
@@ -201,8 +201,11 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 cancellationToken)
             .ConfigureAwait(false)).ToolDetail;
 
-    private async Task<SubagentProjection> GetRuntimeSnapshotAsync(CancellationToken cancellationToken)
+    private async Task<SubagentProjection> GetRuntimeSnapshotAsync(
+        CancellationToken cancellationToken, bool allowReplacement = true)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        _lifetime.CancellationToken.ThrowIfCancellationRequested();
         Task<SubagentProjection> snapshot;
         bool retryIfFaulted;
         lock (_runtimeSnapshotLock)
@@ -214,12 +217,12 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 _abandonedRuntimeSnapshot = null;
             }
             snapshot = _runtimeSnapshot ??= ReadRuntimeSnapshotAsync();
-            retryIfFaulted = ReferenceEquals(_abandonedRuntimeSnapshot, snapshot);
+            retryIfFaulted = allowReplacement && ReferenceEquals(_abandonedRuntimeSnapshot, snapshot);
         }
 
         try
         {
-            var projection = await snapshot.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var projection = await snapshot.WaitAndObserveAsync(cancellationToken).ConfigureAwait(false);
             lock (_runtimeSnapshotLock)
             {
                 if (ReferenceEquals(_abandonedRuntimeSnapshot, snapshot))
@@ -240,7 +243,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
             }
             throw;
         }
-        catch
+        catch (Exception failure)
         {
             lock (_runtimeSnapshotLock)
             {
@@ -253,18 +256,27 @@ internal sealed partial class SubagentAppRuntimeGateway :
                     _abandonedRuntimeSnapshot = null;
                 }
             }
-            if (retryIfFaulted)
+            // A previous waiter's failed local load can be replaced once. RPC
+            // failures already went through the shared recovery policy below.
+            if (retryIfFaulted && failure is InvalidOperationException and not ObjectDisposedException
+                && !PresentationExceptionPolicy.IsFatal(failure))
             {
-                return await GetRuntimeSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                return await GetRuntimeSnapshotAsync(cancellationToken, allowReplacement: false).ConfigureAwait(false);
             }
             throw;
         }
     }
 
+    private Task<SubagentProjection> ReadCatalogAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return InvokeAsync(_client.RuntimeCatalogAsync(token), token).WaitAndObserveAsync(token);
+    }
+
     private async Task<SubagentProjection> ReadRuntimeSnapshotAsync()
     {
-        var owner = _lifetime.Token;
-        try { return await InvokeAsync(_client.RuntimeCatalogAsync(owner), owner).ConfigureAwait(false); }
+        var owner = _lifetime.CancellationToken;
+        try { return await ReadCatalogAsync(owner).ConfigureAwait(false); }
         catch (Sunder.Sdk.Rpc.SunderRpcException error) when (IsRuntimeSnapshotAvailability(error))
         {
             owner.ThrowIfCancellationRequested();
@@ -279,7 +291,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 try
                 {
                     await Task.Delay(Math.Min(100 << attempt, 1000), recovery.Token).ConfigureAwait(false);
-                    return await InvokeAsync(_client.RuntimeCatalogAsync(recovery.Token), recovery.Token).ConfigureAwait(false);
+                    return await ReadCatalogAsync(recovery.Token).ConfigureAwait(false);
                 }
                 catch (Sunder.Sdk.Rpc.SunderRpcException next) when (IsRuntimeSnapshotAvailability(next))
                 {
@@ -375,7 +387,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
 
     private void LogObservationRetry(Exception exception, TimeSpan retryDelay)
         => _logger?.LogWarning(
-            "Subagents owner change observation failed and will retry in {RetryDelayMilliseconds} ms ({ExceptionType}).",
+            "Retrying Subagents owner change observation after {RetryDelayMilliseconds} ms ({ExceptionType}).",
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 
@@ -494,47 +506,8 @@ internal sealed partial class SubagentAppRuntimeGateway :
         }
     }
 
-    public void Dispose()
-    {
-        StopObservation();
-        DisposeLifetime();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
-    public async ValueTask DisposeAsync()
-    {
-        StopObservation();
-        try
-        {
-            if (_observationTask is { } startupTask)
-            {
-                await startupTask.ConfigureAwait(false);
-            }
-            if (_ownerObservationTask is { } observationTask)
-            {
-                await observationTask.ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            DisposeLifetime();
-        }
-    }
-
-    private void StopObservation()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _lifetime.Cancel();
-        }
-    }
-
-    private void DisposeLifetime()
-    {
-        if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
-        {
-            _lifetime.Dispose();
-        }
-    }
-
+    public ValueTask DisposeAsync() => _lifetime.DisposeAsync();
 }
 #endif

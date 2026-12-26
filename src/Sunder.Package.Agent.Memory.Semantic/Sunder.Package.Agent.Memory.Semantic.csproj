@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Version>2.4.0</Version>
     <SunderPackageFamilyId>younics.ai.agent.memory.semantic</SunderPackageFamilyId>
+    <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 

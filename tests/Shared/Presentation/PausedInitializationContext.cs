@@ -2,7 +2,7 @@ using Sunder.Package.Agent.TestSupport;
 
 namespace Sunder.Package.Agent.Tests;
 
-// Hold the first UI continuation until Quit. Record any subsequent dispatcher
+// Hold the first UI continuation across Quit. Record any subsequent dispatcher
 // escalation without throwing on a test host thread.
 internal sealed class PausedInitializationContext : SynchronizationContext
 {

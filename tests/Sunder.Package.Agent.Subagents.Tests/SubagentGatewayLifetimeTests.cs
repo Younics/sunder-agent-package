@@ -35,6 +35,29 @@ public sealed class SubagentGatewayLifetimeTests
         Assert.True(gateway.OwnerObservationTask!.IsCompletedSuccessfully);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AppRuntimeGateway_QuitDuringInitializationDoesNotNeedTheDispatcher(bool disposeSynchronously)
+    {
+        var gateway = new SubagentAppRuntimeGateway(NullOwnerClient.Instance);
+        var context = new PausedInitializationContext();
+        var startup = context.Start(() => gateway.InitializeAsync());
+        Assert.Same(startup, gateway.InitializeAsync());
+
+        if (disposeSynchronously) gateway.Dispose();
+        var drain = gateway.DisposeAsync().AsTask();
+        // Release any work posted by a regressed implementation so its original
+        // disposal failure is visible instead of just timing out the test.
+        if (context.Pending.Task.IsCompletedSuccessfully) (await context.Pending.Task)();
+        await Task.WhenAll(startup, drain).WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.False(context.Pending.Task.IsCompleted);
+        Assert.True(gateway.OwnerObservationTask!.IsCompletedSuccessfully);
+        Assert.False(gateway.IsOwnerStreamAvailable);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => gateway.InitializeAsync());
+    }
+
     [Fact]
     public async Task SubsessionsViewModel_DisposeDoesNotDisposeSharedAppRuntimeGateway()
     {

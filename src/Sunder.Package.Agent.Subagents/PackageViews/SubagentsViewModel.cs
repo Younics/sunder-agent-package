@@ -287,7 +287,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         try
         {
             var subagents = await _gateway.ListSubagentsAsync(request.CancellationToken)
-                .WaitAsync(request.CancellationToken);
+                .WaitAndObserveAsync(request.CancellationToken);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (_disposed || !_requests.IsCurrent(request))
@@ -360,14 +360,13 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                 ?? Task.FromResult<IReadOnlyList<AgentToolDescriptor>>([]);
             var packageCapabilitiesTask = _gateway?.ListPackageCapabilitiesAsync(cancellationToken)
                 ?? Task.FromResult<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>>([]);
-            await Task.WhenAll(
+            await PresentationWait.WhenAllAsync(cancellationToken,
                     ChatBinding.RefreshAsync(draft!.ChatBinding, cancellationToken),
                     localToolsTask,
                     packageCapabilitiesTask)
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
-            var localTools = await localToolsTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-            var packageCapabilities = await packageCapabilitiesTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var localTools = await localToolsTask.ConfigureAwait(false);
+            var packageCapabilities = await packageCapabilitiesTask.ConfigureAwait(false);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_listDetail.IsCurrentDetail(ticket))
@@ -453,11 +452,10 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                 ?? Task.FromResult<IReadOnlyList<AgentToolDescriptor>>([]);
             var packageCapabilitiesTask = _gateway?.ListPackageCapabilitiesAsync(request.CancellationToken)
                 ?? Task.FromResult<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>>([]);
-            await Task.WhenAll(localToolsTask, packageCapabilitiesTask)
-                .WaitAsync(request.CancellationToken)
+            await PresentationWait.WhenAllAsync(request.CancellationToken, localToolsTask, packageCapabilitiesTask)
                 .ConfigureAwait(false);
-            var localTools = await localToolsTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
-            var packageCapabilities = await packageCapabilitiesTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
+            var localTools = await localToolsTask.ConfigureAwait(false);
+            var packageCapabilities = await packageCapabilitiesTask.ConfigureAwait(false);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(request)
