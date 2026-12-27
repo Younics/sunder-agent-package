@@ -97,7 +97,7 @@ public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRow
     public IBrush? StateBrush { get; private set; }
     public IBrush? StateSoftBrush { get; private set; }
     public Guid? ResultTurnId => _resultTurnId;
-    public bool IsFailed => string.Equals(StatusText, "Failed", StringComparison.OrdinalIgnoreCase);
+    public bool IsFailed => _projection.State == TranscriptToolState.Failed;
     public bool IsRunning => _projection.IsRunning;
     public bool IsCompleted => _projection.State == TranscriptToolState.Completed;
     public ObservableCollection<AgentChildSessionLinkViewModel> ChildSessionLinks { get; } = [];

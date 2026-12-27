@@ -123,7 +123,8 @@ public sealed partial class AgentLocalStore
     }
 
     internal bool CompleteSessionCleanupJob(AgentSessionCleanupJobClaim claim, DateTimeOffset now)
-        => UpdateClaimedSessionCleanupJob(
+    {
+        var completed = UpdateClaimedSessionCleanupJob(
             claim,
             """
             Status = 'Completed',
@@ -134,7 +135,11 @@ public sealed partial class AgentLocalStore
             UpdatedAtUtc = $now
             """,
             now);
+        if (completed) SignalSessionCleanupJobsChanged();
+        return completed;
+    }
 
+    // Waking on release would immediately reclaim the same job.
     internal bool ReleaseSessionCleanupJob(AgentSessionCleanupJobClaim claim, DateTimeOffset now)
         => UpdateClaimedSessionCleanupJob(
             claim,
@@ -337,10 +342,6 @@ public sealed partial class AgentLocalStore
         BindCleanupClaim(command, claim);
         var updated = command.ExecuteNonQuery() == 1;
         transaction.Commit();
-        if (updated)
-        {
-            SignalSessionCleanupJobsChanged();
-        }
         return updated;
     }
 

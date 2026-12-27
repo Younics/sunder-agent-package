@@ -117,7 +117,11 @@ With the optional `younics.ai.agent.execution.commands` contract selected, Shell
 
 `foregroundWaitSeconds` limits how long a dispatcher-owned run waits for a command; `timeoutSeconds` limits the process itself. Committed Steer input can end the foreground wait early. Queue leaves that wait alone. Caller-owned execution stays joined and cancels its process on caller cancellation. **Session actions → Stop session work** also reaches detached commands between turns.
 
-A detached receipt says `queued` when the target has accepted Start but has not confirmed launch, `running` after launch, or `unconfirmed` if the reply was lost and the ticket is still reserved. The v1 target page stays `reserved` until launch. Check **Commands** using the command ID instead of starting another copy. The originating session receives one transcript notice when the command ends. The notice contains status only; command output remains in **Commands**.
+A detached receipt says `queued` when the target has accepted Start but has not confirmed launch, `running` after launch, or `unconfirmed` if the reply was lost and the ticket is still reserved. The v1 target page stays `reserved` until launch. Check **Commands** using the command ID instead of starting another copy. In chat and subsessions the original call shows the command, follows its status and retains up to 51,200 characters of output. These display updates leave the model's original result unchanged. Older status notices remain readable.
+
+**Commands → Stop** cancels one waiting or running ticket with its original issuer. If the process has already exited, its own result wins. Legacy targets without a live ticket have no individual Stop control. The full input and output remain selectable after completion; Back returns to the list in a narrow pane.
+
+When stopping a whole session, Agent checks the current state of its tickets. It sends cancellations for waiting commands before stopping running writers, since releasing a writer can start the next command. Recovery follows the same order when an issuer reconnects. A command can still exit during the request; the transcript shows the outcome reported by its issuer.
 
 If the provider disconnects, **Commands** shows `unconfirmed` and resumes checking when the original provider returns. If that provider confirms it no longer has the ticket, the panel shows `final status unavailable` and stops checking. Neither state authorizes another launch.
 

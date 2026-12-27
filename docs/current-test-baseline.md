@@ -87,8 +87,9 @@ command runs.
 
 Local and Docker implement `execution-commands` `1.0.0` alongside
 `execution-target` `2.0.0`. Only those two targets import the commands provider.
-Shell's owner-only `shell.commands` provider supplies list and detail reads to the
-Commands view; live tickets add bounded output reads before process exit.
+Shell's owner-only `shell.commands` provider supplies list, detail and stop to the
+Commands view. Live tickets support bounded output reads and cancellation through
+the exact issuing activation. The detail reports whether a ticket can be stopped.
 The Agent Worker checks the issuing provider's exact persisted command ticket
 after an uncertain Start reply. A still-reserved ticket is cleaned up; recovery
 never sends another Start. The Shell App uses `theming.v1` for the shared panel

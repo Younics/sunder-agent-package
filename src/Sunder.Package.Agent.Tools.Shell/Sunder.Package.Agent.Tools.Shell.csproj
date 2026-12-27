@@ -16,6 +16,8 @@
     <Compile Include="$(_AgentModels)Tools\AgentToolArgumentObject.cs;$(_AgentModels)Tools\AgentPayloadLimits.cs;$(_AgentModels)Tools\AgentToolResultErrorCodes.cs;$(_AgentExecution)BoundedValue.cs;$(_AgentExecution)ProcessExecutionLimits.cs;$(_AgentShared)Execution\AgentExecutionFacetIds.cs" LinkBase="Domain" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Presentation\AgentToolPresentationMarkdown.cs"
              Link="Presentation\AgentToolPresentationMarkdown.cs" />
+    <Compile Include="$(_AgentShared)Presentation\PresentationCancellation.cs;$(_AgentShared)Presentation\PresentationDispatcher.cs;$(_AgentShared)Presentation\PresentationExceptionPolicy.cs;$(_AgentShared)Presentation\PresentationTaskScope.cs"
+             LinkBase="Presentation" />
     <AvaloniaResource Include="..\Sunder.Package.Agent.Shared\Presentation\PresentationStyles.axaml"
                       Link="Presentation\PresentationStyles.axaml" />
     <Compile Include="$(_AgentSource)Runtime\AgentShellCommandReservation.cs" Link="Domain\AgentShellCommandReservation.cs" />
