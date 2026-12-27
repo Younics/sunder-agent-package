@@ -176,6 +176,14 @@ scans use separate connections, as does lease renewal. Retention maintenance run
 at startup and about once a minute, draining full batches immediately. An idle
 cleaner keeps its description until its activation changes or cleanup comes due.
 
+When an observer or session cleaner throws, the Host can keep its Worker running
+and report `Unavailable` with `rpc.provider.handler-fault`. Agent records the
+failed attempt and applies the durable callback's backoff. If a provider retires
+or a dependency is unavailable, Agent releases the claim for the next scan
+without charging an attempt. Both paths can repeat a callback whose side effects
+already committed. Make cleanup idempotent by session id and observation
+idempotent by event id.
+
 Active source payloads remain available for historical backfill until their session or workspace is deleted. Deletion uses SQLite secure deletion and, in the same transaction as the durable tombstone, replaces earlier payload JSON with the canonical `ContentErased` receipt. Event id, sequence, type, ordering metadata, current receipt hash, and `OriginalPayloadHash` remain for ordering and idempotency. Every then-existing eligible subscription gets a delivery row: a prior delivered row is re-armed, an in-flight lease is version-invalidated, and poison remains an ordering barrier with its diagnostics and cooldown. New subscriptions exclude erased rows and can receive the retained deletion tombstone, never the deleted content.
 
 An observer not seen for 30 days is retired in bounded batches. If the same package, observer id, and contract return, the subscription receives a new monotonic membership and replays retained available history without receiving erasures from its prior membership. Completed deleted-owner history is retained for at least seven days, then compacted in batches only after every eligible non-retired subscription has acknowledged it. Active-session history is never compacted by this policy. Retired and superseded delivery rows are removed independently in bounded batches.
