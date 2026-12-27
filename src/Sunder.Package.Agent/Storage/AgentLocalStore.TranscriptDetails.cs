@@ -1,5 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Models;
+using System.Text.Json;
 
 namespace Sunder.Package.Agent.Storage;
 
@@ -82,6 +84,26 @@ public sealed partial class AgentLocalStore
             WasTransportTruncated = payloads.Any(payload => payload.TransportTruncated),
         };
         transaction.Commit();
+        if (detail is { ToolId: "shell", ToolOwnerPackageId: "younics.ai.agent.tools.shell", StructuredPayloadJson: { } receipt }
+            && ShellObservation.ReceiptState(receipt) is not null)
+        {
+            if (detail.PresentationPayloadJson is not { } payload)
+                return detail with { Status = AgentToolExecutionStatus.Started };
+            if (!ShellObservation.IsObservation(payload)) return detail;
+            try
+            {
+                if (JsonSerializer.Deserialize<ShellObservation>(payload) is { State: not null, Summary: not null } observed)
+                    return detail with
+                    {
+                        OutputText = observed.Output, ResultSummary = observed.Summary,
+                        WasTruncated = observed.Truncated, IsError = observed.Error is not null,
+                        ErrorCode = observed.Error, PresentationPayloadJson = null,
+                        Status = observed.Active ? AgentToolExecutionStatus.Started
+                            : observed.Error is null ? AgentToolExecutionStatus.Completed : AgentToolExecutionStatus.Failed,
+                    };
+            }
+            catch (JsonException) { /* A legacy presentation remains readable. */ }
+        }
         return detail;
     }
 

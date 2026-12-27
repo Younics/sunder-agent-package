@@ -9,6 +9,8 @@ public sealed partial class AgentLocalStore
     private Guid? _ownedRuntimeGeneration;
     private Guid _runtimeGenerationFenceToken;
     private bool _runtimeGenerationFenced;
+    private SqliteConnection? _recoveryConnection;
+    private bool _recoveryClosed;
 
     internal Guid? OwnedRuntimeGeneration
     {
@@ -65,6 +67,7 @@ public sealed partial class AgentLocalStore
 
     internal void ClearRuntimeGeneration(Guid epoch, Guid fenceToken)
     {
+        SqliteConnection? release = null;
         lock (_runtimeGenerationSync)
         {
             if (_ownedRuntimeGeneration == epoch && _runtimeGenerationFenceToken == fenceToken)
@@ -72,15 +75,66 @@ public sealed partial class AgentLocalStore
                 _ownedRuntimeGeneration = null;
                 _runtimeGenerationFenceToken = Guid.Empty;
                 _runtimeGenerationFenced = false;
+                release = _recoveryConnection;
+                _recoveryConnection = null;
             }
         }
+        release?.Dispose();
     }
 
     internal void EnsureRuntimeGenerationCurrent()
+        => WithRecoveryConnection(connection =>
+        {
+            EnsureRuntimeGenerationCurrent(connection, transaction: null);
+            return true;
+        });
+
+    // Reopening an unpooled last connection for every scan repeatedly closes
+    // the WAL and reparses the schema. Keep one idle handle per active generation.
+    // Never share a handle concurrently, wait behind another dispatcher, retain
+    // a transaction between scans, or borrow the lease-renewal connection.
+    private T WithRecoveryConnection<T>(Func<SqliteConnection, T> scan)
     {
-        using var connection = CreateConnection();
-        connection.Open();
-        EnsureRuntimeGenerationCurrent(connection, transaction: null);
+        SqliteConnection? connection;
+        Guid fence;
+        lock (_runtimeGenerationSync)
+        {
+            fence = _runtimeGenerationFenceToken;
+            connection = _recoveryConnection;
+            _recoveryConnection = null;
+        }
+        try
+        {
+            if (connection is null)
+            {
+                connection = CreateConnection();
+                connection.Open();
+            }
+            var result = scan(connection);
+            lock (_runtimeGenerationSync)
+            {
+                if (!_recoveryClosed && !_runtimeGenerationFenced && fence != Guid.Empty
+                    && fence == _runtimeGenerationFenceToken && _recoveryConnection is null)
+                {
+                    _recoveryConnection = connection;
+                    connection = null;
+                }
+            }
+            return result;
+        }
+        finally { connection?.Dispose(); }
+    }
+
+    private void CloseRecoveryConnection()
+    {
+        SqliteConnection? release;
+        lock (_runtimeGenerationSync)
+        {
+            _recoveryClosed = true;
+            release = _recoveryConnection;
+            _recoveryConnection = null;
+        }
+        release?.Dispose();
     }
 
     internal AgentRuntimeGenerationOwnership? GetCurrentRuntimeGeneration()

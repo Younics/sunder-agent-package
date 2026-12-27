@@ -22,6 +22,57 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class SubsessionLiveRefreshTests
 {
+    [AvaloniaFact]
+    public async Task SubsessionsView_FailedShellCommandRefreshesTheExpandedGroupThroughTheCatalog()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var profile = Assert.Single(profiles.ListProfiles());
+        var parent = Assert.Single(services.SessionService.ListSessions());
+        var child = services.SessionService.CreateSession("Child", parentSessionId: parent.SessionId,
+            rootSessionId: parent.SessionId, profileId: profile.ProfileId, agentKind: "subagent");
+        var (notice, callId, _) = RenderedChatFixture.QueueShellCommand(
+            services.SessionService, child.SessionId, profile.ProfileId, "check-server");
+        var initialReset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = new AgentRuntimeCatalog(services.SessionService, profiles, services.WorkspaceService);
+        services.ExtensionCatalog.AddRuntimeCatalog(new SubsessionRuntimeCatalogServiceProxy(
+            AgentRoleBoundary.As<Sunder.Generated.Packages.Younics_Ai_Agent_Services.IRuntimeCatalogService>(catalog))
+        { InitialWatchResetForwarded = initialReset });
+        using var adapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, services.ExtensionCatalog);
+        using var model = adapter.CreateViewModel();
+        using var view = new SubsessionsView(model);
+        var window = new Window { Width = 820, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new(SubagentConstants.SubsessionsViewId,
+                new Dictionary<string, string?> { [SubagentConstants.SubsessionNavigationSessionIdKey] = child.SessionId.ToString("D") }));
+            await WaitForBootstrapAndCoordinatorAsync(view, adapter, initialReset.Task, services.SessionService, parent);
+            var group = Assert.Single(model.TranscriptItems.OfType<SubsessionActivityGroupRowViewModel>());
+            Assert.True(group.IsRunning);
+            group.IsExpanded = true;
+            await GetPendingCoordinatorOperations(view);
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            var row = Assert.Single(model.Messages.OfType<SubsessionToolInvocationRowViewModel>());
+            Assert.Equal("Queued", row.StatusText);
+            var header = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                button => button.Classes.Contains("tool-step-header") && ReferenceEquals(button.DataContext, row));
+            header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => row.IsExpanded || row.IsDetailLoadFailed);
+            Assert.True(row.IsExpanded, row.DetailLoadFailureText);
+            Assert.True(services.SessionService.TryObserveCommand(notice,
+                new("Failed", "Exited with code 23", "Server unavailable", false, "shell-nonzero-exit")));
+            await WaitUntilAsync(() => row.StatusText == "Failed" && row.ExpandedDetails?.OutputText == "Server unavailable"
+                && !group.IsRunning, () => $"{group.StatusText}: {row.StatusText}; {row.ExpandedDetails?.OutputText}");
+            Assert.Equal("1!", group.StatusText);
+            Assert.Same(row, Assert.Single(model.Messages.OfType<SubsessionToolInvocationRowViewModel>()));
+            Assert.Equal("check-server", row.HeaderDetailText);
+            Assert.Equal(callId, row.RowId);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]

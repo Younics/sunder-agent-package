@@ -26,36 +26,23 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 public sealed partial class SettingsLayoutTests
 {
     [AvaloniaFact]
-    public async Task LocalAppManagementRequiresAnExplicitClickAndNeverAssumesAccess()
+    public async Task LocalSettingsOfferShellAndTimeoutControlsWithoutPermissionSetup()
     {
         using var scope = RegressionTestPackageScope.Create();
         using var model = CreateLocalModel();
         await model.InitializeAsync();
         Assert.True(model.IsReady);
-        var permissions = new ManagementPermissions();
-        using var view = new LocalExecutionSettingsView(model, scope.Context, NullPackageNotificationService.Instance, permissions);
+        using var view = new LocalExecutionSettingsView(model, scope.Context, NullPackageNotificationService.Instance);
         var window = new Window { Content = view, Width = 420, Height = 1080 };
         window.Show();
         try
         {
-            var section = view.FindControl<Border>("AppManagementSection")!;
-            var button = view.FindControl<Button>("AppManagementButton")!;
-            Assert.False(section.IsVisible);
-            window.Content = null;
-            permissions.Available = true;
-            window.Content = view;
             window.UpdateLayout();
-            Assert.True(section.IsVisible);
-            Assert.Equal((0, 0), (permissions.Requests, permissions.Launches));
-            UiCapture.Save(window, "local-app-management");
-            Click(window, "Set up App Management");
-            Assert.Equal((1, 0), (permissions.Requests, permissions.Launches));
-            Assert.Equal("Review in System Settings", button.Content);
-            Click(window, "Review in System Settings");
-            Assert.Equal((1, 1), (permissions.Requests, permissions.Launches));
-            view.Dispose();
-            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            Assert.Equal((1, 1), (permissions.Requests, permissions.Launches));
+            var buttons = view.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible).ToArray();
+            Assert.Contains(buttons, b => b.Command == model.SaveShellsCommand);
+            Assert.Contains(buttons, b => b.Command == model.SaveExecutionSettingsCommand);
+            Assert.Null(view.FindControl<Control>("AppManagementSection"));
+            UiCapture.Save(window, "local-execution");
         }
         finally { window.Close(); }
     }
@@ -75,32 +62,6 @@ public sealed partial class SettingsLayoutTests
                     [new("detected", "POSIX sh", "/synthetic/bin/sh", "posix-sh", true)],
                     [new("custom", "Custom shell", "/synthetic/bin/custom", "custom", false)], 1))
                 : throw new NotSupportedException("The layout fixture cannot mutate or execute anything.");
-    }
-
-    private sealed class ManagementPermissions : IPackageSystemPermissions
-    {
-        private static readonly SystemPermissionTarget Target = new(SystemPermission.AppManagement);
-        internal bool Available;
-        internal int Requests, Launches;
-        public ValueTask<SystemPermissionResult> CheckAsync(SystemPermissionTarget target, CancellationToken cancellationToken = default)
-        {
-            Assert.Equal(Target, target);
-            return ValueTask.FromResult(new SystemPermissionResult(target,
-                Available ? SystemPermissionStatus.Unknown : SystemPermissionStatus.Unavailable, Requests > 0, Available));
-        }
-        public async ValueTask<IReadOnlyList<SystemPermissionResult>> RequestAsync(IReadOnlyList<SystemPermissionTarget> targets,
-            bool afterAccessDenied = false, CancellationToken cancellationToken = default)
-        {
-            Assert.False(afterAccessDenied);
-            Requests++;
-            return [await CheckAsync(Assert.Single(targets), cancellationToken)];
-        }
-        public ValueTask<bool> OpenSettingsAsync(SystemPermissionTarget target, CancellationToken cancellationToken = default)
-        {
-            Assert.Equal(Target, target);
-            Launches++;
-            return ValueTask.FromResult(true);
-        }
     }
 
     [AvaloniaTheory]

@@ -158,12 +158,13 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
                 _initializationFailureStatus = null;
             }).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException error) when (PresentationCancellation.IsExpected(error, cancellationToken))
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!PresentationExceptionPolicy.IsFatal(ex))
         {
+            if (_disposed) return;
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (!_disposed)
@@ -284,6 +285,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
         }
 
         _disposed = true;
+        _tasks.Dispose();
         _lifetimeCancellation.Cancel();
         _initialization.Dispose();
         if (_runtimeAvailability is not null)
@@ -291,7 +293,6 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
             _runtimeAvailability.ConnectionStateChanged -= OnRuntimeConnectionStateChanged;
         }
         _statusClear.Dispose();
-        _tasks.Dispose();
         _operation.PropertyChanged -= OnOperationPropertyChanged;
         _operation.Dispose();
         _workspaceService.WorkspacesChanged -= OnWorkspacesChanged;
@@ -507,12 +508,11 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
             try
             {
                 var targetsTask = _executionGateway.ListTargetsAsync(request.CancellationToken);
-                await Task.WhenAll(
+                await AgentViewReads.WaitAsync(request.CancellationToken,
                         _workspaceService.InitializeAsync(request.CancellationToken),
                         targetsTask)
-                    .WaitAsync(request.CancellationToken)
                     .ConfigureAwait(false);
-                var targets = await targetsTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
+                var targets = await targetsTask.ConfigureAwait(false);
                 var snapshot = await LoadWorkspaceSnapshotAsync(request.CancellationToken).ConfigureAwait(false);
                 request.CancellationToken.ThrowIfCancellationRequested();
                 await _uiDispatcher.InvokeAsync(() =>

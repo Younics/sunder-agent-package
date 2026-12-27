@@ -124,6 +124,9 @@ public sealed class CrossRepositoryCandidatePreparationTests
     {
         private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
         private static readonly Guid ActivationId = new("11111111-1111-1111-1111-111111111111");
+        // Only lease visibility changes. Project the candidate contract once, before
+        // timing recovery, so each lookup just reports the same activation.
+        private readonly RuntimeRpcProviderDescriptor _owner = CreateOwnerProvider();
         private int _ownerDiscoveryRequestCount;
         private int _chatSnapshotRequestCount;
         private int _retiredRequestCount;
@@ -181,7 +184,7 @@ public sealed class CrossRepositoryCandidatePreparationTests
                         WebJson, cancellationToken);
                     Assert.Equal("rpc1_agent_owner", lookup?.EndpointReference);
                     return Json(new RuntimeRpcAppProviderResponse(
-                        Volatile.Read(ref _leasesEnabled) == 0 ? null : CreateOwnerProvider(),
+                        Volatile.Read(ref _leasesEnabled) == 0 ? null : _owner,
                         Error: null));
                 case "/api/v1/rpc/app/call-scopes/open":
                     return Json(new RuntimeRpcAppCallScopeDescriptor(
@@ -212,7 +215,7 @@ public sealed class CrossRepositoryCandidatePreparationTests
             Interlocked.Increment(ref _ownerDiscoveryRequestCount);
             RuntimeRpcProviderDescriptor[] providers = Volatile.Read(ref _leasesEnabled) == 0
                 ? Array.Empty<RuntimeRpcProviderDescriptor>()
-                : [CreateOwnerProvider()];
+                : [_owner];
             return Json(new RuntimeRpcAppDiscoverResponse(
                 new RuntimeRpcCatalogSnapshot(providers.Length == 0 ? 1 : 2, providers.Length == 0 ? 1 : 2,
                     providers, ResetRequired: false),
@@ -315,7 +318,7 @@ public sealed class CrossRepositoryCandidatePreparationTests
                     LeasesEnabled.Task,
                     () => Frame(new RuntimeRpcAppCatalogFrame(
                         RuntimeRpcAppStreamFrameTypes.Event,
-                        new RuntimeRpcCatalogEventDescriptor(2, 2, RuntimeRpcCatalogEventKind.Added, CreateOwnerProvider()),
+                        new RuntimeRpcCatalogEventDescriptor(2, 2, RuntimeRpcCatalogEventKind.Added, _owner),
                         Error: null)), alreadyEnabled))
                 {
                     Headers = { ContentType = new MediaTypeHeaderValue("application/x-ndjson") },

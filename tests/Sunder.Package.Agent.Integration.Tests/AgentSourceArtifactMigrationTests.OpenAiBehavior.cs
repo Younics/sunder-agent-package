@@ -250,7 +250,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.True(callbacks.Polled.Task.IsCompletedSuccessfully);
         Assert.Equal("api-key", await context.Settings.GetValueAsync("auth.mode"));
         Assert.False(command.CanExecute(null));
-        await command.ExecuteAsync(null);
+        // Re-executing the disabled command would cancel polling before disposal.
+        Assert.Same(pending, command.ExecutionTask);
+        Assert.True(command.CanBeCanceled);
+        Assert.Equal(0, callbacks.Cancellations);
         Assert.Equal(1, callbacks.Starts); Assert.Equal(1, callbacks.Opens);
         ((IDisposable)model).Dispose();
         await pending.WaitAsync(TimeSpan.FromSeconds(5));

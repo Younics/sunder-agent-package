@@ -109,7 +109,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.True((bool)persisted.GetType().GetProperty("IsPinned")!.GetValue(persisted)!);
 
         var catalogResetRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var catalog = AddMemoryInspectorRuntime(state, catalogResetRelease.Task);
+        var catalog = AddRuntimeCatalogWithDeferredReset(state, catalogResetRelease.Task);
         var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var catalogReset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action onReset = () => { if (!reset.TrySetResult()) catalogReset.TrySetResult(); };

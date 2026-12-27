@@ -23,7 +23,7 @@ internal sealed class ChatGptPlanChatClient(AgentChatClientContext context, stri
             throw new AgentChatProviderException("The ChatGPT connection changed.",
                 "Review your active ChatGPT registration in OpenAI settings before sending again.", "openai-auth-required")
                 { FailureKind = AgentChatProviderFailureKind.Authentication };
-        await foreach (var update in transport.StreamAsync(account, context, messages.ToArray(), options, cancellationToken))
+        await foreach (var update in transport.StreamAsync(account, authorization, context, messages.ToArray(), options, cancellationToken))
             yield return update;
     }
 

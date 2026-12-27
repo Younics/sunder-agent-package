@@ -13,6 +13,7 @@ use App `1.3.0` or later and the .NET 11 Agent (`2.4.0` or later in 2.x).
 ```sh
 dotnet new install Sunder.Package.Templates@1.3.0
 dotnet new sunder-package --name Acme.SessionNotes --packageId com.acme.sessionnotes --packageName "Acme Session Notes" --output Acme.SessionNotes
+rm Acme.SessionNotes/Services/SampleService.cs
 dotnet restore Acme.SessionNotes/Acme.SessionNotes.csproj
 ```
 
@@ -22,17 +23,36 @@ Worker and any App role from this source. New owned services are private by defa
 
 ## 2. Select The Extension Contract
 
-Before adding the provider source, select `younics.ai.agent.session.cleaner` from an
-explicit local Agent archive:
+Download both reviewed inputs. Set `AGENT_ARCHIVE` and `CORE_CATALOG` to their
+absolute file paths. Check the SHA-256 values before selection.
+
+| Input | SHA-256 |
+| --- | --- |
+| [Agent 2.4.0](https://github.com/Younics/sunder-agent-package/releases/download/agent/v2.4.0/younics.ai.agent.2.4.0.sunderpkg) | `0f3275c6cfa1d55982ee11c6b327aa88fa42b78c8e392184dc50a137d644d78a` |
+| [Core platform catalog 1.1.0](https://hub.sunderapp.io/api/v1/platform-contracts/sunder.core/releases/1.1.0/catalog) | `7c79ee38af47a3b7c45fb9b9715233887a9f581bea354d6d874144e545fa6210` |
+
+Core verifies the complete Agent inventory, including its platform entries.
+Select only the session cleaner before adding its implementation:
 
 ```sh
-dotnet msbuild Acme.SessionNotes/Acme.SessionNotes.csproj -t:ImplementSunderPackageApi -p:SunderPackageId=younics.ai.agent -p:SunderContractId=younics.ai.agent.session.cleaner -p:SunderPackageVersionRange=">=2.0.0 <3.0.0" -p:SunderPackageCandidatePath=/path/to/agent.sunderpkg
+dotnet msbuild Acme.SessionNotes/Acme.SessionNotes.csproj -t:ImplementSunderPackageApi \
+  -p:SunderPackageId=younics.ai.agent -p:SunderContractId=younics.ai.agent.session.cleaner \
+  -p:SunderPackageVersionRange=">=2.0.0 <3.0.0" \
+  -p:SunderPackageCandidatePath="$AGENT_ARCHIVE" -p:SunderPlatformCatalogPath="$CORE_CATALOG"
 ```
 
 Retain the tool-written `sunder-contracts.lock.json`. It selects exact descriptors
 and model-projection metadata and derives the Agent runtime dependency. A published
 selection uses the explicitly chosen `SunderRegistryOrigin` instead of a candidate.
 Provider selection grants implementation intent, not consumer access to other APIs.
+
+On another machine, supply the same two files to restore the committed selection
+from an empty cache. Machine paths stay outside the lock.
+
+```sh
+dotnet restore Acme.SessionNotes/Acme.SessionNotes.csproj \
+  -p:SunderPackageCandidatePath="$AGENT_ARCHIVE" -p:SunderPlatformCatalogPath="$CORE_CATALOG"
+```
 
 ## 3. Implement The Business Operation
 
@@ -117,13 +137,18 @@ direct nullable reference property with `SunderOptionalServiceReference` to rece
 null on safe exact-provider absence. Nullable syntax alone stays strict; permission,
 malformed metadata and unsafe failures propagate. For narrow imported discovery,
 declare `[SunderRuntimeUse(typeof(IExecutionTargetService), Actions = ["discover"])]`
-on the consuming class after selecting the contract, with this file-local alias:
+on a bound imported provider class whose selected API includes this reference,
+as in [Web](../src/Sunder.Package.Agent.Tools.Web/Services/WebToolSource.cs).
+Use this file-local alias:
 
 ```csharp
 using IExecutionTargetService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService;
 ```
 
-This grants no invocation.
+This grants no invocation. A provider that actually calls `resolve-file` and
+`read-file`, such as Browser, needs `Actions = ["discover", "invoke"]`. Choose
+one consistent policy for a contract. A discovery-only declaration conflicts
+with an existing package-wide selection granting invocation.
 Replayable content watches can opt into provider-local
 `CompleteOnResponseContentRetirement = true`, with consumers resnapshotting/resuming.
 Compiled model JSON metadata and empty completion need no authored resolver or Unit.

@@ -55,7 +55,7 @@ public sealed record AgentScopedInstructionScope(
 /// <param name="Path">The canonical target-visible document path.</param>
 /// <param name="ScopeRoot">The canonical configured root that bounded discovery.</param>
 /// <param name="AppliesToDirectory">The canonical directory subtree to which the content applies.</param>
-/// <param name="Content">At most 12,000 characters of complete text content.</param>
+/// <param name="Content">At most 32,000 characters of complete text content.</param>
 /// <param name="ContentHash">A lowercase SHA-256 hash of the complete accepted content.</param>
 /// <param name="WasTruncated">Compatibility metadata. First-party targets fail instead of returning partial content.</param>
 public sealed record AgentScopedInstructionDocument(

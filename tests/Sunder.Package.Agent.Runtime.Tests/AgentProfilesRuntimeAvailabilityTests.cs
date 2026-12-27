@@ -293,12 +293,43 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
 
         var initialization = viewModel.InitializeAsync();
         await gateway.LocalToolsStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        using var caller = new CancellationTokenSource();
+        var second = viewModel.InitializeAsync(caller.Token);
+        caller.Cancel();
+        var stopped = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => second.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(caller.Token, stopped.CancellationToken);
+        Assert.False(viewModel.HasStatusText);
         gateway.NotifyProfileChanged();
         gateway.ReleaseLocalTools.TrySetResult();
         await initialization.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.True(gateway.ListProfilesCount >= 2);
         Assert.Equal("profile-1", viewModel.SelectedProfile?.ProfileId);
+    }
+
+    [Fact]
+    public async Task DisposeAfterServiceCancellationDoesNotRethrowItsTokenOnTheUiThread()
+    {
+        var gateway = new RuntimeAwareProfileGateway { BlockNextLocalTools = true };
+        using var viewModel = CreateViewModel(gateway, new ManualTimerTimeProvider());
+        using var caller = new CancellationTokenSource();
+        using var service = new CancellationTokenSource();
+        var context = new PausedInitializationContext();
+        var initialization = context.Start(() => viewModel.InitializeAsync(caller.Token));
+
+        // Older desktop versions can cancel service discovery before the view
+        // stops. Hold its continuation until the presentation owner has stopped.
+        await gateway.LocalToolsStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        service.Cancel();
+        gateway.ReleaseLocalTools.SetCanceled(service.Token);
+        var resume = await context.Pending.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        caller.Cancel();
+        viewModel.Dispose();
+        resume();
+        await initialization.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, context.FollowUp.PostCount);
+        Assert.False(viewModel.HasStatusText);
     }
 
     [Fact]
@@ -501,7 +532,7 @@ public sealed class AgentProfilesRuntimeAvailabilityTests
                 BlockNextLocalTools = false;
                 using var cancellation = cancellationToken.Register(() => OnLocalToolsCancellation?.Invoke());
                 LocalToolsStarted.TrySetResult();
-                await ReleaseLocalTools.Task;
+                await ReleaseLocalTools.Task.ConfigureAwait(false);
             }
             return [];
         }

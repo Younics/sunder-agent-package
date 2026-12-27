@@ -169,7 +169,10 @@ public sealed class OpenAiSettingsViewModelTests
         callbacks.StartOperation = async cancellationToken =>
         {
             started.TrySetResult();
-            await release.Task.WaitAsync(cancellationToken);
+            // Direct ExecuteAsync cancels the previous token even if CanExecute is false.
+            // Hold the first start open until we have exercised the busy guard.
+            await release.Task;
+            cancellationToken.ThrowIfCancellationRequested();
             return CallbackStatus(PackageCallbackSessionState.Completed);
         };
         using var viewModel = CreateViewModel(
@@ -177,15 +180,29 @@ public sealed class OpenAiSettingsViewModelTests
             callbacks,
             new StubOwnerManagementClient(new OpenAiAuthOperationResult(true, true, DateTimeOffset.UtcNow.AddHours(1))));
 
-        var first = viewModel.AuthorizeCommand.ExecuteAsync(null);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        var duplicate = viewModel.AuthorizeCommand.ExecuteAsync(null);
+        var command = viewModel.AuthorizeCommand;
+        Assert.True(command.CanExecute(null));
+        var first = command.ExecuteAsync(null);
+        var duplicate = Task.CompletedTask;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(command.CanExecute(null));
+            Assert.False(command.CanExecute(new Account("target", "Target")));
+            Assert.True(viewModel.AuthorizeCancelCommand.CanExecute(null));
 
-        Assert.False(viewModel.CanAuthorize);
+            duplicate = command.ExecuteAsync(null);
+            Assert.False(first.IsCompleted);
+            Assert.False(viewModel.CanAuthorize);
+            Assert.Equal(1, callbacks.StartCount);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Task.WhenAll(first, duplicate).WaitAsync(TimeSpan.FromSeconds(2));
+        }
         Assert.Equal(1, callbacks.StartCount);
-        release.TrySetResult();
-        await Task.WhenAll(first, duplicate);
-        Assert.Equal(1, callbacks.StartCount);
+        Assert.True(command.CanExecute(null));
     }
 
     [Fact]
