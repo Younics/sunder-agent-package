@@ -63,14 +63,16 @@ public sealed class CrossRepositoryCandidatePreparationTests
 
             handler.EnableLeases();
 
-            await WaitUntilAsync(() => handler.SuccessfulChatSnapshot.Task.IsCompleted,
+            // The view can render before selection persistence finishes. Wait for
+            // the change stream that resumes from the applied snapshot's revision.
+            await WaitUntilAsync(() => handler.SnapshotSubscription.Task.IsCompleted,
                 () => $"Requests: {string.Join(", ", handler.RequestPaths)}; status: {viewModel.StatusText}; setup: {viewModel.SetupTitle}");
-            await handler.SuccessfulChatSnapshot.Task;
             await WaitUntilAsync(() => !Assert.IsType<AgentChatViewModel>(view.DataContext)
                 .StatusText.Contains("Reconnecting", StringComparison.OrdinalIgnoreCase));
 
             var initializedViewModel = Assert.IsType<AgentChatViewModel>(view.DataContext);
             Assert.Equal(1, handler.ChatSnapshotRequestCount);
+            Assert.Equal(1, handler.WorkspaceInvalidationCount);
             Assert.Equal("Create an agent before chatting", initializedViewModel.SetupTitle);
             Assert.DoesNotContain("Reconnecting", initializedViewModel.StatusText, StringComparison.OrdinalIgnoreCase);
             Assert.True(availability.IsRuntimeAvailable);
@@ -124,33 +126,39 @@ public sealed class CrossRepositoryCandidatePreparationTests
     {
         private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
         private static readonly Guid ActivationId = new("11111111-1111-1111-1111-111111111111");
-        // Only lease visibility changes. Project the candidate contract once, before
-        // timing recovery, so each lookup just reports the same activation.
-        private readonly RuntimeRpcProviderDescriptor _owner = CreateOwnerProvider();
+        // Both services share one catalog. The profile service stays available
+        // while the owner appears at revision 2 and retires at revision 3.
+        private readonly RuntimeRpcProviderDescriptor _profiles = CreateProvider(
+            "younics.ai.agent.agent.profile", "younics.ai.agent.agent.profile.provider", "rpc1_agent_profiles", 1);
+        private readonly RuntimeRpcProviderDescriptor _owner = CreateProvider(
+            CurrentPrivateRpcDescriptors.OwnerId, "agent.owner.runtime", "rpc1_agent_owner", 2);
         private int _ownerDiscoveryRequestCount;
         private int _chatSnapshotRequestCount;
+        private int _workspaceInvalidationCount;
         private int _retiredRequestCount;
-        private int _leasesEnabled;
+        private int _catalogRevision = 1;
         public ConcurrentQueue<string> RequestPaths { get; } = new();
 
         public int OwnerDiscoveryRequestCount => Volatile.Read(ref _ownerDiscoveryRequestCount);
 
         public int ChatSnapshotRequestCount => Volatile.Read(ref _chatSnapshotRequestCount);
 
+        public int WorkspaceInvalidationCount => Volatile.Read(ref _workspaceInvalidationCount);
+
         public int RetiredRequestCount => Volatile.Read(ref _retiredRequestCount);
 
-        public TaskCompletionSource SuccessfulChatSnapshot { get; } =
+        public TaskCompletionSource SnapshotSubscription { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource LeasesEnabled { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void EnableLeases()
         {
-            Volatile.Write(ref _leasesEnabled, 1);
+            Volatile.Write(ref _catalogRevision, 2);
             LeasesEnabled.TrySetResult();
         }
 
-        public void DisableLeases() => Volatile.Write(ref _leasesEnabled, 0);
+        public void DisableLeases() => Volatile.Write(ref _catalogRevision, 3);
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -182,9 +190,11 @@ public sealed class CrossRepositoryCandidatePreparationTests
                 case "/api/v1/rpc/app/provider":
                     var lookup = await request.Content!.ReadFromJsonAsync<RuntimeRpcAppProviderRequest>(
                         WebJson, cancellationToken);
-                    Assert.Equal("rpc1_agent_owner", lookup?.EndpointReference);
+                    if (lookup?.EndpointReference == _profiles.EndpointReference)
+                        return Json(new RuntimeRpcAppProviderResponse(_profiles, Error: null));
+                    Assert.Equal(_owner.EndpointReference, lookup?.EndpointReference);
                     return Json(new RuntimeRpcAppProviderResponse(
-                        Volatile.Read(ref _leasesEnabled) == 0 ? null : _owner,
+                        Volatile.Read(ref _catalogRevision) == 2 ? _owner : null,
                         Error: null));
                 case "/api/v1/rpc/app/call-scopes/open":
                     return Json(new RuntimeRpcAppCallScopeDescriptor(
@@ -211,14 +221,20 @@ public sealed class CrossRepositoryCandidatePreparationTests
             var discover = await request.Content!.ReadFromJsonAsync<RuntimeRpcAppDiscoverRequest>(
                 WebJson,
                 cancellationToken);
-            Assert.Equal("younics.ai.agent.owner.runtime", discover?.ContractId);
-            Interlocked.Increment(ref _ownerDiscoveryRequestCount);
-            RuntimeRpcProviderDescriptor[] providers = Volatile.Read(ref _leasesEnabled) == 0
-                ? Array.Empty<RuntimeRpcProviderDescriptor>()
-                : [_owner];
+            var revision = Volatile.Read(ref _catalogRevision);
+            RuntimeRpcProviderDescriptor[] providers;
+            if (discover?.ContractId == _profiles.ContractId)
+            {
+                providers = [_profiles];
+            }
+            else
+            {
+                Assert.Equal(_owner.ContractId, discover?.ContractId);
+                Interlocked.Increment(ref _ownerDiscoveryRequestCount);
+                providers = revision == 2 ? [_owner] : [];
+            }
             return Json(new RuntimeRpcAppDiscoverResponse(
-                new RuntimeRpcCatalogSnapshot(providers.Length == 0 ? 1 : 2, providers.Length == 0 ? 1 : 2,
-                    providers, ResetRequired: false),
+                new RuntimeRpcCatalogSnapshot(revision, revision, providers, ResetRequired: false),
                 Error: null));
         }
 
@@ -231,7 +247,16 @@ public sealed class CrossRepositoryCandidatePreparationTests
                 cancellationToken)
                 ?? throw new InvalidOperationException("The RPC invocation request was empty.");
             RequestPaths.Enqueue("invoke:" + invocation.MethodId);
-            if (Volatile.Read(ref _leasesEnabled) == 0)
+            if (invocation.EndpointReference == _profiles.EndpointReference)
+            {
+                Assert.Equal("agent-profile", invocation.ServiceId);
+                Assert.Equal("invalidate-workspace-selection", invocation.MethodId);
+                Assert.Empty(invocation.Request.EnumerateObject());
+                Interlocked.Increment(ref _workspaceInvalidationCount);
+                return Json(new RuntimeRpcAppInvokeResponse(invocation.Request, Error: null));
+            }
+            Assert.Equal(_owner.EndpointReference, invocation.EndpointReference);
+            if (Volatile.Read(ref _catalogRevision) != 2)
             {
                 Interlocked.Increment(ref _retiredRequestCount);
                 return Json(new RuntimeRpcAppInvokeResponse(Value: null,
@@ -257,7 +282,6 @@ public sealed class CrossRepositoryCandidatePreparationTests
             if (invocation.MethodId == "chat-snapshot")
             {
                 Interlocked.Increment(ref _chatSnapshotRequestCount);
-                SuccessfulChatSnapshot.TrySetResult();
                 return Json(new RuntimeRpcAppInvokeResponse(
                     JsonSerializer.SerializeToElement(new OwnerRuntime.AgentChatSnapshotProjection(
                         1, [], [], [], null, null, null, [], new(1, [], false), new(1, null, []),
@@ -281,7 +305,10 @@ public sealed class CrossRepositoryCandidatePreparationTests
                 WebJson,
                 cancellationToken)
                 ?? throw new InvalidOperationException("The RPC subscription request was empty.");
+            Assert.Equal(_owner.EndpointReference, subscription.EndpointReference);
             Assert.Equal("changes", subscription.MethodId);
+            if (ChatSnapshotRequestCount > 0 && subscription.Request.GetProperty("afterRevision").GetInt64() == 1)
+                SnapshotSubscription.TrySetResult();
             var frame = new RuntimeRpcAppSubscriptionFrame(
                 RuntimeRpcAppStreamFrameTypes.Event,
                 JsonSerializer.SerializeToElement(new OwnerRuntime.AgentRuntimeChange(
@@ -306,8 +333,7 @@ public sealed class CrossRepositoryCandidatePreparationTests
                 WebJson,
                 cancellationToken)
                 ?? throw new InvalidOperationException("The RPC watch request was empty.");
-            var alreadyEnabled = Volatile.Read(ref _leasesEnabled) != 0;
-            var revision = alreadyEnabled ? 2 : 1;
+            var revision = Volatile.Read(ref _catalogRevision);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StreamContent(new CatalogWatchStream(
@@ -319,30 +345,31 @@ public sealed class CrossRepositoryCandidatePreparationTests
                     () => Frame(new RuntimeRpcAppCatalogFrame(
                         RuntimeRpcAppStreamFrameTypes.Event,
                         new RuntimeRpcCatalogEventDescriptor(2, 2, RuntimeRpcCatalogEventKind.Added, _owner),
-                        Error: null)), alreadyEnabled))
+                        Error: null)), alreadyEnabled: revision >= 2))
                 {
                     Headers = { ContentType = new MediaTypeHeaderValue("application/x-ndjson") },
                 },
             };
         }
 
-        private static RuntimeRpcProviderDescriptor CreateOwnerProvider()
+        private static RuntimeRpcProviderDescriptor CreateProvider(
+            string contractId, string providerId, string endpoint, long revision)
         {
-            var descriptor = CurrentPrivateRpcDescriptors.Get("younics.ai.agent.owner.runtime");
+            var descriptor = CurrentPrivateRpcDescriptors.Get(contractId);
             return new RuntimeRpcProviderDescriptor(
                 CurrentContractInventory.AgentId,
                 CurrentContractInventory.PackageVersionFor(CurrentContractInventory.AgentId),
-                "agent.owner.runtime",
+                providerId,
                 descriptor.ContractId,
                 descriptor.Version,
                 descriptor.Sha256,
                 descriptor.AbiSha256
-                    ?? throw new InvalidOperationException("The Agent owner RPC descriptor has no ABI hash."),
+                    ?? throw new InvalidOperationException($"The {contractId} RPC descriptor has no ABI hash."),
                 ActivationId,
                 ActivationEpoch: 1,
                 SessionGeneration: 1,
-                EndpointReference: "rpc1_agent_owner",
-                CatalogRevision: 2,
+                EndpointReference: endpoint,
+                CatalogRevision: revision,
                 RuntimeRpcProviderState.Active,
                 FaultCode: null);
         }
