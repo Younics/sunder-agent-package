@@ -146,8 +146,8 @@ public sealed partial class AgentRunShellCommands(
                 IsError: true, ErrorCode: "shell-command-stopped", BackendId: backend) { RequiresPromptContextRefresh = true };
         return new(toolId, result.TimedOut ? "Shell command timed out" : $"Shell command exited with code {result.ExitCode}",
             Content: string.IsNullOrWhiteSpace(result.Output) ? $"Command exited with code {result.ExitCode} and no output." : result.Output,
-            WasTruncated: result.WasTruncated, IsError: result.ExitCode != 0,
-            ErrorCode: result.ExitCode == 0 ? null : result.TimedOut ? AgentToolResultErrorCodes.ShellTimeout : AgentToolResultErrorCodes.ShellNonZeroExit,
+            WasTruncated: result.WasTruncated, IsError: result.TimedOut || result.ExitCode != 0,
+            ErrorCode: result.TimedOut ? AgentToolResultErrorCodes.ShellTimeout : result.ExitCode == 0 ? null : AgentToolResultErrorCodes.ShellNonZeroExit,
             BackendId: backend) { RequiresPromptContextRefresh = true };
     }
 

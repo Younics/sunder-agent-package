@@ -47,8 +47,11 @@ public sealed partial class AgentLocalStore
             if (execution.SessionId != turn.SessionId || execution.CallId != item.CallId || execution.ToolId != item.ToolId
                 || turn.RunId is { } owner && (owner != execution.RunId || turn.RunRevision != execution.RunRevision))
                 throw new InvalidOperationException("A transcript item cannot retarget a durable tool execution.");
+            var hint = FileToolHeaderHint.FromArguments(item.ToolId, item.ArgumentsJson);
+            var receipt = ShellObservation.Receipt(item);
             return item with
             {
+                ToolHeaderHint = receipt?.Header(hint) ?? hint,
                 ToolExecutionId = execution.ExecutionId,
                 ToolExecutionStatus = item.Kind == AgentTurnItemKind.ToolResult
                     && execution.Status is AgentToolExecutionStatus.Prepared or AgentToolExecutionStatus.Started
@@ -100,6 +103,7 @@ public sealed partial class AgentLocalStore
             var executionId = item.ToolExecutionId!.Value;
             var execution = GetToolExecution(connection, transaction, executionId)!;
             var isResult = item.Kind == AgentTurnItemKind.ToolResult;
+            var observation = ShellObservation.Receipt(item);
             var state = execution.Status;
             if (isResult && state is AgentToolExecutionStatus.Prepared or AgentToolExecutionStatus.Started)
                 state = item.IsError ? AgentToolExecutionStatus.Failed : AgentToolExecutionStatus.Completed;
@@ -109,7 +113,7 @@ public sealed partial class AgentLocalStore
                 command.CommandText = isResult ? """
                     UPDATE AgentToolExecutions SET ResultItemId = $item, Status = $status,
                         HeaderRevision = HeaderRevision + 1, DetailRevision = DetailRevision + 1,
-                        HasDetails = MAX(HasDetails, $details), HeaderHint = COALESCE(HeaderHint, $hint),
+                        HasDetails = MAX(HasDetails, $details), HeaderHint = COALESCE($hint, HeaderHint),
                         OutcomeSummary = COALESCE(OutcomeSummary, $summary), UpdatedAtUtc = $updated
                     WHERE ExecutionId = $execution AND ResultItemId IS NULL;
                     """ : """
@@ -122,7 +126,7 @@ public sealed partial class AgentLocalStore
                 command.Parameters.AddWithValue("$summary", (object?)Bound(item.ResultSummary, MaxToolExecutionOutcomeSummaryLength) ?? DBNull.Value);
                 command.Parameters.AddWithValue("$updated", turn.UpdatedAtUtc.ToString("O"));
                 command.Parameters.AddWithValue("$details", HasInvocationDetails(item) ? 1 : 0);
-                command.Parameters.AddWithValue("$hint", (object?)FileToolHeaderHint.FromArguments(item.ToolId, item.ArgumentsJson) ?? DBNull.Value);
+                command.Parameters.AddWithValue("$hint", (object?)item.ToolHeaderHint ?? DBNull.Value);
                 if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("A tool execution already has this transcript receipt kind.");
             }
 
@@ -137,7 +141,7 @@ public sealed partial class AgentLocalStore
             }
             else
             {
-                UpdateInvocationIndexState(connection, transaction, executionId, InvocationState(state));
+                UpdateInvocationIndexState(connection, transaction, executionId, observation?.IndexState ?? InvocationState(state));
             }
         }
     }
