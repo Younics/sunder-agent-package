@@ -103,9 +103,7 @@ internal sealed class ShellCommandJournal(IPackageContext package)
     internal static string Preview(string command)
     {
         var text = command.AsSpan().TrimStart();
-        var end = text.IndexOfAny('\r', '\n');
-        if (end < 0) end = text.Length;
-        end = Math.Min(end, 160);
+        var end = Math.Min(text.Length, 480);
         if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
         return text[..end].ToString() + (end < text.Length ? "…" : "");
     }
