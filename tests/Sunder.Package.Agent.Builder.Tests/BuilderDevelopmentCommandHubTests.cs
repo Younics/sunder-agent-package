@@ -34,6 +34,29 @@ public sealed class BuilderDevelopmentCommandHubTests
     }
 
     [Fact]
+    public async Task WaitingReadWakesForWorkWithAFullLeaseAndCancelsPromptly()
+    {
+        var clock = new Clock();
+        using var hub = new BuilderDevelopmentCommandHub(clock);
+        var app = hub.Connect(Guid.NewGuid().ToString("N"));
+        var read = hub.ReadAsync(app, default);
+        Assert.False(read.IsCompleted);
+        clock.Advance(BuilderDevelopmentCommandHub.IdleReadTimeout);
+        var reply = hub.InvokeAsync("query", "one", "{}", app, default);
+        var command = Assert.IsType<BuilderDevelopmentCommand>(await read.WaitAsync(TimeSpan.FromSeconds(2)));
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(hub.IsConnected);
+        hub.Complete(app, command.RequestId, "{}", null);
+        await reply;
+
+        using var stop = new CancellationTokenSource();
+        var idle = hub.ReadAsync(app, stop.Token);
+        stop.Cancel();
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => idle.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(stop.Token, cancelled.CancellationToken);
+    }
+
+    [Fact]
     public async Task ExpiredObserverCannotConsumeRequestsForAReplacementApp()
     {
         var clock = new Clock(); using var hub = new BuilderDevelopmentCommandHub(clock);
@@ -75,7 +98,12 @@ public sealed class BuilderDevelopmentCommandHubTests
         cancellation.Cancel();
         var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
         Assert.Equal(cancellation.Token, cancelled.CancellationToken);
-        Assert.Null(await hub.ReadAsync(app, default));
+        var next = hub.ReadAsync(app, default);
+        var subsequent = hub.InvokeAsync("query", "next", "{}", app, default);
+        var command = Assert.IsType<BuilderDevelopmentCommand>(await next);
+        Assert.Equal("next", command.OperationId);
+        hub.Complete(app, command.RequestId, "{}", null);
+        await subsequent;
         var pending = Enumerable.Range(0, 32).Select(index => hub.InvokeAsync("apply", index.ToString(), "{}", app, default)).ToArray();
         var overflow = await Assert.ThrowsAsync<BuilderDevelopmentRequestException>(() => hub.InvokeAsync("apply", "overflow", "{}", app, default));
         Assert.False(overflow.Failure.OutcomeUnknown);

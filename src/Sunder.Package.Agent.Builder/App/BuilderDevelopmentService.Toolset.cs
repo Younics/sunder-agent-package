@@ -89,12 +89,8 @@ public sealed partial class BuilderDevelopmentService
         await using var content = await operations.CaptureViewAsync(project, root["viewId"]!.GetValue<string>(), query, edge, token, RequireOwner(root)).ConfigureAwait(false);
         if (content.MediaType != "image/png" || content.Length is not { } length || length is < 33 or > 2 * 1024 * 1024)
             throw new InvalidDataException("Invalid bounded package screenshot.");
-        await using var stream = await content.OpenReadAsync(token).ConfigureAwait(false);
-        var bytes = new byte[(int)length];
-        await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-        if (await stream.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0
-            || Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != content.Sha256)
-            throw new InvalidDataException("Package image length/hash mismatch.");
+        var bytes = await BuilderContent.ReadVerifiedBytesAsync(content, (int)length,
+            "Package image length/hash mismatch.", token).ConfigureAwait(false);
         return BuilderContent.Create(new { type = "sunder.tool-image.v1", mediaType = "image/png", sha256 = content.Sha256, bytes });
     }
 

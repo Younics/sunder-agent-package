@@ -64,7 +64,7 @@ public sealed class MemoryAppSourceMigrationTests
         using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
         var catalogResetRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inspectorDeactivationDelivery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var catalog = AgentSourceArtifactMigrationTests.AddMemoryInspectorRuntime(state, catalogResetRelease.Task);
+        var catalog = AgentSourceArtifactMigrationTests.AddRuntimeCatalogWithDeferredReset(state, catalogResetRelease.Task);
         var rpc = new RegressionTestRpcClient(state, "younics.ai.agent.memory.semantic");
         var (options, workerLifetime, workerServices) = AgentSourceArtifactMigrationTests.CreateGeneratedWorker(worker, package.Context, rpc);
         await using var workerOwner = workerLifetime;

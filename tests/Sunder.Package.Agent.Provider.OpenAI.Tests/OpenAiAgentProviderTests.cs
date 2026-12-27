@@ -854,9 +854,12 @@ public sealed partial class OpenAiAgentProviderTests
         }
     }
 
-    private sealed class CapturingHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responseFactory)
+    private sealed class CapturingHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responseFactory)
         : HttpMessageHandler
     {
+        public CapturingHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> respond)
+            : this((request, _) => Task.FromResult(respond(request))) { }
+
         public List<CapturedHttpRequest> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -871,7 +874,7 @@ public sealed partial class OpenAiAgentProviderTests
                 request.RequestUri!,
                 headers,
                 request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken)));
-            return responseFactory(request);
+            return await responseFactory(request, cancellationToken);
         }
     }
 

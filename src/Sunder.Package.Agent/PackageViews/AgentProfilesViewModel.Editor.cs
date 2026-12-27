@@ -41,15 +41,14 @@ public sealed partial class AgentProfilesViewModel
                 BuildCapabilityRequestProfile(profile, draft),
                 cancellationToken);
 
-            await Task.WhenAll(
+            await AgentViewReads.WaitAsync(cancellationToken,
                     background && ChatBinding.Selection == draft.ChatBinding ? Task.CompletedTask
                         : ChatBinding.RefreshAsync(draft.ChatBinding, cancellationToken),
                     background && EmbeddingBinding.Selection == draft.EmbeddingBinding ? Task.CompletedTask
                         : EmbeddingBinding.RefreshAsync(draft.EmbeddingBinding, cancellationToken),
                     catalogTask)
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
-            var catalog = await catalogTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var catalog = await catalogTask.ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (!_listDetail.IsCurrentDetail(ticket))
@@ -152,11 +151,9 @@ public sealed partial class AgentProfilesViewModel
             var packageCapabilitiesTask = _profileService.ListSelectableProfileCapabilitiesAsync(
                 requestProfile,
                 request.CancellationToken);
-            await Task.WhenAll(localToolsTask, packageCapabilitiesTask)
-                .WaitAsync(request.CancellationToken)
-                .ConfigureAwait(false);
-            var localTools = await localToolsTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
-            var packageCapabilities = await packageCapabilitiesTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
+            await AgentViewReads.WaitAsync(request.CancellationToken, localToolsTask, packageCapabilitiesTask).ConfigureAwait(false);
+            var localTools = await localToolsTask.ConfigureAwait(false);
+            var packageCapabilities = await packageCapabilitiesTask.ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (!_requests.IsCurrent(request)

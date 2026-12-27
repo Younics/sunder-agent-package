@@ -59,8 +59,7 @@ public sealed partial class OpenAiAgentProviderTests
 
         await store.SaveAsync(registrations with { ActiveClientId = second.ClientId, AuthorizationRevision = 2 }, default);
         Assert.Equal("openai/other-model", Assert.Single(await provider.ListModelsAsync()).ModelId);
-        var unavailable = await Assert.ThrowsAsync<AgentChatProviderException>(async () => await provider.ResolveUtilityModelAsync());
-        Assert.Equal("openai-utility-model-unavailable", unavailable.ErrorCode);
+        Assert.Null(await provider.ResolveUtilityModelAsync());
         var oldClientError = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(previousClient.GetStreamingResponseAsync([])));
         Assert.Equal("openai-auth-required", oldClientError.ErrorCode);
         Assert.Equal("Bearer access-second", handler.Requests[^1].Headers["Authorization"]);
@@ -98,7 +97,8 @@ public sealed partial class OpenAiAgentProviderTests
             AdditionalProperties = new() { [AgentChatModelOptionKeys.ReasoningVariantId] = "max" },
         };
         var updates = new List<ChatResponseUpdate>();
-        await foreach (var update in transport.StreamAsync(account, new("openai", options.ModelId), history, options, default))
+        await foreach (var update in transport.StreamAsync(account, await PlanAuthorizationAsync(account),
+                           new("openai", options.ModelId), history, options, default))
             updates.Add(update);
 
         Assert.Equal(["https://api.openai.com/v1/models", "https://api.openai.com/v1/responses"], handler.Requests.Select(r => r.Uri.AbsoluteUri));
@@ -180,8 +180,10 @@ public sealed partial class OpenAiAgentProviderTests
             return response;
         });
         var transport = new ChatGptPlanTransport(() => new HttpClient(handler, disposeHandler: false));
+        var account = PlanAccount("error");
+        var auth = await PlanAuthorizationAsync(account);
         var error = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(transport.StreamAsync(
-            PlanAccount("error"), new("openai", "openai/account-model"), [new(ChatRole.User, "Hello")], null, default)));
+            account, auth, new("openai", "openai/account-model"), [new(ChatRole.User, "Hello")], null, default)));
         Assert.Equal(code, error.ErrorCode);
         Assert.Equal(status, error.StatusCode);
         Assert.Equal(kind, error.FailureKind);
@@ -208,7 +210,8 @@ public sealed partial class OpenAiAgentProviderTests
             throw new HttpRequestException(HttpRequestError.ConnectionError, "private address");
         });
         var transport = new ChatGptPlanTransport(() => new HttpClient(handler, disposeHandler: false));
-        var stream = transport.StreamAsync(PlanAccount("disconnect"), new("openai", "openai/account-model"),
+        var account = PlanAccount("disconnect");
+        var stream = transport.StreamAsync(account, await PlanAuthorizationAsync(account), new("openai", "openai/account-model"),
             [new(ChatRole.User, "Hello")], null, stop.Token);
         if (stage == "stop")
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DrainAsync(stream));
@@ -220,6 +223,13 @@ public sealed partial class OpenAiAgentProviderTests
             Assert.DoesNotContain("private", error.Content);
         }
         Assert.Equal(stage == "catalog" ? 1 : 2, handler.Requests.Count);
+    }
+
+    private static async Task<ChatGptAuthorization> PlanAuthorizationAsync(ChatGptRegistration account)
+    {
+        var context = new ProviderTestPackageContext("younics.ai.agent.provider.openai");
+        await new ChatGptRegistrationStore(context).SaveAsync(new("test", account.ClientId, 1, [account]), default);
+        return new(context);
     }
 
     private static ChatGptRegistration PlanAccount(string client)

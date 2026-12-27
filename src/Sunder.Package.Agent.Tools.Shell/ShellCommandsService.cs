@@ -21,6 +21,13 @@ internal sealed partial class ShellCommandsService(ShellCommandRuns runs)
         return await runs.DetailAsync(commandId, token).ConfigureAwait(false);
     }
 
+    [SunderMethod(TimeoutSeconds = 30)]
+    public async ValueTask<bool> StopAsync(Guid commandId, SunderRpcInvocationContext context, CancellationToken token = default)
+    {
+        RequireOwner(context);
+        return await runs.StopAsync(commandId, token).ConfigureAwait(false);
+    }
+
     private static void RequireOwner(SunderRpcInvocationContext context)
     {
         if (context.CallerPackageId != "younics.ai.agent.tools.shell")

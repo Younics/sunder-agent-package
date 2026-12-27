@@ -40,7 +40,15 @@ public sealed partial class AgentLocalStore : IDisposable, IAsyncDisposable
 
     internal void RetryWalCheckpoint() => _walCheckpointMaintenance.ScheduleCheckpoint();
 
-    public ValueTask DisposeAsync() => _walCheckpointMaintenance.DisposeAsync();
+    public ValueTask DisposeAsync()
+    {
+        CloseRecoveryConnection();
+        return _walCheckpointMaintenance.DisposeAsync();
+    }
 
-    public void Dispose() => _walCheckpointMaintenance.Dispose();
+    public void Dispose()
+    {
+        CloseRecoveryConnection();
+        _walCheckpointMaintenance.Dispose();
+    }
 }

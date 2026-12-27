@@ -132,9 +132,10 @@ public sealed partial class AgentLocalStore
     }
 
     internal IReadOnlyList<AgentDurableRunRecord> ListParentsWithFinishedChildren()
+        => WithRecoveryConnection<IReadOnlyList<AgentDurableRunRecord>>(ListParentsWithFinishedChildren);
+
+    private static IReadOnlyList<AgentDurableRunRecord> ListParentsWithFinishedChildren(SqliteConnection connection)
     {
-        using var connection = CreateConnection();
-        connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT {DurableRunColumns} FROM AgentRuns AS parent

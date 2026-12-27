@@ -579,6 +579,10 @@
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Accent}" />
       <Setter Property="VerticalAlignment" Value="Top" />
       <Setter Property="Margin" Value="0,7,0,0" />
+    </Style>
+
+    <!-- The transcript keeps its activity row mounted as a scroll anchor while idle. -->
+    <Style Selector="Border.activity-pulse-dot.pulsing">
       <Style.Animations>
         <Animation Duration="0:0:1.3"
                    IterationCount="INFINITE"
@@ -1023,7 +1027,7 @@
               MinWidth="0"
               Margin="0,11,0,0"
               VerticalAlignment="Top">
-          <Border Classes="activity-pulse-dot" />
+          <Border Classes="activity-pulse-dot" Classes.pulsing="{Binding IsVisible}" />
           <StackPanel Grid.Column="1" Spacing="6" MinWidth="0">
             <TextBlock Classes="activity-text" Text="{Binding ThinkingText}" />
             <TextBlock Classes="activity-text" Text="{Binding ReasoningText}"

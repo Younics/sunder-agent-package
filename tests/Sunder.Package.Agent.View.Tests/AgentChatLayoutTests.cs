@@ -629,6 +629,12 @@ public sealed class AgentChatLayoutTests
         Assert.True(activity.IsVisible);
         Assert.False(activity.IsHitTestVisible);
         Assert.False(viewModel.RunActivityRow.IsLayoutVisible);
+        var dot = Assert.Single(activity.GetVisualDescendants().OfType<Border>(), border => border.Classes.Contains("activity-pulse-dot"));
+        Assert.DoesNotContain("pulsing", dot.Classes);
+        viewModel.RunActivityRow.IsVisible = true;
+        Assert.Contains("pulsing", dot.Classes);
+        viewModel.RunActivityRow.IsVisible = false;
+        Assert.DoesNotContain("pulsing", dot.Classes);
         Assert.Equal(1, activity.Bounds.Height, precision: 3);
         Assert.Equal(1, tail.Bounds.Height, precision: 3);
         AssertTranscriptTailGeometry(view, viewModel);

@@ -869,8 +869,11 @@ public sealed class AgentRuntimeStartupServiceTests
         var generation = new PackageRuntimeGeneration(Guid.NewGuid(), 1);
         await startup.StartAsync();
         await startup.CommitGenerationAsync(generation);
+        store.EnsureRuntimeGenerationCurrent();
         var replacementEpoch = Guid.NewGuid();
         StealGeneration(store.DatabasePath, generation.ActivationId, replacementEpoch, clock.GetUtcNow());
+        Assert.Throws<AgentRuntimeGenerationOwnershipLostException>(store.EnsureRuntimeGenerationCurrent);
+        Assert.Throws<AgentRuntimeGenerationOwnershipLostException>(() => store.HasDueSessionCleanupJobs(DateTimeOffset.UtcNow));
         var userTurnId = Guid.NewGuid();
         var fingerprint = AgentUserTurnRequestFingerprint.Compute(
             session.SessionId,

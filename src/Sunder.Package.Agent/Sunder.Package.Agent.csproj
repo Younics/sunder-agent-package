@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>2.4.1</Version>
+    <Version>2.4.2</Version>
     <SunderPackageFamilyId>younics.ai.agent</SunderPackageFamilyId>
     <SunderPackageProject>true</SunderPackageProject>
     <SunderSdkWorkerReference>true</SunderSdkWorkerReference>
@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <SunderSdkCapability Include="rpc.call-ownership.v1" />
+    <EmbeddedResource Include="Storage\agent-transcript-3.sql" LogicalName="agent-transcript-3.sql" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Data.Sqlite" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />

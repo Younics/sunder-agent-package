@@ -22,6 +22,22 @@ internal sealed partial class TranscriptRowProjector<TRow> where TRow : class
         TranscriptToolDiagnostics.HeaderProjected();
         var state = TranscriptToolStates.Read(item);
         var status = state.ToString();
+        var headerHint = item.ToolHeaderHint ?? string.Empty;
+        var errorSummary = item.ToolErrorSummary ?? string.Empty;
+        if (item.ToolId == "shell" && headerHint.StartsWith("shell:", StringComparison.Ordinal)
+            && headerHint.IndexOf(" · ", StringComparison.Ordinal) is > 6 and var split
+            && headerHint[6..split] is "Queued" or "Running" or "Unconfirmed" or "Completed" or "Failed" or "Timed out" or "Canceled" or "Unavailable")
+        {
+            status = headerHint[6..split];
+            headerHint = headerHint[(split + 3)..];
+            errorSummary = "";
+            state = status switch
+            {
+                "Queued" or "Running" or "Unconfirmed" => TranscriptToolState.Running,
+                "Completed" => TranscriptToolState.Completed,
+                _ => TranscriptToolState.Failed,
+            };
+        }
         var isFailure = state == TranscriptToolState.Failed;
         var kind = isFailure
             ? TranscriptProjectedRowKind.Error
@@ -29,8 +45,6 @@ internal sealed partial class TranscriptRowProjector<TRow> where TRow : class
                 ? TranscriptProjectedRowKind.ToolResult
                 : TranscriptProjectedRowKind.ToolCall;
         var toolLabel = HumanizeToolName(item.ToolId);
-        var headerHint = item.ToolHeaderHint ?? string.Empty;
-        var errorSummary = item.ToolErrorSummary ?? string.Empty;
         if (McpToolCardPresentation.TryResolveCardText(
                 item.ToolId,
                 isFailure ? errorSummary : headerHint,

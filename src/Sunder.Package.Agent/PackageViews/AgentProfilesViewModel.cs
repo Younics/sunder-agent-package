@@ -151,12 +151,15 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
                 ReconcileRuntimeNoticeState();
             }).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        // A service may have stopped before disposal cancelled this caller.
+        // Only propagate cancellation belonging to this presentation wait.
+        catch (OperationCanceledException error) when (PresentationCancellation.IsExpected(error, cancellationToken))
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!PresentationExceptionPolicy.IsFatal(ex))
         {
+            if (_disposed) return;
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (!_disposed)

@@ -209,6 +209,10 @@ or lost acknowledgement is retained as such, never converted into permission to
 replay the mutation. Cancellation stops observation; it does not claim to undo an
 already dispatched action.
 
+The App waits up to 7.5 seconds for a development command, half its 15-second
+connection lease. A command or cancellation wakes the reader immediately. An
+empty response lets the App renew its lease while idle.
+
 Queries return bounded semantic matches, not DOM dumps. View queries default to
 20 items, cap at 50 and page bounded results. Repeat the same filters with the
 returned `nextCursor`; `partial` distinguishes incomplete traversal/backend
