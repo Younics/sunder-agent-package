@@ -5,6 +5,10 @@ namespace Sunder.Package.Agent.Services.BehaviorLoops;
 
 internal sealed partial class AgentBehaviorLoopHost
 {
+    public IReadOnlyList<AgentTurnRecord> ListTurns() => _sessionService.ListTurns(_session.SessionId);
+
+    public IReadOnlyList<AgentTurnRecord> ListRecentTurns(int limit) => _sessionService.ListRecentTurns(_session.SessionId, limit);
+
     public AgentTurnRecord UpsertAssistantTurn(AgentTurnRecord? assistantTurn, string content)
     {
         var turn = assistantTurn is null

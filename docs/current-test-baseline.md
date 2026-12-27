@@ -87,8 +87,9 @@ command runs.
 
 Local and Docker implement `execution-commands` `1.0.0` alongside
 `execution-target` `2.0.0`. Only those two targets import the commands provider.
-Shell's owner-only `shell.commands` provider supplies list and detail reads to the
-Commands view; live tickets add bounded output reads before process exit.
+Shell's owner-only `shell.commands` provider supplies list, detail and stop to the
+Commands view. Live tickets support bounded output reads and cancellation through
+the exact issuing activation. The detail reports whether a ticket can be stopped.
 The Agent Worker checks the issuing provider's exact persisted command ticket
 after an uncertain Start reply. A still-reserved ticket is cleaned up; recovery
 never sends another Start. The Shell App uses `theming.v1` for the shared panel
@@ -149,6 +150,20 @@ Separately, Agent's private pending-permission DTO includes the persisted
 `approveForSession` boolean. This records approval intent, not a permission grant;
 session permission still requires validated execution start. It does not alter a
 public contract tuple.
+
+The package-private `agent.profile` service adds the idempotent
+`list-workspace-profiles` query and the `create-workspace-profile` and
+`approve-workspace-profile` mutations. The list returns `canCreate`, profiles
+and an optional warning. The mutations declare `agent.owner.operation-failed`.
+`invalidate-workspace-selection` tells cached consumers to read the selected
+workspace again. Review copies belong to the owner editor. Public runtime
+catalog methods retain their signatures and list global profiles by default.
+
+The private `subagents.owner` service adds `editor` and `change-workspace`.
+`editor` combines workspace review records with the existing global records.
+`change-workspace` accepts a creation scope or an exact record identity and
+expected digest for approval, saving or deletion. Both operations declare
+`subagents.owner.operation-failed`. The public delegation contracts stay unchanged.
 
 The private Agent workspace command now carries a nullable `selectedProfileId`.
 Creating a workspace binds its first session to that profile only if it is still

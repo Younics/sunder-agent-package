@@ -4,6 +4,8 @@ namespace Sunder.Package.Agent.HistorySearch;
 
 internal sealed partial class HistorySearchStore
 {
+    private static readonly string EmbeddingsSql = Storage.AgentLocalStore.ReadMigration("history-embeddings.sql");
+
     internal (HistoryProjectionConfiguration Configuration, bool StaleTextGenerationInvalidated)
         EnforceLocalOnlyAutomaticMaintenance()
     {
@@ -348,25 +350,7 @@ internal sealed partial class HistorySearchStore
             }
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO HistoryEmbeddings (
-                    EmbeddingGenerationId, DocumentId, TextGenerationId, ProviderPackageId,
-                    ProviderId, ModelId, ConfigurationRevision, EmbeddingSpaceFingerprint,
-                    DocumentProjectionHash, Dimensions, Vector)
-                VALUES ($embeddingGenerationId, $documentId, $textGenerationId, $providerPackageId,
-                        $providerId, $modelId, $configurationRevision, $spaceFingerprint,
-                        $projectionHash, $dimensions, $vector)
-                ON CONFLICT(EmbeddingGenerationId, DocumentId) DO UPDATE SET
-                    TextGenerationId = excluded.TextGenerationId,
-                    ProviderPackageId = excluded.ProviderPackageId,
-                    ProviderId = excluded.ProviderId,
-                    ModelId = excluded.ModelId,
-                    ConfigurationRevision = excluded.ConfigurationRevision,
-                    EmbeddingSpaceFingerprint = excluded.EmbeddingSpaceFingerprint,
-                    DocumentProjectionHash = excluded.DocumentProjectionHash,
-                    Dimensions = excluded.Dimensions,
-                    Vector = excluded.Vector;
-                """;
+            command.CommandText = EmbeddingsSql;
             command.Parameters.AddWithValue("$embeddingGenerationId", embeddingGenerationId);
             command.Parameters.AddWithValue("$documentId", document.DocumentId);
             command.Parameters.AddWithValue("$textGenerationId", textGenerationId);

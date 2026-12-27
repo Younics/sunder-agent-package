@@ -234,7 +234,8 @@ public sealed partial class AgentPermissionResumeCoordinator(
                    ?? _sessionService.GetLatestCheckpoint(sessionId);
         }
 
-        var profile = ResolveProfile(pending.ProfileId);
+        var profile = WorkspaceProfileId.Allows(pending.ProfileId, workspace.WorkspaceId)
+            ? ResolveProfile(pending.ProfileId) : null;
         if (profile is null)
         {
             return await FinalizeSuspensionAsync(
@@ -405,7 +406,15 @@ public sealed partial class AgentPermissionResumeCoordinator(
                     : AgentPendingPermissionStatus.Executed,
                 approvedToolOutcome.Result?.Summary ?? "Approved tool executed.").ConfigureAwait(false);
 
-            profile = ResolveProfile(pending.ProfileId) ?? profile;
+            var refreshed = ResolveProfile(pending.ProfileId);
+            if (refreshed is null && WorkspaceProfileId.IsBound(pending.ProfileId))
+            {
+                var interrupted = TransitionOrLatest(AgentRunStatus.Interrupted,
+                    "Approved tool completed. Review the workspace agent before continuing.");
+                return await _parentRunContinuationService.TryResumeAfterChildCompletionAsync(
+                    session, interrupted, workspace.WorkspaceId, runCancellationToken).ConfigureAwait(false) ?? interrupted;
+            }
+            profile = refreshed ?? profile;
             providerSelection = await _providerResolver.ResolveChatProviderAsync(profile, runCancellationToken).ConfigureAwait(false);
             var chatBinding = providerSelection.ChatBinding;
             if (!providerSelection.IsAvailable || string.IsNullOrWhiteSpace(chatBinding?.ModelId))

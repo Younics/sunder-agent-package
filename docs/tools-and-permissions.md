@@ -153,6 +153,8 @@ First-party package composition constructs `FilesToolSource` with `IPackageConte
   Model-visible output is bounded to 50 KiB, with explicit long-line shortening
   and continuation guidance. Display pages are not complete mutation snapshots.
   Image/PDF reads are not supported by these text tools.
+  Directory listings mark symbolic links and reparse points without opening
+  their destinations. Explicit reads through a link remain disallowed.
   Directories over the 10,000-entry enumeration bound fail with narrowing guidance
   instead of claiming a complete total or a continuation beyond the captured set.
 - `grep` supports literal text and invariant case-insensitive matching as explicit
@@ -160,7 +162,8 @@ First-party package composition constructs `FilesToolSource` with `IPackageConte
   lookarounds/backreferences are unsupported. `glob` supports explicit hidden-file
   inclusion; wildcard matches otherwise exclude hidden segments.
 - Search defaults to 100 results, accepts at most 1,000, and has a 30-second
-  deadline. Incomplete results report their limiting bound and narrowing guidance.
+  deadline. Search visits at most 250,000 raw entries with a 16 MiB name budget.
+  Incomplete results report their limiting bound and narrowing guidance.
   Secure traversal and exact execution-target selection still apply.
 - `edit` requires a unique exact/LF-aware match, including overlapping matches.
   Repeated replacements require explicit `replaceAll`. Planning preserves original

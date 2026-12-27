@@ -1,6 +1,12 @@
 extern alias SubagentsApp;
+extern alias AgentApp;
 
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Sunder.Package.Agent.Services;
+using AppSubagents = SubagentsApp::Sunder.Package.Agent.Subagents.Runtime;
 using System.Collections.Specialized;
 using Microsoft.Extensions.AI;
 using Sunder.Package.Agent.Contracts;
@@ -15,6 +21,166 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class SubagentHydrationTests
 {
+    [AvaloniaFact]
+    public async Task WorkspaceSubagentsShareTheEditorAndFollowSelectionWithoutLosingGlobalDrafts()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = RenderedViewComposition.CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        await using var extensions = services.ExtensionCatalog;
+        var workspaces = services.WorkspaceService;
+        var project = workspaces.CreateWorkspace("Game");
+        var other = workspaces.CreateWorkspace("Other");
+        var root = Path.Combine(scope.RootPath, "checkout");
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var folder = Directory.CreateDirectory(Path.Combine(root, ".sunder", "subagents")).FullName;
+        workspaces.SaveWorkspaceAggregate(project.WorkspaceId, "Game", null,
+            [new("checkout", project.WorkspaceId, root, true, 0, default, default)], [], null);
+        var selection = new AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService(scope.Context,
+            AgentRoleBoundary.As<AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services.IAgentProfileService>(profiles));
+        await selection.SaveSelectedWorkspaceIdAsync(project.WorkspaceId);
+        // A second runtime cannot supply the folder or intercept selection changes.
+        using var otherScope = RegressionTestPackageScope.Create();
+        var otherServices = RenderedViewComposition.CreateAgentServices(otherScope);
+        using var otherProfiles = otherServices.ProfileService;
+        await using var otherExtensions = otherServices.ExtensionCatalog;
+        extensions.AddProvider(RegressionTestBindings.RuntimeCatalog, new AgentRuntimeCatalog(
+            otherServices.SessionService, otherProfiles, otherServices.WorkspaceService), "example.other");
+        var catalog = new AgentRuntimeCatalog(services.SessionService, profiles, workspaces);
+        extensions.AddRuntimeCatalog(catalog);
+        var service = new SubagentService(new SubagentStore(scope.Context));
+        var global = service.CreateSubagent("Reviewer");
+        service.SaveSubagent(global.SubagentId, global.DisplayName, "Review code for correctness and maintainability.",
+            "Focus on changes in the current branch.", null, null, []);
+        var researcher = service.CreateSubagent("Researcher");
+        service.SaveSubagent(researcher.SubagentId, researcher.DisplayName, "Find technical references.", null, null, null, []);
+        var path = Path.Combine(folder, "reviewer.json");
+        const string original = """
+            {
+              "displayName":"Reviewer",
+              "description":"Review gameplay changes and identify regressions.",
+              "instructions":"Check combat balance, unit movement and save compatibility. Report risks with file and line references.",
+              "capabilities":[{"kind":"tool","capabilityId":"read","sourceId":"files"}]
+            }
+            """;
+        await File.WriteAllTextAsync(path, original);
+        await using var gateway = new WorkerBackedSubagentManagementGateway(service, extensions);
+        using var model = new SubagentsViewModel(gateway) { IsCompactLayout = true };
+        using var view = new SubagentsView(model);
+        var window = new Window { Width = 486, Height = 686, Content = view };
+        window.Show();
+        try
+        {
+            await model.InitializeAsync();
+            Assert.True(model.CanCreateHere, model.StatusText);
+            Assert.Equal(2, model.GlobalSubagents.Count);
+            var pending = Assert.Single(model.WorkspaceSubagents);
+            Assert.NotNull(pending.ReviewText);
+            Assert.Equal("Review required", pending.DescriptionDisplay);
+            Assert.Equal(2, (await gateway.ListSubagentsAsync()).Count);
+            var localList = view.FindControl<ListBox>("WorkspaceSubagentList")!;
+            var globalList = view.FindControl<ListBox>("GlobalSubagentList")!;
+            await Layout();
+            Assert.True(localList.IsEffectivelyVisible && globalList.IsEffectivelyVisible);
+            UiCapture.Save(window, "workspace-subagents");
+            var title = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Subagents");
+            var titleWidth = title.Bounds.Width;
+            window.Width = 320;
+            await Layout();
+            Assert.True(titleWidth > 0 && title.Bounds.Width >= titleWidth - 1);
+            Assert.InRange(view.FindControl<Border>("SubagentListPane")!.Bounds.Width, 319, 320);
+            UiCapture.Save(window, "subagent-narrow");
+            window.Width = 486;
+            await Layout();
+            model.ToggleWorkspaceCommand.Execute(null);
+            Assert.False(localList.IsVisible);
+            model.ToggleWorkspaceCommand.Execute(null);
+            model.ToggleGlobalCommand.Execute(null);
+            Assert.False(globalList.IsVisible);
+            model.ToggleGlobalCommand.Execute(null);
+            model.ActivateSubagent(pending);
+            await Ready();
+            Assert.True(model.NeedsReview);
+            Assert.False(model.IsDirty);
+            Assert.Contains("combat balance", model.Instructions);
+            UiCapture.Save(window, "subagent-review");
+            await model.SaveSubagentCommand.ExecuteAsync(null);
+            Assert.False(model.IsStatusError, model.StatusText);
+            await model.RefreshWorkspaceAsync(default);
+            var approved = Assert.Single(model.WorkspaceSubagents);
+            Assert.Null(approved.ReviewText);
+            Assert.Equal(original, await File.ReadAllTextAsync(path));
+            model.ActivateSubagent(approved);
+            await Ready();
+            model.DisplayName = "Gameplay reviewer";
+            await model.SaveSubagentCommand.ExecuteAsync(null);
+            Assert.False(model.IsStatusError, model.StatusText);
+            var updated = await File.ReadAllTextAsync(path);
+            Assert.Contains("Gameplay reviewer", updated);
+            Assert.Contains("\"read\"", updated);
+            Assert.Equal("Reviewer", service.GetSubagent(global.SubagentId)!.DisplayName);
+            await model.RefreshWorkspaceAsync(default);
+            model.ActivateSubagent(Assert.Single(model.WorkspaceSubagents));
+            await Ready();
+            window.Width = 1100;
+            window.Height = 820;
+            await Layout();
+            Assert.True(model.ShowWideLayout);
+            Assert.True(title.Bounds.Width >= titleWidth - 1);
+            UiCapture.Save(window, "subagent-wide");
+            await File.WriteAllTextAsync(path, """
+                {"displayName":"Reviewer","description":"Check gameplay changes.",
+                 "chatProviderId":"offline","chatModelId":"custom-model","chatModelSettingsJson":"{\"reasoningVariantId\":\"careful\"}",
+                 "capabilities":[{"kind":"tool","capabilityId":"project-tool"}]}
+                """);
+            await model.RefreshWorkspaceAsync(default);
+            model.ActivateSubagent(Assert.Single(model.WorkspaceSubagents));
+            await Ready();
+            Assert.True(model.NeedsReview);
+            model.Instructions = "Report any regressions.";
+            await model.SaveSubagentCommand.ExecuteAsync(null);
+            await Ready();
+            Assert.False(model.IsStatusError, model.StatusText);
+            Assert.False(model.NeedsReview);
+            updated = await File.ReadAllTextAsync(path);
+            Assert.Contains("Report any regressions.", updated);
+            Assert.Contains("offline", updated);
+            Assert.Contains("custom-model", updated);
+            Assert.Contains("careful", updated);
+            Assert.Contains("project-tool", updated);
+            model.SelectedGlobal = model.GlobalSubagents.Single(a => a.SubagentId == global.SubagentId);
+            await Ready();
+            model.Instructions = "Private draft";
+            await selection.SaveSelectedWorkspaceIdAsync(other.WorkspaceId);
+            await RenderedViewWaits.WaitUntilAsync(() => !model.HasWorkspaceSubagents && !model.IsBusy, () => model.StatusText);
+            Assert.False(model.CanCreateHere);
+            Assert.True(model.ShowGlobalSubagents);
+            Assert.Equal("Private draft", model.Instructions);
+            var stale = await Assert.ThrowsAsync<Sunder.Sdk.Rpc.SunderRpcException>(() => gateway.ChangeWorkspaceAsync(
+                new(AppSubagents.WorkspaceSubagentOperation.Delete, approved.SubagentId, approved.WorkspaceDigest), default));
+            Assert.Equal("subagents.owner.operation-failed", stale.Error.Code);
+            Assert.Equal(updated, await File.ReadAllTextAsync(path));
+            await selection.SaveSelectedWorkspaceIdAsync(project.WorkspaceId);
+            await model.RefreshWorkspaceAsync(default);
+            await Ready();
+            await model.CreateWorkspaceSubagentCommand.ExecuteAsync(null);
+            await Ready();
+            Assert.True(model.IsWorkspaceSubagent, model.StatusText);
+            Assert.Equal(2, Directory.GetFiles(folder).Length);
+            await model.DeleteSubagentCommand.ExecuteAsync(null);
+            Assert.Equal(path, Assert.Single(Directory.GetFiles(folder)));
+            Assert.Equal(2, service.ListSubagents().Count);
+        }
+        finally { window.Close(); }
+
+        async Task Layout() => await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+        async Task Ready()
+        {
+            await RenderedViewWaits.WaitUntilAsync(() => model.IsEditorEnabled && !model.IsBusy, () => model.StatusText);
+            await Layout();
+        }
+    }
+
     [AvaloniaFact]
     public async Task SubagentsViewModel_SaveAndDelete_CompactLayout_ReturnToListAndClearSelection()
     {

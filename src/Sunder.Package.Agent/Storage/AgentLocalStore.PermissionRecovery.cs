@@ -6,6 +6,9 @@ namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
 {
+    private static readonly string RecoverRunSql = ReadMigration("recover-run.sql");
+    private static readonly string RecoverRequestsSql = ReadMigration("recover-requests.sql");
+
     internal bool CompleteClaimedPermissionRequest(
         Guid sessionId,
         string requestId,
@@ -186,27 +189,7 @@ public sealed partial class AgentLocalStore
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE AgentRuns
-                SET Epoch = Epoch + 1,
-                    Status = 'Stopped',
-                    UpdatedAtUtc = $updatedAtUtc,
-                    FinishedAtUtc = $updatedAtUtc,
-                    SuspensionKind = NULL,
-                    ContinuationToken = NULL,
-                    SuspensionDataJson = NULL
-                WHERE RunId = $runId
-                  AND SessionId = $sessionId
-                  AND RunRevision = $runRevision
-                  AND Epoch = $expectedEpoch
-                  AND Status IN ('Preparing', 'PreparingInline', 'Idle', 'Running', 'WaitingForApproval', 'AwaitingParent', 'WaitingForChildren', 'WaitingForAnswer', 'AnswerReady')
-                  AND FinishedAtUtc IS NULL
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM AgentRuns newer
-                      WHERE newer.SessionId = AgentRuns.SessionId
-                        AND newer.RunRevision > AgentRuns.RunRevision);
-                """;
+            command.CommandText = RecoverRunSql;
             command.Parameters.AddWithValue("$updatedAtUtc", now.ToString("O"));
             command.Parameters.AddWithValue("$runId", key.RunId.ToString());
             command.Parameters.AddWithValue("$sessionId", key.SessionId.ToString());
@@ -222,40 +205,7 @@ public sealed partial class AgentLocalStore
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE AgentPendingPermissionRequests
-                SET Status = CASE
-                        WHEN ToolExecutionId IS NOT NULL AND EXISTS (
-                            SELECT 1 FROM AgentToolExecutions execution
-                            WHERE execution.ExecutionId = AgentPendingPermissionRequests.ToolExecutionId
-                              AND execution.Status = 'Completed') THEN 'Executed'
-                        WHEN ToolExecutionId IS NOT NULL AND EXISTS (
-                            SELECT 1 FROM AgentToolExecutions execution
-                            WHERE execution.ExecutionId = AgentPendingPermissionRequests.ToolExecutionId
-                              AND execution.Status IN ('Started', 'Failed', 'Ambiguous')) THEN 'Failed'
-                        WHEN ToolExecutionId IS NOT NULL AND NOT EXISTS (
-                            SELECT 1 FROM AgentToolExecutions execution
-                            WHERE execution.ExecutionId = AgentPendingPermissionRequests.ToolExecutionId) THEN 'Failed'
-                        WHEN ToolExecutionId IS NULL AND ExecutionStartedAtUtc IS NOT NULL THEN 'Failed'
-                        ELSE 'Expired'
-                    END,
-                    DecidedAtUtc = $decidedAtUtc,
-                    DecisionSummary = CASE
-                        WHEN ToolExecutionId IS NOT NULL AND EXISTS (
-                            SELECT 1 FROM AgentToolExecutions execution
-                            WHERE execution.ExecutionId = AgentPendingPermissionRequests.ToolExecutionId
-                              AND execution.Status IN ('Started', 'Ambiguous'))
-                            THEN 'Run stopped after approved tool execution started; effects may have occurred and no retry happened.'
-                        WHEN ToolExecutionId IS NULL AND ExecutionStartedAtUtc IS NOT NULL
-                            THEN 'Run stopped after approved tool execution started; effects may have occurred and no retry happened.'
-                        ELSE $summary
-                    END,
-                    ClaimLeaseExpiresAtUtc = NULL
-                WHERE RunId = $runId
-                  AND SessionId = $sessionId
-                  AND RunRevision = $runRevision
-                  AND Status IN ('Pending', 'Claimed');
-                """;
+            command.CommandText = RecoverRequestsSql;
             command.Parameters.AddWithValue("$decidedAtUtc", now.ToString("O"));
             command.Parameters.AddWithValue("$summary", summary);
             command.Parameters.AddWithValue("$runId", key.RunId.ToString());

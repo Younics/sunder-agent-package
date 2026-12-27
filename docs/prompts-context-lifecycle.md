@@ -134,7 +134,7 @@ Agent orders ordinary reference blocks by descending priority then title, keeps 
 
 The first-party Files source uses scoped blocks for exact `AGENTS.md` files. Workspace-root files are loaded even for shell-only profiles; nested files are claimed only after a structured file read/search target or mutation probe reaches that subtree. Directory listings do not claim descendants, shell commands create no arbitrary path claims, and approved paths outside configured roots never load or persist external instructions. Shell completion refreshes roots and already-known claims only.
 
-Claims are session-local, survive restart, and invalidate on transcript rollback, workspace, binding, target/container identity, or configured-root changes. Discovery accepts at most 64 probes per target call, 64 directories per ancestor chain, 12,000 complete characters per document, 20 rendered documents, and 48,000 rendered scoped characters. Ancestor, document, or reserved-channel overflow fails closed instead of returning partial policy. Claim state is capped at 512 directories and 2 MiB serialized data.
+Claims are session-local, survive restart, and invalidate on transcript rollback, workspace, binding, target/container identity, or configured-root changes. Discovery accepts at most 64 probes per target call, 64 directories per ancestor chain, 32,000 complete characters per document, 20 rendered documents, and 48,000 rendered scoped characters. Ancestor, document, or reserved-channel overflow fails closed. If a newly accessed subtree exceeds the document budget, its result remains withheld and its probe stays pending for recovery. An unrelated request can proceed when its own instructions are complete. Roots and previously claimed directories remain mandatory for prompt refresh. Claim state is capped at 512 directories and 2 MiB serialized data.
 
 Observed hashes are not marked presented during contribution. After final JSON retention, the Runtime synchronously acknowledges only exact scoped document hashes that survived serialization. Required discovery or acknowledgment failure stops provider progression. A structured Files mutation whose applicable hash is absent, changed, removed, partial, or unacknowledged returns a non-dispatched error with `RequiresPromptContextRefresh = true`; the provider must receive refreshed context and replan before retrying.
 
@@ -175,6 +175,14 @@ queries and releases its readers and transactions before delivery. Concurrent
 scans use separate connections, as does lease renewal. Retention maintenance runs
 at startup and about once a minute, draining full batches immediately. An idle
 cleaner keeps its description until its activation changes or cleanup comes due.
+
+When an observer or session cleaner throws, the Host can keep its Worker running
+and report `Unavailable` with `rpc.provider.handler-fault`. Agent records the
+failed attempt and applies the durable callback's backoff. If a provider retires
+or a dependency is unavailable, Agent releases the claim for the next scan
+without charging an attempt. Both paths can repeat a callback whose side effects
+already committed. Make cleanup idempotent by session id and observation
+idempotent by event id.
 
 Active source payloads remain available for historical backfill until their session or workspace is deleted. Deletion uses SQLite secure deletion and, in the same transaction as the durable tombstone, replaces earlier payload JSON with the canonical `ContentErased` receipt. Event id, sequence, type, ordering metadata, current receipt hash, and `OriginalPayloadHash` remain for ordering and idempotency. Every then-existing eligible subscription gets a delivery row: a prior delivered row is re-armed, an in-flight lease is version-invalidated, and poison remains an ordering barrier with its diagnostics and cooldown. New subscriptions exclude erased rows and can receive the retained deletion tombstone, never the deleted content.
 

@@ -259,6 +259,7 @@ public partial class AgentChatView : UserControl,
         }
 
         _disposed = true;
+        _agentPicker?.Hide();
         _navigationCancellation?.Cancel();
         _navigationCancellation?.Dispose();
         _navigationCancellation = null;

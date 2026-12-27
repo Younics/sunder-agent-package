@@ -1,26 +1,74 @@
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:shell="using:Sunder.Package.Agent.Tools.Shell"
              x:Class="Sunder.Package.Agent.Tools.Shell.CommandsView" Classes="agent-page">
-  <UserControl.Styles><StyleInclude Source="/Presentation/PresentationStyles.axaml" /></UserControl.Styles>
-  <Grid Margin="{DynamicResource Sunder.Padding.Panel}" ColumnDefinitions="2*,3*">
-    <Grid x:Name="History" RowDefinitions="Auto,*" RowSpacing="8">
-      <TextBlock Text="Commands" Classes="agent-heading" />
-      <ListBox x:Name="Runs" Grid.Row="1" SelectionChanged="OnSelected" AutomationProperties.Name="Command runs"
+  <UserControl.Styles>
+    <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
+    <Style Selector="Border.command-heading">
+      <Setter Property="Padding" Value="22,17,22,16"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    </Style>
+    <Style Selector="TextBlock.command-title">
+      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.PageTitle}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TextBlock.command-status">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Warning}"/>
+    </Style>
+    <Style Selector="TextBlock.command-status.done">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Success}"/>
+    </Style>
+    <Style Selector="TextBlock.command-status.active">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Info}"/>
+    </Style>
+    <Style Selector="TextBlock.command-status.canceled">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Muted}"/>
+    </Style>
+    <Style Selector="TextBlock.command-status.error">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Danger}"/>
+    </Style>
+    <Style Selector="TextBox.command-body">
+      <Setter Property="FontFamily" Value="{DynamicResource Sunder.Agent.FontFamily.Code}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="VerticalContentAlignment" Value="Top"/>
+      <Setter Property="Padding" Value="12,10"/>
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Base}"/>
+      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+  </UserControl.Styles>
+  <Grid ColumnDefinitions="2*,3*" Background="{DynamicResource Sunder.Brush.Surface.Raised}">
+    <Grid x:Name="History" RowDefinitions="Auto,*">
+      <Border Classes="command-heading"><TextBlock Text="Commands" Classes="command-title"/></Border>
+      <ListBox x:Name="Runs" Grid.Row="1" Margin="14,16,14,8" Padding="0" SelectionChanged="OnSelected" AutomationProperties.Name="Command runs"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" Background="Transparent" BorderThickness="0">
         <ListBox.Styles>
           <Style Selector="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Padding" Value="14,11"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Base}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}"/>
+          </Style>
+          <Style Selector="ListBoxItem:pointerover">
+            <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Hover}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Strong}"/>
+          </Style>
+          <Style Selector="ListBoxItem:selected">
+            <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Info.Soft}"/>
           </Style>
         </ListBox.Styles>
         <ListBox.ItemTemplate>
           <DataTemplate x:DataType="shell:CommandPreview">
-            <StackPanel Spacing="4">
-              <TextBlock Text="{Binding Command}" TextTrimming="CharacterEllipsis" MaxLines="1"
-                         FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}"/>
-              <TextBlock Text="{Binding Status}" TextTrimming="CharacterEllipsis" MaxLines="1"
-                         FontSize="{DynamicResource Sunder.FontSize.Caption}"
-                         Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" />
+            <StackPanel Spacing="5">
+              <TextBlock Classes="command-status" Text="{Binding Status}" Classes.done="{Binding Done}"
+                         Classes.active="{Binding Active}" Classes.error="{Binding Error}" Classes.canceled="{Binding Canceled}"/>
+              <TextBlock Text="{Binding Command}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="3"
+                         FontSize="13" FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}"/>
             </StackPanel>
           </DataTemplate>
         </ListBox.ItemTemplate>
@@ -28,20 +76,33 @@
       <TextBlock x:Name="Empty" Grid.Row="1" Margin="10" Text="No commands yet." TextWrapping="Wrap"
                  Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}" />
     </Grid>
-    <Grid x:Name="Details" Grid.Column="1" RowDefinitions="Auto,Auto,2*,Auto,3*" RowSpacing="6" Margin="12,0,0,0">
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <Button x:Name="Back" Content="← Commands" Click="OnBack" IsVisible="False" />
-        <TextBlock Text="Command" Classes="agent-heading" VerticalAlignment="Center" />
-      </StackPanel>
-      <TextBlock x:Name="Status" Grid.Row="1" TextWrapping="Wrap" FontSize="{DynamicResource Sunder.FontSize.Caption}"
-                 Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"/>
-      <TextBox x:Name="CommandText" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-               FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" VerticalContentAlignment="Top"
-               ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Full command"/>
-      <TextBlock Grid.Row="3" Text="Output" Classes="agent-heading" />
-      <TextBox x:Name="Output" Grid.Row="4" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-               FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" VerticalContentAlignment="Top"
-               ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Command output"/>
+    <Grid x:Name="Details" Grid.Column="1" RowDefinitions="Auto,*,Auto">
+      <Border Classes="command-heading">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="Command" Classes="command-title" />
+          <TextBlock x:Name="Status" Grid.Column="1" Classes="command-status" VerticalAlignment="Center"/>
+        </Grid>
+      </Border>
+      <Grid Grid.Row="1" Margin="18,16" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
+        <TextBlock Text="Input" Classes="agent-heading"/>
+        <TextBox x:Name="CommandText" Grid.Row="1" Classes="command-body" IsReadOnly="True" AcceptsReturn="True"
+                 TextWrapping="Wrap" AutomationProperties.Name="Full command"/>
+        <Grid Grid.Row="2" Margin="0,8,0,0" ColumnDefinitions="*,Auto">
+          <TextBlock Text="Output" Classes="agent-heading" />
+          <TextBlock x:Name="Truncation" Grid.Column="1" Text="Earlier output omitted" IsVisible="False"
+                     FontSize="{DynamicResource Sunder.FontSize.Caption}" Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"/>
+        </Grid>
+        <TextBox x:Name="Output" Grid.Row="3" Classes="command-body" IsReadOnly="True" AcceptsReturn="True"
+                 TextWrapping="Wrap" AutomationProperties.Name="Command output"/>
+      </Grid>
+      <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" Padding="18,14">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+          <TextBlock x:Name="Notice" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource Sunder.Brush.Warning}"/>
+          <Button x:Name="Stop" Grid.Column="1" MinWidth="72" HorizontalContentAlignment="Center" Click="OnStop" IsVisible="False"
+                  Foreground="{DynamicResource Sunder.Brush.Danger}" Content="Stop" />
+          <Button x:Name="Back" Grid.Column="2" MinWidth="72" HorizontalContentAlignment="Center" Content="Back" Click="OnBack" />
+        </Grid>
+      </Border>
     </Grid>
   </Grid>
 </UserControl>

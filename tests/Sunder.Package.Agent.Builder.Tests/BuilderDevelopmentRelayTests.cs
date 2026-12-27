@@ -311,6 +311,39 @@ public sealed partial class BuilderDevelopmentRelayTests
     }
 
     [Fact]
+    public async Task AppRevocationDuringContentOpenDrainsTheConsumerWithoutDispatchingTheBatch()
+    {
+        await using var fixture = new RelayFixture();
+        var opening = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.State.BeforeResponseContentOpen = token =>
+        {
+            // The generated read has returned its reference. Cancel while the
+            // SDK's linked content token is in use, before any bytes arrive.
+            fixture.Activation.Cancel();
+            opening.TrySetResult(token);
+        };
+        fixture.StartApp();
+        await fixture.WaitConnectedAsync();
+        using var caller = new CancellationTokenSource();
+        var reply = fixture.Runtime.InvokeDevelopmentAsync("info", "", fixture.SourceRequest(), null, caller.Token);
+        try
+        {
+            var read = await opening.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(read.IsCancellationRequested);
+            await fixture.AppServices.GetRequiredService<MakerApp.BuilderDevelopmentService>()
+                .DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Single(fixture.Transport.Calls, method => method == "read-development-command");
+            Assert.DoesNotContain("complete-development-command", fixture.Transport.Calls);
+            Assert.False(reply.IsCompleted);
+        }
+        finally
+        {
+            caller.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reply.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    [Fact]
     public async Task WorkerRetirementDuringGeneratedReadCannotDispatchTheDequeuedMutation()
     {
         await using var fixture = new RelayFixture();

@@ -480,7 +480,7 @@ public sealed partial class AgentLocalStore
             reader.GetInt64(12) != 0,
             reader.IsDBNull(13) ? null : reader.GetString(13),
             reader.IsDBNull(14) ? null : reader.GetString(14),
-            reader.IsDBNull(15) ? null : reader.GetString(15))
+            reader.IsDBNull(15) ? null : Models.ShellObservation.OriginalPresentation(reader.GetString(15)))
         {
             ToolExecutionId = reader.IsDBNull(16) ? null : Guid.Parse(reader.GetString(16)),
             ToolExecutionStatus = reader.IsDBNull(17)

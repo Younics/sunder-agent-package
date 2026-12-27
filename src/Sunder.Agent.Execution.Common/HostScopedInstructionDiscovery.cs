@@ -19,7 +19,9 @@ internal sealed record HostScopedInstructionProbe(
 internal static class HostScopedInstructionDiscovery
 {
     private const int MaxAncestorDepth = 64;
-    private const int MaxDocumentChars = 12_000;
+    private const int MaxDocumentChars = 32_000;
+    private const int MaxScopeChars = 48_000;
+    private const int MaxScopeDocuments = 20;
     private const string InstructionFileName = "AGENTS.md";
 
     public static async ValueTask<AgentScopedInstructionDiscoveryResult> DiscoverAsync(
@@ -92,6 +94,8 @@ internal static class HostScopedInstructionDiscovery
                     }
 
                     var documents = new List<AgentScopedInstructionDocument>();
+                    var exceeded = false;
+                    var scopeChars = 0;
                     for (var index = 0; index < chain.Directories.Count; index++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -99,7 +103,7 @@ internal static class HostScopedInstructionDiscovery
                             root.Mount.ReportedPath,
                             relativeSegments.Take(index),
                             root.Mount.ReportedPathStyle);
-                        var document = await TryReadDocumentAsync(
+                        var (document, oversized) = await TryReadDocumentAsync(
                             root.Root,
                             chain.Directories[index],
                             root.Mount.ReportedPath,
@@ -109,6 +113,20 @@ internal static class HostScopedInstructionDiscovery
                             index,
                             hooks,
                             cancellationToken).ConfigureAwait(false);
+                        // Include paths repeated on the wire and in each prompt
+                        // block. Multiple probes can have the same large ancestors.
+                        if (document is not null)
+                            scopeChars += "Instruction file: \nScope root: \nApplies only to directory subtree: \n\n".Length
+                                + document.Path.Length + document.ScopeRoot.Length + document.AppliesToDirectory.Length
+                                + document.Content.Length;
+                        if (oversized || scopeChars > MaxScopeChars || document is not null && documents.Count == MaxScopeDocuments)
+                        {
+                            // Refuse this scope without exposing a partial policy or
+                            // turning an expected size limit into a Worker failure.
+                            exceeded = true;
+                            documents.Clear();
+                            break;
+                        }
                         if (document is not null)
                         {
                             documents.Add(document);
@@ -117,14 +135,14 @@ internal static class HostScopedInstructionDiscovery
 #if SUNDER_AGENT_PACKAGE_MODELS
                     scopes.Add(new AgentScopedInstructionScope
                     { RequestedPath = probe.OriginalPath, TargetDirectory = targetReportedDirectory, ScopeRoot = root.Mount.ReportedPath,
-                        Documents = documents, WasTruncated = false, OmittedAncestorCount = 0 });
+                        Documents = documents, WasTruncated = exceeded, OmittedAncestorCount = 0 });
 #else
                     scopes.Add(new AgentScopedInstructionScope(
                         probe.OriginalPath,
                         targetReportedDirectory,
                         root.Mount.ReportedPath,
                         documents,
-                        WasTruncated: false,
+                        WasTruncated: exceeded,
                         OmittedAncestorCount: 0));
 #endif
                 }
@@ -149,13 +167,13 @@ internal static class HostScopedInstructionDiscovery
                 }));
 #if SUNDER_AGENT_PACKAGE_MODELS
             return new AgentScopedInstructionDiscoveryResult
-            { TargetFingerprint = targetFingerprint, ScopeFingerprint = scopeFingerprint, Scopes = scopes, WasTruncated = false, ProcessedProbeCount = probes.Count };
+            { TargetFingerprint = targetFingerprint, ScopeFingerprint = scopeFingerprint, Scopes = scopes, WasTruncated = scopes.Any(scope => scope.WasTruncated), ProcessedProbeCount = probes.Count };
 #else
             return new AgentScopedInstructionDiscoveryResult(
                 targetFingerprint,
                 scopeFingerprint,
                 scopes,
-                WasTruncated: false)
+                WasTruncated: scopes.Any(scope => scope.WasTruncated))
             {
                 ProcessedProbeCount = probes.Count,
             };
@@ -233,7 +251,7 @@ internal static class HostScopedInstructionDiscovery
         }
     }
 
-    private static async Task<AgentScopedInstructionDocument?> TryReadDocumentAsync(
+    private static async Task<(AgentScopedInstructionDocument? Document, bool Oversized)> TryReadDocumentAsync(
         LocalSecureRoot root,
         LocalSecureHandle directory,
         string reportedRoot,
@@ -260,7 +278,7 @@ internal static class HostScopedInstructionDiscovery
         }
         if (!hasExactName)
         {
-            return null;
+            return default;
         }
 
         hooks?.OnCheckpoint(LocalSecureFileSystemCheckpoint.BeforeOpen, directory.FullPath, InstructionFileName);
@@ -271,7 +289,7 @@ internal static class HostScopedInstructionDiscovery
                 requireDirectory: false,
                 out var openedDocument))
         {
-            return null;
+            return default;
         }
 
         using var document = openedDocument!;
@@ -291,29 +309,28 @@ internal static class HostScopedInstructionDiscovery
         var read = await reader.ReadBlockAsync(buffer, cancellationToken).ConfigureAwait(false);
         if (read > MaxDocumentChars)
         {
-            throw new InvalidOperationException(
-                $"Instruction file '{CombineReportedSegments(reportedDirectory, [InstructionFileName], reportedPathStyle)}' exceeds the {MaxDocumentChars}-character limit.");
+            return (null, true);
         }
         if (read == 0)
         {
-            return null;
+            return default;
         }
 
         var content = new string(buffer, 0, read);
 #if SUNDER_AGENT_PACKAGE_MODELS
-        return new AgentScopedInstructionDocument
+        return (new AgentScopedInstructionDocument
         {
             Path = CombineReportedSegments(reportedDirectory, [InstructionFileName], reportedPathStyle), ScopeRoot = reportedRoot,
             AppliesToDirectory = reportedDirectory, Content = content, ContentHash = ComputeHash(content), WasTruncated = false,
-        };
+        }, false);
 #else
-        return new AgentScopedInstructionDocument(
+        return (new AgentScopedInstructionDocument(
             CombineReportedSegments(reportedDirectory, [InstructionFileName], reportedPathStyle),
             reportedRoot,
             reportedDirectory,
             content,
             ComputeHash(content),
-            WasTruncated: false);
+            WasTruncated: false), false);
 #endif
     }
 

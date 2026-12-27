@@ -67,7 +67,7 @@ public sealed class AgentRunStopCoordinator(
         }
 
         AgentRunCheckpointRecord? requestedCheckpoint = null;
-        var commands = new List<AgentRunShellCommands.Ownership>();
+        using var commands = shellCommands is null ? null : new AgentRunShellCommands.StopBatch(shellCommands);
         foreach (var session in sessions)
         {
             AgentActiveRunHandle? activeRun;
@@ -92,8 +92,8 @@ public sealed class AgentRunStopCoordinator(
                     _activeRunRegistry.TryCleanupCurrent(session.SessionId, activeRun.RunId, activeRun.RunRevision);
                     activeRun.RequestCancellation();
                 }
-                if (shellCommands is not null)
-                    commands.AddRange(await shellCommands.MarkStoppingAsync(session.SessionId).ConfigureAwait(false));
+                if (commands is not null)
+                    await commands.MarkStoppingAsync(session.SessionId).ConfigureAwait(false);
                 if (cancelledInputs && checkpoint is null)
                 {
                     _sessionService.PublishCommittedSessionChanged(session.SessionId);
@@ -114,8 +114,8 @@ public sealed class AgentRunStopCoordinator(
             }
         }
 
-        if (commands.Count != 0)
-            await shellCommands!.CancelAsync(commands).ConfigureAwait(false);
+        if (commands is not null)
+            await commands.CancelAsync().ConfigureAwait(false);
         return requestedCheckpoint ?? _sessionService.GetLatestCheckpoint(sessionId);
     }
 
@@ -219,7 +219,8 @@ public sealed class AgentRunStopCoordinator(
         AgentActiveRunHandle activeRun,
         AgentRunCheckpointRecord stoppedCheckpoint)
     {
-        var profile = ResolveProfile(activeRun.ProfileId);
+        var profile = WorkspaceProfileId.Allows(activeRun.ProfileId, session.WorkspaceId)
+            ? ResolveProfile(activeRun.ProfileId) : null;
         if (profile is null)
         {
             return;

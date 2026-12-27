@@ -44,10 +44,11 @@ public partial class AgentProfilesView : UserControl, IDisposable, IPackageViewW
     public AgentProfilesView(
         AgentServices.IAgentProfileService profileService,
         IAgentProfileGateway notifications,
-        IPackageSettingsNavigationService? settingsNavigationService = null)
+        IPackageSettingsNavigationService? settingsNavigationService = null,
+        AgentChatSelectionStateService? selection = null)
         : this()
     {
-        _viewModel = new AgentProfilesViewModel(profileService, notifications, settingsNavigationService);
+        _viewModel = new AgentProfilesViewModel(profileService, notifications, settingsNavigationService, selection);
         DataContext = _viewModel;
     }
 
@@ -80,8 +81,12 @@ public partial class AgentProfilesView : UserControl, IDisposable, IPackageViewW
         CancellationToken cancellationToken = default)
     {
         await WarmupAsync(cancellationToken);
-        if (!context.Parameters.TryGetValue(ProfileIdParameter, out var id) || string.IsNullOrWhiteSpace(id)
-            || (_viewModel ?? DataContext as AgentProfilesViewModel) is not { } viewModel) return;
+        if ((_viewModel ?? DataContext as AgentProfilesViewModel) is not { } viewModel) return;
+        if (!context.Parameters.TryGetValue(ProfileIdParameter, out var id) || string.IsNullOrWhiteSpace(id))
+        {
+            await viewModel.RefreshWorkspaceAsync(cancellationToken);
+            return;
+        }
         await viewModel.OpenProfileForSetupAsync(id, cancellationToken);
         await PresentationDispatcher.QueueAsync(() =>
         {

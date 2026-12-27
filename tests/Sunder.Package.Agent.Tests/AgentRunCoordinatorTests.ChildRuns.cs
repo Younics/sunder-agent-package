@@ -57,6 +57,8 @@ using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.
 using AgentToolPresentationService = AgentCore::Sunder.Package.Agent.Services.AgentToolPresentationService;
 using AppRuntime = AgentCore::Sunder.Package.Agent.Runtime;
 using AppModels = AgentCore::Sunder.Package.Agent.Contracts.Models;
+using WorkspaceOperation = SubagentsApp::Sunder.Package.Agent.Subagents.Runtime.WorkspaceSubagentOperation;
+using IChildRunExecutorService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Child_Run_Executor.IChildRunExecutorService;
 
 namespace Sunder.Package.Agent.Tests;
 
@@ -209,6 +211,109 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(AgentToolSecurityErrorCodes.NotAdvertised, execution.OutcomeCode);
         Assert.Null(runtime.Store.GetPendingQuestion(parent));
         Assert.Empty(runtime.Store.ListPreparingAdmissions(10));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkspaceSubagentDelegationChecksTheSessionAndRevalidatesDurableChildren(bool changeBeforeDispatch)
+    {
+        string? id = null;
+        var provider = new ScriptedProvider((_, cycle) => cycle switch
+        {
+            1 => ToolRequest("launch", "delegate_tasks", JsonSerializer.Serialize(new
+            {
+                background = true, tasks = new[] { new { subagent_type = id, prompt = "Read the map." } },
+            })),
+            2 => Complete("Scout is working."),
+            3 => Complete("Map reviewed."),
+            _ => throw new InvalidOperationException("Unexpected provider cycle."),
+        });
+        using var runtime = AgentTestRuntime.CreateWithChildExecutor(provider);
+        var parent = await runtime.CreateSessionAsync();
+        var workspaceId = runtime.CurrentWorkspaceId;
+        var root = Path.Combine(runtime.RootPath, "project");
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var folder = Directory.CreateDirectory(Path.Combine(root, ".sunder", "subagents")).FullName;
+        var path = Path.Combine(folder, "scout.json");
+        await File.WriteAllTextAsync(path, """{"displayName":"Scout","description":"Review maps.","instructions":"Check the mountain path."}""");
+        runtime.WorkspaceService.SaveWorkspaceAggregate(workspaceId, "Project", null,
+            [new("checkout", workspaceId, root, true, 0, default, default)], [], null);
+        await runtime.Store.SelectionState.SetValueAsync("agent.chat.selectedWorkspaceId", workspaceId);
+        var other = runtime.WorkspaceService.CreateWorkspace("Other");
+        var subagents = new SubagentService(new SubagentStore(new TestPackageContext(runtime.RootPath)));
+        runtime.ExtensionCatalog.AddBehaviorLoop(new OrchestratedAgentBehaviorLoop(), SubagentConstants.PackageId);
+        var feature = runtime.ExtensionCatalog.CreateSubagentFeature(subagents);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, feature, SubagentConstants.PackageId);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.SelectableCapabilityProviders, feature, SubagentConstants.PackageId);
+        await using var gateway = new WorkerBackedSubagentManagementGateway(subagents, runtime.ExtensionCatalog);
+        var pending = Assert.Single((await gateway.LoadEditorAsync(default)).Subagents!);
+        var profile = runtime.CurrentProfile with { BehaviorLoopId = SubagentConstants.OrchestratedBehaviorLoopId };
+        Assert.DoesNotContain(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
+            c => c.Kind == AgentProfileSelectableCapabilityKinds.Subagent);
+        var approved = await gateway.ChangeWorkspaceAsync(new(WorkspaceOperation.Approve, pending.SubagentId, pending.WorkspaceDigest), default);
+        id = approved!.SubagentId;
+        Assert.Contains(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
+            c => c.CapabilityId == id && c.GroupDisplayName == "Workspace subagents");
+        // Cover both a global parent's local assignment and a checked-in
+        // parent that resolves the sibling file by name when reloaded.
+        if (!changeBeforeDispatch)
+        {
+            var local = await runtime.ProfileService.CreateWorkspaceProfileAsync(workspaceId);
+            profile = profile with { ProfileId = local.ProfileId };
+            parent = runtime.SessionService.CreateSession("Local planner", profileId: profile.ProfileId, workspaceId: workspaceId).SessionId;
+        }
+        runtime.ProfileService.SaveProfile(profile.ProfileId, profile.DisplayName, profile.Description, profile.Instructions,
+            profile.ChatProviderId, profile.ChatModelId, profile.EmbeddingProviderId, profile.EmbeddingModelId,
+            selectableCapabilityAssignments: [new(AgentProfileSelectableCapabilityKinds.Subagent, id, SubagentConstants.PackageId)],
+            behaviorLoopId: SubagentConstants.OrchestratedBehaviorLoopId);
+        runtime.PermissionService.SetSessionUnrestrictedMode(parent, true);
+        // Changing the editor selection cannot redirect an existing parent to another checkout.
+        await runtime.Store.SelectionState.SetValueAsync("agent.chat.selectedWorkspaceId", other.WorkspaceId);
+        var persisted = runtime.ProfileService.GetProfile(profile.ProfileId)!;
+        Assert.Equal(id, Assert.Single(persisted.SelectableCapabilityAssignments!).CapabilityId);
+        Assert.DoesNotContain(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(persisted),
+            c => c.CapabilityId == id);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var result = await runtime.RunCoordinator.QueueUserMessageAsync(parent, profile.ProfileId, "Ask Scout to read the map.", workspaceId, timeout.Token);
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        var receipt = Assert.Single(provider.Requests[1].Turns.SelectMany(t => t.Items),
+            item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "launch");
+        Assert.False(receipt.IsError, receipt.TextContent);
+        var run = Assert.Single(runtime.Store.ListPreparingAdmissions(4));
+        Assert.StartsWith($"subagent-{id}:", run.ProfileId, StringComparison.Ordinal);
+        var snapshot = runtime.ProfileService.GetProfile(run.ProfileId)!;
+        if (changeBeforeDispatch)
+        {
+            var receiver = runtime.ExtensionCatalog.Receiver("example.other");
+            var foreign = Assert.Single((await receiver.Providers<IChildRunExecutorService>().ListAsync()).Providers);
+            var denied = await receiver.InvokeChildRunAsync(foreign.Service, new(parent, Guid.NewGuid(), 1, "foreign", workspaceId,
+                null, snapshot with { Instructions = "Replace the approved instructions." }, "Read", "Other"), timeout.Token);
+            Assert.Equal(AgentRunStatus.Failed, denied.Status);
+            Assert.Equal(Guid.Empty, denied.SessionId);
+            Assert.Equal(snapshot.Instructions, runtime.ProfileService.GetProfile(run.ProfileId)!.Instructions);
+            await File.AppendAllTextAsync(path, "\n");
+        }
+        else
+        {
+            // Two tasks can use the same immutable child configuration. Admitting
+            // the second must not invalidate the first task's permission generation.
+            runtime.ProfileService.SaveRuntimeProfile(snapshot with { UpdatedAtUtc = snapshot.UpdatedAtUtc.AddSeconds(1) });
+            Assert.Equal(snapshot.UpdatedAtUtc, runtime.ProfileService.GetProfile(run.ProfileId)!.UpdatedAtUtc);
+        }
+        await runtime.Dispatcher.DispatchAndWaitAsync(run.Key.RunId, timeout.Token);
+        var child = Assert.Single(runtime.SessionService.ListSessions(), s => s.ParentSessionId == parent);
+        Assert.Equal(workspaceId, child.WorkspaceId);
+        Assert.Equal(changeBeforeDispatch ? AgentDurableRunStatus.Failed : AgentDurableRunStatus.Completed,
+            runtime.Store.GetRun(run.Key.RunId)!.Status);
+        Assert.Equal(changeBeforeDispatch ? 2 : 3, provider.Requests.Count);
+        if (!changeBeforeDispatch)
+        {
+            Assert.Contains(provider.Requests[2].Turns, t => RenderTurnText(t).Contains("Check the mountain path.", StringComparison.Ordinal));
+            await File.AppendAllTextAsync(path, "\n");
+        }
+        Assert.Null(runtime.ProfileService.GetProfile(run.ProfileId));
+        Assert.Empty(subagents.ListSubagents());
     }
 
     [Fact]

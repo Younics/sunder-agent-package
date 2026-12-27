@@ -29,7 +29,8 @@ internal sealed partial class SubagentDescriptorSchema(
             return [];
         }
 
-        return _subagentService.ListSubagents()
+        var local = await ApprovedAsync(profile!, AgentDelegationProtocol.SelectedWorkspace, cancellationToken).ConfigureAwait(false);
+        return local.Concat(_subagentService.ListSubagents())
                 .Select(agent => new AgentProfileSelectableCapabilityDescriptor
                 {
                     Kind = AgentProfileSelectableCapabilityKinds.Subagent, CapabilityId = agent.SubagentId,
@@ -38,8 +39,11 @@ internal sealed partial class SubagentDescriptorSchema(
                         ? null
                         : "Add a description to enable this subagent.",
                     IsSelectable = SubagentService.IsUsable(agent), SourceDisplayName = SourceDisplayName,
-                    GroupId = SubagentConstants.PackageId, GroupDisplayName = SourceDisplayName,
-                    GroupDescription = "Subagents available for delegated tasks.", GroupSortOrder = 40, GroupAllowsBulkSelection = false,
+                    GroupId = agent.WorkspaceDigest is null ? SubagentConstants.PackageId : SubagentConstants.PackageId + ".workspace",
+                    GroupDisplayName = agent.WorkspaceDigest is not null ? "Workspace subagents" :
+                        local.Count > 0 ? "Global subagents" : SourceDisplayName,
+                    GroupDescription = "Subagents available for delegated tasks.", GroupSortOrder = agent.WorkspaceDigest is null ? 40 : 39,
+                    GroupAllowsBulkSelection = false,
                 })
                 .ToArray();
     }
@@ -49,7 +53,7 @@ internal sealed partial class SubagentDescriptorSchema(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var enabledSubagents = ListEnabledSubagents(context.Profile, requireUsable: true);
+        var enabledSubagents = await ListEnabledAsync(context.Profile, context.Workspace?.WorkspaceId, true, cancellationToken).ConfigureAwait(false);
         var support = await GetDelegationSupportAsync(context.Profile, cancellationToken).ConfigureAwait(false);
         if (!support.SupportsSubagents || enabledSubagents.Count == 0)
         {
@@ -87,7 +91,7 @@ internal sealed partial class SubagentDescriptorSchema(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var hasEnabledSubagents = await SupportsSubagentFeatureAsync(context.Profile, cancellationToken).ConfigureAwait(false)
-                                   && ListEnabledSubagents(context.Profile, requireUsable: true).Count > 0;
+                                   && (await ListEnabledAsync(context.Profile, context.Workspace?.WorkspaceId, true, cancellationToken).ConfigureAwait(false)).Count > 0;
         if (!hasEnabledSubagents)
         {
             return null;
@@ -106,7 +110,7 @@ internal sealed partial class SubagentDescriptorSchema(
         cancellationToken.ThrowIfCancellationRequested();
         var profile = request.Profile
                        ?? await ResolveProfileAsync(request.Session.ProfileId, cancellationToken).ConfigureAwait(false);
-        var enabledSubagents = ListEnabledSubagents(profile, requireUsable: true);
+        var enabledSubagents = await ListEnabledAsync(profile, request.Workspace?.WorkspaceId, true, cancellationToken).ConfigureAwait(false);
         if (!await SupportsSubagentFeatureAsync(profile, cancellationToken).ConfigureAwait(false) || enabledSubagents.Count == 0)
         {
             return null;
@@ -123,7 +127,16 @@ internal sealed partial class SubagentDescriptorSchema(
         };
     }
 
-    public IReadOnlyList<SubagentRecord> ListEnabledSubagents(AgentProfileRecord? profile, bool requireUsable)
+    private async ValueTask<IReadOnlyList<SubagentRecord>> ApprovedAsync(AgentProfileRecord profile, string id, CancellationToken token)
+    {
+        var workspace = await SubagentCatalogSelection.WorkspaceAsync(catalogs, id, token).ConfigureAwait(false);
+        if (workspace is null || SubagentRecord.IsScoped(profile.ProfileId)
+            && !profile.ProfileId.StartsWith($"workspace:{workspace.WorkspaceId}:", StringComparison.Ordinal)) return [];
+        return _subagentService.WorkspaceSubagents(workspace, false, token).Subagents ?? [];
+    }
+
+    internal async ValueTask<IReadOnlyList<SubagentRecord>> ListEnabledAsync(
+        AgentProfileRecord? profile, string? workspaceId, bool requireUsable, CancellationToken token)
     {
         if (profile?.SelectableCapabilityAssignments is null)
         {
@@ -135,18 +148,42 @@ internal sealed partial class SubagentDescriptorSchema(
                                  && string.Equals(assignment.SourceId, SubagentConstants.PackageId, StringComparison.OrdinalIgnoreCase))
             .Select(assignment => assignment.CapabilityId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return _subagentService.ListSubagents()
+        IReadOnlyList<SubagentRecord> local = !string.IsNullOrWhiteSpace(workspaceId)
+            && workspaceId != AgentDelegationProtocol.SelectedWorkspace && enabledIds.Any(SubagentRecord.IsScoped)
+            ? await ApprovedAsync(profile, workspaceId, token).ConfigureAwait(false) : [];
+        return local.Concat(_subagentService.ListSubagents())
             .Where(agent => enabledIds.Contains(agent.SubagentId)
                             && (!requireUsable || SubagentService.IsUsable(agent)))
             .ToArray();
     }
 
-    public SubagentRecord? ResolveEnabledSubagent(AgentProfileRecord? profile, string? subagentType, bool requireUsable)
-        => string.IsNullOrWhiteSpace(subagentType)
-            ? null
-            : ListEnabledSubagents(profile, requireUsable)
-                .FirstOrDefault(agent => string.Equals(agent.SubagentId, subagentType, StringComparison.OrdinalIgnoreCase)
-                                         || string.Equals(agent.DisplayName, subagentType, StringComparison.OrdinalIgnoreCase));
+    internal static SubagentRecord? ResolveEnabledSubagent(IReadOnlyList<SubagentRecord> enabled, string? subagentType)
+    {
+        if (string.IsNullOrWhiteSpace(subagentType)) return null;
+        var exact = enabled.FirstOrDefault(a => string.Equals(a.SubagentId, subagentType, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null || SubagentRecord.IsScoped(subagentType)) return exact;
+        var matches = enabled.Where(a => string.Equals(a.DisplayName, subagentType, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    internal async ValueTask<bool> StillEnabledAsync(SubagentChildRunEnvironment environment, SubagentRecord original, CancellationToken token)
+    {
+        var context = environment.Context;
+        var provider = (await catalogs.ListAsync(token).ConfigureAwait(false)).Providers.SingleOrDefault(p =>
+            SubagentCatalogSelection.IsOwner(p) && p.State == ServiceProviderState.Active);
+        if (provider is null) return false;
+        var result = await SubagentCatalogSelection.InvokeOptionalAsync(provider, token, async (catalog, cancellation) =>
+        {
+            var session = await catalog.GetSessionAsync(context.SessionId!.Value, cancellation).ConfigureAwait(false);
+            if (session is null || session.WorkspaceId != context.Workspace!.WorkspaceId || session.ProfileId != context.ProfileId)
+                return false;
+            var parent = await catalog.GetProfileAsync(context.ProfileId!, cancellation).ConfigureAwait(false);
+            return parent is not null && parent.UpdatedAtUtc == environment.ParentProfile.UpdatedAtUtc
+                && (await ListEnabledAsync(parent, session.WorkspaceId, true, cancellation).ConfigureAwait(false))
+                    .Any(row => row.SubagentId == original.SubagentId && row.WorkspaceDigest == original.WorkspaceDigest);
+        }).ConfigureAwait(false);
+        return result.IsAvailable && result.Value;
+    }
 
     public async ValueTask<bool> SupportsSubagentFeatureAsync(AgentProfileRecord? profile, CancellationToken token)
         => (await GetDelegationSupportAsync(profile, token).ConfigureAwait(false)).SupportsSubagents;
@@ -183,18 +220,19 @@ internal sealed partial class SubagentDescriptorSchema(
             durable && owner?.Metadata.FeatureKinds?.Contains(AgentDelegationProtocol.ChildSteering) == true);
     }
 
-    private async ValueTask<AgentProfileRecord?> ResolveProfileAsync(string profileId, CancellationToken token)
+    internal async ValueTask<AgentProfileRecord?> ResolveProfileAsync(string profileId, CancellationToken token)
     {
-        foreach (var provider in (await catalogs.ListAsync(token).ConfigureAwait(false)).Providers.Where(item => item.State == ServiceProviderState.Active))
-        {
-            using var invocation = CancellationTokenSource.CreateLinkedTokenSource(token, provider.RetirementToken);
-            await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-            var profile = await provider.Service.GetProfileAsync(profileId, invocation.Token).ConfigureAwait(false);
-            await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-            return profile;
-        }
-
-        return null;
+        var provider = SubagentCatalogSelection.Preferred(await catalogs.ListAsync(token).ConfigureAwait(false));
+        if (provider is null) return null;
+        var owner = SubagentCatalogSelection.IsOwner(provider);
+        if (!owner && SubagentRecord.IsScoped(profileId)) return null;
+        using var invocation = CancellationTokenSource.CreateLinkedTokenSource(token, provider.RetirementToken);
+        await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
+        var profile = await provider.Service.GetProfileAsync(profileId, invocation.Token).ConfigureAwait(false);
+        await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
+        if (!owner && profile?.SelectableCapabilityAssignments?.Any(a => SubagentRecord.IsScoped(a.CapabilityId)) == true)
+            return null;
+        return profile;
     }
 
     private static AgentToolDescriptor TaskDescriptor(string id, string displayName, string description, bool readOnly, string schema) => new()
@@ -285,7 +323,7 @@ internal sealed partial class SubagentDescriptorSchema(
         {
             ["description"] = new Dictionary<string, object?> { ["type"] = "string", ["description"] = "Short task description." },
             ["prompt"] = new Dictionary<string, object?> { ["type"] = "string", ["description"] = "Detailed instructions for the subagent." },
-            ["subagent_type"] = new Dictionary<string, object?> { ["type"] = "string", ["description"] = "Enabled subagent id or display name. Use one of: " + FormatSubagentTypeOptions(agents) },
+            ["subagent_type"] = new Dictionary<string, object?> { ["type"] = "string", ["description"] = "Enabled subagent id or unique display name. Use one of: " + FormatSubagentTypeOptions(agents) },
             ["task_id"] = new Dictionary<string, object?> { ["type"] = "string", ["description"] = "Optional previous task id." },
             ["command"] = new Dictionary<string, object?> { ["type"] = "string", ["description"] = "Optional command that triggered the delegation." },
         };
