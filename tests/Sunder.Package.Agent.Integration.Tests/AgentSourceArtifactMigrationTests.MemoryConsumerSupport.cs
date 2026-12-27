@@ -10,7 +10,7 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed partial class AgentSourceArtifactMigrationTests
 {
-    internal static MemoryConsumerRuntime AddMemoryInspectorRuntime(RegressionTestRpcState state, Task initialResetRelease)
+    internal static MemoryConsumerRuntime AddRuntimeCatalogWithDeferredReset(RegressionTestRpcState state, Task initialResetRelease)
     {
         var runtime = new MemoryConsumerRuntime { InitialResetRelease = initialResetRelease };
         AddGeneratedPeer(state, "younics.ai.agent", RegressionTestBindings.RuntimeCatalog,
