@@ -188,6 +188,11 @@ public sealed partial class AgentNativeReleaseSmokeTests
             LmStudioPackageId, "connection.baseUrl", new Uri(new Uri(Assert.Single(modelApp.Urls)), "/v1").AbsoluteUri, token));
         await using var agent = await NativeAppRpcProxy.CreateAsync(services, AgentPackageId, rid, connection, Path.Combine(root, "shell-agent-app"));
         await using var panel = await NativeAppRpcProxy.CreateAsync(services, ShellPackageId, rid, connection, Path.Combine(root, "shell-panel-app"));
+        // Shell release tests can use a pinned, published Agent whose closed
+        // request schemas predate per-client response limits.
+        var source = services.GetRequiredService<PackageSessionState>().GetActivePackageSources().Single(item => item.PackageId == AgentPackageId);
+        var contracts = source.RpcContracts ?? await RuntimeRpcPackageMetadata.LoadContractsAsync(source, token);
+        var definitions = contracts[AgentOwnerContractId].Definitions;
         var profile = await ProfileCommand(0, null);
         var profileId = profile.GetProperty("profile").GetProperty("profileId").GetString();
         await ProfileCommand(1, profileId);
@@ -263,7 +268,18 @@ public sealed partial class AgentNativeReleaseSmokeTests
         }
 
         Task<JsonElement> Owner(string method, object request, CancellationToken cancellation)
-            => agent.InvokeAsync(AgentOwnerContractId, "agent-runtime", method, JsonSerializer.SerializeToElement(request), content: false, cancellation);
+        {
+            var schema = method switch
+            {
+                "run-command" => "AgentRunCommand",
+                "chat-snapshot" => "AgentChatSnapshotRequest",
+                _ => null,
+            };
+            var body = JsonSerializer.SerializeToNode(request)!.AsObject();
+            if (schema is not null && definitions[schema].GetProperty("properties").TryGetProperty("responseValueBytes", out _))
+                body.Add("responseValueBytes", null);
+            return agent.InvokeAsync(AgentOwnerContractId, "agent-runtime", method, JsonSerializer.SerializeToElement(body), content: false, cancellation);
+        }
 
         Task<JsonElement> ProfileCommand(int kind, string? profileId)
             => Owner("profile-command", new
