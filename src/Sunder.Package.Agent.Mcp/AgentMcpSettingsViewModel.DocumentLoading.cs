@@ -1,3 +1,4 @@
+using Avalonia.Platform.Storage;
 using Sunder.Package.Agent.Mcp.Services;
 using Sunder.Package.Agent.Mcp.Runtime;
 using Sunder.Package.Agent.Shared.Presentation;
@@ -6,6 +7,59 @@ namespace Sunder.Package.Agent.Mcp;
 
 public sealed partial class AgentMcpSettingsViewModel
 {
+    internal async Task ImportPickedFileAsync(Func<Task<IReadOnlyList<IStorageFile>>> pick, CancellationToken lifetime,
+        Func<bool>? stillAttached = null)
+    {
+        if (_disposed || !IsPaired || !CanImport) return;
+        var intent = IntentRevision;
+        var revision = ++_pickerRevision;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token, lifetime);
+        var token = linked.Token;
+        bool Current() => !token.IsCancellationRequested && revision == _pickerRevision && intent == IntentRevision
+            && CanImport && stillAttached?.Invoke() != false;
+        try
+        {
+            if (!Current()) return;
+            var files = await pick();
+            try
+            {
+                if (!Current() || files.Count == 0) return;
+                if (files.Count != 1) throw new InvalidDataException();
+                await using var stream = await files[0].OpenReadAsync();
+                if (!Current()) return;
+                var document = await ReadPickedDocumentAsync(stream, token);
+                if (Current()) await _operations.ImportDraftsAsync(document);
+            }
+            finally
+            {
+                foreach (var file in files) file.Dispose();
+            }
+        }
+        catch (OperationCanceledException error) when (!PresentationExceptionPolicy.IsFatal(error)) { }
+        catch (Exception error) when (!PresentationExceptionPolicy.IsFatal(error))
+        {
+            // Picker errors may include the selected file's full name or local path.
+            if (Current()) PresentNotice("Choose a readable JSON or JSONC file up to 1 MiB.", McpStatusKind.Error);
+        }
+    }
+
+    internal static async Task<byte[]> ReadPickedDocumentAsync(Stream stream, CancellationToken token)
+    {
+        const int limit = McpManagementContent.MaxImportBytes;
+        var bytes = new byte[limit + 1];
+        var length = 0;
+        while (length <= limit)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = await stream.ReadAsync(bytes.AsMemory(length, Math.Min(64 * 1024, bytes.Length - length)), token);
+            if (count == 0) break;
+            length += count;
+        }
+        token.ThrowIfCancellationRequested();
+        if (length is 0 or > limit) throw new InvalidDataException();
+        return bytes[..length];
+    }
+
     private Task LoadSelectedServerAsync(
         ConfiguredMcpServerRecord server,
         CancellationToken cancellationToken)
