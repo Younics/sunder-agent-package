@@ -22,6 +22,16 @@
 
   <ItemGroup>
     <SunderSdkCapability Include="docker-environment.v1" Condition="'$(SunderPackageCompilationRole)' == 'worker'" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:add-image" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:cancel-pull" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:delete-image" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:get-portable-settings" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:refresh-image" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:refresh-images" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:save-timeout" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:start-pull" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:test-docker" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:watch-images" />
   </ItemGroup>
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />

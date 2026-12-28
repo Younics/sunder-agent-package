@@ -105,6 +105,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("300", (await Present(new { kind = "get-settings" })).GetProperty("timeoutSeconds").GetString());
             Assert.True((await Present(new { kind = "save-settings", timeoutSeconds = "43" })).GetProperty("success").GetBoolean());
             Assert.Equal("docker.timeout.invalid", (await Present(new { kind = "save-settings", timeoutSeconds = "0" })).GetProperty("error").GetProperty("code").GetString());
+            var portable = await Present(new { kind = "get-portable-settings" });
+            Assert.Equal("43", portable.GetProperty("timeoutSeconds").GetString());
+            Assert.False(portable.TryGetProperty("dockerCliPath", out _));
+            var timeout = await Present(new { kind = "save-timeout", timeoutSeconds = "417" });
+            Assert.True(timeout.GetProperty("success").GetBoolean());
+            Assert.False(timeout.TryGetProperty("dockerCliPath", out _));
+            Assert.Equal("417", (await Present(new { kind = "get-settings" })).GetProperty("timeoutSeconds").GetString());
             const string image = "example.com/artifact/image:dev";
             Assert.Equal("not-pulled", Assert.Single((await Present(new { kind = "add-image", imageReference = image })).GetProperty("images").EnumerateArray()).GetProperty("status").GetString());
             Assert.Equal("ready", Assert.Single((await Present(new { kind = "refresh-image", imageReference = image })).GetProperty("images").EnumerateArray()).GetProperty("status").GetString());
@@ -194,6 +201,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var method = presentationContract.GetMethod(value.GetProperty("kind").GetString() switch
                 {
                     "get-settings" => "GetSettingsAsync", "save-settings" => "SaveSettingsAsync",
+                    "get-portable-settings" => "GetPortableSettingsAsync", "save-timeout" => "SaveTimeoutAsync",
                     "add-image" => "AddImageAsync", "refresh-image" => "RefreshImageAsync",
                     "refresh-images" => "RefreshImagesAsync", "start-pull" => "StartPullAsync",
                     "test-docker" => "TestDockerAsync", "delete-image" => "DeleteImageAsync",

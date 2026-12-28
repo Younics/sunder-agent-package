@@ -11,6 +11,34 @@ namespace Sunder.Package.Agent.Execution.Local.Tests;
 public sealed class LocalSettingsLifecycleTests
 {
     [Fact]
+    public async Task PortableSettings_ReadAndSaveTheTimeoutWithoutLoadingOrEditingShells()
+    {
+        var runtime = new BlockingLocalRuntimeClient();
+        using var model = new LocalExecutionSettingsViewModel(runtime) { CanManageShells = false };
+        await model.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("407", model.TimeoutSeconds);
+        Assert.True(model.IsReady);
+        Assert.False(model.ShowShellCatalog);
+        Assert.False(model.AddShellCommand.CanExecute(null));
+        Assert.False(model.SaveShellsCommand.CanExecute(null));
+        Assert.False(model.DeleteSelectedShellCommand.CanExecute(null));
+        model.AddShellCommand.Execute(null);
+        Assert.Empty(model.CustomShells);
+        Assert.Empty(model.DetectedShells);
+        Assert.False(runtime.Requests[0].Started.Task.IsCompleted);
+
+        model.TimeoutSeconds = "417";
+        var save = model.SaveExecutionSettingsCommand.ExecuteAsync(null);
+        await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("417", runtime.SavedTimeout);
+        model.TimeoutSeconds = "418";
+        runtime.Requests[0].Response.SetResult(new(TimeoutSeconds: "417"));
+        await save;
+        Assert.Equal("418", model.TimeoutSeconds);
+        Assert.False(runtime.Requests[1].Started.Task.IsCompleted);
+    }
+
+    [Fact]
     public async Task DelayedInitialization_DisablesMutationsUntilRequiredSnapshotArrives()
     {
         var runtime = new BlockingLocalRuntimeClient();
@@ -239,13 +267,21 @@ public sealed class LocalSettingsLifecycleTests
         public PendingRequest[] Requests { get; } =
             Enumerable.Range(0, 12).Select(_ => new PendingRequest()).ToArray();
 
+        public string? SavedTimeout { get; private set; }
+
+        public ValueTask<int> GetTimeoutAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(407);
+
         public ValueTask<LocalExecutionOperationResponse> GetSettingsAsync(CancellationToken cancellationToken = default)
             => ExecuteAsync(cancellationToken);
 
         public ValueTask<LocalExecutionOperationResponse> SaveSettingsAsync(
             string? timeoutSeconds,
             CancellationToken cancellationToken = default)
-            => ExecuteAsync(cancellationToken);
+        {
+            SavedTimeout = timeoutSeconds;
+            return ExecuteAsync(cancellationToken);
+        }
 
         public async ValueTask<LocalExecutionOperationResponse> SaveShellsAsync(
             IReadOnlyList<LocalShellDefinition>? shells,

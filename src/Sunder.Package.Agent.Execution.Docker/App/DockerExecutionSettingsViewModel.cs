@@ -235,6 +235,11 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
         await LoadSettingsSnapshotAsync(_lifetime.Token).ConfigureAwait(false);
     }
 
+    private ValueTask<DockerExecutionOperationResponse> ReadSettingsAsync(CancellationToken token)
+        => ReadCatalogAsync(CanChooseExecutable
+            ? _presentationClient.GetSettingsAsync(token)
+            : _presentationClient.GetPortableSettingsAsync(token), token);
+
     private async Task LoadSettingsSnapshotAsync(CancellationToken cancellationToken)
     {
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
@@ -263,7 +268,7 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
             }
 
             var response = await RunOperationAsync(
-                "GetSettings", token => ReadCatalogAsync(_presentationClient.GetSettingsAsync(token), token),
+                "GetSettings", ReadSettingsAsync,
                 settingsRequest.CancellationToken,
                 showBusy: false,
                 () => _requests.IsCurrent(settingsRequest)).ConfigureAwait(false);
@@ -286,9 +291,9 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
                 {
                     return;
                 }
-                if (response.TimeoutSeconds is null || response.DockerCliPath is null)
+                if (response.TimeoutSeconds is null || CanChooseExecutable != (response.DockerCliPath is not null))
                 {
-                    SetProtocolError("GetSettings response omitted settings fields.");
+                    SetProtocolError("GetSettings returned unexpected settings fields.");
                     SetLoadState(DockerSettingsLoadState.Error);
                     return;
                 }
@@ -301,7 +306,7 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
                 if (settingsRevision == _settingsRevision)
                 {
                     ApplyTimeoutSeconds(response.TimeoutSeconds, timeoutRevision);
-                    ApplyDockerCliPath(response.DockerCliPath, pathRevision);
+                    if (response.DockerCliPath is { } path) ApplyDockerCliPath(path, pathRevision);
                 }
                 if (_requests.IsCurrent(imageRequest))
                 {
@@ -408,7 +413,7 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
 
             bool CanApply() => _imageSequence == sequence && _requests.WhenIdle.IsCompleted;
             var response = await RunOperationAsync(
-                "GetSettings", token => ReadCatalogAsync(_presentationClient.GetSettingsAsync(token), token),
+                "GetSettings", ReadSettingsAsync,
                 token, showBusy: false, CanApply).ConfigureAwait(false);
             var superseded = false;
             await InvokePresentationAsync(() =>

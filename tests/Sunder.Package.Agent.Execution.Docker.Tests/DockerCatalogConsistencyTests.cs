@@ -277,9 +277,79 @@ public sealed class DockerCatalogConsistencyTests : IDisposable
         Assert.Equal(string.Empty, saved.DockerCliPath);
         Assert.Equal(path, await context.Settings.GetStoredValueAsync(DockerCli.ExecutablePathConfigurationKey));
 
+        var portable = await service.SaveTimeoutAsync("419");
+        Assert.True(portable.Success);
+        Assert.Equal("419", portable.TimeoutSeconds);
+        Assert.Null(portable.DockerCliPath);
+        foreach (var invalid in new[] { null, "0", "86401", path })
+        {
+            var rejected = await service.SaveTimeoutAsync(invalid);
+            Assert.False(rejected.Success);
+            Assert.Null(rejected.DockerCliPath);
+            Assert.Equal("docker.timeout.invalid", rejected.Error?.Code);
+        }
+        Assert.Equal("419", await context.Settings.GetStoredValueAsync(DockerExecutionConfiguration.TimeoutKey));
+        Assert.Equal(path, await context.Settings.GetStoredValueAsync(DockerCli.ExecutablePathConfigurationKey));
+
         Assert.True((await service.SaveSettingsAsync("418", "")).Success);
         Assert.Null(await context.Settings.GetStoredValueAsync(DockerCli.ExecutablePathConfigurationKey));
         Assert.Equal(0, runner.CallCount);
+    }
+
+    [Fact]
+    public async Task PortableCatalogAndCommandsExcludeHostPathsAndHistoricalCliDiagnostics()
+    {
+        const string diagnostic = "host-only-diagnostic";
+        const string first = "example/first:v1";
+        const string second = "example/second:v1";
+        var context = new CountingPackageContext(_root);
+        var path = Path.Combine(_root, diagnostic);
+        await context.Settings.SetValueAsync(DockerCli.ExecutablePathConfigurationKey, path);
+        var runner = new SequencedDockerCliRunner(context, 4);
+        var catalog = new DockerImageCatalogService(context, runner);
+        await catalog.SaveImagesAsync([new DockerImageDefinition(first, DockerImageStatus.Failed, null, path)]);
+        var service = new DockerExecutionPresentationService(context, runner, catalog);
+        var native = await ReadAsync(service.GetSettingsAsync());
+        Assert.Equal(path, native.DockerCliPath);
+        Assert.Equal(path, Assert.Single(native.Images!).LastMessage);
+
+        var portable = await ReadAsync(service.GetPortableSettingsAsync());
+        Assert.Equal(native.CatalogRevision, portable.CatalogRevision);
+        Assert.Equal(DockerImageStatus.Failed, Assert.Single(portable.Images!).Status);
+        var added = await ReadAsync(service.AddImageAsync(second));
+        Assert.Equal(2, added.Images!.Count);
+        runner.Calls[0].Response.SetResult(new(1, path, false, false));
+        var refreshed = await ReadAsync(service.RefreshImageAsync(second));
+        Assert.Equal(DockerImageStatus.NotPulled, refreshed.Images!.Single(image => image.ImageReference == second).Status);
+        Assert.Contains(diagnostic, (await catalog.ListImagesAsync()).Single(image => image.ImageReference == second).LastMessage);
+        foreach (var response in new[] { portable, added, refreshed, await ReadAsync(service.DeleteImageAsync(second)) })
+        {
+            Assert.True(response.Success);
+            Assert.Null(response.DockerCliPath);
+            Assert.DoesNotContain(diagnostic, JsonSerializer.Serialize(response));
+        }
+
+        runner.Calls[1].Response.SetResult(new(0, path, false, false));
+        runner.Calls[2].Response.SetResult(new(1, path, false, false));
+        runner.Calls[3].Response.SetException(new DockerExecutionDomainException("docker.cli.failed", path, isTransient: true));
+        var available = await service.TestDockerAsync();
+        Assert.True(available.Success);
+        Assert.DoesNotContain(diagnostic, available.Message);
+        foreach (var code in new[] { "docker.command.failed", "docker.cli.failed" })
+        {
+            var failed = await service.TestDockerAsync();
+            Assert.False(failed.Success);
+            Assert.Equal(code, failed.Error!.Code);
+            Assert.True(failed.Error.IsTransient);
+            Assert.False(string.IsNullOrEmpty(failed.Error.CorrelationId));
+            Assert.DoesNotContain(diagnostic, JsonSerializer.Serialize(failed));
+        }
+    }
+
+    private static async Task<DockerExecutionOperationResponse> ReadAsync(ValueTask<SunderContent> pending)
+    {
+        await using var content = await pending;
+        return await DockerPresentationContent.ReadAsync(content, default);
     }
 
     [Fact]
@@ -328,12 +398,6 @@ public sealed class DockerCatalogConsistencyTests : IDisposable
         Assert.Equal("example/agent:v1", runner.Calls[0].Reference);
         await new DockerPackageStorageValidation(context).StopAsync(token);
         Assert.False(await watch.MoveNextAsync());
-
-        static async Task<DockerExecutionOperationResponse> ReadAsync(ValueTask<SunderContent> pending)
-        {
-            await using var content = await pending;
-            return await DockerPresentationContent.ReadAsync(content, default);
-        }
     }
 
     [Fact]

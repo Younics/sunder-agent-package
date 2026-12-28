@@ -51,7 +51,8 @@ public partial class LocalExecutionSettingsView : UserControl, IDisposable
 
     private void OnChooseShellExecutableClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
-        if (sender is not Control { DataContext: LocalShellRowViewModel shell } || !shell.CanEdit)
+        if (DataContext is not LocalExecutionSettingsViewModel { CanManageShells: true }
+            || sender is not Control { DataContext: LocalShellRowViewModel shell } || !shell.CanEdit)
         {
             return;
         }

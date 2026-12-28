@@ -76,6 +76,13 @@ to its own Worker and no longer requires `background-processes.v1`. The
 catalog reports active pull IDs and an opaque change token. The Worker
 retains `background-services.v1` and owns the queue through shutdown.
 
+Paired Local settings use `get-timeout` and `save-settings`. Docker uses
+`get-portable-settings` and `save-timeout` alongside its image operations
+and availability check. Neither presentation selects generic settings keys.
+The Host denies native settings reads, shell catalog edits and Docker CLI
+selection. Portable Docker responses omit the executable and replace stored
+diagnostics with status messages, including for unrelated catalog entries.
+
 The private Browser service adds `observe-tabs` and `stop-action` for paired
 views. Multiple observers can see the current tab titles and addresses with
 queries and fragments removed. The native Desktop owns the single `watch`

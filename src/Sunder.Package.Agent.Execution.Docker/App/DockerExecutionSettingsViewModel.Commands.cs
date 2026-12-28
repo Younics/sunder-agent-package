@@ -227,10 +227,11 @@ public sealed partial class DockerExecutionSettingsViewModel
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _lifetime.Token);
-        // A timeout-only edit must not replay an old executable selection.
         var dockerCliPath = CanChooseExecutable ? DockerCliPath.Trim() : null;
         var response = await RunOperationAsync("SaveSettings",
-            token => _presentationClient.SaveSettingsAsync(timeoutSeconds.ToString(), dockerCliPath, token),
+            token => dockerCliPath is null
+                ? _presentationClient.SaveTimeoutAsync(timeoutSeconds.ToString(), token)
+                : _presentationClient.SaveSettingsAsync(timeoutSeconds.ToString(), dockerCliPath, token),
             linkedCancellation.Token,
             showBusy: true).ConfigureAwait(false);
         if (response is null)
@@ -240,14 +241,14 @@ public sealed partial class DockerExecutionSettingsViewModel
 
         await InvokePresentationAsync(() =>
         {
-            if (response.TimeoutSeconds is null || response.DockerCliPath is null)
+            if (response.TimeoutSeconds is null || CanChooseExecutable != (response.DockerCliPath is not null))
             {
-                SetProtocolError("SaveSettings response omitted required fields.");
+                SetProtocolError("SaveSettings returned unexpected settings fields.");
                 return;
             }
 
             ApplyTimeoutSeconds(response.TimeoutSeconds, timeoutRevision);
-            ApplyDockerCliPath(response.DockerCliPath, pathRevision);
+            if (response.DockerCliPath is { } path) ApplyDockerCliPath(path, pathRevision);
             AdvanceSettingsAuthority();
             ClearRuntimeError();
             StatusText = response.Message ?? "Docker execution settings saved.";

@@ -155,7 +155,11 @@ A path migrator runs only when the Agent workspace has no current paths. `GetLeg
 
 ### Local Execution
 
-The Local custom settings view is hydrated through the hosted navigation-preparation lifecycle before it becomes visible or interactive. Detected shells are read-only and separate from revisioned custom shells. Custom-shell saves carry the catalog revision, reconcile by shell id, and preserve newer field edits, drafts, and selection when a refresh or save response arrives late.
+Open **Local execution** on any connected client to change the default command
+timeout (1–86,400 seconds). Paired clients read just the timeout. To see detected
+shells or choose a custom executable, open settings on the Host computer.
+
+The native settings view loads before it becomes interactive. Detected shells are read-only and separate from revisioned custom shells. Custom-shell saves carry the catalog revision, reconcile by shell id, and preserve newer field edits, drafts, and selection when a refresh or save response arrives late.
 
 Local structured file operations use an operation-owned secure root. Linux uses `openat2` with no-link, no-magic-link, beneath, and no-cross-device resolution plus descriptor-relative mutation. macOS uses `openat` with `O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC`, descriptor-relative mutation, `fstat`, and `st_dev` checks. Unsupported Unix ABIs and Linux kernels without the required `openat2` guarantees fail closed. Windows opens the local drive root with `CreateFileW`, then uses parent-handle-relative `NtCreateFile`, handle-relative enumeration, identity-validated content handles and exact-object deletion quarantine.
 
@@ -192,7 +196,12 @@ These guarantees apply to structured Files read/list/write/delete/search and Loc
 
 ### Docker Execution
 
-The Docker custom settings view hydrates image catalog, command timeout, and CLI path as one required Runtime snapshot before first presentation. Image add/delete are serialized single-document commits with a monotonically increasing catalog revision; listing is read-only and malformed, old, or future catalog documents are preserved and surfaced. New image references require an explicit tag, including `latest`, or a full sha256 digest; tagless references are accepted only for existing schema-3 entries explicitly marked `NeedsAttention`. Before launch, Docker resolves the selected reference to a complete local sha256 image ID and runs with `--pull never`.
+Docker settings show the image catalog, active pulls and command timeout.
+The native view on the Host computer also loads the Docker CLI path. Paired
+clients receive status messages in place of raw Docker output. Check the
+logs on the Host for diagnostics.
+
+Image add/delete are serialized single-document commits with a monotonically increasing catalog revision; listing is read-only and malformed, old, or future catalog documents are preserved and surfaced. New image references require an explicit tag, including `latest`, or a full sha256 digest; tagless references are accepted only for existing schema-3 entries explicitly marked `NeedsAttention`. Before launch, Docker resolves the selected reference to a complete local sha256 image ID and runs with `--pull never`.
 
 **Pull Selected** adds a configured image to the Docker Worker’s queue. Closing
 the settings view or disconnecting leaves the pull running. Reopen settings on

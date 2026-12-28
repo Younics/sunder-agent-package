@@ -395,6 +395,12 @@ public sealed class DockerSettingsRaceTests
         public ValueTask<SunderContent> GetSettingsAsync(CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
+        public ValueTask<SunderContent> GetPortableSettingsAsync(CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Native settings must include the executable.");
+
+        public ValueTask<DockerExecutionOperationResponse> SaveTimeoutAsync(string? timeoutSeconds, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Native settings save the executable and timeout together.");
+
         public ValueTask<SunderContent> AddImageAsync(string? imageReference, CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
