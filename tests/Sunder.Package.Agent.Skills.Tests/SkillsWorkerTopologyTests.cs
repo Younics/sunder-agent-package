@@ -195,6 +195,8 @@ public sealed class SkillsWorkerTopologyTests
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
         public ValueTask<SunderContent> PreviewTransferAsync(string transferId, CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
+        public ValueTask<SunderContent> PreviewFileAsync(SunderContent file, CancellationToken cancellationToken = default)
+            => QueryAsync(cancellationToken);
         public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
             => QueryAsync(cancellationToken);
         public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)

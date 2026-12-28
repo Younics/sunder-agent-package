@@ -38,7 +38,10 @@ internal sealed partial class SkillAppRuntimeGateway :
     IAsyncDisposable
 {
     private readonly ISkillsManagementService _client;
+#if !SUNDER_BROWSER
     private readonly IPackageContext _context;
+#endif
+    private readonly Task _pendingTransferCleanupTask = Task.CompletedTask;
     private readonly ILogger<SkillAppRuntimeGateway> _logger;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly OwnerStreamObserver _observer;
@@ -49,9 +52,11 @@ internal sealed partial class SkillAppRuntimeGateway :
     public SkillAppRuntimeGateway(ISkillsManagementService client, IPackageContext context)
     {
         _client = client;
-        _context = context;
         _logger = context.Logging.LoggerFactory.CreateLogger<SkillAppRuntimeGateway>();
+#if !SUNDER_BROWSER
+        _context = context;
         _pendingTransferCleanupTask = CleanupPendingTransfersAsync();
+#endif
         _observer = new OwnerStreamObserver(LogObservationRetry);
         _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
     }
@@ -75,6 +80,16 @@ internal sealed partial class SkillAppRuntimeGateway :
     public Task<ImportPreview> PreviewCommonAsync(CancellationToken cancellationToken = default)
         => ReadPreviewAsync(_client.PreviewCommonAsync(cancellationToken), cancellationToken);
 
+    public async Task<ImportPreview> PreviewFileAsync(string name, Stream source, CancellationToken cancellationToken)
+    {
+        await using var file = await SkillFileContent.CreateAsync(name, source, cancellationToken).ConfigureAwait(false);
+        return await ReadPreviewAsync(_client.PreviewFileAsync(file, cancellationToken), cancellationToken);
+    }
+
+#if SUNDER_BROWSER
+    public Task<ImportPreview> PreviewLocalAsync(string folderPath, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Choose SKILL.md or a ZIP file on this device.");
+#else
     public async Task<ImportPreview> PreviewLocalAsync(
         string folderPath,
         CancellationToken cancellationToken = default)
@@ -139,6 +154,7 @@ internal sealed partial class SkillAppRuntimeGateway :
             }
         }
     }
+#endif
 
     public async Task DeleteAsync(string skillId, CancellationToken cancellationToken = default)
         => await _client.DeleteAsync(skillId, cancellationToken).ConfigureAwait(false);
@@ -160,6 +176,7 @@ internal sealed partial class SkillAppRuntimeGateway :
         return projection.Skills.Where(skill => importedIds.Contains(skill.SkillId)).ToArray();
     }
 
+#if !SUNDER_BROWSER
     private static async Task CreateBoundedArchiveAsync(
         string folderPath,
         string archivePath,
@@ -195,6 +212,7 @@ internal sealed partial class SkillAppRuntimeGateway :
         await using var stream = File.OpenRead(path);
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
     }
+#endif
 
     public void Dispose()
     {
@@ -269,6 +287,10 @@ internal sealed partial class SkillRuntimeHandler(
         => ProjectAsync(async () => new([], [], await PreviewTransferCoreAsync(Require(transferId), token).ConfigureAwait(false)));
 
     [SunderMethod(Errors = ["skills.owner.operation-failed"])]
+    public ValueTask<SunderContent> PreviewFileAsync(SunderContent file, CancellationToken token = default)
+        => ProjectAsync(async () => new([], [], await PreviewFileCoreAsync(file, token).ConfigureAwait(false)));
+
+    [SunderMethod(Errors = ["skills.owner.operation-failed"])]
     public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token = default)
         => ProjectAsync(async () =>
         {
@@ -327,6 +349,49 @@ internal sealed partial class SkillRuntimeHandler(
         finally { store.SkillsChanged -= Changed; channel.Writer.TryComplete(); }
     }
 
+    private async Task<ImportPreview> PreviewFileCoreAsync(SunderContent file, CancellationToken token)
+    {
+        var scan = importer.BeginTransfer(token);
+        await OrphanedTransferCleanup.WaitAsync(token).ConfigureAwait(false);
+        var root = context.Storage.RoleLocalWorkspace.GetLocalPath($"skill-transfer/{scan:N}");
+        try
+        {
+            await StageFileAsync(file, root, token).ConfigureAwait(false);
+            return await importer.PreviewTransferAsync(scan, root, token,
+                file.MediaType == SkillFileContent.Zip ? "ZIP archive" : "SKILL.md").ConfigureAwait(false);
+        }
+        finally
+        {
+            await DeleteTransferPathAsync(root, isDirectory: true).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task StageFileAsync(SunderContent file, string root, CancellationToken token)
+    {
+        try
+        {
+            var bytes = await SkillFileContent.ReadAsync(file, token).ConfigureAwait(false);
+            if (file.MediaType == SkillFileContent.Zip)
+            {
+                using var input = new MemoryStream(bytes, writable: false);
+                using var archive = new ZipArchive(input, ZipArchiveMode.Read);
+                await ExtractBoundedArchiveAsync(archive, root, token).ConfigureAwait(false);
+                return;
+            }
+
+            Directory.CreateDirectory(root);
+            using var writer = BoundedImportIO.OpenTreeWriter(root);
+            await using (var target = writer.CreateFile("SKILL.md"))
+                await target.WriteAsync(bytes, token).ConfigureAwait(false);
+            writer.Complete();
+        }
+        catch (Exception error) when (SkillImportOperationException.IsSourceFailure(error)
+            || error is ArgumentException or NotSupportedException)
+        {
+            throw new SkillOwnerOperationException("The selected skill file could not be imported.", error);
+        }
+    }
+
     private async Task<ImportPreview> PreviewTransferCoreAsync(
         string transferId,
         CancellationToken cancellationToken)
@@ -378,8 +443,8 @@ internal sealed partial class SkillRuntimeHandler(
                     throw new SkillOwnerOperationException("The skill transfer failed integrity validation.");
                 }
 
-                await ExtractBoundedArchiveAsync(archivePath, stagingRoot, cancellationToken)
-                    .ConfigureAwait(false);
+                using (var verified = ZipFile.OpenRead(archivePath))
+                    await ExtractBoundedArchiveAsync(verified, stagingRoot, cancellationToken).ConfigureAwait(false);
                 return await importer.PreviewTransferAsync(scan, stagingRoot, cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -395,7 +460,7 @@ internal sealed partial class SkillRuntimeHandler(
     }
 
     private static async Task ExtractBoundedArchiveAsync(
-        string archivePath,
+        ZipArchive archive,
         string destination,
         CancellationToken cancellationToken)
     {
@@ -403,7 +468,6 @@ internal sealed partial class SkillRuntimeHandler(
         Directory.CreateDirectory(destination);
         BoundedImportIO.ValidateDirectoryPath(destination);
         var destinationRoot = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
-        using var archive = ZipFile.OpenRead(archivePath);
         if (archive.Entries.Count > SkillTransferLimits.MaxFiles)
         {
             throw new SkillOwnerOperationException("The skill transfer contains too many files.");
@@ -542,7 +606,10 @@ internal sealed partial class SkillRuntimeHandler(
             : StringComparison.Ordinal;
 
     private SkillProjection Project(IReadOnlyList<string> importedIds)
-        => new(store.ListSkills(), importedIds);
+        // Folder provenance belongs to the Worker. The App needs only
+        // the package-relative installation path and public GitHub links.
+        => new(store.ListSkills().Select(skill => skill with { SourceUri = SkillImportService.PublicSourceUri(skill) })
+            .ToArray(), importedIds);
 
     private static string Require(string? value)
         => string.IsNullOrWhiteSpace(value)

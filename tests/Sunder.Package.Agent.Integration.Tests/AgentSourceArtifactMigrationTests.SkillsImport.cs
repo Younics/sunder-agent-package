@@ -32,6 +32,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("domain", error.GetProperty("kind").GetString());
             Assert.Equal("skills.owner.operation-failed", error.GetProperty("code").GetString());
             Assert.Contains("Could not discover skills", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(root, error.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("denied/SKILL.md", error.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Empty(worker.ProviderFaults);
 
             await worker.Invoke("skills.management", "skills-management", "query", new { });
@@ -77,6 +79,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await worker.Invoke("skills.management", "skills-management", "apply-import",
                 new { id = preview.GetProperty("id").GetGuid(), indexes = new[] { 0 } });
             var projection = worker.RegisteredContent[1];
+            Assert.DoesNotContain(root, projection.GetRawText(), StringComparison.Ordinal);
             Assert.Equal("first", Assert.Single(projection.GetProperty("importedSkillIds").EnumerateArray()).GetString());
             var installed = Path.Combine(root, "workspace/skills/first");
             foreach (var file in Directory.EnumerateFiles(installed, "*", SearchOption.AllDirectories))
@@ -87,6 +90,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             }
             await worker.Invoke("skills.management", "skills-management", "query", new { });
             Assert.Equal(3, worker.RegisteredContent.Count);
+            Assert.DoesNotContain(root, worker.RegisteredContent[2].GetRawText(), StringComparison.Ordinal);
             Assert.Empty(worker.ProviderFaults);
             await worker.Shutdown();
         }

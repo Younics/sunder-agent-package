@@ -1,4 +1,4 @@
-#if SUNDER_SKILLS_APP
+#if SUNDER_SKILLS_APP && !SUNDER_BROWSER
 using Microsoft.Extensions.Logging;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
@@ -7,7 +7,6 @@ internal sealed partial class SkillAppRuntimeGateway
 {
     private const string TransferCleanupKeyPrefix = "skills.transfer-cleanup.v1.";
     private const int MaximumPendingTransferCleanups = 64;
-    private readonly Task _pendingTransferCleanupTask;
 
     internal Task PendingTransferCleanup => _pendingTransferCleanupTask;
 

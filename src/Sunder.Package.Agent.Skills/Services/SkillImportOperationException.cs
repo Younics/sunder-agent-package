@@ -8,8 +8,7 @@ internal sealed class SkillImportOperationException(
     string phase,
     string sourcePath,
     Exception cause)
-    : SkillOwnerOperationException(
-        $"Could not {phase} '{SafeText(sourcePath, 160)}': {SafeText(cause.Message, 200)}", cause)
+    : SkillOwnerOperationException($"Could not {phase}. Check the skill files and access on the Host.", cause)
 {
     public string Phase { get; } = phase;
     public string SourcePath { get; } = SafeText(sourcePath, 512);

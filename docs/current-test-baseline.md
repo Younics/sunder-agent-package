@@ -156,13 +156,22 @@ out of their update plans, including Files and Web, which have no App target.
 
 Skills and MCP replace the immediate manual import operations in their private
 services with `preview-common` and source-specific previews (`preview-git-hub`,
-`preview-transfer` or `preview-document`). A preview contains display metadata
+`preview-transfer`, `preview-file` or `preview-document`). A preview contains display metadata
 and a single-use ID. Only `apply-import` can commit the selected indices from
 that review. `discard-import` is idempotent. The Worker expires a pending review
 after 15 minutes and rechecks existing entries before replacement. MCP parses
 uploaded documents in memory, so it no longer requires `role-local-workspace.v1`.
 Sunder-managed MCP synchronization remains separate. No public API or provider
 audience changes.
+
+Paired Skills views use `preview-file` for SKILL.md (1 MiB) or a ZIP (8 MiB)
+selected on the client. The Worker checks the declared length and hash, then
+uses the same bounded archive extraction, staging and review as native imports.
+The native Desktop folder picker retains `preview-transfer` and its cleanup
+journal. Both App compilations declare the native storage requirements, while
+the Browser target selects only the eight other Skills owner methods and no
+settings. Common folders are on the Host. Their absolute paths stay out of
+the review, installed list and error response.
 
 No Agent App or Worker role requires `system-permissions.v1`. Local Execution
 settings cover shell configuration and timeouts. macOS decides access when a
