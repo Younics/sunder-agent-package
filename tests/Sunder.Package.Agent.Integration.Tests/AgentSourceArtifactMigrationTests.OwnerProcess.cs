@@ -65,7 +65,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 if (compact) Assert.Empty(transcript.GetProperty("compact").GetProperty("entries").EnumerateArray());
             }
             var compactPage = await restarted.Invoke("agent.owner.runtime", "agent-runtime", "compact-transcript-page",
-                JsonSerializer.SerializeToElement(new AgentCompactTranscriptRequest(sessionId, AgentCompactTranscriptDirection.Recent, 10),
+                JsonSerializer.SerializeToElement(new AgentOwnerCompactTranscriptRequest(
+                    new(sessionId, AgentCompactTranscriptDirection.Recent, 10)),
                     CurrentPrivateRpcDescriptors.OwnerJson));
             Assert.Empty(compactPage.GetProperty("entries").EnumerateArray());
             await restarted.Shutdown();
