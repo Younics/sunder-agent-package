@@ -197,6 +197,35 @@ public sealed class ChatSelectionStateTests
         Assert.Single(events);
     }
 
+    [Theory]
+    [InlineData(0)] // stale revision
+    [InlineData(1)] // unchanged preference
+    public async Task PreferenceUpdate_CancellationDuringLoadPrecedesEarlyReply(long revision)
+    {
+        using var caller = new CancellationTokenSource();
+        var state = new CancelAfterReadStore(caller);
+        var saved = await new AgentChatPreferencesStore(state, "one")
+            .UpdateAsync(new("one", 0, SendOnEnter: false), default);
+        var events = new List<WorkerRuntime.AgentChatPreferences?>();
+        var owner = new AgentChatPreferencesStore(state, "one", events.Add);
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            owner.UpdateAsync(new("one", revision, SendOnEnter: false), caller.Token).AsTask());
+        Assert.Equal(caller.Token, error.CancellationToken);
+        Assert.Equal(saved, await owner.ReadAsync(new(), default));
+        Assert.Empty(events);
+    }
+
+    private sealed class CancelAfterReadStore(CancellationTokenSource caller) : InMemoryPackageKeyValueStore, IPackageKeyValueStore
+    {
+        async Task<string?> IPackageKeyValueStore.GetValueAsync(string key, CancellationToken cancellationToken)
+        {
+            var result = await GetValueAsync(key, cancellationToken);
+            if (cancellationToken == caller.Token) caller.Cancel();
+            return result;
+        }
+    }
+
     private sealed class LostWriteReplyStore : InMemoryPackageKeyValueStore, IPackageKeyValueStore
     {
         async Task IPackageKeyValueStore.SetValueAsync(string key, string value, CancellationToken cancellationToken)
