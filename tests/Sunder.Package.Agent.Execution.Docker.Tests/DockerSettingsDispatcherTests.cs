@@ -32,7 +32,7 @@ public sealed class DockerSettingsDispatcherTests
             new DockerImageDefinition("example:latest", DockerImageStatus.Failed, null, "pull failed"),
             catalogRevision: 2));
         var publicationThread = await published.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
 
         Assert.NotEqual(workerThread, publicationThread);
         Assert.Equal(dispatcher.ThreadId, publicationThread);
@@ -57,7 +57,7 @@ public sealed class DockerSettingsDispatcherTests
             Images: [Image(DockerImageStatus.Ready)],
             CatalogRevision: null));
         var publicationThread = await published.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
 
         Assert.NotEqual(workerThread, publicationThread);
         Assert.Equal(dispatcher.ThreadId, publicationThread);
@@ -79,7 +79,7 @@ public sealed class DockerSettingsDispatcherTests
         await runtime.Requests[1].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[1].Response.TrySetException(new IOException("private catalog failure"));
         var publicationThread = await published.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
 
         Assert.NotEqual(workerThread, publicationThread);
         Assert.Equal(dispatcher.ThreadId, publicationThread);
@@ -112,7 +112,7 @@ public sealed class DockerSettingsDispatcherTests
         var changed = ObservePropertyThread(row, nameof(row.StatusText));
         runtime.Requests[2].Response.SetResult(active with { Pulls = [active.Pulls![0] with { Queued = false }] });
         await changed.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
         Assert.Equal("Pulling", row.StatusText);
         Assert.Equal("417", viewModel.TimeoutSeconds);
         Assert.True(viewModel.CanCancelPull);
@@ -152,7 +152,7 @@ public sealed class DockerSettingsDispatcherTests
         var changed = ObservePropertyThread(row, nameof(row.Status));
         runtime.Requests[3].Response.SetResult(SettingsResponse(Image(DockerImageStatus.Ready), 3));
         await changed.WaitAsync(token);
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
         Assert.Equal("Ready", row.StatusText);
         Assert.Same(row, viewModel.SelectedImage);
     }
@@ -286,11 +286,21 @@ public sealed class DockerSettingsDispatcherTests
         }
 
         private readonly TaskCompletionSource<Guid> _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _refreshed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task WaitForRefreshAsync() => _refreshed.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         public async IAsyncEnumerable<Guid> WatchImagesAsync(
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            yield return await _changed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // A property change can precede the refresh's final dispatch. The
+            // reader advances or disposes this iterator only after that work.
+            if (!_refreshed.Task.IsCompleted)
+            {
+                var version = await _changed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try { yield return version; }
+                finally { _refreshed.TrySetResult(); }
+            }
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
@@ -365,8 +375,6 @@ public sealed class DockerSettingsDispatcherTests
             _queue.Add(new WorkItem(action, completion));
             return completion.Task;
         }
-
-        public Task WaitForIdleAsync() => InvokeAsync(() => { });
 
         private void Run()
         {
