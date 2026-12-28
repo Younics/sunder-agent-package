@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <SunderSdkCapability Include="docker-environment.v1" Condition="'$(SunderPackageCompilationRole)' == 'worker'" />
+    <SunderBrowserStackProvider Include="docker.stack" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:add-image" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:cancel-pull" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:delete-image" />

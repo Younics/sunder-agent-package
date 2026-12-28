@@ -22,6 +22,8 @@ internal sealed partial class SubagentStackContributor(
     private const string DetailInstructions = "instructions";
     private const string DetailProvider = "provider";
     private const string DetailModel = "model";
+    private const string DetailCapabilities = "capabilities";
+    private const string DetailModelSettings = "model-settings";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly HashSet<string> CoordinatedFamilyPackageIds = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -299,9 +301,29 @@ internal sealed partial class SubagentStackContributor(
                 DetailId: DetailModel));
         }
 
-        return details.Count == 0
-            ? [new StackExportItemDetail("Subagent settings", "No additional subagent content", StackValueSensitivity.Public)]
-            : details;
+        if (subagent.SelectableCapabilityAssignments is { Count: > 0 } assignments)
+        {
+            details.Add(new StackExportItemDetail(
+                "Capability assignments",
+                JsonSerializer.Serialize(assignments, JsonOptions),
+                StackValueSensitivity.Public,
+                ValueWhenExcluded: "Not exported",
+                DetailId: DetailCapabilities,
+                IsEditable: false));
+        }
+
+        if (!string.IsNullOrWhiteSpace(subagent.ChatModelSettingsJson))
+        {
+            details.Add(new StackExportItemDetail(
+                "Model settings",
+                subagent.ChatModelSettingsJson,
+                StackValueSensitivity.Public,
+                ValueWhenExcluded: "Not exported",
+                DetailId: DetailModelSettings,
+                IsEditable: false));
+        }
+
+        return details;
     }
 
     private static bool TryReadPayload(StackFragmentImport fragment, ICollection<string> warnings, out SubagentStackPayload? payload)
@@ -377,15 +399,23 @@ internal sealed partial class SubagentStackContributor(
         string? ChatModelSettingsJson)
     {
         public static SubagentStackPayload FromSubagent(SubagentRecord subagent, StackExportRequest request)
-            => new(
-                subagent.SubagentId,
+        {
+            var id = subagent.SubagentId;
+            var useDefaults = request.GetItemSelection(id)?.Details is not { Count: > 0 };
+            bool Include(string field) => request.IsDetailSelected(id, field, defaultSelected: useDefaults);
+            string? Text(string field, string? value) => Include(field)
+                ? request.GetDetailValue(id, field, value ?? string.Empty, defaultSelected: useDefaults) : null;
+            var model = Include(DetailProvider) && Include(DetailModel);
+            return new(
+                id,
                 subagent.DisplayName,
-                request.IsDetailSelected(subagent.SubagentId, DetailDescription, defaultSelected: true) ? request.GetDetailValue(subagent.SubagentId, DetailDescription, subagent.Description ?? string.Empty, defaultSelected: true) : null,
-                request.IsDetailSelected(subagent.SubagentId, DetailInstructions, defaultSelected: true) ? request.GetDetailValue(subagent.SubagentId, DetailInstructions, subagent.Instructions ?? string.Empty, defaultSelected: true) : null,
-                request.IsDetailSelected(subagent.SubagentId, DetailProvider, defaultSelected: true) && request.IsDetailSelected(subagent.SubagentId, DetailModel, defaultSelected: true) ? subagent.ChatProviderId : null,
-                request.IsDetailSelected(subagent.SubagentId, DetailProvider, defaultSelected: true) && request.IsDetailSelected(subagent.SubagentId, DetailModel, defaultSelected: true) ? subagent.ChatModelId : null,
-                subagent.SelectableCapabilityAssignments,
-                request.IsDetailSelected(subagent.SubagentId, DetailModel, defaultSelected: true) ? subagent.ChatModelSettingsJson : null);
+                Text(DetailDescription, subagent.Description),
+                Text(DetailInstructions, subagent.Instructions),
+                model ? subagent.ChatProviderId : null,
+                model ? subagent.ChatModelId : null,
+                Include(DetailCapabilities) ? subagent.SelectableCapabilityAssignments : [],
+                model && Include(DetailModelSettings) ? subagent.ChatModelSettingsJson : null);
+        }
 
         public SubagentRecord ToSubagent()
         {

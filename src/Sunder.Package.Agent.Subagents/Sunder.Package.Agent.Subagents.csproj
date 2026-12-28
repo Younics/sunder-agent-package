@@ -13,6 +13,7 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderBrowserStackProvider Include="subagents.stack" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:activity-members" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:around-turn" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:changes" />

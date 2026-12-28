@@ -51,14 +51,17 @@ internal sealed partial class DockerImageStackContributor(
         StackExportRequest request,
         CancellationToken cancellationToken = default)
     {
-        if (!request.IsItemSelected(ItemId))
+        if (request.GetItemSelection(ItemId) is not { } selection)
         {
             return new StackExportContribution([], [], []);
         }
 
+        // Once a client has reviewed individual references, a new catalog
+        // entry must wait for its own review. Item-only exports keep defaults.
+        var useDefaults = selection.Details is not { Count: > 0 };
         var selectedReferences = (await imageCatalog.ListImagesAsync(cancellationToken))
             .Select(image => image.ImageReference)
-            .Where(reference => request.IsDetailSelected(ItemId, reference, defaultSelected: true))
+            .Where(reference => request.IsDetailSelected(ItemId, reference, defaultSelected: useDefaults))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(reference => reference, StringComparer.OrdinalIgnoreCase)
             .ToArray();

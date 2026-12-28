@@ -150,6 +150,22 @@ public sealed class CurrentCompatibilityTests
     }
 
     [Fact]
+    public void PairedStacks_SelectOnlyReviewedRuntimeContributors()
+    {
+        foreach (var package in CurrentContractInventory.Packages)
+        {
+            var project = XDocument.Load(Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.ProjectPath));
+            string[] expected = package.Key switch
+            {
+                "agent-execution-docker" => ["docker.stack"],
+                "agent-subagents" => ["subagents.stack"],
+                _ => [],
+            };
+            Assert.Equal(expected, project.Descendants("SunderBrowserStackProvider").Select(item => item.Attribute("Include")!.Value));
+        }
+    }
+
+    [Fact]
     public void CurrentOutputs_MatchReviewedContractsProvidersPoliciesAuthoritiesAndCapabilities()
     {
         var root = RegressionTestRpcDescriptors.RepositoryRoot;

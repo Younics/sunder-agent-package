@@ -54,6 +54,27 @@ public sealed class SubagentStackContributorTests
             Assert.Equal("1.1.0", requirement.MinimumVersion);
             Assert.Contains("Focus on bugs", fragment.JsonPayload, StringComparison.Ordinal);
             Assert.Contains("gpt-5.5", fragment.JsonPayload, StringComparison.Ordinal);
+            Assert.Contains("temperature", fragment.JsonPayload, StringComparison.Ordinal);
+            Assert.Contains("skills", fragment.JsonPayload, StringComparison.Ordinal);
+
+            var details = item.Details!.Select(d => new StackExportDetailSelection(
+                d.DetailId!, d.DetailId is not ("capabilities" or "model-settings"))).ToArray();
+            Assert.Equal(2, details.Count(d => !d.IsSelected));
+            var selected = await contributor.ExportAsync(new StackExportRequest(
+                [new StackExportItemSelection(item.ItemId, details)]));
+            var json = Assert.Single(selected.Fragments).JsonPayload;
+            Assert.DoesNotContain("temperature", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("skills", json, StringComparison.Ordinal);
+            Assert.Contains("Focus on bugs", json, StringComparison.Ordinal);
+            Assert.Contains("gpt-5.5", json, StringComparison.Ordinal);
+
+            var limited = await contributor.ExportAsync(new StackExportRequest(
+                [new StackExportItemSelection(item.ItemId, [new StackExportDetailSelection("description")])]));
+            var limitedJson = Assert.Single(limited.Fragments).JsonPayload;
+            Assert.Contains("Reviews code changes", limitedJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("Focus on bugs", limitedJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("temperature", limitedJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("skills", limitedJson, StringComparison.Ordinal);
         }
         finally
         {

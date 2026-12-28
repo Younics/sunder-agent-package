@@ -194,6 +194,18 @@ separate single-use review. This review cannot confirm a native import or
 replace existing servers. A local user reviews the configuration and enables
 the server on the Host.
 
+With Stack management enabled for a paired device, the Host can export and
+apply Docker image references (`docker.stack`) and Subagent definitions
+(`subagents.stack`). Adding a reference leaves the image unpulled. A Subagent
+import saves a definition without running it. Capability assignments and model
+settings have separate export choices. Selecting a package requirement by
+itself includes no setup data.
+
+Other contributors still require the local Desktop. In particular, the MCP
+importer can enable servers, the Skills importer can fetch GitHub content,
+and workspace setup can resolve local paths. A Stack grant cannot call
+these providers or enable their setup through another package.
+
 No Agent App or Worker role requires `system-permissions.v1`. Local Execution
 settings cover shell configuration and timeouts. macOS decides access when a
 command runs.
