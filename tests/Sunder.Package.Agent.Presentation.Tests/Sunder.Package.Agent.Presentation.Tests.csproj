@@ -106,6 +106,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\Sunder.Package.Agent.Tools.Web\WebToolsConfiguration.cs" Link="TestSupport\WebToolsConfiguration.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Provider.OpenAI.Tests\FakePackageCallbackClient.cs" Link="TestSupport\FakePackageCallbackClient.cs" />
     <Compile Include="../Shared/Rendered/*.cs;../Shared/Presentation/*.cs;../Shared/Consumers/*.cs"
              Exclude="../Shared/Consumers/SubagentsWorkerAliases.cs" Link="TestSupport/%(Filename)%(Extension)" />
   </ItemGroup>

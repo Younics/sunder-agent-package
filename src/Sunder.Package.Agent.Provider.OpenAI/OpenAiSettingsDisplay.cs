@@ -15,6 +15,9 @@ internal sealed record OpenAiSettingsDisplay(OpenAiChatGptAccountOption[] Accoun
 
     internal static async Task<OpenAiSettingsDisplay> ReadAsync(IPackageContext context, CancellationToken token)
     {
+        // Paired views run in WebAssembly without raw package storage. The
+        // first refresh gets account labels and credential presence from the Worker.
+        if (OperatingSystem.IsBrowser()) return Empty;
         var json = await context.Storage.State.GetValueAsync(Key, token);
         if (json is null) return Empty;
         try
@@ -29,5 +32,7 @@ internal sealed record OpenAiSettingsDisplay(OpenAiChatGptAccountOption[] Accoun
     }
 
     internal Task SaveAsync(IPackageContext context, CancellationToken token)
-        => context.Storage.State.SetValueAsync(Key, JsonSerializer.Serialize(this), token);
+        => OperatingSystem.IsBrowser()
+            ? Task.CompletedTask
+            : context.Storage.State.SetValueAsync(Key, JsonSerializer.Serialize(this), token);
 }

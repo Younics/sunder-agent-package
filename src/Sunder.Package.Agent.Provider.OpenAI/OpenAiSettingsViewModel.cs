@@ -78,7 +78,8 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject, IPackage
     [ObservableProperty] private OpenAiChatGptAccountOption? _selectedAccount;
     public bool HasSavedAccounts => Accounts.Count != 0;
     public bool HasEligibleAccounts => EligibleAccounts.Count != 0;
-    public bool CanAuthorize => !_disposed && !IsBusy && IsSubscription && _callbackFlow.IsAvailable;
+    public bool SupportsSignIn => _callbackFlow.IsAvailable;
+    public bool CanAuthorize => !_disposed && !IsBusy && IsSubscription && SupportsSignIn;
     public bool CanConnectNew => CanAuthorize && !string.IsNullOrWhiteSpace(AppName);
     public string AuthorizationButtonLabel => IsAuthorizing ? "Waiting for ChatGPT…" : "Continue to ChatGPT";
 
@@ -107,8 +108,10 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject, IPackage
     partial void OnIsAuthorizingChanged(bool value) => OnPropertyChanged(nameof(AuthorizationButtonLabel));
     private void NotifyAuthorization()
     {
+        OnPropertyChanged(nameof(SupportsSignIn));
         OnPropertyChanged(nameof(CanAuthorize));
         OnPropertyChanged(nameof(CanConnectNew));
+        AddAccountCommand.NotifyCanExecuteChanged();
         AuthorizeCommand.NotifyCanExecuteChanged();
     }
 
@@ -350,10 +353,10 @@ public sealed partial class OpenAiSettingsViewModel : ObservableObject, IPackage
         return _display.HasKey == true;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanAuthorize))]
     private void AddAccount()
     {
-        if (IsAdding) return;
+        if (!CanAuthorize || IsAdding) return;
         CloseEditors();
         AppName = "Sunder";
         IsAdding = true;

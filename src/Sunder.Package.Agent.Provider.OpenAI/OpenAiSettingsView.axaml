@@ -24,8 +24,10 @@
             <WrapPanel ItemSpacing="{DynamicResource Sunder.Spacing.Medium}">
               <TextBlock Text="Saved accounts" VerticalAlignment="Center" IsVisible="{Binding HasSavedAccounts}" />
               <Button Classes="secondary-action" Content="Add new Account" Command="{Binding AddAccountCommand}"
-                      IsEnabled="{Binding !IsBusy}" />
+                      IsVisible="{Binding SupportsSignIn}" />
             </WrapPanel>
+            <TextBlock Classes="muted" IsVisible="{Binding !SupportsSignIn}" TextWrapping="Wrap"
+                       Text="To add or reconnect a ChatGPT account, open OpenAI settings in Sunder on the Host computer." />
             <ItemsControl ItemsSource="{Binding Accounts}" IsVisible="{Binding HasSavedAccounts}" IsEnabled="{Binding !IsBusy}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:OpenAiSettingsAccount">
@@ -42,9 +44,14 @@
                       </Panel>
                       <Panel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left">
                         <TextBlock Classes="muted" Text="{Binding Status}" VerticalAlignment="Center" IsVisible="{Binding !NeedsSignIn}" />
-                        <Button Content="Sign-in required" IsVisible="{Binding NeedsSignIn}"
-                                Command="{Binding $parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).AuthorizeCommand}"
-                                CommandParameter="{Binding Account}" />
+                        <Panel IsVisible="{Binding NeedsSignIn}">
+                          <TextBlock Classes="muted" Text="Sign-in required" VerticalAlignment="Center"
+                                     IsVisible="{Binding !$parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).SupportsSignIn}" />
+                          <Button Content="Sign-in required"
+                                  IsVisible="{Binding $parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).SupportsSignIn}"
+                                  Command="{Binding $parent[UserControl].((vm:OpenAiSettingsViewModel)DataContext).AuthorizeCommand}"
+                                  CommandParameter="{Binding Account}" />
+                        </Panel>
                       </Panel>
                     </p:ResponsiveGrid>
                     <Button Grid.Column="1" Content="×" VerticalAlignment="Center" AutomationProperties.Name="{Binding RemoveLabel}" ToolTip.Tip="{Binding RemoveLabel}"
