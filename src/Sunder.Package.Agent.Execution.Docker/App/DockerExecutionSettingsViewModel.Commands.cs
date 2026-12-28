@@ -1,6 +1,5 @@
 using CommunityToolkit.Mvvm.Input;
-using Microsoft.Extensions.Logging;
-using Sunder.Sdk.Abstractions;
+using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Execution.Docker;
 
@@ -36,7 +35,7 @@ public sealed partial class DockerExecutionSettingsViewModel
             await InvokePresentationAsync(() =>
             {
                 if (!_requests.IsCurrent(request)
-                    || !TryGetImageSnapshot(response, "AddImage", out var images, out var catalogRevision))
+                    || !ValidateImageSnapshot(response, "AddImage"))
                 {
                     return;
                 }
@@ -44,11 +43,7 @@ public sealed partial class DockerExecutionSettingsViewModel
                 {
                     NewImageReference = string.Empty;
                 }
-                ApplyImages(
-                    images,
-                    imageReference,
-                    selectionRevision);
-                _catalogRevision = catalogRevision;
+                ApplyImages(response, imageReference, selectionRevision);
                 ClearRuntimeError();
                 StatusText = response.Message ?? "Docker image added.";
             }).ConfigureAwait(false);
@@ -85,12 +80,11 @@ public sealed partial class DockerExecutionSettingsViewModel
             await InvokePresentationAsync(() =>
             {
                 if (!_requests.IsCurrent(request)
-                    || !TryGetImageSnapshot(response, "DeleteImage", out var images, out var catalogRevision))
+                    || !ValidateImageSnapshot(response, "DeleteImage"))
                 {
                     return;
                 }
-                ApplyImages(images, expectedSelectionRevision: selectionRevision);
-                _catalogRevision = catalogRevision;
+                ApplyImages(response, expectedSelectionRevision: selectionRevision);
                 ClearRuntimeError();
                 StatusText = response.Message ?? $"Deleted Docker image '{imageReference}'.";
             }).ConfigureAwait(false);
@@ -102,67 +96,34 @@ public sealed partial class DockerExecutionSettingsViewModel
     }
 
     [RelayCommand(CanExecute = nameof(CanPullSelectedImage))]
-    private void PullSelectedImage()
-    {
-        if (!CanPullSelectedImage || SelectedImage is null)
-        {
-            return;
-        }
+    private Task PullSelectedImageAsync()
+        => CanPullSelectedImage && SelectedImage is { } selected
+            ? ChangePullAsync("StartPull", token => _presentationClient.StartPullAsync(selected.ImageReference, token))
+            : Task.CompletedTask;
 
-        var selected = SelectedImage;
+    [RelayCommand(CanExecute = nameof(CanCancelPull))]
+    private Task CancelPullAsync()
+        => CanCancelPull && SelectedImage?.Pull is { } pull
+            ? ChangePullAsync("CancelPull", token => _presentationClient.CancelPullAsync(pull.Id, token))
+            : Task.CompletedTask;
+
+    private async Task ChangePullAsync(string operation, Func<CancellationToken, ValueTask<SunderContent>> invoke)
+    {
+        var request = _requests.Begin(ImageListChannel, _lifetime.Token);
         try
         {
-            if (!IsImagePullActive(selected.ImageReference))
+            var response = await RunOperationAsync(operation, token => ReadCatalogAsync(invoke(token), token),
+                request.CancellationToken, showBusy: true, () => _requests.IsCurrent(request)).ConfigureAwait(false);
+            if (response is null) return;
+            await InvokePresentationAsync(() =>
             {
-                var imageReference = selected.ImageReference;
-                _backgroundTaskQueue.Enqueue(new BackgroundTaskRequest(
-                    $"Pull Docker image {imageReference}",
-                    ImagePullGroupKey,
-                    BackgroundTaskIndicator.Settings,
-                    BackgroundTaskConcurrencyMode.SequentialWithinGroup,
-                    true,
-                    async context =>
-                    {
-                        context.ReportIndeterminate($"Pulling Docker image '{imageReference}'...");
-                        var response = await ReadCatalogAsync(
-                            _presentationClient.PullImageAsync(imageReference, context.CancellationToken),
-                            context.CancellationToken).ConfigureAwait(false);
-                        if (response.Error is not null)
-                        {
-                            throw new InvalidOperationException(FormatOperationError(response.Error));
-                        }
-                        if (!response.Success)
-                        {
-                            throw new InvalidOperationException("Docker image pull failed.");
-                        }
-
-                        context.ReportProgress(100, response.Message ?? "Docker image pull completed.");
-                    },
-                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        [ImageReferenceMetadataKey] = imageReference,
-                    }));
-            }
-
-            selected.MarkPulling();
-            NotifySelectedImageCommands();
-            _tasks.Run(_ => _imageRefresh.MarkDirty());
+                if (!_requests.IsCurrent(request) || !ValidateImageSnapshot(response, operation)) return;
+                ApplyImages(response, SelectedImage?.ImageReference);
+                ClearRuntimeError();
+                StatusText = response.Message ?? string.Empty;
+            }).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
-        {
-            var correlationId = Guid.NewGuid().ToString("N");
-            _logger?.LogError(
-                ex,
-                "Docker image pull could not be queued. CorrelationId: {CorrelationId}",
-                correlationId);
-            _tasks.Run(_ => _imageRefresh.MarkDirty());
-            RuntimeErrorCode = "docker.presentation.pull-queue-failed";
-            RuntimeCorrelationId = correlationId;
-            StatusText = FormatError(
-                "Docker image pull could not be queued.",
-                "docker.presentation.pull-queue-failed",
-                correlationId);
-        }
+        finally { _requests.Complete(request); }
     }
 
     [RelayCommand(CanExecute = nameof(CanUseSelectedImage))]
@@ -191,15 +152,11 @@ public sealed partial class DockerExecutionSettingsViewModel
             await InvokePresentationAsync(() =>
             {
                 if (!_requests.IsCurrent(request)
-                    || !TryGetImageSnapshot(response, "RefreshImage", out var images, out var catalogRevision))
+                    || !ValidateImageSnapshot(response, "RefreshImage"))
                 {
                     return;
                 }
-                ApplyImages(
-                    images,
-                    selected.ImageReference,
-                    selectionRevision);
-                _catalogRevision = catalogRevision;
+                ApplyImages(response, selected.ImageReference, selectionRevision);
                 ClearRuntimeError();
                 StatusText = response.Message ?? $"Refreshed Docker image '{selected.ImageReference}'.";
             }).ConfigureAwait(false);
@@ -235,12 +192,11 @@ public sealed partial class DockerExecutionSettingsViewModel
             await InvokePresentationAsync(() =>
             {
                 if (!_requests.IsCurrent(request)
-                    || !TryGetImageSnapshot(response, "RefreshImages", out var images, out var catalogRevision))
+                    || !ValidateImageSnapshot(response, "RefreshImages"))
                 {
                     return;
                 }
-                ApplyImages(images, selectedReference, selectionRevision);
-                _catalogRevision = catalogRevision;
+                ApplyImages(response, selectedReference, selectionRevision);
                 ClearRuntimeError();
                 StatusText = response.Message ?? "Docker image status refreshed.";
             }).ConfigureAwait(false);
@@ -271,7 +227,8 @@ public sealed partial class DockerExecutionSettingsViewModel
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _lifetime.Token);
-        var dockerCliPath = DockerCliPath.Trim();
+        // A timeout-only edit must not replay an old executable selection.
+        var dockerCliPath = CanChooseExecutable ? DockerCliPath.Trim() : null;
         var response = await RunOperationAsync("SaveSettings",
             token => _presentationClient.SaveSettingsAsync(timeoutSeconds.ToString(), dockerCliPath, token),
             linkedCancellation.Token,
@@ -325,7 +282,7 @@ public sealed partial class DockerExecutionSettingsViewModel
     [RelayCommand]
     private void ClearDockerCliPath()
     {
-        if (CanMutate)
+        if (CanMutate && CanChooseExecutable)
         {
             DockerCliPath = string.Empty;
         }
@@ -333,7 +290,7 @@ public sealed partial class DockerExecutionSettingsViewModel
 
     internal bool ApplySelectedDockerCliPath(string path)
     {
-        if (!IsReady || _disposed || path.Length is 0 or > 1024 || !Path.IsPathFullyQualified(path))
+        if (!CanChooseExecutable || !IsReady || _disposed || path.Length is 0 or > 1024 || !Path.IsPathFullyQualified(path))
         {
             return false;
         }

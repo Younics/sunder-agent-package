@@ -49,9 +49,21 @@ public sealed class DockerPresentationSourceMigrationTests
         var refreshed = await ReadAsync(AgentRoleBoundary.Call(client, "RefreshImageAsync", image, CancellationToken.None)!);
         Assert.Equal(DockerImageStatus.Ready, Assert.Single(refreshed.Images!).Status);
         Assert.True((await ReadAsync(AgentRoleBoundary.Call(client, "RefreshImagesAsync", CancellationToken.None)!)).Success);
-        var pulled = await ReadAsync(AgentRoleBoundary.Call(client, "PullImageAsync", image, CancellationToken.None)!);
-        Assert.True(pulled.Success);
-        Assert.NotNull(Assert.Single(pulled.Images!).LastPulledAtUtc);
+        using (var observe = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var watch = (IAsyncEnumerable<Guid>)AgentRoleBoundary.Call(client, "WatchImagesAsync", observe.Token)!;
+            await using var changes = watch.GetAsyncEnumerator(observe.Token);
+            Assert.True(await changes.MoveNextAsync());
+            var started = await ReadAsync(AgentRoleBoundary.Call(client, "StartPullAsync", image, observe.Token)!);
+            Assert.True(started.Success);
+            DockerExecutionOperationResponse pulled;
+            do
+            {
+                Assert.True(await changes.MoveNextAsync());
+                pulled = await ReadAsync(AgentRoleBoundary.Call(client, "GetSettingsAsync", observe.Token)!);
+            } while (Assert.IsAssignableFrom<IReadOnlyList<DockerImagePull>>(pulled.Pulls).Count > 0);
+            Assert.NotNull(Assert.Single(pulled.Images!).LastPulledAtUtc);
+        }
         Assert.True((await ReadAsync(AgentRoleBoundary.Call(client, "TestDockerAsync", CancellationToken.None)!)).Success);
         Assert.NotEmpty(runner.Calls);
         using (var cancelled = new CancellationTokenSource())

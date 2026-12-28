@@ -17,6 +17,7 @@
     <PackageReference Include="Avalonia" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <Compile Include="@(SunderAgentExecutionSupportSource->Distinct())" LinkBase="Execution" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs" Link="Runtime\AgentServiceOwnedTask.cs" />
   </ItemGroup>
 
   <ItemGroup>

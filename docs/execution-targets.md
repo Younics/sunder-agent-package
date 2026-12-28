@@ -194,6 +194,22 @@ These guarantees apply to structured Files read/list/write/delete/search and Loc
 
 The Docker custom settings view hydrates image catalog, command timeout, and CLI path as one required Runtime snapshot before first presentation. Image add/delete are serialized single-document commits with a monotonically increasing catalog revision; listing is read-only and malformed, old, or future catalog documents are preserved and surfaced. New image references require an explicit tag, including `latest`, or a full sha256 digest; tagless references are accepted only for existing schema-3 entries explicitly marked `NeedsAttention`. Before launch, Docker resolves the selected reference to a complete local sha256 image ID and runs with `--pull never`.
 
+**Pull Selected** adds a configured image to the Docker Worker’s queue. Closing
+the settings view or disconnecting leaves the pull running. Reopen settings on
+any authorized client to see its status or select **Cancel Pull**. The Worker
+accepts up to 32 outstanding pulls per catalog and runs one at a time. Repeated
+requests for the same active image share one job. Cancel a pull and wait for
+it to finish before deleting its reference. Stopping the Worker cancels active
+work and discards the queue. The catalog retains completed image results.
+
+The package-private `start-pull` operation returns a catalog snapshot after
+admission. `cancel-pull` targets the observed job ID, so a late cancellation
+cannot stop a subsequent pull. `watch-images` sends the current change token
+and coalesces updates. On a change or reconnection the view reads a fresh
+snapshot and keeps unsaved settings edits. A lost reply never triggers an
+automatic retry of a mutation. Choose the Docker executable on the Host computer.
+Saving a timeout from a paired client leaves that selection unchanged.
+
 The first-party Docker target drops all Linux capabilities, enables `no-new-privileges`, disables networking by default, bounds memory/CPU/PIDs, and uses an init process. It is still not a complete sandbox:
 
 - Configured workspace paths are writable bind mounts.

@@ -92,8 +92,14 @@
           <WrapPanel Orientation="Horizontal">
             <Button Classes="primary-action compact-action"
                     Content="Pull Selected"
+                    IsVisible="{Binding !CanCancelPull}"
                     Margin="0,0,8,8"
                     Command="{Binding PullSelectedImageCommand}" />
+            <Button Classes="secondary-action compact-action danger-action"
+                    Content="Cancel Pull"
+                    IsVisible="{Binding CanCancelPull}"
+                    Margin="0,0,8,8"
+                    Command="{Binding CancelPullCommand}" />
             <Button Classes="secondary-action compact-action"
                     Content="Refresh Selected"
                     Margin="0,0,8,8"
@@ -117,7 +123,7 @@
           <p:SectionHeader Title="Timeout (seconds)" HelpText="Default timeout for Docker shell and process commands when no limit is specified." />
           <TextBox Text="{Binding TimeoutSeconds, Mode=TwoWay}"
                     PlaceholderText="300" />
-          <StackPanel Spacing="6">
+          <StackPanel Spacing="6" IsVisible="{Binding CanChooseExecutable}">
             <p:SectionHeader Title="Docker executable" HelpText="Leave unset to detect Docker Desktop, Homebrew, or a system installation automatically." />
             <p:ResponsiveGrid ColumnDefinitions="*,Auto,Auto"
                   ColumnSpacing="8">
@@ -125,15 +131,17 @@
                        IsReadOnly="True"
                        PlaceholderText="Auto-detect" />
               <Button Grid.Column="1"
-                      Classes="secondary-action compact-action"
-                      Content="Choose"
-                      Click="OnChooseDockerCliClicked" />
+                       Classes="secondary-action compact-action"
+                       Content="Choose"
+                       Click="OnChooseDockerCliClicked" />
               <Button Grid.Column="2"
                       Classes="secondary-action compact-action"
                       Content="Auto-detect"
                       Command="{Binding ClearDockerCliPathCommand}" />
             </p:ResponsiveGrid>
           </StackPanel>
+          <TextBlock Classes="caption" IsVisible="{Binding !CanChooseExecutable}" TextWrapping="Wrap"
+                     Text="To change the Docker executable, open these settings on the Host computer." />
           <WrapPanel Orientation="Horizontal">
             <Button Classes="primary-action"
                     Content="Save Settings"

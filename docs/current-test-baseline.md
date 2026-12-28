@@ -70,6 +70,12 @@ The Worker embeds the transcript index, inbox and submission SQL alongside
 the transcript baseline. `AgentLocalStoreMigrationTests` checks the original
 checksums and upgrades from existing databases.
 
+The private Docker presentation replaces `pull-image` with `start-pull`,
+`cancel-pull` and the `watch-images` change stream. Its App now subscribes
+to its own Worker and no longer requires `background-processes.v1`. The
+catalog reports active pull IDs and an opaque change token. The Worker
+retains `background-services.v1` and owns the queue through shutdown.
+
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 16, including Browser and C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |

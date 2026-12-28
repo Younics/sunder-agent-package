@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Execution.Docker;
@@ -59,6 +60,25 @@ public sealed class DockerImageCatalogService
     }
 
     public event Action? ImagesChanged;
+
+    internal DockerImagePullQueue Pulls => _coordinator.Pulls;
+
+    internal async Task<Guid> StartPullAsync(string reference, CancellationToken token)
+    {
+        var normalized = NormalizeImageReference(reference);
+        await _storageValidation.EnsureAsync(token).ConfigureAwait(false);
+        await _mutationGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var catalog = await LoadStateAsync(token).ConfigureAwait(false);
+            var image = catalog.Images.FirstOrDefault(candidate =>
+                StringComparer.OrdinalIgnoreCase.Equals(candidate.ImageReference, normalized));
+            if (image is null || image.Status == DockerImageStatus.NeedsAttention) throw ImageNotConfigured();
+            return Pulls.Start(image.ImageReference, this,
+                _packageContext.Logging.LoggerFactory.CreateLogger<DockerImagePullQueue>(), token);
+        }
+        finally { _mutationGate.Release(); }
+    }
 
     public async Task<IReadOnlyList<DockerImageDefinition>> ListImagesAsync(
         CancellationToken cancellationToken = default)
@@ -163,6 +183,8 @@ public sealed class DockerImageCatalogService
         try
         {
             var current = await LoadStateAsync(cancellationToken).ConfigureAwait(false);
+            if (Pulls.Active(normalized))
+                throw new DockerExecutionDomainException("docker.pull.active", "Cancel the image pull before deleting this image.", true);
             var images = current.Images.Where(image => !string.Equals(
                     image.ImageReference,
                     normalized,
@@ -288,6 +310,28 @@ public sealed class DockerImageCatalogService
             normalized,
             markPulling: true,
             cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ExecutePullAsync(operation, progress, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Publish a bounded outcome even when the caller can no longer wait.
+            // The original generation fence still protects newer readiness checks.
+            var cancelled = cancellationToken.IsCancellationRequested;
+            await UpdateImageAsync(operation, operation.Image with
+            {
+                Status = cancelled ? DockerImageStatus.NotPulled : DockerImageStatus.Failed,
+                LastMessage = cancelled ? "Image pull cancelled." : "Docker image pull failed.",
+            }, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<DockerImagePullResult> ExecutePullAsync(
+        DockerImageStatusOperation operation, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        var normalized = operation.ImageReference;
         var pulling = operation.Image;
 
         var pull = await RunDockerAsync(
@@ -295,6 +339,7 @@ public sealed class DockerImageCatalogService
             ImagePullTimeoutSeconds,
             cancellationToken,
             progress).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         if (pull.ExitCode != 0)
         {
             var failed = pulling with
@@ -351,6 +396,8 @@ public sealed class DockerImageCatalogService
         await _mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (Pulls.Snapshot().Pulls.Length != 0)
+                throw new DockerExecutionDomainException("docker.pull.active", "Cancel active image pulls before replacing the catalog.", true);
             var current = await LoadStateAsync(cancellationToken).ConfigureAwait(false);
             var updated = CreateUpdatedState(current, normalized);
             await SaveStateAsync(updated, cancellationToken).ConfigureAwait(false);
@@ -648,13 +695,16 @@ public sealed class DockerImageCatalogService
             "The selected Docker image is no longer configured.",
             isTransient: true);
 
-    private Task SaveStateAsync(
+    private async Task SaveStateAsync(
         DockerImageCatalogState state,
         CancellationToken cancellationToken)
-        => _packageContext.Storage.State.SetValueAsync(
+    {
+        await _packageContext.Storage.State.SetValueAsync(
             ImagesKey,
             JsonSerializer.Serialize(state, JsonOptions),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+        Pulls.Changed();
+    }
 
     private static DockerImageCatalogState CreateUpdatedState(
         DockerImageCatalogState current,

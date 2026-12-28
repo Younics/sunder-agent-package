@@ -8,7 +8,12 @@ public sealed record DockerExecutionOperationResponse(
     bool Success = true,
     string? Message = null,
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long? CatalogRevision = null,
-    DockerExecutionOperationError? Error = null);
+    DockerExecutionOperationError? Error = null,
+    Guid? ImageVersion = null,
+    IReadOnlyList<DockerImagePull>? Pulls = null);
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+public sealed record DockerImagePull(Guid Id, string ImageReference, bool Queued, bool Cancelling);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record DockerExecutionOperationError(

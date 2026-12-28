@@ -10,6 +10,8 @@ internal sealed class DockerImageCatalogCoordinator
 
     internal SemaphoreSlim ValidationGate { get; } = new(1, 1);
 
+    internal DockerImagePullQueue Pulls { get; } = new();
+
     internal long BeginStatus(string imageReference)
         => checked(++_nextStatusRevision);
 

@@ -34,14 +34,15 @@ internal sealed partial class DockerExecutionPresentationService(
                     maximum: BoundedProcessRunner.MaximumTimeoutSeconds, out var parsedTimeout))
                 throw new DockerExecutionDomainException("docker.timeout.invalid",
                     $"Docker command timeout must be between 1 and {BoundedProcessRunner.MaximumTimeoutSeconds} seconds.");
-            var path = dockerCliPath?.Trim() ?? string.Empty;
-            if (path.Length > 0 && (path.Length > MaximumPathLength || !Path.IsPathFullyQualified(path) || !File.Exists(path)))
+            // Null leaves the executable alone. An explicit empty string restores auto-detection.
+            var path = dockerCliPath?.Trim();
+            if (path is { Length: > 0 } && (path.Length > MaximumPathLength || !Path.IsPathFullyQualified(path) || !File.Exists(path)))
                 throw new DockerExecutionDomainException("docker.cli-path.invalid",
                     "Docker CLI path must be a bounded absolute executable path selected from the local filesystem.");
             await packageContext.Settings.SetValueAsync(DockerExecutionConfiguration.TimeoutKey, parsedTimeout.ToString(), cancellationToken);
-            if (path.Length == 0) await packageContext.Settings.DeleteValueAsync(DockerCli.ExecutablePathConfigurationKey, cancellationToken);
-            else await packageContext.Settings.SetValueAsync(DockerCli.ExecutablePathConfigurationKey, path, cancellationToken);
-            return new(TimeoutSeconds: parsedTimeout.ToString(), DockerCliPath: path, Message: "Docker execution settings saved.");
+            if (path is "") await packageContext.Settings.DeleteValueAsync(DockerCli.ExecutablePathConfigurationKey, cancellationToken);
+            else if (path is not null) await packageContext.Settings.SetValueAsync(DockerCli.ExecutablePathConfigurationKey, path, cancellationToken);
+            return new(TimeoutSeconds: parsedTimeout.ToString(), DockerCliPath: path ?? string.Empty, Message: "Docker execution settings saved.");
         }
         catch (DockerExecutionDomainException exception) { return Failure("SaveSettings", exception); }
     }
@@ -82,13 +83,26 @@ internal sealed partial class DockerExecutionPresentationService(
             return new(Images: snapshot.Images, Message: "Docker image status refreshed.", CatalogRevision: snapshot.Revision);
         });
 
-    public ValueTask<SunderContent> PullImageAsync(string? imageReference, CancellationToken cancellationToken = default)
-        => CatalogAsync("PullImage", async () =>
+    public ValueTask<SunderContent> StartPullAsync(string? imageReference, CancellationToken cancellationToken = default)
+        => CatalogAsync("StartPull", async () =>
         {
-            var result = await imageCatalog.PullImageAsync(RequireImageReference(imageReference), cancellationToken: cancellationToken);
+            await imageCatalog.StartPullAsync(RequireImageReference(imageReference), cancellationToken);
             var snapshot = await imageCatalog.GetSnapshotAsync(cancellationToken);
-            return new(Images: snapshot.Images, Success: result.Success, Message: result.Message, CatalogRevision: snapshot.Revision);
+            return new(Images: snapshot.Images, CatalogRevision: snapshot.Revision);
         });
+
+    public ValueTask<SunderContent> CancelPullAsync(Guid pullId, CancellationToken cancellationToken = default)
+        => CatalogAsync("CancelPull", async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var found = imageCatalog.Pulls.Cancel(pullId);
+            var snapshot = await imageCatalog.GetSnapshotAsync(cancellationToken);
+            return new(Images: snapshot.Images, CatalogRevision: snapshot.Revision,
+                Message: found ? "Cancellation requested." : "That pull is no longer active.");
+        });
+
+    public IAsyncEnumerable<Guid> WatchImagesAsync(CancellationToken cancellationToken = default)
+        => imageCatalog.Pulls.WatchAsync(cancellationToken);
 
     public async ValueTask<DockerExecutionOperationResponse> TestDockerAsync(CancellationToken cancellationToken = default)
     {
@@ -107,9 +121,14 @@ internal sealed partial class DockerExecutionPresentationService(
 
     private async ValueTask<SunderContent> CatalogAsync(string operation, Func<ValueTask<DockerExecutionOperationResponse>> invoke)
     {
+        // Capture the change token before the read. A concurrent change must
+        // trigger another read even if it lands between the two snapshots.
+        var version = imageCatalog.Pulls.Snapshot().Version;
         DockerExecutionOperationResponse response;
         try { response = await invoke().ConfigureAwait(false); }
         catch (DockerExecutionDomainException exception) { response = Failure(operation, exception); }
+        if (response.Images is not null)
+            response = response with { ImageVersion = version, Pulls = imageCatalog.Pulls.Snapshot().Pulls };
         return DockerPresentationContent.Create(response);
     }
 

@@ -109,7 +109,19 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("not-pulled", Assert.Single((await Present(new { kind = "add-image", imageReference = image })).GetProperty("images").EnumerateArray()).GetProperty("status").GetString());
             Assert.Equal("ready", Assert.Single((await Present(new { kind = "refresh-image", imageReference = image })).GetProperty("images").EnumerateArray()).GetProperty("status").GetString());
             Assert.True((await Present(new { kind = "refresh-images" })).GetProperty("success").GetBoolean());
-            Assert.True((await Present(new { kind = "pull-image", imageReference = image })).GetProperty("success").GetBoolean());
+            Assert.True((await Present(new { kind = "start-pull", imageReference = image })).GetProperty("success").GetBoolean());
+            using (var observe = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            {
+                var changes = (IAsyncEnumerable<Guid>)presentationContract.GetMethod("WatchImagesAsync")!.Invoke(client, [observe.Token])!;
+                await using var watch = changes.GetAsyncEnumerator(observe.Token);
+                JsonElement current;
+                do
+                {
+                    Assert.True(await watch.MoveNextAsync());
+                    current = await Present(new { kind = "get-settings" }, observe.Token);
+                } while (current.GetProperty("pulls").GetArrayLength() != 0);
+                Assert.NotNull(current.GetProperty("images")[0].GetProperty("lastPulledAtUtc").GetString());
+            }
             Assert.True((await Present(new { kind = "test-docker" })).GetProperty("success").GetBoolean());
             using (var cancelled = new CancellationTokenSource())
             {
@@ -183,7 +195,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 {
                     "get-settings" => "GetSettingsAsync", "save-settings" => "SaveSettingsAsync",
                     "add-image" => "AddImageAsync", "refresh-image" => "RefreshImageAsync",
-                    "refresh-images" => "RefreshImagesAsync", "pull-image" => "PullImageAsync",
+                    "refresh-images" => "RefreshImagesAsync", "start-pull" => "StartPullAsync",
                     "test-docker" => "TestDockerAsync", "delete-image" => "DeleteImageAsync",
                     _ => throw new InvalidOperationException("Unknown Docker presentation fixture operation."),
                 })!;

@@ -1008,6 +1008,10 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::ApprovePermissionForSessionAsync",
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::DenyPermissionAsync",
             "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::RetryInitializationAsync",
+            // Both commands use ChangePullAsync's observed operation. Only the
+            // Worker can launch a pull or cancel the exact observed job.
+            "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::PullSelectedImageAsync",
+            "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::CancelPullAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::DeleteSelectedShellAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::RetryInitializationAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::SaveExecutionSettingsAsync",

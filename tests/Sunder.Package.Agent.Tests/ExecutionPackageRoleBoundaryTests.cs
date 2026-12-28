@@ -452,24 +452,23 @@ public sealed class ExecutionPackageRoleBoundaryTests
     }
 
     [Fact]
-    public async Task DockerSettingsPresentation_QueuesTypedRuntimePull()
+    public async Task DockerSettingsPresentation_StartsAndCancelsTheExactWorkerPull()
     {
         var runtimeClient = new RecordingDockerRuntimeClient();
-        var queue = new RecordingBackgroundTaskQueue();
         using var viewModel = (DockerExecutionSettingsViewModel)AgentRoleBoundary.Create(
-            typeof(DockerExecutionSettingsViewModel), runtimeClient.Service, queue, null, null);
+            typeof(DockerExecutionSettingsViewModel), runtimeClient.Service, null, null);
         await viewModel.InitializeAsync();
         viewModel.SelectedImage = Assert.Single(viewModel.Images);
 
-        viewModel.PullSelectedImageCommand.Execute(null);
-
-        var request = Assert.Single(queue.Requests);
-        Assert.Equal(DockerExecutionSettingsViewModel.ImagePullGroupKey, request.GroupKey);
-        Assert.Equal(BackgroundTaskIndicator.Settings, request.Indicator);
-        Assert.Equal(BackgroundTaskConcurrencyMode.SequentialWithinGroup, request.ConcurrencyMode);
-        Assert.Equal("agent0ai/agent-zero:1.0", request.Metadata?[DockerExecutionSettingsViewModel.ImageReferenceMetadataKey]);
+        await viewModel.PullSelectedImageCommand.ExecuteAsync(null);
+        Assert.Equal("agent0ai/agent-zero:1.0", runtimeClient.Started);
         Assert.Equal(DockerUi.DockerImageStatus.Pulling, viewModel.SelectedImage?.Status);
         Assert.False(viewModel.PullSelectedImageCommand.CanExecute(null));
+        Assert.True(viewModel.CancelPullCommand.CanExecute(null));
+        await viewModel.CancelPullCommand.ExecuteAsync(null);
+        Assert.Equal(runtimeClient.PullId, runtimeClient.Cancelled);
+        Assert.False(viewModel.CancelPullCommand.CanExecute(null));
+        Assert.True(viewModel.PullSelectedImageCommand.CanExecute(null));
     }
 
     private sealed class RecordingAppRegistry : IAvaloniaPackageContributionRegistry
@@ -587,6 +586,10 @@ public sealed class ExecutionPackageRoleBoundaryTests
 
         public DockerPresentationService Service { get; }
 
+        public Guid PullId { get; } = Guid.NewGuid();
+        public string? Started { get; private set; }
+        public Guid? Cancelled { get; private set; }
+
         private ValueTask<SunderContent> GetSettingsAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -595,7 +598,8 @@ public sealed class ExecutionPackageRoleBoundaryTests
                     "300",
                     string.Empty,
                     [new DockerUi.DockerImageDefinition("agent0ai/agent-zero:1.0", DockerUi.DockerImageStatus.NotPulled, null, null)],
-                    CatalogRevision: 1)));
+                    CatalogRevision: 1,
+                    Pulls: Started is not null && Cancelled is null ? [new(PullId, Started, false, false)] : [])));
         }
 
         private class DockerPresentationProxy : DispatchProxy
@@ -605,7 +609,9 @@ public sealed class ExecutionPackageRoleBoundaryTests
             protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? arguments)
             {
                 ArgumentNullException.ThrowIfNull(targetMethod);
-                if (targetMethod.Name == "GetSettingsAsync")
+                if (targetMethod.Name == "StartPullAsync") Runtime.Started = (string)arguments![0]!;
+                if (targetMethod.Name == "CancelPullAsync") Runtime.Cancelled = (Guid)arguments![0]!;
+                if (targetMethod.Name is "GetSettingsAsync" or "StartPullAsync" or "CancelPullAsync")
                 {
                     return Runtime.GetSettingsAsync(arguments?.OfType<CancellationToken>().SingleOrDefault() ?? default);
                 }
@@ -668,30 +674,6 @@ public sealed class ExecutionPackageRoleBoundaryTests
             PropertyNameCaseInsensitive = false,
             Converters = { new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower) },
         }) ?? throw new InvalidDataException("Docker presentation response was empty.");
-
-    private sealed class RecordingBackgroundTaskQueue : IBackgroundTaskQueue
-    {
-        private readonly List<BackgroundTaskSnapshot> _snapshots = [];
-
-        public List<BackgroundTaskRequest> Requests { get; } = [];
-        public event EventHandler<BackgroundTaskChangedEventArgs>? TaskChanged { add { } remove { } }
-
-        public BackgroundTaskSnapshot Enqueue(BackgroundTaskRequest request)
-        {
-            Requests.Add(request);
-            var snapshot = new BackgroundTaskSnapshot(
-                Guid.NewGuid(), request.Title, request.GroupKey, request.Indicator, request.ConcurrencyMode,
-                BackgroundTaskState.Queued, string.Empty, null, request.CanCancel,
-                request.Metadata ?? new Dictionary<string, string>(), null, DateTimeOffset.UtcNow, null, null);
-            _snapshots.Add(snapshot);
-            return snapshot;
-        }
-
-        public IReadOnlyList<BackgroundTaskSnapshot> ListTasks(string? groupKey = null)
-            => _snapshots.Where(snapshot => groupKey is null || string.Equals(snapshot.GroupKey, groupKey, StringComparison.Ordinal)).ToArray();
-
-        public bool Cancel(Guid processId) => false;
-    }
 
     private sealed class SettingsOverridePackageContext(
         IPackageContext inner,

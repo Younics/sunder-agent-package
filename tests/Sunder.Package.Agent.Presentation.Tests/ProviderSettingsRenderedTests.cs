@@ -80,8 +80,8 @@ public sealed partial class ProviderSettingsRenderedTests
         services.AddSingleton<IPackageContext>(scope.Context);
         services.AddSingleton<IPackageNotificationService>(NullPackageNotificationService.Instance);
         services.AddSingleton<IBackgroundTaskQueue, NoOpBackgroundTaskQueue>();
-        services.AddTransient(provider => (DockerExecutionSettingsViewModel)AgentRoleBoundary.Create(
-            typeof(DockerExecutionSettingsViewModel), runtime.Service, provider.GetRequiredService<IBackgroundTaskQueue>(), null, null));
+        services.AddTransient(_ => (DockerExecutionSettingsViewModel)AgentRoleBoundary.Create(
+            typeof(DockerExecutionSettingsViewModel), runtime.Service, null, null));
         new DockerApp::Sunder.Generated.Package.AppModule()
             .ConfigureAppServices(services, scope.Context);
         await using var provider = services.BuildServiceProvider();
@@ -445,6 +445,7 @@ public sealed partial class ProviderSettingsRenderedTests
             protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? arguments)
             {
                 ArgumentNullException.ThrowIfNull(targetMethod);
+                if (targetMethod.Name == "WatchImagesAsync") return AsyncEnumerable.Empty<Guid>();
                 if (targetMethod.Name == "GetSettingsAsync")
                 {
                     var cancellationToken = arguments?.OfType<CancellationToken>().SingleOrDefault() ?? default;
