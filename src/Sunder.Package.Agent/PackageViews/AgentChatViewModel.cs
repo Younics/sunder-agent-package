@@ -362,6 +362,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         {
             return;
         }
+        _attachmentRevision++;
         submission.DraftRevision = _draftRevisions.GetValueOrDefault(sessionId);
         if (busyAction == AgentRunCommandKind.Replace) SelectedMessageMode = AgentMessageMode.Steer;
         NotifySendPendingStateChanged(sessionId);

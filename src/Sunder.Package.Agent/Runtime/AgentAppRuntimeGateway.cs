@@ -38,6 +38,7 @@ internal interface IAgentRuntimeFailureClassifier
 }
 
 internal sealed partial class AgentAppRuntimeGateway :
+    AgentServices.IAgentProfileService,
     IAgentProfileGateway,
     IAgentWorkspaceGateway,
     IAgentSessionGateway,
@@ -138,6 +139,11 @@ internal sealed partial class AgentAppRuntimeGateway :
     public event Action<AgentChatSnapshotProjection>? ChatSnapshotReloaded;
 
     public IReadOnlyList<AgentProfileRecord> ListProfiles() => ReadDashboardSnapshot().Profiles;
+    async Task<IReadOnlyList<AgentProfileRecord>> AgentServices.IAgentProfileService.ListProfilesAsync(CancellationToken cancellationToken)
+        => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles;
+    async Task<AgentProfileRecord?> AgentServices.IAgentProfileService.GetProfileAsync(string profileId, CancellationToken cancellationToken)
+        => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles
+            .FirstOrDefault(profile => string.Equals(profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
     public AgentProfileRecord? GetProfile(string profileId)
         => ReadDashboardSnapshot().Profiles.FirstOrDefault(profile => string.Equals(
             profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));

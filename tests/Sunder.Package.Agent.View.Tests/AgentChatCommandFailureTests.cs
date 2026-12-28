@@ -16,6 +16,7 @@ using Sunder.Sdk.Rpc;
 using Xunit;
 using AgentChatSelectionStateService = AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentToolPresentationService = AgentApp::Sunder.Package.Agent.Services.AgentToolPresentationService;
+using SelectedUpload = AgentApp::Sunder.Package.Agent.Contracts.Models.AgentAttachmentUploadRequest;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedChatFixture;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedViewComposition;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedViewWaits;
@@ -165,6 +166,73 @@ public sealed class AgentChatCommandFailureTests
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task SelectedFiles_StopAtCapacityAndIgnoreLateReadsAfterLeavingTheSession()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var profile = await profiles.CreateProfileAsync("Files");
+        var workspace = services.WorkspaceService.CreateWorkspace("Files");
+        foreach (var name in new[] { "First", "Second" })
+            services.SessionService.CreateSession(name, profileId: profile.ProfileId, workspaceId: workspace.WorkspaceId);
+        using var view = CreateAgentChatView(scope, services, profiles);
+        var window = new Window { Width = 900, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            using var navigation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext(
+                "younics.ai.agent.chat", new Dictionary<string, string?>()), navigation.Token);
+            await VerifyFileSelectionAsync(Assert.IsType<AgentChatViewModel>(view.DataContext));
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static async Task VerifyFileSelectionAsync(AgentChatViewModel model)
+    {
+        var first = Assert.IsType<AgentSessionListItemViewModel>(model.SelectedSession);
+        var second = model.Sessions.First(s => s.SessionId != first.SessionId);
+        var reads = 0;
+        Task<SelectedUpload> Read(int index, CancellationToken token)
+        {
+            reads++;
+            return Task.FromResult(new SelectedUpload($"{index}.txt", "text/plain", [65]));
+        }
+
+        await model.AddFilesAsync(Enumerable.Range(0, 12), Read, default);
+        Assert.Equal(10, reads);
+        Assert.Equal(10, model.PendingAttachments.Count);
+        model.PendingAttachments.Clear();
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            model.AddFilesAsync([0], (int index, CancellationToken token) =>
+            {
+                stop.Cancel();
+                return Read(index, token);
+            }, stop.Token));
+        Assert.Empty(model.PendingAttachments);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = model.AddFilesAsync(new[] { 1, 2 }, async (index, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return await Read(index, token);
+        }, default);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        model.SelectedSession = second;
+        model.SelectedSession = first;
+        release.SetResult();
+        await pending;
+        Assert.Equal(12, reads);
+        Assert.Empty(model.PendingAttachments);
     }
 
     private sealed class ProviderFaultingRunGateway : IAgentRunGateway, IAgentCorrelatedRunGateway

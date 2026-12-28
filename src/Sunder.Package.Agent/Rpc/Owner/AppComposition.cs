@@ -30,7 +30,7 @@ namespace Sunder.Package.Agent.PackageViews
     {
         [ActivatorUtilitiesConstructor]
         internal AgentProfilesView(AgentServices.IAgentProfileService profiles, AgentAppRuntimeGateway gateway, IPackageSettingsNavigationService navigation)
-            : this(profiles, (IAgentProfileGateway)gateway, navigation) { }
+            : this(OperatingSystem.IsBrowser() ? gateway : profiles, (IAgentProfileGateway)gateway, navigation) { }
     }
 
     public partial class AgentHistorySearchView

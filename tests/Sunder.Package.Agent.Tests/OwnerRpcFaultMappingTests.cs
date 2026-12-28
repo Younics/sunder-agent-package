@@ -201,6 +201,62 @@ public sealed class OwnerRpcFaultMappingTests
     }
 
     [Fact]
+    public async Task PairedProfiles_ReadFreshOwnerStateAfterEveryMutation()
+    {
+        await using var boundary = new AgentOwnerBoundary();
+        await using var gateway = new AgentAppRuntimeGateway(boundary.Client, boundary.Resources);
+        AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services.IAgentProfileService profiles = gateway;
+        var initial = await profiles.ListProfilesAsync();
+        var created = await profiles.CreateProfileAsync("Paired agent");
+        Assert.Equal(initial.Count + 1, (await profiles.ListProfilesAsync()).Count);
+        await profiles.SaveProfileAsync(created.ProfileId, "Shared profile", "Updated", null,
+            null, null, null, null);
+        Assert.Equal("Shared profile", (await profiles.GetProfileAsync(created.ProfileId))?.DisplayName);
+        Assert.Equal("Updated", boundary.Services.GetRequiredService<AgentProfileService>()
+            .GetProfile(created.ProfileId)?.Description);
+        await profiles.DeleteProfileAsync(created.ProfileId);
+        Assert.Null(await profiles.GetProfileAsync(created.ProfileId));
+        Assert.Equal(initial.Count, (await profiles.ListProfilesAsync()).Count);
+    }
+
+    [Fact]
+    public async Task WorkspaceCommand_ChecksPathsOnHostBeforeChangingAnyWorkspaceState()
+    {
+        await using var boundary = new AgentOwnerBoundary();
+        using var files = RegressionTestPackageScope.Create();
+        var file = Path.Combine(files.RootPath, "reference.md");
+        await File.WriteAllTextAsync(file, "Reference");
+        var workspace = (await boundary.Client.ExecuteWorkspaceCommandAsync(
+            new(AgentWorkspaceCommandKind.Create, DisplayName: "Initial"), default)).Workspace!;
+        var id = workspace.WorkspaceId;
+        var store = boundary.Services.GetRequiredService<AgentWorkspaceService>();
+        var notifications = 0;
+        store.WorkspacesChanged += () => notifications++;
+        Task<AgentWorkspaceCommandResult> Save(string folder, string document)
+            => boundary.Client.ExecuteWorkspaceCommandAsync(new(AgentWorkspaceCommandKind.Save, id, "Shared",
+                Paths: [new("folder", id, folder, true, 0, default, default)],
+                Documents: [new("doc", id, document, 0, default, default)], ExecutionTargetId: "local"), default).AsTask();
+
+        foreach (var (folder, document) in new[]
+        {
+            (file, file), (files.RootPath, files.RootPath), (".", file), (files.RootPath, "relative.md"),
+            (files.RootPath, file + ".missing"), (files.RootPath + ".missing", file), (" ", file),
+        })
+        {
+            var failure = await AssertOperationFailedAsync(() => Save(folder, document));
+            Assert.DoesNotContain(files.RootPath, failure.Error.Message, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, notifications);
+        Assert.Equal("Initial", store.GetWorkspace(id)?.DisplayName);
+        Assert.Empty(store.ListBindings(id));
+        var saved = (await Save("~", file)).Workspace!;
+        Assert.Equal(1, notifications);
+        Assert.Equal(Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), Assert.Single(saved.Paths).HostPath);
+        Assert.Equal(file, Assert.Single(saved.Documents).FilePath);
+        Assert.Equal("local", Assert.Single(store.ListBindings(id)).ContributionId);
+    }
+
+    [Fact]
     public async Task AgentOwnerWorkerBoundary_MapsExpectedServiceRejectionsAndRemainsActive()
     {
         await using var boundary = new AgentOwnerBoundary();

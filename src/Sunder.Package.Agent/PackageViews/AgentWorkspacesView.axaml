@@ -459,6 +459,8 @@
                 </StackPanel>
 
                 <StackPanel Spacing="10">
+                  <TextBlock Classes="field-help" IsVisible="{Binding UsesHostPaths}" TextWrapping="Wrap"
+                             Text="Enter paths on the Host. Use an absolute path or start with ~/ for your home folder." />
                   <Grid ColumnDefinitions="*,Auto"
                         RowDefinitions="Auto,Auto"
                         ColumnSpacing="10"
@@ -487,22 +489,30 @@
                                          Text="{Binding FilePath}"
                                          ToolTip.Tip="{Binding FilePath}"
                                          IsVisible="{Binding IsNotEditActive}" />
-                              <TextBox Grid.ColumnSpan="2"
-                                       Classes="path-edit-input workspace-document-edit-input"
+                              <TextBox Classes="path-edit-input workspace-document-edit-input"
+                                       PlaceholderText="File on the Host"
                                        Text="{Binding EditFilePath, Mode=TwoWay}"
                                        AttachedToVisualTree="OnWorkspaceDocumentEditTextBoxAttachedToVisualTree"
                                        LayoutUpdated="OnWorkspaceDocumentEditTextBoxLayoutUpdated"
-                                       KeyDown="OnWorkspaceDocumentEditKeyDown"
+                                       KeyDown="OnWorkspaceEditKeyDown"
                                        PointerReleased="OnWorkspaceInlineEditInputInteraction"
                                        Tapped="OnWorkspaceInlineEditInputInteraction"
                                        IsVisible="{Binding IsEditActive}" />
+                              <Button Grid.Column="1" Classes="path-menu-action" Content="×"
+                                      AutomationProperties.Name="Cancel document edit"
+                                      ToolTip.Tip="Cancel document edit"
+                                      Command="{Binding $parent[UserControl].((vm:AgentWorkspacesViewModel)DataContext).CancelWorkspaceDocumentEditCommand}"
+                                      CommandParameter="{Binding}"
+                                      IsVisible="{Binding IsEditActive}" />
                               <Button Grid.Column="1"
                                       Classes="path-menu-action"
-                                      Content="▾"
                                       AutomationProperties.Name="Document actions"
                                       Click="OnWorkspaceDocumentActionsClick"
                                       ToolTip.Tip="Document actions"
-                                      IsVisible="{Binding IsNotEditActive}" />
+                                      IsVisible="{Binding IsNotEditActive}">
+                                <Path Width="14" Height="14" Stroke="{Binding $parent[Button].Foreground}"
+                                      StrokeThickness="1.5" StrokeLineCap="Round" IsHitTestVisible="False" Data="M2 5 L7 10 L12 5" />
+                              </Button>
                             </Grid>
                           </Border>
                         </DataTemplate>
@@ -546,29 +556,38 @@
                                          Text="{Binding HostPath}"
                                          ToolTip.Tip="{Binding HostPath}"
                                          IsVisible="{Binding IsNotEditActive}" />
-                              <TextBox Grid.ColumnSpan="3"
+                              <TextBox Grid.ColumnSpan="2"
                                        Classes="path-edit-input workspace-path-edit-input"
+                                       PlaceholderText="Folder on the Host"
                                        Text="{Binding EditHostPath, Mode=TwoWay}"
                                        AttachedToVisualTree="OnWorkspacePathEditTextBoxAttachedToVisualTree"
                                        LayoutUpdated="OnWorkspacePathEditTextBoxLayoutUpdated"
-                                       KeyDown="OnWorkspacePathEditKeyDown"
+                                       KeyDown="OnWorkspaceEditKeyDown"
                                        PointerReleased="OnWorkspaceInlineEditInputInteraction"
                                        Tapped="OnWorkspaceInlineEditInputInteraction"
                                        IsVisible="{Binding IsEditActive}" />
+                              <Button Grid.Column="2" Classes="path-menu-action" Content="×"
+                                      AutomationProperties.Name="Cancel folder edit"
+                                      ToolTip.Tip="Cancel folder edit"
+                                      Command="{Binding $parent[UserControl].((vm:AgentWorkspacesViewModel)DataContext).CancelWorkspacePathEditCommand}"
+                                      CommandParameter="{Binding}"
+                                      IsVisible="{Binding IsEditActive}" />
                               <Border Grid.Column="1"
                                       Classes="default-badge"
-                                      IsVisible="{Binding IsDefault}"
+                                      IsVisible="{Binding ShowDefaultBadge}"
                                       ToolTip.Tip="Default path" AutomationProperties.Name="Default path">
                                 <TextBlock Classes="default-badge-text"
                                            Text="D" />
                               </Border>
                               <Button Grid.Column="2"
                                       Classes="path-menu-action"
-                                      Content="▾"
                                       AutomationProperties.Name="Path actions"
                                       Click="OnWorkspacePathActionsClick"
                                       ToolTip.Tip="Path actions"
-                                      IsVisible="{Binding IsNotEditActive}" />
+                                      IsVisible="{Binding IsNotEditActive}">
+                                <Path Width="14" Height="14" Stroke="{Binding $parent[Button].Foreground}"
+                                      StrokeThickness="1.5" StrokeLineCap="Round" IsHitTestVisible="False" Data="M2 5 L7 10 L12 5" />
+                              </Button>
                             </Grid>
                           </Border>
                         </DataTemplate>
@@ -587,6 +606,8 @@
                             IsVisible="{Binding HasExecutionTargetChoices}">
                   <TextBlock Classes="field-label"
                              Text="Execution target" />
+                  <TextBlock Classes="field-help" IsVisible="{Binding UsesHostPaths}" TextWrapping="Wrap"
+                             Text="To change shell or container options, open Workspaces on the Host." />
                   <shared:SunderComboBox ItemsSource="{Binding ExecutionTargets}"
                                          SelectedItem="{Binding SelectedExecutionTarget, Mode=TwoWay}"
                                          HorizontalAlignment="Stretch">

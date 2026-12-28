@@ -600,8 +600,9 @@ internal sealed class AgentWorkspaceCommandHandler(
                 case AgentWorkspaceCommandKind.Save:
                     var workspaceId = Require(request.WorkspaceId);
                     ThrowIfWorkspaceFenced(workspaceId);
+                    cancellationToken.ThrowIfCancellationRequested();
                     workspaces.SaveWorkspaceAggregate(workspaceId, request.DisplayName ?? "Unnamed Workspace",
-                        request.Description, request.Paths ?? [], request.Documents ?? [], request.ExecutionTargetId);
+                        request.Description, request.Paths ?? [], request.Documents ?? [], request.ExecutionTargetId, fromApp: true);
                     workspace = workspaces.GetWorkspace(workspaceId);
                     break;
                 case AgentWorkspaceCommandKind.Delete:

@@ -13,6 +13,7 @@
     <ResourceDictionary>
       <StreamGeometry x:Key="AgentChat.Icon.Workspace">M3.25 3.25 L7.25 3.25 L7.25 7.25 L3.25 7.25 Z M8.75 3.25 L12.75 3.25 L12.75 7.25 L8.75 7.25 Z M3.25 8.75 L7.25 8.75 L7.25 12.75 L3.25 12.75 Z M8.75 8.75 L12.75 8.75 L12.75 12.75 L8.75 12.75 Z</StreamGeometry>
       <StreamGeometry x:Key="AgentChat.Icon.Path">M2.75 5.25 L6.25 5.25 L7.3 6.45 L13.25 6.45 L13.25 12.25 L2.75 12.25 Z</StreamGeometry>
+      <StreamGeometry x:Key="AgentChat.Icon.Copy">M5 5 H14 V14 H5 Z M2 10 V2 H10</StreamGeometry>
 
       <DataTemplate x:Key="ComposerFeedback" x:DataType="vm:AgentChatViewModel">
         <StackPanel Spacing="4" HorizontalAlignment="Right">
@@ -115,9 +116,13 @@
                     IsVisible="{Binding SupportsAttachments}"
                     IsEnabled="{Binding IsSelectedSessionRunInactive}" />
             <ToggleButton Classes="composer-action"
-                          Content="⛶"
+                          AutomationProperties.Name="{Binding ComposerSizeToolTip}"
                           IsChecked="{Binding IsComposerExpanded, Mode=TwoWay}"
-                          ToolTip.Tip="{Binding ComposerSizeToolTip}" />
+                          ToolTip.Tip="{Binding ComposerSizeToolTip}">
+              <Path Width="16" Height="16" Stroke="{Binding $parent[ToggleButton].Foreground}"
+                    StrokeThickness="1.5" StrokeLineCap="Round" IsHitTestVisible="False"
+                    Data="M2 6 V2 H6 M10 2 H14 V6 M14 10 V14 H10 M6 14 H2 V10" />
+            </ToggleButton>
           </StackPanel>
           <shared:SunderComboBox Classes="composer-select composer-agent"
                                  HorizontalAlignment="Right"
@@ -218,11 +223,13 @@
                    IsVisible="{Binding IsRenameActive}" />
           <Button Grid.Column="2"
                   Classes="session-row-action"
-                  Content="▾"
                   AutomationProperties.Name="Session actions"
                   Click="OnSessionActionsClick"
                   ToolTip.Tip="Session actions"
-                  IsVisible="{Binding !IsRenameActive}" />
+                  IsVisible="{Binding !IsRenameActive}">
+            <Path Width="14" Height="14" Stroke="{Binding $parent[Button].Foreground}"
+                  StrokeThickness="1.5" StrokeLineCap="Round" IsHitTestVisible="False" Data="M2 5 L7 10 L12 5" />
+          </Button>
           <Button Grid.Column="2"
                   Classes="session-row-action confirm"
                   Content="✓"
@@ -634,6 +641,15 @@
 
     <Style Selector="Button.message-copy-action.user">
       <Setter Property="HorizontalAlignment" Value="Right" />
+    </Style>
+
+    <Style Selector="Path.message-action-icon">
+      <Setter Property="Width" Value="16" />
+      <Setter Property="Height" Value="16" />
+      <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}" />
+      <Setter Property="StrokeThickness" Value="1.4" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="IsHitTestVisible" Value="False" />
     </Style>
 
     <Style Selector="Button.message-copy-action:pointerover">
@@ -1129,11 +1145,13 @@
                         IsVisible="{Binding IsNavigationTargetHighlighted}" />
               </Grid>
               <Button Classes="message-copy-action"
-                      Content="⧉"
+                      AutomationProperties.Name="Copy response"
                       Tag="{Binding Content}"
                       Click="CopyTranscriptText_OnClick"
                       ToolTip.Tip="Copy response"
-                      IsVisible="{Binding HasContent}" />
+                      IsVisible="{Binding HasContent}">
+                <Path Classes="message-action-icon" Data="{StaticResource AgentChat.Icon.Copy}" />
+              </Button>
             </StackPanel>
           </Border>
         </Grid>
@@ -1209,16 +1227,20 @@
                           HorizontalAlignment="Right"
                           Spacing="4">
                 <Button Classes="message-copy-action user"
-                        Content="↩"
+                        AutomationProperties.Name="Rollback"
                         Command="{Binding $parent[UserControl].((vm:AgentChatViewModel)DataContext).StartRollbackFromMessageCommand}"
                         CommandParameter="{Binding}"
-                        ToolTip.Tip="Rollback" />
+                        ToolTip.Tip="Rollback">
+                  <Path Classes="message-action-icon" Data="M6 2 L2 6 L6 10 M2 6 H10 A4 4 0 0 1 10 14 H6" />
+                </Button>
                 <Button Classes="message-copy-action user"
-                        Content="⧉"
+                        AutomationProperties.Name="Copy message"
                         Tag="{Binding Content}"
                         Click="CopyTranscriptText_OnClick"
-                         ToolTip.Tip="Copy message"
-                         IsVisible="{Binding HasContent}" />
+                        ToolTip.Tip="Copy message"
+                        IsVisible="{Binding HasContent}">
+                  <Path Classes="message-action-icon" Data="{StaticResource AgentChat.Icon.Copy}" />
+                </Button>
                </StackPanel>
               <StackPanel Spacing="6" Margin="0,8,0,0" IsVisible="{Binding HasSetupNotice}">
                 <TextBlock Text="Message could not be sent" FontWeight="SemiBold" />

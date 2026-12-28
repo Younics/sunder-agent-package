@@ -22,6 +22,7 @@ using SubagentsWorker::Sunder.Package.Agent.Subagents.Runtime;
 using SubagentModels = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using WorkerRuntime = Sunder.Package.Agent.Runtime;
 using AgentAppServices = AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services;
+using UploadRules = AgentApp::Sunder.Package.Agent.Services.AgentAttachmentUploadRules;
 using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 public sealed class AgentRuntimeTransportLimitTests
@@ -444,6 +445,39 @@ public sealed class AgentRuntimeTransportLimitTests
         Assert.Contains("unavailable", upload.Message, StringComparison.Ordinal);
         Assert.Equal(upload.Message, download.Message);
         Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task SelectedAttachment_UsesOnlyNameAndBoundedBytesFromTheClient()
+    {
+        using var input = new SelectedFile("selected bytes"u8.ToArray());
+        var upload = await UploadRules.LoadFromStreamAsync(@"C:\client\secret\notes.txt", input, default);
+        Assert.Equal("notes.txt", upload.FileName);
+        Assert.Equal("text/plain", upload.MediaType);
+        Assert.Equal("selected bytes"u8.ToArray(), upload.Content);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => UploadRules.LoadFromStreamAsync("empty.txt", input, default));
+
+        using var oversized = new SelectedFile(new byte[UploadRules.MaxAttachmentBytes + 100]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => UploadRules.LoadFromStreamAsync("large.bin", oversized, default));
+        Assert.Equal(UploadRules.MaxAttachmentBytes + 1, oversized.BytesRead);
+        using var cancellation = new CancellationTokenSource();
+        using var interrupted = new SelectedFile([1, 2], cancellation.Cancel);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            UploadRules.LoadFromStreamAsync("interrupted.bin", interrupted, cancellation.Token));
+    }
+
+    private sealed class SelectedFile(byte[] content, Action? onRead = null) : MemoryStream(content)
+    {
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public long BytesRead { get; private set; }
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var count = await base.ReadAsync(buffer[..Math.Min(buffer.Length, 8191)], cancellationToken);
+            BytesRead += count;
+            onRead?.Invoke();
+            return count;
+        }
     }
 
     [Fact]

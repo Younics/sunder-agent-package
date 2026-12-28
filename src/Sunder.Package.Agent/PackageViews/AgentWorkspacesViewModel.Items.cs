@@ -7,7 +7,7 @@ public sealed partial class AgentWorkspacesViewModel
 {
     public void AddWorkspacePath(string hostPath)
     {
-        if (SelectedWorkspace is null || string.IsNullOrWhiteSpace(hostPath))
+        if (SelectedWorkspace is null || (!UsesHostPaths && string.IsNullOrWhiteSpace(hostPath)))
         {
             return;
         }
@@ -36,7 +36,7 @@ public sealed partial class AgentWorkspacesViewModel
 
     public void AddWorkspaceDocument(string filePath)
     {
-        if (SelectedWorkspace is null || string.IsNullOrWhiteSpace(filePath))
+        if (SelectedWorkspace is null || (!UsesHostPaths && string.IsNullOrWhiteSpace(filePath)))
         {
             return;
         }
@@ -83,7 +83,8 @@ public sealed partial class AgentWorkspacesViewModel
         {
             if (!ReferenceEquals(item, path) && item.IsEditActive)
             {
-                item.CancelEdit();
+                if (UsesHostPaths) item.SaveEdit();
+                else item.CancelEdit();
             }
         }
 
@@ -94,7 +95,11 @@ public sealed partial class AgentWorkspacesViewModel
     private static void SaveWorkspacePathEdit(AgentWorkspacePathItemViewModel? path) => path?.SaveEdit();
 
     [RelayCommand]
-    private static void CancelWorkspacePathEdit(AgentWorkspacePathItemViewModel? path) => path?.CancelEdit();
+    private void CancelWorkspacePathEdit(AgentWorkspacePathItemViewModel? path)
+    {
+        if (UsesHostPaths && path?.HostPath == "") DeleteWorkspacePath(path);
+        else path?.CancelEdit();
+    }
 
     [RelayCommand]
     private void SetWorkspacePathAsDefault(AgentWorkspacePathItemViewModel? path)
@@ -150,7 +155,8 @@ public sealed partial class AgentWorkspacesViewModel
         {
             if (!ReferenceEquals(item, document) && item.IsEditActive)
             {
-                item.CancelEdit();
+                if (UsesHostPaths) item.SaveEdit();
+                else item.CancelEdit();
             }
         }
 
@@ -161,7 +167,11 @@ public sealed partial class AgentWorkspacesViewModel
     private static void SaveWorkspaceDocumentEdit(AgentWorkspaceDocumentItemViewModel? document) => document?.SaveEdit();
 
     [RelayCommand]
-    private static void CancelWorkspaceDocumentEdit(AgentWorkspaceDocumentItemViewModel? document) => document?.CancelEdit();
+    private void CancelWorkspaceDocumentEdit(AgentWorkspaceDocumentItemViewModel? document)
+    {
+        if (UsesHostPaths && document?.FilePath == "") DeleteWorkspaceDocument(document);
+        else document?.CancelEdit();
+    }
 
     [RelayCommand]
     private void DeleteWorkspaceDocument(AgentWorkspaceDocumentItemViewModel? document)

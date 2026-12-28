@@ -421,20 +421,14 @@ public partial class AgentChatView : UserControl,
             return;
         }
 
+        var target = _viewModel.AttachmentTarget;
         var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Attach files",
             AllowMultiple = true,
             FileTypeFilter = [SupportedAttachmentFileType, FilePickerFileTypes.All],
         });
-        cancellationToken.ThrowIfCancellationRequested();
-        var paths = files
-            .Where(file => file.Path.IsFile)
-            .Select(file => file.Path.LocalPath)
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .ToArray();
-
-        await _viewModel.AddAttachmentPathsAsync(paths, cancellationToken);
+        await AddSelectedFilesAsync(files, target, cancellationToken);
     }
 
     private void OnSessionActionsClick(object? sender, RoutedEventArgs e)
@@ -596,16 +590,14 @@ public partial class AgentChatView : UserControl,
 
     private async Task PasteClipboardContentAsync(TextBox textBox, CancellationToken cancellationToken)
     {
-        var paths = await TryGetClipboardFilePathsAsync();
+        var target = _viewModel?.AttachmentTarget;
+        if (await TryPasteFilesAsync(cancellationToken)) return;
         cancellationToken.ThrowIfCancellationRequested();
-        if (paths.Length > 0)
-        {
-            await AddAttachmentPathsAsync(paths, cancellationToken);
-            return;
-        }
+        if (target != _viewModel?.AttachmentTarget) return;
 
         var bitmapUpload = await TryGetClipboardBitmapUploadAsync();
         cancellationToken.ThrowIfCancellationRequested();
+        if (target != _viewModel?.AttachmentTarget) return;
         if (bitmapUpload is not null)
         {
             if (_viewModel is not null)
@@ -625,14 +617,11 @@ public partial class AgentChatView : UserControl,
             ComposerPasteOperation,
             cancellationToken => AddAttachmentPathsAsync(paths, cancellationToken));
 
-    private async Task<string[]> TryGetClipboardFilePathsAsync()
+    private async Task<bool> TryPasteFilesAsync(CancellationToken token)
     {
         var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null)
-        {
-            return [];
-        }
-
+        if (clipboard is null) return false;
+        var target = _viewModel?.AttachmentTarget;
         IReadOnlyList<IStorageItem>? storageItems;
         try
         {
@@ -640,30 +629,10 @@ public partial class AgentChatView : UserControl,
         }
         catch
         {
-            return [];
+            return false;
         }
 
-        if (storageItems is null || storageItems.Count == 0)
-        {
-            return [];
-        }
-
-        try
-        {
-            return storageItems
-                .OfType<IStorageFile>()
-                .Where(file => file.Path.IsFile)
-                .Select(file => file.Path.LocalPath)
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .ToArray();
-        }
-        finally
-        {
-            foreach (var item in storageItems)
-            {
-                item.Dispose();
-            }
-        }
+        return storageItems is not null && await AddSelectedFilesAsync(storageItems, target, token);
     }
 
     private async Task<AgentAttachmentUploadRequest?> TryGetClipboardBitmapUploadAsync()
@@ -724,9 +693,7 @@ public partial class AgentChatView : UserControl,
 
     private void OnComposerDrop(object? sender, DragEventArgs e)
     {
-        var paths = _viewModel is { SupportsAttachments: true, IsSelectedSessionRunInactive: true }
-            ? GetDroppedFilePaths(e) : [];
-        e.DragEffects = paths.Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
+        e.DragEffects = DragDropEffects.None;
         e.Handled = true;
 
         if (_viewModel is null)
@@ -735,12 +702,11 @@ public partial class AgentChatView : UserControl,
         }
 
         _viewModel.IsComposerDropTargetActive = false;
-        if (paths.Length == 0 || !_viewModel.IsSelectedSessionRunInactive)
-        {
-            return;
-        }
-
-        SubmitDroppedAttachmentPaths(paths);
+        if (!_viewModel.SupportsAttachments || !_viewModel.IsSelectedSessionRunInactive
+            || e.DataTransfer.TryGetFiles() is not { Length: > 0 } items) return;
+        if (items.OfType<IStorageFile>().Any(CanOpenFile)) e.DragEffects = DragDropEffects.Copy;
+        var target = _viewModel.AttachmentTarget;
+        _operations.Submit(ComposerDropOperation, token => AddSelectedFilesAsync(items, target, token));
     }
 
     internal void SubmitDroppedAttachmentPaths(IReadOnlyList<string> paths)
@@ -761,7 +727,7 @@ public partial class AgentChatView : UserControl,
     private void UpdateComposerDragState(DragEventArgs e)
     {
         var canDrop = _viewModel is { SupportsAttachments: true, IsSelectedSessionRunInactive: true }
-            && GetDroppedFilePaths(e).Length > 0;
+            && e.DataTransfer.Contains(DataFormat.File);
         if (_viewModel is not null)
         {
             _viewModel.IsComposerDropTargetActive = canDrop;
@@ -771,14 +737,36 @@ public partial class AgentChatView : UserControl,
         e.Handled = true;
     }
 
-    private static string[] GetDroppedFilePaths(DragEventArgs e)
-        => e.DataTransfer.TryGetFiles()?
-            .OfType<IStorageFile>()
-            .Where(file => file.Path.IsFile)
-            .Select(file => file.Path.LocalPath)
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .ToArray()
-            ?? [];
+    private static bool CanOpenFile(IStorageFile file)
+        => OperatingSystem.IsBrowser() || file.Path is { IsAbsoluteUri: true, IsFile: true };
+
+    private async Task<bool> AddSelectedFilesAsync(IReadOnlyList<IStorageItem> items,
+        (Guid? Session, long Revision)? target, CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (_viewModel is not { } model || target != model.AttachmentTarget) return true;
+            var files = items.OfType<IStorageFile>().Where(CanOpenFile).ToArray();
+            if (files.Length == 0) return false;
+            if (OperatingSystem.IsBrowser())
+                await model.AddFilesAsync(files, ReadSelectedFileAsync, token);
+            else
+                await model.AddAttachmentPathsAsync(files.Select(file => file.Path.LocalPath).ToArray(), token);
+            return true;
+        }
+        finally
+        {
+            foreach (var item in items) item.Dispose();
+        }
+    }
+
+    private static async Task<AgentAttachmentUploadRequest> ReadSelectedFileAsync(IStorageFile file, CancellationToken token)
+    {
+        var name = file.Name;
+        await using var input = await file.OpenReadAsync();
+        return await AgentAttachmentUploadRules.LoadFromStreamAsync(name, input, token);
+    }
 
     private void OnTranscriptChanged() => _transcriptBehavior.OnTranscriptChanged();
 

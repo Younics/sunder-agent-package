@@ -93,6 +93,15 @@ show HTTP(S) destinations as text and leave images unloaded. Large or
 unsupported messages retain their full source. Both App builds must agree
 on contract identities, view declarations and the reviewed dependency lock.
 
+Paired profile edits use the Agent owner's dashboard, catalog and profile
+commands. Workspaces accepts paths on the Host, including `~/` for the Host
+user's home folder. The Worker checks the folders and documents before
+saving any part of a workspace. Shell and container configuration stays
+on the local Desktop. In Chat, attach files from the device you are using.
+The paired App reads the selected bytes, up to 25 MiB per file and ten
+attachments per message. Switching sessions or sending the message discards
+late selections. Client file paths are never sent to the Worker.
+
 Paired Commands can list runs, read one command and stop it. Launching
 commands stays with the execution target. The Memory inspector uses the
 bounded `graph` page and excludes the `memories` list. Subagents uses its
