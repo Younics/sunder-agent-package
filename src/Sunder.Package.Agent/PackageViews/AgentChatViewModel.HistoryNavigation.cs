@@ -128,10 +128,11 @@ public sealed partial class AgentChatViewModel
                 anchorKey,
                 snapshotOperation.Generation,
                 UsesLoadedWindow: false,
-                Selection: new AgentHistorySelection(
+                Selection: new AgentChatSelection(
                     snapshot.SelectedProfile?.ProfileId,
                     snapshot.SelectedWorkspace?.WorkspaceId,
-                    snapshot.SelectedSession?.Session.SessionId));
+                    snapshot.SelectedSession?.Session.SessionId),
+                Preferences: snapshot.Preferences);
         }
         finally
         {
@@ -325,9 +326,8 @@ public sealed partial class AgentChatViewModel
         }
 
         await PersistAppliedSelectionAsync(
-            selection.ProfileId,
-            selection.WorkspaceId,
-            selection.SessionId,
+            selection,
+            placement.Preferences,
             placement.SnapshotGeneration,
             cancellationToken).ConfigureAwait(false);
     }
@@ -392,12 +392,8 @@ internal sealed record AgentHistoryNavigationPlacement(
     object AnchorKey,
     int SnapshotGeneration,
     bool UsesLoadedWindow,
-    AgentHistorySelection? Selection);
-
-internal sealed record AgentHistorySelection(
-    string? ProfileId,
-    string? WorkspaceId,
-    Guid? SessionId);
+    AgentChatSelection? Selection,
+    AgentChatPreferences? Preferences = null);
 
 internal sealed class AgentHistoryTargetUnavailableException()
     : InvalidOperationException("The selected history result is no longer available.");

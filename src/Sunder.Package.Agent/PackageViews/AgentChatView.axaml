@@ -116,6 +116,7 @@
                     Content="+"
                     Click="OnAttachFilesClick"
                     ToolTip.Tip="Attach files or paste copied files"
+                    IsVisible="{Binding SupportsAttachments}"
                     IsEnabled="{Binding IsSelectedSessionRunInactive}" />
             <ToggleButton Classes="composer-action"
                           Content="⛶"

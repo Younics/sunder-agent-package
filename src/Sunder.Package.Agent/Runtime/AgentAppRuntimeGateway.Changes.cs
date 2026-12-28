@@ -86,8 +86,8 @@ internal sealed partial class AgentAppRuntimeGateway
                     SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Reconnecting);
                 }
                 nextSubscriptionReason = ChangeObservationStartReason.Recovery;
-                var subscription = new AgentChangeSubscription(_revision, SupportsTurnMutations: true);
-                await _resources.PrepareAsync(subscription, cancellationToken).ConfigureAwait(false);
+                var subscription = await _resources.PrepareAsync(
+                    new AgentChangeSubscription(_revision, SupportsTurnMutations: true), cancellationToken).ConfigureAwait(false);
                 await foreach (var change in _owner.WatchChangesAsync(
                                    subscription,
                                    cancellationToken))
@@ -112,10 +112,11 @@ internal sealed partial class AgentAppRuntimeGateway
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
             catch (Exception exception) when (IsRuntimeAvailabilityFailure(exception, cancellationToken)
                 || (!cancellationToken.IsCancellationRequested
-                    && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }))
+                    && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }
+                        or SunderRpcException { Error.Kind: SunderRpcErrorKind.ResourceExhausted, Error.Code: "rpc.worker.stream-queue-limit" }))
             {
-                // This watch has a revision cursor and no caller-specified deadline.
-                // Older Hosts may end an otherwise healthy subscription on a timer.
+                // Resume this read-only watch at the last applied revision.
+                // A queue overflow during a run or command is still terminal.
             }
             catch (Exception exception)
             {
@@ -202,9 +203,13 @@ internal sealed partial class AgentAppRuntimeGateway
             return true;
         }
         if (change.Revision <= _revision && change.Kind is not AgentRuntimeChangeKind.Connected) return false;
-        _revision = change.Revision;
+        _revision = Math.Max(_revision, change.Revision);
         switch (change.Kind)
         {
+            case AgentRuntimeChangeKind.ChatPreferences:
+                if (change.Preferences is not { } preferences || preferences.RuntimeInstanceId != _runtimeInstanceId) return true;
+                _selectionState?.Observe(preferences);
+                return _activeSelection is not null && _activeSelection != preferences.Selection;
             case AgentRuntimeChangeKind.Connected:
                 break;
             case AgentRuntimeChangeKind.Profile:
@@ -340,10 +345,18 @@ internal sealed partial class AgentAppRuntimeGateway
             }
 
             _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
-            if (!IsCurrentObservation(generation))
+            if (_selectionState is { UsesOwner: true })
             {
-                return;
+                var preferences = await InvokeAsync(_owner.GetChatPreferencesAsync,
+                    new AgentChatPreferencesRequest(), cancellationToken).ConfigureAwait(false);
+                lock (_observationLock)
+                {
+                    if (!IsCurrentObservation(generation)) return;
+                    if (_runtimeInstanceId is null || preferences.RuntimeInstanceId == _runtimeInstanceId)
+                        _selectionState.Observe(preferences);
+                }
             }
+            if (!IsCurrentObservation(generation)) return;
             RaiseAuthoritativeProjectionsChanged();
         }
         finally

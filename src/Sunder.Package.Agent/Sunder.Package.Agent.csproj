@@ -23,7 +23,7 @@
 
   <ItemGroup>
     <SunderSdkCapability Include="rpc.call-ownership.v1" />
-    <EmbeddedResource Include="Storage\agent-transcript-3.sql" LogicalName="agent-transcript-3.sql" SunderPackageAssetRole="worker" />
+    <EmbeddedResource Include="Storage\*.sql" LogicalName="%(Filename)%(Extension)" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Data.Sqlite" SunderPackageAssetRole="worker" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />

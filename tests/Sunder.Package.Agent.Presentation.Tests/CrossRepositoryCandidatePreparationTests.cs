@@ -251,6 +251,14 @@ public sealed class CrossRepositoryCandidatePreparationTests
                     Error: null));
             }
 
+            if (invocation.MethodId == "chat-preferences")
+            {
+                return Json(new RuntimeRpcAppInvokeResponse(
+                    JsonSerializer.SerializeToElement(new OwnerRuntime.AgentChatPreferences(
+                        "candidate-runtime", 0, new(null, null, null), true), CurrentPrivateRpcDescriptors.OwnerJson),
+                    Error: null));
+            }
+
             if (invocation.MethodId == "chat-snapshot")
             {
                 Interlocked.Increment(ref _chatSnapshotRequestCount);
@@ -258,7 +266,8 @@ public sealed class CrossRepositoryCandidatePreparationTests
                 return Json(new RuntimeRpcAppInvokeResponse(
                     JsonSerializer.SerializeToElement(new OwnerRuntime.AgentChatSnapshotProjection(
                         1, [], [], [], null, null, null, [], new(1, [], false), new(1, null, []),
-                        RuntimeInstanceId: "candidate-runtime"), CurrentPrivateRpcDescriptors.OwnerJson),
+                        RuntimeInstanceId: "candidate-runtime",
+                        Preferences: new("candidate-runtime", 0, new(null, null, null), true)), CurrentPrivateRpcDescriptors.OwnerJson),
                     Error: null));
             }
 

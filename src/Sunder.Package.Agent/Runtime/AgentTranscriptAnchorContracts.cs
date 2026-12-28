@@ -15,7 +15,8 @@ internal sealed record AgentTranscriptAroundTurnRequest(
     Guid TurnId,
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0", Maximum = "30")] int BeforeLimit = 20,
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0", Maximum = "30")] int AfterLimit = 20,
-    Guid? ItemId = null);
+    Guid? ItemId = null,
+    [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentTranscriptAroundTurnPage(

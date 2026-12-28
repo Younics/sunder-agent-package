@@ -531,6 +531,13 @@ public sealed partial class AgentChatViewModel
             return;
         }
 
+        if (SelectedSession?.SessionId == sessionId && _selectionState is { UsesOwner: true })
+        {
+            // Resolve the remaining conversation at the owner; another
+            // device may have selected a different one during deletion.
+            ScheduleChatRefresh();
+            return;
+        }
         Sessions.RemoveAt(index);
         if (SelectedSession?.SessionId == sessionId)
         {

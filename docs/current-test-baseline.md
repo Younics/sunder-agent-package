@@ -45,6 +45,31 @@ cursor/group projections; Subagents' private cursor includes durable sequence.
 Previous public snapshots and the original `qualificationInputs` remain unchanged.
 No new invocation authority or permission to replay mutations is introduced.
 
+The Agent Worker owns the selected profile, workspace, conversation and
+send-on-enter setting. The private `younics.ai.agent.owner.runtime` service
+adds `chat-preferences` and `update-chat-preferences`. A chat snapshot includes
+the current preferences, and the existing change stream carries revisions.
+An update must match the Worker instance and the preference revision. On a
+conflict the caller receives the current state; it must not retry the older
+selection automatically. The Worker remembers the last conversation in each
+workspace and imports the original App keys on first use. Other package state,
+including command ownership records, stays outside these operations.
+
+The private owner negotiates each client's limits against the Worker policy.
+Snapshot, transcript, tool presentation, history and run requests carry the response limit;
+each change subscription carries its own event limit. The Worker retains
+replay under its own policy and projects live and replayed events separately
+for each subscriber. Replay covers up to 16 changes within one event payload
+budget. Older cursors and larger bursts get a single resnapshot cursor with
+the live subscription already attached. Only the read-only change watch
+resumes from its last applied revision after a Worker stream queue overflow.
+A zero content-reference limit disables attachment transfer on that
+connection. Public catalog queries keep their existing schemas.
+
+The Worker embeds the transcript index, inbox and submission SQL alongside
+the transcript baseline. `AgentLocalStoreMigrationTests` checks the original
+checksums and upgrades from existing databases.
+
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 16, including Browser and C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |

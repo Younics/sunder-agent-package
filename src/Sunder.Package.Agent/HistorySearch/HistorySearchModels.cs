@@ -88,7 +88,8 @@ internal sealed record HistorySearchRequest(
     DateTimeOffset? ToUtc = null,
     bool IncludeChildSessions = true,
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "1", Maximum = "100")] int Limit = HistorySearchLimits.DefaultResults,
-    string? Continuation = null);
+    string? Continuation = null,
+    [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record HistorySearchHit(
@@ -166,7 +167,8 @@ internal sealed record HistorySearchStateRequest(
     string? Continuation = null,
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "1", Maximum = "200")] int Limit = HistorySearchLimits.MaximumStateOptions,
     bool IncludeAdvancedFilters = true,
-    string? WorkspaceId = null);
+    string? WorkspaceId = null,
+    [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
 
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record HistorySearchFilterOption(string Id, string DisplayName, string? ParentId = null);

@@ -226,10 +226,7 @@
         <Grid RowDefinitions="Auto,*,Auto">
           <Border Grid.Row="0"
                   Classes="profile-pane-header">
-            <Grid ColumnDefinitions="*,Auto"
-                  RowDefinitions="Auto,Auto"
-                  ColumnSpacing="12"
-                  RowSpacing="8">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
               <TextBlock Grid.Column="0"
                          Classes="profile-title"
                          Text="Agents"

@@ -29,10 +29,7 @@ public sealed partial class AgentChatViewModel
                 return;
             }
 
-            ScheduleChatSnapshotRequest(
-                SelectedProfile?.ProfileId,
-                SelectedWorkspace?.WorkspaceId,
-                SelectedSession?.SessionId);
+            ScheduleChatRefresh();
         });
     }
 

@@ -518,6 +518,7 @@ public sealed class RuntimeGatewayReplayTests
     [InlineData(SunderRpcErrorKind.StaleEndpoint)]
     [InlineData(SunderRpcErrorKind.Unavailable)]
     [InlineData(SunderRpcErrorKind.DeadlineExceeded)]
+    [InlineData(SunderRpcErrorKind.ResourceExhausted)]
     public async Task Gateway_DisconnectReplaysMissedChangesFromLastRevision(SunderRpcErrorKind? errorKind)
     {
         var client = new DisconnectingRuntimeClient(errorKind);
@@ -1088,6 +1089,7 @@ public sealed class RuntimeGatewayReplayTests
                         {
                             SunderRpcErrorKind.Cancelled => "rpc.call.cancelled",
                             SunderRpcErrorKind.DeadlineExceeded => "rpc.call.deadline-exceeded",
+                            SunderRpcErrorKind.ResourceExhausted => "rpc.worker.stream-queue-limit",
                             _ => "rpc.app-session.retired",
                         }, "The previous observation ended."));
                 }

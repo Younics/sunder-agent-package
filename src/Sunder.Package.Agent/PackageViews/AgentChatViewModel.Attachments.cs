@@ -15,6 +15,7 @@ public sealed partial class AgentChatViewModel
         => _composer.Attachments;
 
     public bool HasPendingAttachments => PendingAttachments.Count > 0;
+    public bool SupportsAttachments => _attachmentService?.SupportsAttachments == true;
 
     public string PendingAttachmentSummaryText => PendingAttachments.Count == 1
         ? "1 file attached"
@@ -88,9 +89,9 @@ public sealed partial class AgentChatViewModel
 
     private bool CanAcceptAttachments()
     {
-        if (_attachmentService is null)
+        if (!SupportsAttachments)
         {
-            SetAttachmentStatus("Attachment support is unavailable in this host.");
+            SetAttachmentStatus("Attachment transfer is unavailable on this connection.");
             return false;
         }
 
@@ -166,9 +167,9 @@ public sealed partial class AgentChatViewModel
             return;
         }
 
-        if (_attachmentService is null)
+        if (_attachmentService is not { SupportsAttachments: true })
         {
-            SetGlobalStatus("Attachment previews are unavailable in this host.");
+            SetGlobalStatus("Attachment previews are unavailable on this connection.");
             return;
         }
 

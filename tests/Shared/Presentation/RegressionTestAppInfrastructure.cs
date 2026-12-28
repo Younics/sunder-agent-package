@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Services;
 using AppServices = AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services;
+using AppRuntime = AgentApp::Sunder.Package.Agent.Runtime;
 
 namespace Sunder.Package.Agent.Tests;
 
@@ -23,7 +24,10 @@ internal partial class RegressionTestExtensionCatalog
             var owner = runtime.GetRequiredService<Sunder.Package.Agent.Runtime.AgentOwnerRuntimeProvider>();
             // App presentation goes through its reviewed owner service. Tool-source
             // discovery and invocation stay inside the actual Worker implementation.
-            _toolPresentation = new(AddOwnerRuntimeProvider(owner));
+            var service = AddOwnerRuntimeProvider(owner);
+            var gateway = OwnConsumer("younics.ai.agent", rpc => new AppRuntime.AgentAppRuntimeGateway(
+                service, new AppRuntime.AgentOwnerResources(GetServiceProviders<AppServices.IAgentRuntimeService>(), rpc)));
+            _toolPresentation = new(gateway);
             return _toolPresentation;
         }
     }

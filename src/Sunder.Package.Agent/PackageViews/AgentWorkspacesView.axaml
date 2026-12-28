@@ -377,14 +377,10 @@
         <Grid RowDefinitions="Auto,*">
           <Border Grid.Row="0"
                   Classes="workspace-pane-header">
-            <Grid ColumnDefinitions="*,Auto"
-                  RowDefinitions="Auto,Auto"
-                  ColumnSpacing="12"
-                  RowSpacing="8">
-              <TextBlock Grid.Column="0"
-                         Classes="workspace-title"
-                         Text="Workspaces"
-                         VerticalAlignment="Center" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left">
+                <TextBlock Classes="workspace-title" Text="Workspaces" />
+              </Viewbox>
                <Button Grid.Column="1"
                        Classes="secondary-action compact-action workspace-add-action"
                        Content="+"

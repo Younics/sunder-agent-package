@@ -97,24 +97,18 @@ public sealed class ChatStartupRecoveryTests
             gateway,
             gateway,
             selectionState);
-        var persistSelection = typeof(AgentChatViewModel)
-            .GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Single(method => method.Name == "PersistAppliedSelectionAsync"
-                              && method.GetParameters().Length == 5);
         var sessionId = Guid.NewGuid();
         using var cancellation = new CancellationTokenSource();
 
-        var canceledPersistence = Assert.IsAssignableFrom<Task>(persistSelection.Invoke(
-            viewModel,
-            ["profile-a", "workspace-a", sessionId, 0, cancellation.Token]));
+        var canceledPersistence = viewModel.PersistAppliedSelectionAsync(
+            new("profile-a", "workspace-a", sessionId), null, 0, cancellation.Token);
         await blockedWrite.Entered.WaitAsync(TimeSpan.FromSeconds(2));
         cancellation.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => canceledPersistence.WaitAsync(TimeSpan.FromSeconds(2)));
-        var completedPersistence = Assert.IsAssignableFrom<Task>(persistSelection.Invoke(
-            viewModel,
-            ["profile-b", "workspace-b", sessionId, 0, CancellationToken.None]));
+        var completedPersistence = viewModel.PersistAppliedSelectionAsync(
+            new("profile-b", "workspace-b", sessionId), null, 0, CancellationToken.None);
         await completedPersistence.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.Equal("profile-b", await selectionState.GetSelectedProfileIdAsync());

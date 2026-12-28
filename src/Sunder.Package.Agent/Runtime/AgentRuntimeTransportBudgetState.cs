@@ -5,8 +5,6 @@ namespace Sunder.Package.Agent.Runtime;
 internal sealed class AgentRuntimeTransportBudgetState
 {
     private readonly AgentTransportProfile _workerProfile;
-    private readonly bool _workerReported;
-    private AgentTransportProfile _current;
 
     internal AgentRuntimeTransportBudgetState() : this(null)
     {
@@ -23,36 +21,47 @@ internal sealed class AgentRuntimeTransportBudgetState
                 resourceProfile.MaximumRpcValueBytes,
                 resourceProfile.MaximumContentReferenceBytes,
                 RuntimeReported: true);
-            _workerReported = true;
         }
         else
         {
             _workerProfile = AgentRuntimePayloadLimits.StandardFallbackProfile;
         }
-
-        _current = _workerProfile;
     }
 
-    internal AgentTransportProfile Current => Volatile.Read(ref _current);
+    // A Worker serves several presentations at once. Negotiation is a pure
+    // intersection; a caller can only lower the limits for its own operation.
+    internal AgentTransportProfile WorkerProfile => _workerProfile;
+
+    internal AgentTransportProfile ForResponse(int? valueBytes)
+    {
+        if (valueBytes is not { } requested) return _workerProfile;
+        ValidateValueBytes(requested, nameof(AgentTransportProfile.ResponseValueBytes));
+        return _workerProfile with { ResponseValueBytes = Math.Min(requested, _workerProfile.ResponseValueBytes) };
+    }
+
+    internal AgentTransportProfile ForSubscription(int? valueBytes)
+    {
+        if (valueBytes is not { } requested) return _workerProfile;
+        ValidateValueBytes(requested, nameof(AgentTransportProfile.EventValueBytes));
+        return _workerProfile with { EventValueBytes = Math.Min(requested, _workerProfile.EventValueBytes) };
+    }
 
     internal AgentTransportProfile Negotiate(AgentTransportProfileRequest request)
     {
         ValidateValueBytes(request.RequestValueBytes, nameof(request.RequestValueBytes));
         ValidateValueBytes(request.ResponseValueBytes, nameof(request.ResponseValueBytes));
         ValidateValueBytes(request.EventValueBytes, nameof(request.EventValueBytes));
-        if (request.ContentReferenceBytes <= 0)
+        if (request.ContentReferenceBytes < 0)
         {
             throw new AgentOwnerOperationException("The proposed Runtime content-reference budget is invalid.");
         }
 
-        var negotiated = new AgentTransportProfile(
+        return new AgentTransportProfile(
             Math.Min(request.RequestValueBytes, _workerProfile.RequestValueBytes),
             Math.Min(request.ResponseValueBytes, _workerProfile.ResponseValueBytes),
             Math.Min(request.EventValueBytes, _workerProfile.EventValueBytes),
             Math.Min(request.ContentReferenceBytes, _workerProfile.ContentReferenceBytes),
-            request.RuntimeReported && _workerReported);
-        Volatile.Write(ref _current, negotiated);
-        return negotiated;
+            request.RuntimeReported && _workerProfile.RuntimeReported);
     }
 
     private static void ValidateValueBytes(int value, string name)

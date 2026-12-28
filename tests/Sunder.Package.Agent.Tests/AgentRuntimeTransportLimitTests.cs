@@ -56,7 +56,7 @@ public sealed class AgentRuntimeTransportLimitTests
 
         var expected = TestProfile with { RuntimeReported = false };
         Assert.Equal(expected, negotiated);
-        Assert.Equal(expected, budgets.Current);
+        Assert.Equal(AgentRuntimePayloadLimits.StandardFallbackProfile, budgets.Current);
         Assert.Equal(
             TestProfile.ResponseValueBytes - AgentRuntimePayloadLimits.EnvelopeReserveBytes,
             AgentRuntimePayloadLimits.GetResponsePayloadBytes(negotiated));
@@ -96,7 +96,8 @@ public sealed class AgentRuntimeTransportLimitTests
                 128 * Mebibyte,
                 RuntimeReported: true),
             negotiated);
-        Assert.Equal(negotiated, budgets.Current);
+        Assert.Equal(4 * Mebibyte, budgets.Current.EventValueBytes);
+        Assert.Equal(4 * Mebibyte, budgets.Current.RequestValueBytes);
     }
 
     [Theory]
@@ -200,7 +201,7 @@ public sealed class AgentRuntimeTransportLimitTests
     }
 
     [Fact]
-    public void RuntimeTransportBudgets_RejectNonPositiveAppProposalDimensions()
+    public void RuntimeTransportBudgets_RequirePositiveValuesAndAllowDisabledContentReferences()
     {
         var budgets = new WorkerBudgetProbe();
         var valid = new AgentTransportProfileRequest(
@@ -224,8 +225,10 @@ public sealed class AgentRuntimeTransportLimitTests
         }));
         Assert.Throws<WorkerRuntime.AgentOwnerOperationException>(() => budgets.Negotiate(valid with
         {
-            ContentReferenceBytes = 0,
+            ContentReferenceBytes = -1,
         }));
+        Assert.Equal(0, budgets.Negotiate(valid with { ContentReferenceBytes = 0 }).ContentReferenceBytes);
+        Assert.Equal(1, budgets.Negotiate(valid).ContentReferenceBytes);
     }
 
     [Fact]
@@ -246,18 +249,18 @@ public sealed class AgentRuntimeTransportLimitTests
                 16 * Mebibyte,
                 256 * Mebibyte,
                 RuntimeReported: true),
-            AgentRoleBoundary.As<AgentTransportProfile>(profiledProvider.GetRequiredService<WorkerRuntime.AgentRuntimeTransportBudgetState>().Current));
+            AgentRoleBoundary.As<AgentTransportProfile>(profiledProvider.GetRequiredService<WorkerRuntime.AgentRuntimeTransportBudgetState>().WorkerProfile));
 
         using var fallbackProvider = RegressionTestRuntime.Create(scope.Context);
         Assert.Equal(
             AgentRuntimePayloadLimits.StandardFallbackProfile,
-            AgentRoleBoundary.As<AgentTransportProfile>(fallbackProvider.GetRequiredService<WorkerRuntime.AgentRuntimeTransportBudgetState>().Current));
+            AgentRoleBoundary.As<AgentTransportProfile>(fallbackProvider.GetRequiredService<WorkerRuntime.AgentRuntimeTransportBudgetState>().WorkerProfile));
     }
 
     private sealed class WorkerBudgetProbe(ISunderRpcClient? rpc = null)
     {
         private readonly WorkerRuntime.AgentRuntimeTransportBudgetState _worker = new(rpc);
-        internal AgentTransportProfile Current => AgentRoleBoundary.As<AgentTransportProfile>(_worker.Current);
+        internal AgentTransportProfile Current => AgentRoleBoundary.As<AgentTransportProfile>(_worker.WorkerProfile);
         internal AgentTransportProfile Negotiate(AgentTransportProfileRequest proposal)
             => AgentRoleBoundary.As<AgentTransportProfile>(_worker.Negotiate(
                 AgentRoleBoundary.As<WorkerRuntime.AgentTransportProfileRequest>(proposal)));
@@ -416,12 +419,41 @@ public sealed class AgentRuntimeTransportLimitTests
     }
 
     [Fact]
+    public async Task OwnerRpc_RefreshesRequestLimitsAndRejectsDisabledContentBeforeTransfer()
+    {
+        using var state = new RegressionTestRpcState();
+        var profile = TestProfile with { ContentReferenceBytes = 0, EventValueBytes = Mebibyte / 2 };
+        var owner = CreateOwnerClient(state, ResourceProfile(Mebibyte, 0), profile, out var handler);
+        IAgentOwnerResources resources = owner;
+        var cursor = new AgentChangeSubscription(7, true, 8 * Mebibyte);
+        var snapshot = new AgentChatSnapshotRequest(ResponseValueBytes: 8 * Mebibyte);
+        var tool = new AgentOwnerToolPresentationRequest(new("tool", "{}", null, null, null, null, false, null, null), 8 * Mebibyte);
+        Assert.Equal(cursor with { EventValueBytes = profile.EventValueBytes }, await resources.PrepareAsync(cursor, default));
+        Assert.Equal(snapshot with { ResponseValueBytes = profile.ResponseValueBytes }, await resources.PrepareAsync(snapshot, default));
+        Assert.Equal(tool with { ResponseValueBytes = profile.ResponseValueBytes }, await resources.PrepareAsync(tool, default));
+        using var gateway = new AgentAppRuntimeGateway(new BoundedAttachmentOwnerClient([]), resources);
+        Assert.False(gateway.SupportsAttachments);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => gateway.GetToolPresentationAsync(
+            tool.Query with { TextContent = new string('x', Mebibyte) }, default).AsTask());
+        Assert.Equal(0, handler.Request?.ContentReferenceBytes);
+        var upload = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            owner.UploadAttachmentAsync(new("example.txt", "text/plain", [1])).AsTask());
+        var download = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            owner.DownloadAttachmentAsync(new(Guid.NewGuid(), "example.txt", "text/plain",
+                AgentAttachmentKind.Binary, 1, string.Empty, new string('a', 64), false, false)).AsTask());
+        Assert.Contains("unavailable", upload.Message, StringComparison.Ordinal);
+        Assert.Equal(upload.Message, download.Message);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
     public async Task AttachmentGateway_TransfersEachAttachmentAsCallScopedContent()
     {
         var upload = CreateBytes((5 * 1024 * 1024) + 137);
         var download = CreateBytes((7 * 1024 * 1024) + 251);
         var client = new BoundedAttachmentOwnerClient(download);
         using var gateway = new AgentAppRuntimeGateway(client);
+        Assert.True(gateway.SupportsAttachments);
         var sessionId = Guid.NewGuid();
 
         _ = await gateway.QueueUserMessageAsync(
@@ -535,10 +567,7 @@ public sealed class AgentRuntimeTransportLimitTests
             SessionId: turn.SessionId,
             Turn: turn,
             RuntimeInstanceId: "runtime");
-        var projected = AgentRuntimePayloadLimits.ReplaceWithResnapshotIfOversized(
-            oversized,
-            EventPayloadBytes,
-            oversized);
+        var projected = AgentRuntimePayloadLimits.ReplaceWithResnapshotIfOversized(oversized, EventPayloadBytes);
 
         Assert.Equal(AgentRuntimeChangeKind.ResnapshotRequired, projected.Kind);
         Assert.True(
@@ -582,10 +611,7 @@ public sealed class AgentRuntimeTransportLimitTests
         {
             RunActivity = projected.RunActivity with { Text = new string('x', EventPayloadBytes) },
         };
-        var bounded = AgentRuntimePayloadLimits.ReplaceWithResnapshotIfOversized(
-            oversized,
-            EventPayloadBytes,
-            oversized);
+        var bounded = AgentRuntimePayloadLimits.ReplaceWithResnapshotIfOversized(oversized, EventPayloadBytes);
 
         Assert.Equal(AgentRuntimeChangeKind.ResnapshotRequired, bounded.Kind);
         Assert.Null(bounded.RunActivity);
@@ -959,6 +985,7 @@ public sealed class AgentRuntimeTransportLimitTests
         : ISunderRpcServiceHandler, IDisposable
     {
         public AgentTransportProfileRequest? Request { get; private set; }
+        public int Calls { get; private set; }
 
         public ValueTask<JsonElement> InvokeUnaryAsync(
             SunderRpcInvocationContext context,
@@ -968,6 +995,7 @@ public sealed class AgentRuntimeTransportLimitTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
             Request = request.Deserialize<AgentTransportProfileRequest>(JsonOptions)
                       ?? throw new InvalidDataException("Transport proposal was not deserializable.");
             return ValueTask.FromResult(JsonSerializer.SerializeToElement(response, JsonOptions));

@@ -18,7 +18,7 @@ internal sealed class AgentHistorySearchHandler(
         => await search.SearchAsync(
             request,
             cancellationToken,
-            AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current)).ConfigureAwait(false);
+            AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.ForResponse(request.ResponseValueBytes))).ConfigureAwait(false);
 }
 
 internal sealed class AgentHistoryStateHandler(
@@ -34,7 +34,7 @@ internal sealed class AgentHistoryStateHandler(
         => await search.GetStateAsync(
             request,
             cancellationToken,
-            AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current)).ConfigureAwait(false);
+            AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.ForResponse(request.ResponseValueBytes))).ConfigureAwait(false);
 }
 
 internal sealed class AgentHistoryCommandHandler(HistorySearchService search)
@@ -74,7 +74,7 @@ internal sealed class AgentTranscriptAroundTurnHandler(
         return ValueTask.FromResult(AgentRuntimePayloadLimits.FitAroundTurnPage(
             page,
             request.ItemId,
-            AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current)));
+            AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.ForResponse(request.ResponseValueBytes))));
     }
 }
 

@@ -404,7 +404,7 @@ public partial class AgentChatView : UserControl,
 
     private async Task OnAttachFilesAsync(CancellationToken cancellationToken)
     {
-        if (_viewModel is null)
+        if (_viewModel is not { SupportsAttachments: true })
         {
             return;
         }
@@ -545,7 +545,7 @@ public partial class AgentChatView : UserControl,
             return;
         }
 
-        if (IsPasteShortcut(e))
+        if (IsPasteShortcut(e) && _viewModel?.SupportsAttachments == true)
         {
             e.Handled = true;
             _operations.Submit(
@@ -718,7 +718,8 @@ public partial class AgentChatView : UserControl,
 
     private void OnComposerDrop(object? sender, DragEventArgs e)
     {
-        var paths = GetDroppedFilePaths(e);
+        var paths = _viewModel is { SupportsAttachments: true, IsSelectedSessionRunInactive: true }
+            ? GetDroppedFilePaths(e) : [];
         e.DragEffects = paths.Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
 
@@ -753,7 +754,8 @@ public partial class AgentChatView : UserControl,
 
     private void UpdateComposerDragState(DragEventArgs e)
     {
-        var canDrop = _viewModel?.IsSelectedSessionRunInactive == true && GetDroppedFilePaths(e).Length > 0;
+        var canDrop = _viewModel is { SupportsAttachments: true, IsSelectedSessionRunInactive: true }
+            && GetDroppedFilePaths(e).Length > 0;
         if (_viewModel is not null)
         {
             _viewModel.IsComposerDropTargetActive = canDrop;

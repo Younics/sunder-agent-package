@@ -575,15 +575,19 @@ internal sealed partial class AgentAppRuntimeGateway :
     private static NotSupportedException AsyncOperationRequired(string operation)
         => new($"App Runtime operation '{operation}' must be invoked asynchronously.");
 
+    internal ValueTask<AgentToolPresentation?> GetToolPresentationAsync(
+        AgentToolPresentationRequest query, CancellationToken token)
+        => InvokeAsync(_owner.GetToolPresentationAsync, new AgentOwnerToolPresentationRequest(query), token);
+
     private async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         Func<TRequest, CancellationToken, ValueTask<TResponse>> operation, TRequest request, CancellationToken cancellationToken)
-        where TRequest : class where TResponse : class
+        where TRequest : class where TResponse : class?
     {
         ThrowIfUnavailable();
         try
         {
-            await _resources.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
-            var response = await operation(request, cancellationToken).ConfigureAwait(false);
+            var prepared = await _resources.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
+            var response = await operation(prepared, cancellationToken).ConfigureAwait(false);
             SetUnaryConnectionStateBeforeObservation(AgentRuntimeConnectionState.Connected);
             return response;
         }

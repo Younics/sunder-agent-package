@@ -1,16 +1,188 @@
 extern alias AgentCore;
 
 using AgentCore::Sunder.Package.Agent.Runtime;
+using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Services;
+using Sunder.Package.Agent.Storage;
+using Sunder.Sdk.Abstractions;
+using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Storage;
 using Xunit;
 using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
+using AgentAppServices = AgentCore::Sunder.Generated.Packages.Younics_Ai_Agent_Services;
+using WorkerRuntime = Sunder.Package.Agent.Runtime;
 
 namespace Sunder.Package.Agent.Tests;
 
 [Collection("Runtime correctness")]
 public sealed class ChatSelectionStateTests
 {
+    [Fact]
+    public async Task HistoryWithoutChat_FollowsTheCurrentWorkspaceAcrossAReplayGapAndLiveChanges()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var catalog = new RegressionTestExtensionCatalog();
+        await using var runtime = RegressionTestRuntime.Create(scope.Context, catalog);
+        var first = Assert.Single(runtime.GetRequiredService<AgentLocalStore>().ListWorkspaces());
+        var second = runtime.GetRequiredService<AgentWorkspaceService>().CreateWorkspace("Other");
+        var owner = catalog.AddOwnerRuntimeProvider(runtime.GetRequiredService<WorkerRuntime.AgentOwnerRuntimeProvider>());
+        var before = await owner.GetChatPreferencesAsync(new(), default);
+        var selected = await owner.UpdateChatPreferencesAsync(
+            new(before.RuntimeInstanceId, before.Revision, new(null, first.WorkspaceId, null)), default);
+        var hub = runtime.GetRequiredService<WorkerRuntime.AgentRuntimeChangeHub>();
+        for (var i = 0; i < 53; i++) hub.NotifyPermissionChanged(null);
+
+        var preferences = new AgentChatSelectionStateService(owner);
+        var resources = new AgentOwnerResources(catalog.GetServiceProviders<AgentAppServices.IAgentRuntimeService>(),
+            catalog.RpcForCaller("younics.ai.agent"));
+        await using var gateway = new AgentAppRuntimeGateway(owner, resources, selectionState: preferences);
+        var changes = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        preferences.SelectedWorkspaceChanged += changes.Enqueue;
+        gateway.StartObservingHistoryStatus();
+        await RuntimeSnapshotFixture.WaitUntilAsync(() => changes.Count > 0);
+        await owner.UpdateChatPreferencesAsync(
+            new(selected.RuntimeInstanceId, selected.Revision, new(null, second.WorkspaceId, null)), default);
+        await RuntimeSnapshotFixture.WaitUntilAsync(() => changes.Count > 1);
+        Assert.Collection(changes, id => Assert.Equal(first.WorkspaceId, id), id => Assert.Equal(second.WorkspaceId, id));
+    }
+
+    [Fact]
+    public async Task OwnerSelection_ChangesAnOpenChatAndRejectsOldRevisionsAndCrossWorkspaceSessions()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var catalog = new RegressionTestExtensionCatalog();
+        await using var runtime = RegressionTestRuntime.Create(scope.Context, catalog);
+        var store = runtime.GetRequiredService<AgentLocalStore>();
+        var first = Assert.Single(store.ListWorkspaces());
+        var second = runtime.GetRequiredService<AgentWorkspaceService>().CreateWorkspace("Another workspace");
+        var session = Assert.Single(store.ListSessionsForWorkspace(second.WorkspaceId));
+        var owner = catalog.AddOwnerRuntimeProvider(runtime.GetRequiredService<WorkerRuntime.AgentOwnerRuntimeProvider>());
+        var preferences = new AgentChatSelectionStateService(owner);
+        var resources = new AgentOwnerResources(catalog.GetServiceProviders<AgentAppServices.IAgentRuntimeService>(),
+            catalog.RpcForCaller("younics.ai.agent"));
+        await using var gateway = new AgentAppRuntimeGateway(owner, resources, selectionState: preferences);
+        var snapshot = await gateway.LoadChatSnapshotAsync(new(PreferredWorkspaceId: first.WorkspaceId));
+        var before = Assert.IsType<AgentChatPreferences>(snapshot.Preferences);
+        Assert.Equal(first.WorkspaceId, snapshot.SelectedWorkspace!.WorkspaceId);
+        var reloaded = new TaskCompletionSource<AgentChatSnapshotProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.ChatSnapshotReloaded += value => reloaded.TrySetResult(value);
+        gateway.CompleteChatSnapshot(snapshot, applied: true);
+
+        var selection = new AgentChatSelection(snapshot.SelectedProfile!.ProfileId, second.WorkspaceId, session.SessionId);
+        var update = new AgentChatPreferencesUpdate(before.RuntimeInstanceId, before.Revision, selection);
+        await Assert.ThrowsAsync<SunderRpcException>(async () => await owner.UpdateChatPreferencesAsync(
+            update with { Selection = selection with { WorkspaceId = first.WorkspaceId } }, default));
+        var saved = await owner.UpdateChatPreferencesAsync(update, default);
+        Assert.Equal(before.Revision + 1, saved.Revision);
+        Assert.Equal(selection, saved.Selection);
+        var current = await reloaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(session.SessionId, current.SelectedSession!.Session.SessionId);
+        Assert.Equal(saved, current.Preferences);
+        await preferences.ClearDeletedSessionAsync(second.WorkspaceId, Guid.NewGuid(), saved.RuntimeInstanceId, default);
+        await preferences.ClearDeletedSessionAsync(second.WorkspaceId, session.SessionId, Guid.NewGuid().ToString("N"), default);
+        Assert.Equal(saved, await owner.GetChatPreferencesAsync(new(), default));
+        var conflict = update with { Selection = null, SendOnEnter = false };
+        Assert.Equal(saved, await owner.UpdateChatPreferencesAsync(conflict, default));
+        Assert.Equal(saved, await owner.UpdateChatPreferencesAsync(
+            conflict with { ExpectedRevision = saved.Revision, ExpectedRuntimeInstanceId = Guid.NewGuid().ToString("N") }, default));
+        var changed = await owner.UpdateChatPreferencesAsync(conflict with { ExpectedRevision = saved.Revision }, default);
+        Assert.False(changed.SendOnEnter);
+        Assert.Equal(saved.Selection, changed.Selection);
+        await RuntimeSnapshotFixture.WaitUntilAsync(() => !preferences.SendOnEnter);
+        var reopened = new AgentChatSelectionStateService(scope.Context);
+        Assert.Equal(session.SessionId, await reopened.GetSelectedSessionIdAsync(second.WorkspaceId));
+        await reopened.LoadSendOnEnterAsync(default);
+        Assert.False(reopened.SendOnEnter);
+    }
+
+    [Fact]
+    public async Task PreferenceCommit_ImportsLegacyKeysAndSerializesCompetingSelectionsEvenIfTheCallerLeaves()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var state = Assert.IsType<RegressionTestKeyValueStore>(scope.Context.Storage.State);
+        var original = Guid.NewGuid();
+        await state.SetValueAsync("agent.chat.selectedWorkspaceId", " first ");
+        await state.SetValueAsync("agent.chat.selectedProfileId", " starter ");
+        await state.SetValueAsync("agent.chat.sendOnEnter", "false");
+        await state.SetValueAsync(PackageStorageKeyFactory.Create("agent.chat.selected-session", 1, "first"), original.ToString("N"));
+        var events = new List<WorkerRuntime.AgentChatPreferences?>();
+        var owner = new AgentChatPreferencesStore(state, "one", events.Add);
+        var current = await owner.ReadAsync(new(), default);
+        Assert.Equal(new WorkerRuntime.AgentChatSelection("starter", "first", original), current.Selection);
+        Assert.False(current.SendOnEnter);
+        using var canceled = new CancellationTokenSource();
+        var gate = state.BlockNextWrite();
+        var session = Guid.NewGuid();
+        var pending = owner.UpdateAsync(new("one", 0, current.Selection with { SessionId = session }), canceled.Token);
+        await gate.Entered.WaitAsync(TimeSpan.FromSeconds(3));
+        var competing = owner.UpdateAsync(new("one", 0, SendOnEnter: true), default);
+        Assert.False(competing.IsCompleted);
+        var abandoned = owner.UpdateAsync(new("one", 0, SendOnEnter: true), canceled.Token);
+        canceled.Cancel();
+        gate.Release();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned.AsTask());
+        var result = await pending;
+        Assert.Equal(session, result.Selection.SessionId);
+        Assert.Equal(result, await competing);
+        Assert.Equal(result, Assert.Single(events));
+        var switching = await owner.UpdateAsync(new("one", 1, new("starter", "second", null)), default);
+        Assert.Equal(2, switching.Revision);
+        var restarted = new AgentChatPreferencesStore(state, "two");
+        Assert.Equal(result.Selection, (await restarted.ReadAsync(new("first"), default)).Selection);
+        Assert.Equal(switching with { RuntimeInstanceId = "two" },
+            await restarted.UpdateAsync(new("one", 2, SendOnEnter: true), default));
+    }
+
+    [Fact]
+    public async Task LostPreferenceWriteReply_ResnapshotsAndRefusesToReuseTheCommittedRevision()
+    {
+        var state = new LostWriteReplyStore();
+        var events = new List<WorkerRuntime.AgentChatPreferences?>();
+        var owner = new AgentChatPreferencesStore(state, "one", events.Add);
+        var before = await owner.ReadAsync(new(), default);
+        var selection = new WorkerRuntime.AgentChatSelection("starter", "workspace", Guid.NewGuid());
+        await Assert.ThrowsAsync<IOException>(() => owner.UpdateAsync(new("one", before.Revision, selection), default).AsTask());
+        Assert.Null(Assert.Single(events));
+        var recovered = await owner.UpdateAsync(new("one", before.Revision, SendOnEnter: false), default);
+        Assert.Equal(before with { Selection = selection, Revision = before.Revision + 1 }, recovered);
+        Assert.Single(events);
+    }
+
+    private sealed class LostWriteReplyStore : InMemoryPackageKeyValueStore, IPackageKeyValueStore
+    {
+        async Task IPackageKeyValueStore.SetValueAsync(string key, string value, CancellationToken cancellationToken)
+        {
+            await SetValueAsync(key, value, cancellationToken);
+            throw new IOException("Lost acknowledgement after committing the selection.");
+        }
+    }
+
+    [Fact]
+    public async Task PreferenceRead_FromThePreviousRuntimeCannotReplaceTheNewerInstance()
+    {
+        var stub = new DelayedRead();
+        var preferences = new AgentChatSelectionStateService(stub);
+        var first = new AgentChatPreferences("one", 90, new(null, "first", null), true);
+        preferences.Observe(first);
+        var pending = preferences.LoadSendOnEnterAsync(default);
+        preferences.Observe(new("two", 1, new(null, "other", null), false));
+        stub.Response.SetResult(first with { Revision = 91 });
+        await pending;
+        Assert.False(preferences.SendOnEnter);
+    }
+
+    private sealed class DelayedRead : OwnerServiceStub
+    {
+        public readonly TaskCompletionSource<AgentChatPreferences> Response = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<TResponse> RespondAsync<TRequest, TResponse>(TRequest request, CancellationToken cancellationToken)
+        {
+            Assert.IsType<AgentChatPreferencesRequest>(request);
+            return Assert.IsType<TResponse>(await Response.Task.WaitAsync(cancellationToken));
+        }
+        public override IAsyncEnumerable<TEvent> ObserveAsync<TRequest, TEvent>(TRequest request, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task ChatSelection_UsesPortablePhysicalKeyForImportedWorkspaceId()
     {

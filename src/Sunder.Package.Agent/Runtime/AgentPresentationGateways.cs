@@ -135,6 +135,7 @@ public interface IAgentRunGateway
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public interface IAgentAttachmentGateway
 {
+    bool SupportsAttachments => true;
     Task<AgentAttachmentUploadRequest> LoadUploadRequestFromFileAsync(string path, CancellationToken cancellationToken = default);
     AgentAttachmentInfo InspectUpload(AgentAttachmentUploadRequest upload);
     Task<byte[]> ReadAttachmentBytesAsync(AgentAttachmentMetadata metadata, CancellationToken cancellationToken = default);

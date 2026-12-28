@@ -369,21 +369,22 @@ public sealed class ChatSnapshotHandlerTests
             WorkerModels.AgentMessageRole.Assistant,
             new string('x', 6 * 1024 * 1024));
         var transportBudgets = new AgentRuntimeTransportBudgetState();
-        _ = transportBudgets.Negotiate(new WorkerRuntime.AgentTransportProfileRequest(
+        var browser = transportBudgets.Negotiate(new WorkerRuntime.AgentTransportProfileRequest(
             1024 * 1024,
             1024 * 1024,
             1024 * 1024,
-            64 * 1024 * 1024,
+            0,
             RuntimeReported: true));
         var handler = new AgentChatSnapshotHandler(
             runtime.Store,
             changes,
             transportBudgets);
 
-        var snapshot = await handler.HandleAsync(new WorkerRuntime.AgentChatSnapshotRequest(
+        var request = new WorkerRuntime.AgentChatSnapshotRequest(
             InitialTranscriptLimit: 1,
             PreferredWorkspaceId: workspace.WorkspaceId,
-            PreferredSessionId: session.SessionId));
+            PreferredSessionId: session.SessionId);
+        var snapshot = await handler.HandleAsync(request with { ResponseValueBytes = browser.ResponseValueBytes });
         var projectedTurn = Assert.Single(snapshot.InitialTranscript.Turns);
 
         Assert.Equal(turn.TurnId, projectedTurn.TurnId);
@@ -397,9 +398,13 @@ public sealed class ChatSnapshotHandlerTests
             StringComparison.Ordinal);
         Assert.True(
             AgentChatSnapshotPayload.GetSerializedByteCount(snapshot)
-            <= AgentAppRuntimePayloadLimits.GetResponsePayloadBytes(AgentRoleBoundary.As<AgentTransportProfile>(transportBudgets.Current)));
+            <= AgentAppRuntimePayloadLimits.GetResponsePayloadBytes(AgentRoleBoundary.As<AgentTransportProfile>(browser)));
         var roundTrip = AgentChatSnapshotPayload.RoundTrip(snapshot);
         Assert.Equal(turn.TurnId, roundTrip.InitialTranscript.Continuation?.TurnId);
+        var desktop = await handler.HandleAsync(request);
+        var item = Assert.Single(Assert.Single(desktop.InitialTranscript.Turns).Items);
+        Assert.False(item.WasTruncated);
+        Assert.Equal(6 * 1024 * 1024, item.TextContent?.Length);
     }
 
     [Fact]

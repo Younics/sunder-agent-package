@@ -3,6 +3,7 @@ extern alias AgentApp;
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Microsoft.Extensions.AI;
 using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
@@ -88,8 +89,10 @@ public sealed class AgentChatCommandFailureTests
         }
     }
 
-    [AvaloniaFact]
-    public async Task AgentChatView_PasteAndDropFailuresAreContainedByNamedOperations()
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgentChatView_PasteAndDropFailuresAreContainedByNamedOperations(bool supportsAttachments)
     {
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
@@ -113,7 +116,7 @@ public sealed class AgentChatCommandFailureTests
                 services.WorkspaceService,
                 services.TargetService),
             null!,
-            ProviderFaultingAttachmentGateway.Instance,
+            new ProviderFaultingAttachmentGateway(supportsAttachments),
             notifications,
             scope.Context);
         var window = new Window { Width = 900, Height = 700, Content = view };
@@ -126,16 +129,36 @@ public sealed class AgentChatCommandFailureTests
             var viewModel = Assert.IsType<AgentChatViewModel>(view.DataContext);
             viewModel.SelectedSession = viewModel.Sessions.Single(item => item.SessionId == session.SessionId);
 
-            view.SubmitPastedAttachmentPaths(["pasted.txt"]);
-            view.SubmitDroppedAttachmentPaths(["dropped.txt"]);
-            await WaitUntilAsync(() => notifications.Requests.Count == 2);
+            Assert.Equal(supportsAttachments, viewModel.SupportsAttachments);
+            var picker = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                button => button.Classes.Contains("composer-action") && button.Content is "+");
+            Assert.Equal(supportsAttachments, picker.IsVisible);
+            if (!supportsAttachments)
+            {
+                viewModel.DraftMessage = "Keep this draft";
+                await viewModel.AddAttachmentPathsAsync(["dropped.txt"]);
+                await viewModel.AddAttachmentUploadsAsync([new("pasted.png", "image/png", [1])]);
+                var image = new AgentTranscriptAttachmentViewModel(new(Guid.NewGuid(), "image.png", "image/png",
+                    AgentApp::Sunder.Package.Agent.Contracts.Models.AgentAttachmentKind.Image, 1, new string('a', 64), "", false, false));
+                Assert.True(image.IsPreviewable);
+                await viewModel.OpenTranscriptAttachmentPreviewCommand.ExecuteAsync(image);
+                Assert.False(viewModel.IsAttachmentPreviewVisible);
+                Assert.Empty(notifications.Requests);
+                Assert.Equal("Keep this draft", viewModel.DraftMessage);
+            }
+            else
+            {
+                view.SubmitPastedAttachmentPaths(["pasted.txt"]);
+                view.SubmitDroppedAttachmentPaths(["dropped.txt"]);
+                await WaitUntilAsync(() => notifications.Requests.Count == 2);
 
-            Assert.Contains(
-                notifications.Requests,
-                request => request.Message.Contains("clipboard content", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains(
-                notifications.Requests,
-                request => request.Message.Contains("dropped files", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(
+                    notifications.Requests,
+                    request => request.Message.Contains("clipboard content", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(
+                    notifications.Requests,
+                    request => request.Message.Contains("dropped files", StringComparison.OrdinalIgnoreCase));
+            }
             Assert.Empty(viewModel.PendingAttachments);
         }
         finally
@@ -193,9 +216,9 @@ public sealed class AgentChatCommandFailureTests
             => Task.FromResult<AgentRunCheckpointRecord?>(null);
     }
 
-    private sealed class ProviderFaultingAttachmentGateway : IAgentAttachmentGateway
+    private sealed class ProviderFaultingAttachmentGateway(bool supported) : IAgentAttachmentGateway
     {
-        public static ProviderFaultingAttachmentGateway Instance { get; } = new();
+        public bool SupportsAttachments => supported;
 
         public Task<AgentAttachmentUploadRequest> LoadUploadRequestFromFileAsync(
             string path,

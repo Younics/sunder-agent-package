@@ -48,9 +48,7 @@ public sealed partial class AgentChatViewModel
         CancellationToken cancellationToken = default)
         => _operations.RunAsync(operation, action, reconcile, cancellationToken);
 
-    private async Task ReconcileChatSnapshotAsync(
-        CancellationToken cancellationToken,
-        Guid? preferredSessionId = null)
+    private async Task ReconcileChatSnapshotAsync(CancellationToken cancellationToken)
     {
         AgentChatSnapshotRequest? request = null;
         await InvokeOnUiThreadAsync(() =>
@@ -60,11 +58,10 @@ public sealed partial class AgentChatViewModel
                 return;
             }
 
-            request = new AgentChatSnapshotRequest(
-                InitialTranscriptTurnLimit,
-                SelectedProfile?.ProfileId,
-                SelectedWorkspace?.WorkspaceId,
-                preferredSessionId ?? SelectedSession?.SessionId);
+            request = _selectionState is { UsesOwner: true }
+                ? new(InitialTranscriptTurnLimit, CompactTranscript: _timeline.IsCompact)
+                : new(InitialTranscriptTurnLimit, SelectedProfile?.ProfileId,
+                    SelectedWorkspace?.WorkspaceId, SelectedSession?.SessionId);
         }).ConfigureAwait(false);
         if (request is null)
         {
@@ -171,10 +168,8 @@ public sealed partial class AgentChatViewModel
             {
                 return;
             }
-            await _selectionState.SaveSelectedSessionIdAsync(
-                authority.WorkspaceId,
-                null,
-                cancellationToken).ConfigureAwait(false);
+            await _selectionState.ClearDeletedSessionAsync(authority.WorkspaceId,
+                authority.SessionId, authority.RuntimeInstanceId, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

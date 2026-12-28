@@ -1,30 +1,30 @@
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Package.Agent.Shared.Presentation;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
 public sealed class AgentToolPresentationService
 {
     private readonly TranscriptToolPresentationService _shared = new();
-    private readonly AgentServices.IAgentRuntimeService? _owner;
+    private readonly AgentAppRuntimeGateway? _gateway;
 
     public AgentToolPresentationService() { }
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
-    internal AgentToolPresentationService(AgentServices.IAgentRuntimeService owner)
-        => _owner = owner;
+    internal AgentToolPresentationService(AgentAppRuntimeGateway gateway)
+        => _gateway = gateway;
 
     public async ValueTask<AgentToolPresentation> ResolveAsync(AgentTurnItemRecord item, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_owner is not null)
+        if (_gateway is not null)
         {
             try
             {
                 var request = TranscriptToolPresentationService.CreateRequest(item);
-                var presentation = await _owner.GetToolPresentationAsync(request, cancellationToken).ConfigureAwait(false);
+                var presentation = await _gateway.GetToolPresentationAsync(request, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (presentation is not null) return _shared.Resolve(item, presentation);
             }
