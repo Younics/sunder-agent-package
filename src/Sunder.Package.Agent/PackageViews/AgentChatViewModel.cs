@@ -12,7 +12,7 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.PackageViews;
 
-public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
+public sealed partial class AgentChatViewModel : ObservableObject, IDisposable, IAsyncDisposable
 {
     private const int InitialTranscriptTurnLimit = 45;
     private const int OlderTranscriptTurnPageSize = 30;
@@ -519,6 +519,14 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
                 UpdateSessionState(sessionId, markUnread: true);
             }
         }).ConfigureAwait(false);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        // A nested refresh can still be waiting to submit work to the UI.
+        // Owners retiring their dispatcher must keep it alive through that drain.
+        Dispose();
+        return _backgroundTasks.DisposeAsync();
     }
 
     public void Dispose()

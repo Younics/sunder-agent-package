@@ -223,6 +223,7 @@ public sealed partial class AgentChatViewModel
                 var projection = await _chatPermissionCommandGateway
                     .LoadSessionPermissionsAsync(selectedSessionId, cancellationToken)
                     .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 await InvokeOnUiThreadAsync(() =>
                 {
                     if (_disposed

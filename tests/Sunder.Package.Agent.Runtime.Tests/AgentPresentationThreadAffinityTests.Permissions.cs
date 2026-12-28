@@ -25,7 +25,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
         var request = CreatePermissionRequest() with { SessionId = sessions.Turn.SessionId };
         FallbackPermissionGateway permissions = snapshots ? new SnapshotPermissionGateway(request) : new(request);
         var runs = new DeferredPermissionRunGateway(permissions);
-        using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
+        await using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
             sessions, permissions, runs, dispatcher);
         Task initialization = Task.CompletedTask;
         await dispatcher.InvokeAsync(() => initialization = model.InitializeAsync());
@@ -76,7 +76,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
         var request = CreatePermissionRequest() with { SessionId = sessions.Turn.SessionId };
         FallbackPermissionGateway permissions = snapshots ? new SnapshotPermissionGateway(request) : new(request);
         var runs = new DeferredPermissionRunGateway(permissions) { FailNextMutation = true, ApplyBeforeFailure = appliedBeforeFailure };
-        using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
+        await using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
             sessions, permissions, runs, dispatcher);
         Task initialization = Task.CompletedTask;
         await dispatcher.InvokeAsync(() => initialization = model.InitializeAsync());
@@ -110,7 +110,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
         var otherRequest = request with { SessionId = otherId, RequestId = "other-request" };
         var permissions = new FallbackPermissionGateway(request, otherRequest);
         var runs = new DeferredPermissionRunGateway(permissions) { FailNextMutation = fail };
-        using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
+        await using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
             sessions, permissions, runs, dispatcher);
         Task initialization = Task.CompletedTask;
         await dispatcher.InvokeAsync(() => initialization = model.InitializeAsync());
@@ -175,12 +175,52 @@ public sealed partial class AgentPresentationThreadAffinityTests
         });
     }
 
+    [Fact]
+    public async Task ChatDisposalDrainsAnOutstandingPermissionReloadBeforeDispatcherShutdown()
+    {
+        using var dispatcher = new DedicatedTestDispatcher();
+        var sessions = new DeferredTranscriptGateway(turnIsAvailable: true);
+        var permissions = new SnapshotPermissionGateway();
+        await using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
+            sessions, permissions, NoOpRunGateway.Instance, dispatcher);
+        Task initialization = Task.CompletedTask;
+        await dispatcher.InvokeAsync(() => initialization = model.InitializeAsync());
+        await initialization.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<AgentChatPermissionProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        permissions.Reload = token =>
+        {
+            started.TrySetResult(token);
+            return reply.Task;
+        };
+        Task retirement;
+        try
+        {
+            await dispatcher.InvokeAsync(sessions.RaiseSessionChanged);
+            var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            retirement = model.DisposeAsync().AsTask();
+            Assert.True(token.IsCancellationRequested);
+            Assert.False(retirement.IsCompleted);
+        }
+        finally
+        {
+            var late = CreatePermissionRequest() with { SessionId = sessions.Turn.SessionId };
+            reply.TrySetResult(new AgentChatPermissionProjection(2, null, [late]));
+        }
+        await retirement.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(model.PendingPermissionRequests);
+    }
+
     private sealed class SnapshotPermissionGateway(params AgentPendingPermissionRequestRecord[] requests)
         : FallbackPermissionGateway(requests), IAgentChatPermissionCommandGateway
     {
+        public Func<CancellationToken, Task<AgentChatPermissionProjection>>? Reload { get; set; }
+
         public Task<AgentChatPermissionProjection> LoadSessionPermissionsAsync(Guid sessionId, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Reload is { } reload) return reload(cancellationToken);
             return Task.FromResult(new AgentChatPermissionProjection(1, GetSessionState(sessionId), ListPendingRequestsForSessionTree(sessionId)));
         }
 
