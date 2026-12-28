@@ -360,6 +360,16 @@ public sealed class LocalSecureFileSystemRaceTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(bin, "tsserver"), secret);
         File.CreateSymbolicLink(Path.Combine(bin, "dangling"), Path.Combine(fixture.Outside, "missing"));
         File.CreateSymbolicLink(Path.Combine(bin, "cycle"), Path.Combine(bin, "cycle"));
+        await File.WriteAllTextAsync(Path.Combine(bin, "launcher"), "safe");
+        var listing = await LocalFileSystemExecutor.ReadFileAsync(fixture.Config,
+            new AgentFileReadRequest { Path = "node_modules/.bin" }, false, CancellationToken.None);
+        Assert.False(listing.IsError, listing.ErrorMessage);
+        Assert.Contains("launcher", listing.Content);
+        Assert.Contains("tsserver [link, not followed]", listing.Content);
+        Assert.DoesNotContain("secret.ts", listing.Content);
+        var readLink = await LocalFileSystemExecutor.ReadFileAsync(fixture.Config,
+            new AgentFileReadRequest { Path = "node_modules/.bin/tsserver" }, false, CancellationToken.None);
+        Assert.Equal(AgentFileReadErrorCodes.PathCanonicalizationFailed, readLink.ErrorCode);
 
         var narrowed = await Search("app/**/*", new SearchPruningHook());
         Assert.False(narrowed.IsError, narrowed.ErrorMessage);
