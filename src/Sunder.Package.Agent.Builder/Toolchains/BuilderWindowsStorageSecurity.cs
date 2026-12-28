@@ -5,7 +5,9 @@ using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
+#if !SUNDER_BROWSER
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
+#endif
 [SupportedOSPlatform("windows")]
 internal static class BuilderWindowsStorageSecurity
 {

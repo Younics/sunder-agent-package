@@ -21,7 +21,7 @@ public sealed class PackageModuleCompositionTests
             ],
             ["Sunder.Package.Agent.Builder"] =
             [
-                PackageView("younics.sunder.package.maker", "Sunder.Package.Agent.Builder.BuilderView"),
+                PackageView("younics.sunder.package.maker.projects", "Sunder.Package.Agent.Builder.BuilderView"),
                 SettingsView("Sunder.Package.Agent.Builder.BuilderSettingsView"),
             ],
             ["Sunder.Package.Agent.Execution.Docker"] =

@@ -94,12 +94,19 @@ public sealed partial class BuilderViewModel
 
         var result = await RunRowJobAsync(row, generation, Request(row, operation == "load" ? "setup" : operation), token).ConfigureAwait(false);
         if (result.State != "succeeded") return;
-        if (operation is "load" or "build" or "setup" && string.IsNullOrWhiteSpace(result.DevelopmentFolder))
-            throw new InvalidDataException("The build did not return a validated development folder.");
+        RequireProjectOutput(operation, result);
         // A build result is not application evidence. Only explicit Load acquires a
         // development owner; Build/setup/archive never retire or reload a loaded view.
         await RefreshSourceAsync(row, generation, token).ConfigureAwait(false);
         if (operation == "load") await LoadOutputAsync(row, owner, result.DevelopmentFolder, token).ConfigureAwait(false);
+    }
+
+    private static void RequireProjectOutput(string operation, BuilderJobSnapshot result)
+    {
+        if (operation is "load" or "build" or "setup" && string.IsNullOrWhiteSpace(result.DevelopmentFolder))
+            throw new InvalidDataException("The build did not return a validated development folder.");
+        if (operation == "archive" && string.IsNullOrWhiteSpace(result.ArchivePath))
+            throw new InvalidDataException("The bundle did not return a validated archive path.");
     }
 
     public Task RefreshSelectedProjectAsync()

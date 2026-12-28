@@ -5,7 +5,9 @@ using System.Text.RegularExpressions;
 
 namespace Sunder.Package.Agent.Builder;
 
+#if !SUNDER_BROWSER
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+#endif
 internal static class BuilderProjectDriverOutputs
 {
     internal const string SupportedFramework = "net11.0";

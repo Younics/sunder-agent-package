@@ -83,7 +83,7 @@ public sealed class BuilderRenderedViewTests
         var store = new BlockingBuilderProjectStore();
         await using var viewModel = CreateColdBuilderViewModel(store);
         using var view = new BuilderView(viewModel);
-        var context = new PackageViewNavigationContext("younics.sunder.package.maker", new Dictionary<string, string?>());
+        var context = new PackageViewNavigationContext("younics.sunder.package.maker.projects", new Dictionary<string, string?>());
 
         Assert.Equal(0, store.LoadCount);
         var warmup = view.WarmupAsync().AsTask();

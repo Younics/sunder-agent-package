@@ -33,6 +33,33 @@ Removing a bookmark does not delete its source files.
 On a wide panel the project list and details are side by side. On a compact panel,
 select a row to open details and use **Projects** to return to the list.
 
+### Request a build from a paired device (experimental)
+
+With a compatible Host and Browser presentation, open Package Maker in a
+Browser or paired Desktop. Choose a saved project to see recent activity
+and its last SDK version. Settings shows the development versions the Host
+requires. Project paths, command output and toolchain management stay on the
+local Desktop.
+
+The Projects view now uses `younics.sunder.package.maker.projects` on
+all clients. Its previous hotbar position resets on upgrade. Your saved
+project bookmarks keep the same package ID and storage key.
+
+1. Choose **Request build** or **Request bundle**. This sends a request for
+   local review. If the connection drops, refresh to see whether it arrived.
+2. On the Host, open Package Maker and choose **Refresh device requests**.
+   Select the project, check its folder and review the source. Building
+   runs project code on that computer. Choose **Decline**, **Build** or
+   **Create bundle**.
+3. Check **Latest Host activity** on the paired device for the job outcome.
+   Approval alone does not guarantee that a job started. The output stays on
+   the Host. Loading, hotreloading and publishing require separate actions.
+
+Requests expire after ten minutes. Each project can have one pending request,
+up to 64 across a catalog of up to 256 bookmarks. Removing or moving a
+bookmark, changing its identity or restarting the Worker invalidates its
+pending request.
+
 ## 2. Create a package
 
 The wizard has three steps:

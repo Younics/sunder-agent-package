@@ -2,7 +2,9 @@ using System.Text.Json;
 
 namespace Sunder.Package.Agent.Builder;
 
+#if !SUNDER_BROWSER
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+#endif
 internal static class BuilderToolchainFiles
 {
     internal const string ReceiptName = "builder-toolchain-receipt.json";

@@ -57,6 +57,7 @@ public sealed partial class BuilderSourceMigrationTests
         var inspected = (await Invoke(gateway, "InspectAsync", entry, CancellationToken.None))!;
         Assert.Same(assembly, inspected.GetType().Assembly);
         Assert.Equal("Builder 漢字", Value(inspected).GetProperty("displayName").GetString());
+        await VerifyDeviceReviewAsync(context, gateway, runtime, entry);
         Assert.Equal(sourceBytes, File.ReadAllBytes(metadata));
         Assert.False(Directory.Exists(Path.Combine(folder, "obj")));
 
@@ -147,6 +148,37 @@ public sealed partial class BuilderSourceMigrationTests
             JsonSerializer.SerializeToElement(new { jobId = "shutdown-job", expectedBackendId = backendId })).AsTask());
         Assert.Equal(SunderRpcErrorKind.StaleEndpoint, retired.Error.Kind);
         Assert.Equal(exportBytes, File.ReadAllBytes(exportPath));
+    }
+
+    private static async Task VerifyDeviceReviewAsync(IPackageContext context, object gateway, object runtime, string entry)
+    {
+        const string stateKey = "builder.projects.v1";
+        var json = JsonSerializer.Serialize(new
+        {
+            version = 2,
+            projects = new[] { new { id = "private-bookmark", displayName = "Builder 漢字", packageId = "sample.builder",
+                projectFolder = Path.GetDirectoryName(entry), entryPoint = entry, kind = 0,
+                createdAtUtc = DateTimeOffset.UnixEpoch, updatedAtUtc = DateTimeOffset.UnixEpoch } },
+        });
+        await context.Storage.State.SetValueAsync(stateKey, json);
+        var catalog = Value(await Invoke(gateway, "PairedProjectsAsync", CancellationToken.None));
+        Assert.DoesNotContain("private-bookmark", catalog.GetRawText());
+        Assert.DoesNotContain("Chosen.App.csproj", catalog.GetRawText());
+        var backendId = catalog.GetProperty("backendId").GetString()!;
+        var project = Assert.Single(catalog.GetProperty("projects").EnumerateArray());
+        Assert.True(project.GetProperty("canRequest").GetBoolean());
+        var key = project.GetProperty("key").GetString()!;
+        await Invoke(runtime, "RequestBuildAsync", backendId, key, "build", CancellationToken.None);
+        var after = await Invoke(gateway, "PairedProjectsAsync", CancellationToken.None);
+        var row = Assert.Single((Array)after!.GetType().GetProperty("Projects")!.GetValue(after)!);
+        var request = row!.GetType().GetProperty("Request")!.GetValue(row)!;
+        Assert.Equal("pending", Value(request).GetProperty("state").GetString());
+        await Invoke(gateway, "ResolveRequestAsync", backendId, key, request, false, CancellationToken.None);
+        var declined = Value(await Invoke(gateway, "PairedProjectsAsync", CancellationToken.None)).GetProperty("projects")[0];
+        Assert.Equal("declined", declined.GetProperty("request").GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Null, declined.GetProperty("activity").ValueKind);
+        Assert.Equal(json, await context.Storage.State.GetValueAsync(stateKey));
+        await context.Storage.State.DeleteValueAsync(stateKey);
     }
 
     private static async Task<string> WorkerRetryAsync(object runtime, object request)

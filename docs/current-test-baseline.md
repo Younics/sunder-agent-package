@@ -128,6 +128,13 @@ Chat and the native panel use the same `younics.ai.agent.tools.browser.tabs`
 view ID as the paired presentation. Upgrade Chat and Browser together. The
 package ID is unchanged; saved placements keyed by the former view ID reset.
 
+Package Maker adds `paired-projects`, `request-build` and `resolve-request` to
+its owner service. Its separately compiled paired App selects only the first
+two, with no generic settings access. The local Desktop reviews the exact
+request before submitting a job through its existing admission journal.
+Reading recent activity leaves the native owner's heartbeat unchanged.
+See [paired build requests](package-maker.md#request-a-build-from-a-paired-device-experimental).
+
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 16, including Browser and C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
@@ -138,7 +145,7 @@ package ID is unchanged; saved placements keyed by the former view ID reset.
 | Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Package-wide API consumers | MCP, Memory, Skills, Subagents, Browser, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
 | Browser | The App displays native tabs and watches an owner-only stream of authorized requests. The Worker retains the pinned Agent selection, tools, permissions and session cleanup. |
-| Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
+| Package Maker | Thirteen-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
 | Capabilities | Exact authored sets in `packages.json`, compared to the union of actual target capabilities |

@@ -406,7 +406,7 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         if (settingsType.FullName != "Sunder.Package.Agent.Builder.BuilderSettingsView" || settingsType.Assembly != assembly)
             throw new Exception("Builder SDK settings lost role ownership.");
         var (type, registration) = registry.Views.Single();
-        if (registration.Id != "younics.sunder.package.maker" || registration.Name != "Sunder Package Maker"
+        if (registration.Id != "younics.sunder.package.maker.projects" || registration.Name != "Sunder Package Maker"
             || registration.IconAssetPath != "Assets/builder-icon.png" || registration.DefaultPlacement != PackageViewPlacement.Middle || !registration.ShowInHotbarByDefault)
             throw new Exception("Builder navigation metadata changed.");
         var first = registry.Open(type);

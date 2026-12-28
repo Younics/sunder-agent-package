@@ -7,7 +7,9 @@ namespace Sunder.Package.Agent.Builder;
 
 // Canonical source names for inspection and containment classification, not a
 // retained mutation capability. Callers still validate their source/owner revision.
+#if !SUNDER_BROWSER
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+#endif
 internal static class BuilderPhysicalPath
 {
     // Read-only classification before capture: preserve the spelling of the

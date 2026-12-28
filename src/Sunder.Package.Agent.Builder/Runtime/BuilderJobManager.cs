@@ -15,6 +15,7 @@ public sealed class BuilderJobManager : IAsyncDisposable
     private readonly TimeProvider clock;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task monitor;
+    private long sequence;
     private Task? disposal;
     private bool stopping;
 
@@ -51,7 +52,7 @@ public sealed class BuilderJobManager : IAsyncDisposable
             var project = ProjectKey(request);
             if (project is not null && running.Any(job => ProjectKey(job.Request) is { } other && BuilderJobValidation.Overlaps(project, other)))
                 throw new BuilderJobBusyException("A build, setup, archive, or metadata operation already owns this project. Stop it before starting another project mutation.");
-            var job = new Job(request, fingerprint, clock.GetTimestamp(), options.MaximumOutputCharacters);
+            var job = new Job(request, fingerprint, clock.GetTimestamp(), options.MaximumOutputCharacters, ++sequence);
             jobs.Add(request.Id!, job);
             // The RPC cancellation token only controls acceptance. Accepted jobs are governed by
             // CancelJob, their deadline, activation shutdown and the renewable heartbeat lease.
@@ -69,6 +70,20 @@ public sealed class BuilderJobManager : IAsyncDisposable
             if (!jobs.TryGetValue(jobId, out var job)) throw new BuilderJobNotFoundException("Builder job was not found or has expired from the completed-job cache.");
             job.Heartbeat = clock.GetTimestamp();
             return job.Snapshot();
+        }
+    }
+
+    // Observers must neither renew the native owner's lease nor read its output.
+    internal IReadOnlyDictionary<string, BuilderProjectActivity> ProjectActivity()
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(stopping, this);
+            Dictionary<string, BuilderProjectActivity> result = new(StringComparer.Ordinal);
+            foreach (var job in jobs.Values.OrderBy(item => item.Sequence))
+                if (job.Request.EntryPoint is { } entry)
+                    result[entry] = job.Activity();
+            return result;
         }
     }
 
@@ -178,12 +193,13 @@ public sealed class BuilderJobManager : IAsyncDisposable
     private static string? ProjectKey(BuilderJobRequest request) => request.Operation is "create" or "setup" or "build" or "archive" or "save-metadata"
         ? request.ProjectFolder : null;
 
-    private sealed class Job(BuilderJobRequest request, string fingerprint, long timestamp, int maximumOutput) : IBuilderJobReporter
+    private sealed class Job(BuilderJobRequest request, string fingerprint, long timestamp, int maximumOutput, long sequence) : IBuilderJobReporter
     {
         private readonly object sync = new();
         private readonly StringBuilder output = new();
         private BuilderJobSnapshot snapshot = new() { Id = request.Id!, Operation = request.Operation, State = "running", Message = InitialMessage(request), Output = "" };
         internal BuilderJobRequest Request { get; } = request;
+        internal long Sequence { get; } = sequence;
         internal string Fingerprint { get; } = fingerprint;
         internal long Started { get; } = timestamp;
         internal long Heartbeat { get; set; } = timestamp;
@@ -247,6 +263,11 @@ public sealed class BuilderJobManager : IAsyncDisposable
             "save-metadata" => "Preparing metadata changes…",
             _ => "Starting operation…",
         };
+        internal BuilderProjectActivity Activity()
+        {
+            lock (sync) return new(snapshot.Operation, snapshot.State, snapshot.Phase, snapshot.LastSuccessfulBuildAtUtc);
+        }
+
         internal BuilderJobSnapshot Snapshot()
         {
             lock (sync) return snapshot with { Output = BuilderJobText.Safe(output.ToString(), maximumOutput),

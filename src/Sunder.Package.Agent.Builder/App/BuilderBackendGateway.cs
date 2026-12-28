@@ -10,6 +10,14 @@ public sealed class BuilderBackendGateway(
     IServiceProviders<IBuilderRuntimeService> runtimes,
     IPackageWorkerExecutionObservations? observations = null) : IBuilderBackend
 {
+    public async Task<BuilderPairedProjects> PairedProjectsAsync(CancellationToken token)
+        => await BuilderContent.ReadAsync<BuilderPairedProjects>((await ResolveAsync(token).ConfigureAwait(false))
+            .Service.PairedProjectsAsync(token), token).ConfigureAwait(false);
+
+    public async Task ResolveRequestAsync(string backendId, string key, BuilderBuildRequest request, bool approve, CancellationToken token)
+        => await (await ResolveAsync(token).ConfigureAwait(false)).Service.ResolveRequestAsync(
+            backendId, key, request.Operation, request.Id, approve, token).ConfigureAwait(false);
+
     public async Task<IReadOnlyList<BuilderProjectInspection>> DiscoverAsync(string folder, CancellationToken cancellationToken = default)
         => await BuilderContent.ReadAsync<BuilderProjectInspection[]>(
             (await ResolveAsync(cancellationToken).ConfigureAwait(false)).Service.DiscoverAsync(folder, cancellationToken), cancellationToken).ConfigureAwait(false);

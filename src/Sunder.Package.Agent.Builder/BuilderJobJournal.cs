@@ -95,6 +95,8 @@ public sealed partial class BuilderJobJournal : IBuilderJobJournal
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception error) { startFailure = error; return; }
+                if (admission.Request.BackendId is { } reviewed && reviewed != execution.BackendId)
+                    throw new InvalidOperationException("The reviewed Maker worker changed. Review the project again.");
                 admission.Execution = execution;
                 admission.Request = admission.Request with { BackendId = execution.BackendId };
                 admission.Reservation = BuilderJobReservation.Create(admission.Request, execution);

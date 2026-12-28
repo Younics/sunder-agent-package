@@ -4,6 +4,7 @@
     <Version>2.4.2</Version>
     <SunderPackageFamilyId>younics.sunder.package.maker</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
+    <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
@@ -15,6 +16,22 @@
   </ItemGroup>
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />
+
+  <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.sunder.package.maker.runtime:builder-runtime:paired-projects" />
+    <SunderBrowserRpcMethod Include="younics.sunder.package.maker.runtime:builder-runtime:request-build" />
+  </ItemGroup>
+
+  <!-- File pickers, the admission journal and the development bridge belong to local Desktop. -->
+  <ItemGroup Condition="'$(SunderBrowserApp)' == 'true'">
+    <Compile Remove="..\Sunder.Package.Agent.Shared\Presentation\PresentationOperationObserver.cs" />
+    <Compile Remove="App\**\*.cs;BuilderDevelopmentSession.cs;BuilderJobExecution.cs;BuilderJobJournal*.cs;BuilderOperationQueue.cs;BuilderPackageOperations*.cs;BuilderPathService.cs;BuilderProjectApplicationService.cs;BuilderProjectPersistence.cs;BuilderProjectStore.cs;BuilderProjectViewModel*.cs;BuilderReloadProgress.cs;BuilderSettingsViewModel.cs;BuilderUiDispatcher.cs;BuilderViewModel*.cs" />
+    <AvaloniaXaml Remove="App\**\*.axaml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SunderBrowserApp)' != 'true'">
+    <Compile Remove="Paired\**\*.cs" />
+    <AvaloniaXaml Remove="Paired\**\*.axaml" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\Sunder.Package.Agent\Models\Tools\AgentToolResultErrorCodes.cs" Link="Domain\AgentToolResultErrorCodes.cs" />

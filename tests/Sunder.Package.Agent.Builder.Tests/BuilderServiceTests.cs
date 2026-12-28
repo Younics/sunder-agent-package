@@ -657,6 +657,9 @@ public sealed partial class BuilderServiceTests
 
     private sealed class InconsistentContentRuntime : BuilderServices.IBuilderRuntimeService
     {
+        public ValueTask<SunderContent> PairedProjectsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask RequestBuildAsync(string expectedBackendId, string projectKey, string operation, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask ResolveRequestAsync(string expectedBackendId, string projectKey, string operation, string requestId, bool approve, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask<string> ConnectDevelopmentAppAsync(string appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask<SunderContent> ReadDevelopmentCommandAsync(string appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask CompleteDevelopmentCommandAsync(string appId, string requestId, string responseJson, string? error, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -676,6 +679,7 @@ public sealed partial class BuilderServiceTests
         public string? Value { get; set; }
         public string PackageId => "younics.sunder.package.maker";
         public string Version => "2.0.0";
+        public SunderDevelopmentToolchain DevelopmentToolchain => new("11.0.201", "24.22.0", "11.19.1");
         public string ContentRootPath => Path.GetTempPath();
         public IPackageStorageContext Storage => this;
         public IPackageKeyValueStore State => this;
