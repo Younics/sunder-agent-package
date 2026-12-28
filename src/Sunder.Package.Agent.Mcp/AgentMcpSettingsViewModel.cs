@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Mcp.Services;
@@ -30,6 +31,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private bool _disposed;
     private long _editorRevision;
     private long _loadedEditorRevision;
+    private long _pickerRevision;
     internal McpEditorDocument? LoadedDocument { get; private set; }
     internal McpEditorSecretMask.Submission? PendingSubmission { get; set; }
     private bool _suppressDocumentLoad;
@@ -89,7 +91,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     {
         try
         {
-            await _gateway.InitializeAsync(token).WaitAsync(token);
+            if (!IsPaired) await _gateway.InitializeAsync(token).WaitAsync(token);
             await RefreshCatalogAsync().WaitAsync(token);
             if (CatalogDiagnostics.Count > 0)
                 await RunOnUiAsync(() => PresentNotice($"{CatalogDiagnostics.Count} malformed catalog entries skipped.", McpStatusKind.Warning));
@@ -115,8 +117,22 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     }
 
     public bool HasSelectedServer => SelectedServer is not null;
+    public bool IsPaired => _gateway.IsPaired;
+    public bool IsHostManaged => IsPaired && SelectedServer is { Server.SourceKind: not McpDraftKey.Source };
+    public bool ShowHostReview => !IsPaired && SelectedServer?.Server.SourceKind == McpDraftKey.Source;
+    public bool ShowDraftHelp => IsPaired && !IsHostManaged;
+    public bool ShowTemplates => !IsPaired && IsNewServer;
+    public bool ShowTools => !IsPaired && IsConnectionStatusSuccess;
+    public bool ShowDiagnostics => !IsPaired && HasSelectedServer;
+    public bool ShowManagement => HasSelectedServer && !IsHostManaged;
+    public string AddLabel => IsPaired ? "Add HTTPS draft" : "Add server";
+    public string SaveLabel => IsPaired ? "Save draft" : "Save";
+    public string OverviewHelp => IsPaired
+        ? "Check server status or prepare a disabled HTTPS draft. Review and enable it on the Host."
+        : "Add a tool server, check its connection, then select it on an agent profile.";
     public bool IsNewServer => _listDetail.IsNewDetail;
-    public string DetailTitle => SelectedServer?.DisplayName ?? "Add MCP server";
+    public string DetailTitle => SelectedServer?.DisplayName ?? (IsPaired ? "Add HTTPS draft" : "Add MCP server");
+    public string UnsavedHelp => IsPaired ? "This draft has unsaved changes." : "Save your changes before testing the connection.";
     public bool IsListActive => _listDetail.IsList;
     public bool ShowCompactList => IsCompactLayout && IsListActive;
     public bool ShowCompactEditor => IsCompactLayout && IsEditorActive;
@@ -137,11 +153,11 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     public bool IsDocumentLoading => _listDetail.DetailPhase == AdaptiveDetailPhase.Loading;
     public bool IsDocumentReady => _listDetail.IsNewDetail
         || _listDetail.DetailPhase == AdaptiveDetailPhase.Ready;
-    public bool IsEditorReadOnly => !IsDocumentReady;
+    public bool IsEditorReadOnly => IsHostManaged || !IsDocumentReady;
     public bool IsDiscovering => _operations.IsDiscovering;
     public bool CanCancelConnection => _operations.CanCancelConnection;
     public bool HasUnsavedChanges => HasSelectedServer && _loadedEditorRevision != _editorRevision;
-    public bool ShowConnect => SelectedServer?.IsEnabled == true && !NeedsSignIn && !IsDiscovering;
+    public bool ShowConnect => !IsPaired && SelectedServer?.IsEnabled == true && !NeedsSignIn && !IsDiscovering;
     public string ConnectLabel => IsConnectionStatusSuccess ? "Reconnect" : "Connect";
     public bool NeedsSignIn => SelectedServer?.Server is { IsEnabled: true, OAuthEnabled: true } && !HasAuthorization;
     public bool IsRuntimeAvailable { get; private set; }
@@ -251,7 +267,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         _ = Review?.CancelAsync();
         _operations.NewDraft();
         _listDetail.ShowNewDetail();
-        ApplyEditorDocument(string.Empty, McpConfigurationDocument.CreateLocalTemplate(), null);
+        ApplyEditorDocument(string.Empty, IsPaired ? McpConfigurationDocument.CreateRemoteTemplate(enabled: false)
+            : McpConfigurationDocument.CreateLocalTemplate(), null);
         IsConfigurationExpanded = true;
         ClearNotice();
     }
@@ -302,6 +319,59 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     }
 
     public Task ImportConfigurationFileAsync(string filePath) => _operations.ImportFileAsync(filePath);
+
+    internal async Task ImportPickedFileAsync(Func<Task<IReadOnlyList<IStorageFile>>> pick, CancellationToken lifetime,
+        Func<bool>? stillAttached = null)
+    {
+        if (_disposed || !IsPaired || !CanImport) return;
+        var intent = IntentRevision;
+        var revision = ++_pickerRevision;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token, lifetime);
+        var token = linked.Token;
+        bool Current() => !token.IsCancellationRequested && revision == _pickerRevision && intent == IntentRevision
+            && CanImport && stillAttached?.Invoke() != false;
+        try
+        {
+            if (!Current()) return;
+            var files = await pick();
+            try
+            {
+                if (!Current() || files.Count == 0) return;
+                if (files.Count != 1) throw new InvalidDataException();
+                await using var stream = await files[0].OpenReadAsync();
+                if (!Current()) return;
+                var document = await ReadPickedDocumentAsync(stream, token);
+                if (Current()) await _operations.ImportDraftsAsync(document);
+            }
+            finally
+            {
+                foreach (var file in files) file.Dispose();
+            }
+        }
+        catch (OperationCanceledException error) when (!PresentationExceptionPolicy.IsFatal(error)) { }
+        catch (Exception error) when (!PresentationExceptionPolicy.IsFatal(error))
+        {
+            // Picker errors may include the selected file's full name or local path.
+            if (Current()) PresentNotice("Choose a readable JSON or JSONC file up to 1 MiB.", McpStatusKind.Error);
+        }
+    }
+
+    internal static async Task<byte[]> ReadPickedDocumentAsync(Stream stream, CancellationToken token)
+    {
+        const int limit = McpManagementContent.MaxImportBytes;
+        var bytes = new byte[limit + 1];
+        var length = 0;
+        while (length <= limit)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = await stream.ReadAsync(bytes.AsMemory(length, Math.Min(64 * 1024, bytes.Length - length)), token);
+            if (count == 0) break;
+            length += count;
+        }
+        token.ThrowIfCancellationRequested();
+        if (length is 0 or > limit) throw new InvalidDataException();
+        return bytes[..length];
+    }
 
     public void Dispose()
     {
@@ -374,6 +444,9 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
     internal void RefreshConnectionStatus(ConfiguredMcpServerRecord? server)
     {
+        // The paired catalog already includes live status. Native diagnostics
+        // and tool discovery can contain process output and stay on the Host.
+        if (IsPaired) return;
         if (server is null)
         {
             _requests.Invalidate(ConnectionStatusChannel);
@@ -488,6 +561,10 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             SetLoadedDocument(document);
             PresentNotice("New edits remain unsaved.", McpStatusKind.Warning);
         }
+
+        // The cancelled read may have been the only notification of another
+        // device's changes. The save response describes just this one server.
+        _ = RefreshCatalogAsync();
     }
 
     internal void ValidateSecretEntries(ParsedMcpServerConfiguration parsed)
@@ -596,6 +673,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         if (row?.Connected != true) ToolNames = [];
         else if (!wasConnected) IsToolsExpanded = true;
         OnPropertyChanged(nameof(IsConnectionStatusSuccess));
+        OnPropertyChanged(nameof(ShowTools));
         OnPropertyChanged(nameof(ConnectLabel));
     }
 
@@ -679,6 +757,11 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         {
             OnPropertyChanged(nameof(SelectedServer));
             OnPropertyChanged(nameof(HasSelectedServer));
+            OnPropertyChanged(nameof(IsHostManaged));
+            OnPropertyChanged(nameof(ShowHostReview));
+            OnPropertyChanged(nameof(ShowDraftHelp));
+            OnPropertyChanged(nameof(ShowManagement));
+            OnPropertyChanged(nameof(ShowDiagnostics));
             OnPropertyChanged(nameof(DetailTitle));
             OnPropertyChanged(nameof(NeedsSignIn));
             OnPropertyChanged(nameof(ShowConnect));
@@ -699,9 +782,13 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
                     _listDetail.TrySetDetailReady(ticket);
                     _currentDocumentLoad = Task.CompletedTask;
                 }
-                else if (!sameServer || !HasUnsavedChanges)
+                else if (IsHostManaged || !sameServer || !HasUnsavedChanges)
                 {
                     _currentDocumentLoad = LoadSelectedServerAsync(selected.Server, _lifetimeCancellation.Token);
+                }
+                else if (IsPaired && !SameCatalogVersion(LoadedDocument?.Server, selected.Server) && PendingSubmission is null)
+                {
+                    PresentNotice("This draft changed on another device. Copy your edits and reopen the server.", McpStatusKind.Warning);
                 }
             }
             else if (_listDetail.IsList)
@@ -714,6 +801,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         if (e.PropertyName is nameof(_listDetail.Route) or nameof(_listDetail.Layout))
         {
             OnPropertyChanged(nameof(IsNewServer));
+            OnPropertyChanged(nameof(ShowTemplates));
             OnPropertyChanged(nameof(IsCompactLayout));
             OnPropertyChanged(nameof(IsEditorActive));
             NotifyLayout();

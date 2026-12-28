@@ -173,6 +173,20 @@ the Browser target selects only the eight other Skills owner methods and no
 settings. Common folders are on the Host. Their absolute paths stay out of
 the review, installed list and error response.
 
+Paired MCP settings select `changes`, `paired-catalog`, `save-draft`,
+`delete-draft`, `preview-drafts`, `apply-drafts` and `discard-drafts` on the
+private management service. The catalog reports server names and status.
+Command arguments, Host URLs, credentials, OAuth, diagnostics and tool details
+stay on the Host. Paired clients may prepare disabled HTTPS drafts, including
+header values stored by the Worker. They can see the draft URL and header names.
+Editing or deleting a draft requires its current revision. Saving it in the
+native editor ends paired editing, even when the server remains disabled.
+
+The Worker stages new drafts from a JSON or JSONC file up to 1 MiB in a
+separate single-use review. This review cannot confirm a native import or
+replace existing servers. A local user reviews the configuration and enables
+the server on the Host.
+
 No Agent App or Worker role requires `system-permissions.v1`. Local Execution
 settings cover shell configuration and timeouts. macOS decides access when a
 command runs.

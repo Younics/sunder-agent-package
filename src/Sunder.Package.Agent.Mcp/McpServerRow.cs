@@ -11,6 +11,7 @@ public sealed class McpServerRow(ConfiguredMcpServerRecord server) : ObservableO
     public string ServerId => Server.ServerId;
     public string DisplayName => Server.DisplayName;
     public bool IsEnabled => Server.IsEnabled;
+    public string DisabledLabel => Server.SourceKind == Runtime.McpDraftKey.Source ? "Draft · Review on Host" : "Disabled";
     public int PersistenceVersion => Server.PersistenceVersion;
     internal McpConnectionStatusKind WorkerStatus { get; set; }
     public string Status { get; private set; } = "Disconnected";

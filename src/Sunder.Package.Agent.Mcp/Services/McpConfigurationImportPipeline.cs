@@ -9,34 +9,11 @@ internal static class McpConfigurationSourceReader
     internal const int MaxDocumentBytes = 2 * 1024 * 1024;
     internal const int MaxJsonDepth = 32;
 
-    public static Task<string> ReadTextAsync(
-        string filePath,
-        long maxBytes,
-        CancellationToken cancellationToken)
-        => BoundedImportIO.ReadUtf8FileAsync(filePath, maxBytes, cancellationToken);
-
-    public static async Task<JsonDocument> ReadAsync(string filePath, CancellationToken cancellationToken)
-    {
-        string json;
-        try
-        {
-            json = await ReadTextAsync(filePath, MaxDocumentBytes, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-            or System.Security.SecurityException)
-        {
-            throw new McpManagementOperationException(
-                $"Could not read '{Path.GetFileName(filePath)}'. Check that it is a regular, readable UTF-8 file up to 2 MiB.", error);
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        return Parse(json);
-    }
-
     internal static JsonDocument Parse(string json)
     {
         try
         {
-            return JsonDocument.Parse(json, new JsonDocumentOptions
+            return JsonDocument.Parse(json.StartsWith('\uFEFF') ? json[1..] : json, new JsonDocumentOptions
             {
                 AllowTrailingCommas = true,
                 CommentHandling = JsonCommentHandling.Skip,
@@ -49,6 +26,28 @@ internal static class McpConfigurationSourceReader
                 "The MCP configuration file contains invalid JSON.",
                 exception);
         }
+    }
+}
+
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Worker)]
+internal static class McpConfigurationFileReader
+{
+    internal static async Task<JsonDocument> ReadAsync(string filePath, CancellationToken cancellationToken)
+    {
+        string json;
+        try
+        {
+            json = await BoundedImportIO.ReadUtf8FileAsync(filePath, McpConfigurationSourceReader.MaxDocumentBytes,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or System.Security.SecurityException)
+        {
+            throw new McpManagementOperationException(
+                $"Could not read '{Path.GetFileName(filePath)}'. Check that it is a regular, readable UTF-8 file up to 2 MiB.", error);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return McpConfigurationSourceReader.Parse(json);
     }
 }
 

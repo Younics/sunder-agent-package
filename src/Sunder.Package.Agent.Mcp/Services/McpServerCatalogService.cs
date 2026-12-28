@@ -6,7 +6,7 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Mcp.Services;
 
-public sealed class McpServerCatalogService
+public sealed partial class McpServerCatalogService
 {
     internal const string ServerKeyPrefix = "mcp.catalog.server.v1.";
     private readonly IPackageContext _packageContext;
@@ -173,11 +173,14 @@ public sealed class McpServerCatalogService
         IReadOnlyList<McpServerCatalogWrite> writes,
         IReadOnlyCollection<string> deletedServerIds,
         CancellationToken cancellationToken,
-        bool reviewed = false)
+        bool reviewed = false,
+        bool paired = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var allServers = await ListServersAsync(cancellationToken).ConfigureAwait(false);
         var existingById = allServers.ToDictionary(server => server.ServerId, StringComparer.OrdinalIgnoreCase);
+        if (paired && allServers.Count(IsDraft) + writes.Count(w => w.ExpectedRevision is null) > MaxDrafts)
+            throw new McpDraftException("Review the existing MCP drafts on the Host before adding more.");
         var deletedIds = deletedServerIds
             .Select(id => existingById.TryGetValue(id, out var existing) ? existing.ServerId : id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -205,6 +208,9 @@ public sealed class McpServerCatalogService
             var resolvedWrite = write.RetainMissingSecretValues
                 ? await ResolveEditorSecretValuesAsync(write, existing, cancellationToken).ConfigureAwait(false)
                 : write;
+            if (paired && (!IsDraft(resolvedWrite.Server) || existing is not null && !IsDraft(existing)
+                || resolvedWrite.Server.HeaderNames.Any(name => !resolvedWrite.Headers.ContainsKey(name))))
+                throw new McpDraftException("Supply each header value or remove the empty entry.");
             var normalizedName = NormalizeServerName(resolvedWrite.Server.Name);
             if (finalNames.TryGetValue(normalizedName, out var conflictingId)
                 && !string.Equals(conflictingId, resolvedWrite.Server.ServerId, StringComparison.OrdinalIgnoreCase))
@@ -217,6 +223,9 @@ public sealed class McpServerCatalogService
             var persisted = resolvedWrite.Server with
             {
                 ServerId = existing?.ServerId ?? resolvedWrite.Server.ServerId,
+                // Any save outside the draft channel ends paired editing.
+                SourceKind = !paired && resolvedWrite.Server.SourceKind == McpDraftKey.Source
+                    ? null : resolvedWrite.Server.SourceKind,
                 Name = normalizedName,
                 PersistenceVersion = Math.Max(existing?.PersistenceVersion ?? 0, 0) + 1,
                 HeaderNames = NormalizeSecretNames(resolvedWrite.Server.HeaderNames, "header"),

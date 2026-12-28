@@ -299,6 +299,13 @@ public sealed class McpCallbackFlowTests
 
     private class ManagementClientStub : McpAppManagementService
     {
+        public ValueTask<SunderContent> PairedCatalogAsync(CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> SaveDraftAsync(SunderContent draft, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> DeleteDraftAsync(SunderContent draft, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> PreviewDraftsAsync(SunderContent document, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> ApplyDraftsAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask DiscardDraftsAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
         public virtual ValueTask<SunderContent> CatalogAsync(
             CancellationToken cancellationToken = default)
             => Unavailable();

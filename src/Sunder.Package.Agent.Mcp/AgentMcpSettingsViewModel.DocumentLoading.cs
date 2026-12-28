@@ -1,4 +1,5 @@
 using Sunder.Package.Agent.Mcp.Services;
+using Sunder.Package.Agent.Mcp.Runtime;
 using Sunder.Package.Agent.Shared.Presentation;
 
 namespace Sunder.Package.Agent.Mcp;
@@ -21,7 +22,11 @@ public sealed partial class AgentMcpSettingsViewModel
     {
         try
         {
-            var document = await _gateway.LoadDocumentAsync(
+            var document = IsPaired
+                ? new McpEditorDocument(server.SourceKind == McpDraftKey.Source
+                    ? McpConfigurationDocument.BuildRedactedEditorText(server) : string.Empty,
+                    server, server.HeaderNames, [])
+                : await _gateway.LoadDocumentAsync(
                     server.ServerId,
                     ticket.Request.CancellationToken)
                 .WaitAsync(ticket.Request.CancellationToken)

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Sunder.Package.Agent.Mcp.Services;
+using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
@@ -19,6 +20,81 @@ internal sealed partial class McpManagementService(
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> CatalogAsync(CancellationToken token = default)
         => ProjectAsync(() => CatalogCoreAsync(token));
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
+    public ValueTask<SunderContent> PairedCatalogAsync(CancellationToken token = default)
+        => ProjectPairedAsync(async () =>
+        {
+            var rows = connections.Summarize(await catalog.ListServersAsync(token).ConfigureAwait(false));
+            return new(Servers: rows.Select(row => row with
+            {
+                Server = McpServerCatalogService.PairedSummary(row.Server),
+            }).ToArray());
+        });
+
+    [SunderMethod(Errors = ["mcp.management.failed"])]
+    public ValueTask<SunderContent> SaveDraftAsync(SunderContent draft, CancellationToken token = default)
+        => ProjectPairedAsync(async () =>
+        {
+            RequireDraftSize(draft);
+            var edit = await McpManagementContent.ReadRequestAsync<McpDraftEdit>(draft, token).ConfigureAwait(false);
+            return new(Document: await catalog.SaveDraftAsync(edit, token).ConfigureAwait(false));
+        });
+
+    [SunderMethod(Errors = ["mcp.management.failed"])]
+    public ValueTask<SunderContent> DeleteDraftAsync(SunderContent draft, CancellationToken token = default)
+        => ProjectPairedAsync(async () =>
+        {
+            RequireDraftSize(draft);
+            var key = await McpManagementContent.ReadRequestAsync<McpDraftKey>(draft, token).ConfigureAwait(false);
+            await catalog.DeleteDraftAsync(key, token).ConfigureAwait(false);
+            return new();
+        });
+
+    [SunderMethod(Errors = ["mcp.management.failed"])]
+    public ValueTask<SunderContent> PreviewDraftsAsync(SunderContent document, CancellationToken token = default)
+        => ProjectPairedAsync(async () =>
+        {
+            RequireDraftSize(document);
+            return new(Preview: await configuration.Imports.PreviewDraftsAsync(
+                ct => McpManagementContent.ReadDocumentAsync(document, ct), token).ConfigureAwait(false));
+        });
+
+    [SunderMethod(Errors = ["mcp.management.failed"])]
+    public ValueTask<SunderContent> ApplyDraftsAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token = default)
+        => ProjectPairedAsync(async () => new(ImportResult:
+            await configuration.Imports.ApplyDraftsAsync(id, indexes, token).ConfigureAwait(false)));
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public ValueTask DiscardDraftsAsync(Guid id, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        configuration.Imports.DiscardDrafts(id);
+        return ValueTask.CompletedTask;
+    }
+
+    private static void RequireDraftSize(SunderContent content)
+    {
+        if (content.Length is not (> 0 and <= McpManagementContent.MaxImportBytes))
+            throw new McpDraftException("Choose a nonempty MCP document up to 1 MiB.");
+    }
+
+    private static async ValueTask<SunderContent> ProjectPairedAsync(Func<Task<McpProjection>> operation)
+    {
+        try { return McpManagementContent.Create(await operation().ConfigureAwait(false), "mcp-paired.json"); }
+        catch (Exception error) when (error is not OperationCanceledException && !PresentationExceptionPolicy.IsFatal(error))
+        {
+            var message = error switch
+            {
+                McpDraftException draft => draft.Message,
+                McpManagementOperationException or System.Text.Json.JsonException or ArgumentException or InvalidDataException
+                    => "Check the server name and configuration, then reopen the server.",
+                _ => "The Host could not complete this operation. Check the server list before trying again.",
+            };
+            throw new SunderRpcException(new(SunderRpcErrorKind.Domain, "mcp.management.failed",
+                message));
+        }
+    }
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["mcp.management.failed"])]
     public ValueTask<SunderContent> DocumentAsync(string serverId, CancellationToken token = default)
