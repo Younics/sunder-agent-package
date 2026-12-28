@@ -63,7 +63,7 @@ public sealed class PackageModuleCompositionTests
             ["Sunder.Package.Agent.Subagents"] =
             [
                 PackageView("younics.ai.agent.subagents.sessions", "Sunder.Package.Agent.Subagents.PackageViews.SubsessionsView"),
-                PackageView("younics.ai.agent.subagents", "Sunder.Package.Agent.Subagents.PackageViews.SubagentsView"),
+                PackageView("younics.ai.agent.subagents.profiles", "Sunder.Package.Agent.Subagents.PackageViews.SubagentsView"),
             ],
             ["Sunder.Package.Agent.Tools.Browser"] =
             [

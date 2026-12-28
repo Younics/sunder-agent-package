@@ -10,6 +10,12 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:detail" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:list" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:stop" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />
     <AvaloniaResource Include="Assets\commands-icon.png" />

@@ -493,7 +493,7 @@ static void VerifySubagentsViews(Assembly assembly, ServiceProvider services, Ap
     var views = new List<Control>();
     foreach (var (id, name, icon, placement) in new[]
     {
-        ("younics.ai.agent.subagents", "Subagents", "sub-profile-icon.png", PackageViewPlacement.RightTop),
+        ("younics.ai.agent.subagents.profiles", "Subagents", "sub-profile-icon.png", PackageViewPlacement.RightTop),
         ("younics.ai.agent.subagents.sessions", "Subsessions", "sub-session-icon.png", PackageViewPlacement.LeftTop),
     })
     {
@@ -535,7 +535,7 @@ static void VerifySubagentsViews(Assembly assembly, ServiceProvider services, Ap
     {
         using var cancellation = new CancellationTokenSource();
         var navigation = ((IPackageViewNavigationTarget)views[index]).OnNavigatedToAsync(
-            new(index == 0 ? "younics.ai.agent.subagents" : "younics.ai.agent.subagents.sessions", new Dictionary<string, string?>()), cancellation.Token).AsTask();
+            new(index == 0 ? "younics.ai.agent.subagents.profiles" : "younics.ai.agent.subagents.sessions", new Dictionary<string, string?>()), cancellation.Token).AsTask();
         cancellation.Cancel();
         PumpUntil(() => navigation.IsCompleted);
         if (!navigation.IsCanceled || loads.Any(load => load.IsCompleted) || blocked.Started != 4 || blocked.Active != 4)

@@ -99,6 +99,25 @@ public sealed class CurrentCompatibilityTests
         Assert.Equal("buildTransitive", Assert.Single(targets.Descendants("PackageReference"), value => value.Attribute("Include")?.Value == "Sunder.Sdk.Stacks").Attribute("ExcludeAssets")?.Value);
     }
 
+    [Theory]
+    [InlineData("younics.ai.agent.tools.shell.commands", 3)]
+    [InlineData("younics.ai.agent.memory.semantic.inspector", 16)]
+    [InlineData("younics.ai.agent.subagents.owner", 14)]
+    public void PairedViews_UseOnlyReviewedOwnerMethods(string contractId, int count)
+    {
+        var contract = CurrentContractInventory.Find(contractId);
+        Assert.Equal("package", contract.Exposure);
+        Assert.True(contract.App);
+        var package = CurrentContractInventory.Owner(contract.PackageId);
+        var project = XDocument.Load(Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.ProjectPath));
+        var selected = project.Descendants("SunderBrowserRpcMethod").Select(item => item.Attribute("Include")!.Value).ToArray();
+        var expected = contract.Methods.Where(method => method != "memories")
+            .Select(method => $"{contractId}:{contract.Service}:{method}").Order(StringComparer.Ordinal);
+        Assert.Equal(count, selected.Length);
+        Assert.Equal(expected, selected);
+        Assert.Empty(project.Descendants("SunderBrowserSetting"));
+    }
+
     [Fact]
     public void CurrentOutputs_MatchReviewedContractsProvidersPoliciesAuthoritiesAndCapabilities()
     {

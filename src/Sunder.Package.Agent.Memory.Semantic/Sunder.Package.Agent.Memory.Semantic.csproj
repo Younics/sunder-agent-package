@@ -10,6 +10,26 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <!-- The inspector reads a bounded graph page, never the entire memory list. -->
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:changes" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:contest" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:correct" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:details" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:forget" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:graph" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:index-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:metrics" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:pin" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:reindex" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:semantic-state" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:session-checkpoint" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:sessions" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:supersede" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:update" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.memory.semantic.inspector:memory-inspector:worker-status" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Data.Sqlite" SunderPackageAssetRole="worker" />
     <PackageReference Include="Avalonia" />

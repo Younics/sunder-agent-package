@@ -83,6 +83,14 @@ The Host denies native settings reads, shell catalog edits and Docker CLI
 selection. Portable Docker responses omit the executable and replace stored
 diagnostics with status messages, including for unrelated catalog entries.
 
+Paired Commands can list runs, read one command and stop it. Launching
+commands stays with the execution target. The Memory inspector uses the
+bounded `graph` page and excludes the `memories` list. Subagents uses its
+owner service for profile edits, session history and live updates. These
+views select no generic settings. The Subagents editor now uses the view ID
+`younics.ai.agent.subagents.profiles` on all clients. Its old hotbar position
+resets on upgrade. The package ID and Subsessions view ID stay the same.
+
 The private LM Studio credential service adds `get-endpoint`. The Worker
 returns the complete normalized destination or `null` if validation fails
 or either URL exceeds 2,048 characters. Provider tests check the paired
