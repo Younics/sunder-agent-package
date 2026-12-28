@@ -45,7 +45,7 @@
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*,Auto">
-    <Border Background="{DynamicResource Sunder.Brush.Surface.Base}"
+    <Border x:Name="NativeToolbar" Background="{DynamicResource Sunder.Brush.Surface.Base}"
             BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="0,0,0,1"
             CornerRadius="7,7,0,0">
       <Grid RowDefinitions="Auto,Auto">
@@ -152,6 +152,38 @@
                  Margin="16" TextAlignment="Center" Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}"
                  Text="Open a page or preview from an Agent session to see its tab here." />
     </Grid>
+    <ScrollViewer x:Name="RemotePanel" Grid.RowSpan="2" IsVisible="False"
+                  HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="16" Spacing="12" MaxWidth="780">
+        <StackPanel Spacing="5">
+          <TextBlock Text="Browser tabs" FontWeight="SemiBold" FontSize="18" />
+          <TextBlock x:Name="RemoteStatus" TextWrapping="Wrap"
+                     Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+        </StackPanel>
+        <ItemsControl x:Name="RemoteTabs">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="browser:BrowserTabRow">
+              <Border Padding="12" Margin="0,0,0,8" CornerRadius="8"
+                      Background="{DynamicResource Sunder.Brush.Surface.Raised}"
+                      BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}" BorderThickness="1">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" RowDefinitions="Auto,Auto">
+                  <Path Classes="browser-icon" Data="{StaticResource BrowserPageIcon}" VerticalAlignment="Top" Margin="0,3,0,0" />
+                  <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding Location}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Location}"
+                               Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}"
+                               FontSize="{DynamicResource Sunder.FontSize.Caption}" />
+                  </StackPanel>
+                  <Button Grid.Row="1" Grid.ColumnSpan="2" IsVisible="{Binding CanStop}" Margin="0,10,0,0"
+                          Content="Stop Agent action" MinHeight="40" Click="OnStopAction"
+                          AutomationProperties.Name="{Binding Label, StringFormat='Stop Agent action on {0}'}" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </ScrollViewer>
     <TextBlock Grid.Row="2" x:Name="Status" TextWrapping="Wrap" Margin="8,0"
                Foreground="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
   </Grid>

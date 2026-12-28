@@ -23,6 +23,7 @@ using Sunder.Sdk.Abstractions;
 internal static class NativeBrowserPanelProbe
 {
     private const string Browser = "younics.ai.agent.tools.browser";
+    private const string Tabs = Browser + ".tabs";
 
     private sealed class ProbeApplication : Sunder.App.App
     {
@@ -36,7 +37,7 @@ internal static class NativeBrowserPanelProbe
     {
         public ValueTask<bool> OpenViewPanelAsync(string viewId, IReadOnlyDictionary<string, string?>? parameters = null,
             CancellationToken cancellationToken = default)
-            => ValueTask.FromResult(viewId == Browser && parameters?.ContainsKey("sessionId") == true && parameters.ContainsKey("tabId"));
+            => ValueTask.FromResult(viewId == Tabs && parameters?.ContainsKey("sessionId") == true && parameters.ContainsKey("tabId"));
         public IReadOnlyList<PackageHotbarView> ListHotbarViews() => [];
         public bool IsViewInHotbar(string viewId) => false;
         public ValueTask<bool> AddViewToDefaultHotbarAsync(string viewId, bool openPanel, IReadOnlyDictionary<string, string?>? parameters, CancellationToken token)
@@ -90,7 +91,7 @@ internal static class NativeBrowserPanelProbe
         await using (host)
         {
             await host.ApplyPackageDeltaAsync([active], [snapshot], cancellationToken: token);
-            var view = host.GetOrCreateView(Browser) ?? throw new InvalidDataException("The Browser panel was unavailable.");
+            var view = host.GetOrCreateView(Tabs) ?? throw new InvalidDataException("The Browser panel was unavailable.");
             var window = new Window { Content = view, Width = 720, Height = 520 };
             desktop.MainWindow = window;
             window.Show();
@@ -139,7 +140,7 @@ internal static class NativeBrowserPanelProbe
         using (var spare = new TcpClient()) await spare.ConnectAsync(endpoint, token);
         // A Chat link goes through open-link -> Worker watch -> App automation
         // -> complete. Hold the HTTP response until we observe input ownership.
-        await host.NotifyViewNavigatedAsync(Browser, new Dictionary<string, string?> { ["openUrl"] = url }, token);
+        await host.NotifyViewNavigatedAsync(Tabs, new Dictionary<string, string?> { ["openUrl"] = url }, token);
         using var client = await AcceptRequestAsync(server, token);
         var stream = client.GetStream();
         using var reader = new StreamReader(stream);

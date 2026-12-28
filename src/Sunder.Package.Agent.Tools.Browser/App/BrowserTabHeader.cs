@@ -30,7 +30,7 @@ internal sealed class BrowserTabHeader : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(null));
     }
 
-    private static string LabelFor(BrowserViewTab tab)
+    internal static string LabelFor(BrowserViewTab tab)
     {
         // Titles are supplied by the page. Keep them on one line and keep the
         // address available independently in the toolbar and tab tooltip.
@@ -44,4 +44,12 @@ internal sealed class BrowserTabHeader : INotifyPropertyChanged
         return Uri.TryCreate(tab.Address, UriKind.Absolute, out var address) && address.Host.Length > 0
             ? address.Host : "Browser tab";
     }
+}
+
+internal sealed class BrowserTabRow(BrowserTabActivity activity)
+{
+    internal BrowserTabActivity Activity => activity;
+    public string Label { get; } = BrowserTabHeader.LabelFor(activity.Tab);
+    public string Location => activity.Tab.IsPreview ? "Workspace preview" : activity.Tab.Address;
+    public bool CanStop => activity.StoppableAction.HasValue;
 }

@@ -6,6 +6,8 @@
   </PropertyGroup>
   <Import Project="..\..\Sunder.Agent.Worker.props" />
   <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.browser.surface:browser-surface:observe-tabs" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.browser.surface:browser-surface:stop-action" />
     <PackageReference Include="Avalonia" />
     <AvaloniaResource Include="Assets\browser-icon.png" />
   </ItemGroup>

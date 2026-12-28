@@ -67,7 +67,7 @@ public sealed class PackageModuleCompositionTests
             ],
             ["Sunder.Package.Agent.Tools.Browser"] =
             [
-                PackageView("younics.ai.agent.tools.browser", "Sunder.Package.Agent.Tools.Browser.BrowserView"),
+                PackageView("younics.ai.agent.tools.browser.tabs", "Sunder.Package.Agent.Tools.Browser.BrowserView"),
             ],
             ["Sunder.Package.Agent.Tools.Shell"] =
             [

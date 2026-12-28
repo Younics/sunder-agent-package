@@ -31,8 +31,8 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
             await using var fixture = await BrowserFixture.CreateAsync();
             await using var engine = await LaunchAsync();
             var desktop = new BrowserDesktop(engine);
-            var context = new TestPackageContext(BrowserView.ViewId, fixture.Root,
-                version: CurrentContractInventory.PackageVersionFor(BrowserView.ViewId));
+            var context = new TestPackageContext(BrowserFixture.BrowserPackage, fixture.Root,
+                version: CurrentContractInventory.PackageVersionFor(BrowserFixture.BrowserPackage));
             var services = new ServiceCollection();
             services.AddSingleton<IPackageContext>(context);
             services.AddSingleton<IPackageNativeBrowser>(desktop);
@@ -111,6 +111,8 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
         private TaskCompletionSource? _released;
         internal TaskCompletionSource? HoldEvaluation;
         internal TaskCompletionSource? HoldInputRestore;
+        internal TaskCompletionSource? HoldClose;
+        internal TaskCompletionSource Closing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource RestoringInput { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Uri? NavigateAfterEvaluation;
         internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -120,6 +122,7 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
         public long DocumentRevision { get; private set; }
         public bool IsNavigating { get; private set; }
         public bool IsAutomating => _control is not null;
+        internal bool CancellationRequested => _control?.IsCancellationRequested == true;
         public event EventHandler? StateChanged;
         public event Action<Uri>? NewTabRequested { add { } remove { } }
 
@@ -260,6 +263,8 @@ internal sealed class BrowserDesktop(IBrowser engine) : IPackageNativeBrowser
         public async ValueTask DisposeAsync()
         {
             await TakeBackControlAsync();
+            Closing.TrySetResult();
+            if (HoldClose is { } close) await close.Task;
             await context.CloseAsync();
         }
     }

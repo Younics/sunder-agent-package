@@ -14,7 +14,7 @@ namespace Sunder.Package.Agent.Tools.Browser;
 [SunderPackageView(ViewId, "Browser", IconPath = "Assets/browser-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
 public sealed partial class BrowserView : UserControl, IPackageViewNavigationTarget, IAsyncDisposable
 {
-    public const string ViewId = "younics.ai.agent.tools.browser";
+    public const string ViewId = "younics.ai.agent.tools.browser.tabs";
     private readonly ObservableCollection<BrowserTabHeader> _headers = [];
     private readonly BrowserPanelOpener? _panel;
     private bool _updating;
@@ -119,6 +119,28 @@ public sealed partial class BrowserView : UserControl, IPackageViewNavigationTar
     }
 
     internal void ShowError(string error) => Status.Text = error;
+
+    internal void DisplayRemote(BrowserTabSnapshot? snapshot)
+    {
+        NativeToolbar.IsVisible = ViewportHost.IsVisible = false;
+        RemotePanel.IsVisible = true;
+        RemoteStatus.Text = snapshot switch
+        {
+            null => "Connecting to Browser…",
+            { Connected: false } => "Open Sunder Desktop on the Host computer to use Browser tabs.",
+            { Tabs.Count: 0 } => "No open tabs. Ask Agent to open a page or preview a workspace file.",
+            _ => "Pages run on the Host computer. You can stop an Agent action here.",
+        };
+        RemoteTabs.ItemsSource = snapshot?.Tabs.Select(tab => new BrowserTabRow(tab)).ToArray();
+    }
+
+    private void OnStopAction(object? sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: BrowserTabRow row, IsEnabled: true } button) return;
+        button.IsEnabled = false;
+        Status.Text = null;
+        _panel?.StopAction(row.Activity);
+    }
 
     private void OnTabChanged(object? sender, SelectionChangedEventArgs args)
     {

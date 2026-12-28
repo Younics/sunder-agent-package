@@ -32,7 +32,7 @@ public sealed class BrowserPackageViewTests
         module.RegisterAppContributions(registry, services);
         var view = Assert.Single(registry.PackageViews);
         Assert.Equal(typeof(BrowserView), view.ViewType);
-        Assert.Equal(("younics.ai.agent.tools.browser", "Browser", PackageViewPlacement.Middle, true),
+        Assert.Equal(("younics.ai.agent.tools.browser.tabs", "Browser", PackageViewPlacement.Middle, true),
             (view.Registration.Id, view.Registration.Name, view.Registration.DefaultPlacement, view.Registration.ShowInHotbarByDefault));
         Assert.Equal("Assets/browser-icon.png", view.Registration.IconAssetPath);
     }
@@ -89,9 +89,192 @@ public sealed class BrowserPackageViewTests
         await using var stream = other.SubscribeAsync(provider.Endpoint, "browser-surface", "watch",
             JsonSerializer.SerializeToElement(Guid.NewGuid())).GetAsyncEnumerator();
         await Assert.ThrowsAsync<SunderRpcException>(() => stream.MoveNextAsync().AsTask());
+        await using var observer = other.SubscribeAsync(provider.Endpoint, "browser-surface", "observe-tabs", empty).GetAsyncEnumerator();
+        await Assert.ThrowsAsync<SunderRpcException>(() => observer.MoveNextAsync().AsTask());
+        var stop = JsonSerializer.SerializeToElement(new
+        {
+            target = new { sessionId = Guid.NewGuid(), tabId = Guid.NewGuid(), revision = 1 }, actionId = Guid.NewGuid(),
+        });
+        await Assert.ThrowsAsync<SunderRpcException>(() => other.InvokeAsync(provider.Endpoint, "browser-surface", "stop-action", stop).AsTask());
         var owned = await fixture.ViewRpc.InvokeAsync(provider.Endpoint, "browser-surface", "list-tabs", empty);
         Assert.Empty(owned.EnumerateArray());
     }
+
+    [Fact]
+    public async Task ObserversCanJoinBeforeTheDesktopAndReconnectWithoutOwningTheCommandStream()
+    {
+        await using var fixture = await BrowserFixture.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var rpc = fixture.ViewRpc;
+        var endpoint = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers).Endpoint;
+        IAsyncEnumerator<JsonElement> Observe() => rpc.SubscribeAsync(endpoint, "browser-surface", "observe-tabs",
+            JsonSerializer.SerializeToElement(new { }), cancellationToken: deadline.Token).GetAsyncEnumerator();
+        static async Task Expect(IAsyncEnumerator<JsonElement> observer, bool connected)
+        {
+            Assert.True(await observer.MoveNextAsync());
+            Assert.Equal(connected, observer.Current.GetProperty("connected").GetBoolean());
+            Assert.Empty(observer.Current.GetProperty("tabs").EnumerateArray());
+        }
+        await using var first = Observe();
+        await Expect(first, false);
+        Task<JsonElement> open;
+        await using (var native = rpc.SubscribeAsync(endpoint, "browser-surface", "watch",
+            JsonSerializer.SerializeToElement(Guid.NewGuid()), cancellationToken: deadline.Token).GetAsyncEnumerator())
+        {
+            Assert.True(await native.MoveNextAsync());
+            await Expect(first, true);
+            await using (var second = Observe()) await Expect(second, true);
+            await using var returning = Observe();
+            await Expect(returning, true);
+            open = rpc.InvokeAsync(endpoint, "browser-surface", "open-link",
+                JsonSerializer.SerializeToElement("https://example.invalid/?private"), cancellationToken: deadline.Token).AsTask();
+            Assert.True(await native.MoveNextAsync());
+            Assert.Equal("open", native.Current.GetProperty("action").GetString());
+            Assert.True(native.Current.GetProperty("userLink").GetBoolean());
+            var stop = JsonSerializer.SerializeToElement(new
+            {
+                target = native.Current.GetProperty("target"),
+                actionId = native.Current.GetProperty("requestId"),
+            });
+            Assert.False((await rpc.InvokeAsync(endpoint, "browser-surface", "stop-action", stop,
+                cancellationToken: deadline.Token)).GetBoolean());
+        }
+        await Assert.ThrowsAsync<SunderRpcException>(() => open);
+        await Expect(first, false);
+    }
+
+    [DesktopBrowserFact]
+    public Task ObserversCannotStopAnAcceptedClose() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, "preview.html"), "<title>Closing</title>", token);
+        var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "preview.html" }));
+        var native = Assert.Single(desktop.Tabs);
+        var hold = native.HoldClose = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var close = fixture.InvokeAsync(new { action = "close", tabId });
+        try
+        {
+            await native.Closing.Task.WaitAsync(token);
+            var rpc = fixture.ViewRpc;
+            var endpoint = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers).Endpoint;
+            await using var observer = rpc.SubscribeAsync(endpoint, "browser-surface", "observe-tabs",
+                JsonSerializer.SerializeToElement(new { }), cancellationToken: token).GetAsyncEnumerator();
+            Assert.True(await observer.MoveNextAsync());
+            var activity = Assert.Single(observer.Current.GetProperty("tabs").EnumerateArray());
+            Assert.Equal(tabId, activity.GetProperty("tab").GetProperty("target").GetProperty("tabId").GetGuid());
+            Assert.Equal(JsonValueKind.Null, activity.GetProperty("stoppableAction").ValueKind);
+            Assert.False(close.IsCompleted);
+            hold.SetResult();
+            await close.WaitAsync(token);
+            Assert.True(await observer.MoveNextAsync());
+            Assert.Empty(observer.Current.GetProperty("tabs").EnumerateArray());
+        }
+        finally { hold.TrySetResult(); }
+    });
+
+    [DesktopBrowserFact]
+    public Task PortablePanelStopsOnlyTheDisplayedActionAndLeavesTheNativeTabOpen() => BrowserDesktop.RunAsync(async (fixture, desktop) =>
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var context = new TestPackageContext(BrowserFixture.BrowserPackage, fixture.Root,
+            version: CurrentContractInventory.PackageVersionFor(BrowserFixture.BrowserPackage));
+        var services = new ServiceCollection();
+        services.AddSingleton<IPackageContext>(context);
+        services.AddSingleton<IPackageShellViewService>(new CapturingHistoryShellViewService());
+        services.AddSingleton(fixture.ViewRpc);
+        ISunderAppPackageModule module = new BrowserApp::Sunder.Generated.Package.AppModule();
+        module.ConfigureAppServices(services, context);
+        await using var app = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+        module.StartAppServices(app, token);
+        var view = app.GetRequiredService<BrowserView>();
+        var window = new Window { Width = 320, Height = 480, Content = view };
+        window.Show();
+        try
+        {
+            var rows = view.FindControl<ItemsControl>("RemoteTabs")!;
+            Assert.True(rows.IsEffectivelyVisible);
+            Assert.False(view.FindControl<TextBox>("Address")!.IsEffectivelyVisible);
+            Assert.Null(view.FindControl<Border>("NativePage")!.Child);
+            await File.WriteAllTextAsync(Path.Combine(fixture.Root, "counter.html"),
+                "<title>Counter</title><button id='count' onclick=\"this.textContent='Changed'\">Waiting</button>", token);
+            var tabId = BrowserFixture.TabId(await fixture.InvokeAsync(new { action = "preview", path = "counter.html" }));
+            var native = Assert.Single(desktop.Tabs);
+            await UntilAsync(() => rows.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Counter"), token);
+            var rpc = fixture.ViewRpc;
+            var endpoint = Assert.Single((await rpc.DiscoverAsync("younics.ai.agent.tools.browser.surface")).Providers).Endpoint;
+            await using var observer = rpc.SubscribeAsync(endpoint, "browser-surface", "observe-tabs",
+                JsonSerializer.SerializeToElement(new { }), cancellationToken: token).GetAsyncEnumerator();
+            async Task<JsonElement> Snapshot()
+            {
+                Assert.True(await observer.MoveNextAsync());
+                return Assert.Single(observer.Current.GetProperty("tabs").EnumerateArray());
+            }
+            Assert.Equal(JsonValueKind.Null, (await Snapshot()).GetProperty("stoppableAction").ValueKind);
+            var click = await fixture.PlanAsync(new { action = "click", tabId, selector = "#count" });
+            var hold = native.HoldEvaluation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var executing = fixture.Source.ExecuteAsync(click.Context, click.Request, token).AsTask();
+                await native.Entered.Task.WaitAsync(token);
+                var action = await Snapshot();
+                var current = action.GetProperty("stoppableAction").GetGuid();
+                Assert.DoesNotContain("#count", action.GetRawText());
+                var target = action.GetProperty("tab").GetProperty("target");
+                Assert.Equal(tabId, target.GetProperty("tabId").GetGuid());
+                async Task<bool> Stop(Guid sessionId, long revision, Guid actionId) => (await rpc.InvokeAsync(endpoint,
+                    "browser-surface", "stop-action", JsonSerializer.SerializeToElement(new
+                    {
+                        target = new { sessionId, tabId, revision }, actionId,
+                    }), cancellationToken: token)).GetBoolean();
+                var revision = target.GetProperty("revision").GetInt64();
+                Assert.False(await Stop(Guid.NewGuid(), revision, current));
+                Assert.False(await Stop(fixture.SessionId, revision + 1, current));
+                Assert.False(await Stop(fixture.SessionId, revision, Guid.NewGuid()));
+                var queued = fixture.Source.ExecuteAsync(click.Context, click.Request, token).AsTask();
+                Button? StopButton() => rows.GetVisualDescendants().OfType<Button>().SingleOrDefault(button => button.IsEffectivelyVisible);
+                await UntilAsync(() => StopButton() is not null, token);
+                var stop = StopButton()!;
+                Assert.InRange(stop.TranslatePoint(new Point(stop.Bounds.Width, 0), window)!.Value.X, 1, window.Bounds.Width);
+                stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(JsonValueKind.Null, (await Snapshot()).GetProperty("stoppableAction").ValueKind);
+                Assert.False(await Stop(fixture.SessionId, revision, current));
+                await UntilAsync(() => native.CancellationRequested, token);
+                Assert.False(executing.IsCompleted);
+                Assert.False(queued.IsCompleted);
+                hold.SetResult();
+                Assert.True((await executing.WaitAsync(token)).IsError);
+                Assert.True((await queued.WaitAsync(token)).IsError);
+                Assert.True((await fixture.Source.ExecuteAsync(click.Context, click.Request, token)).IsError);
+                await UntilAsync(() => StopButton() is null, token);
+            }
+            finally { hold.TrySetResult(); }
+            Assert.Contains("Waiting", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
+            // A successful input can already have reached the page by the
+            // time a second client asks to stop. Preserve that result once.
+            var committed = await fixture.PlanAsync(new { action = "click", tabId, selector = "#count" });
+            var restore = native.HoldInputRestore = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var executing = fixture.Source.ExecuteAsync(committed.Context, committed.Request, token).AsTask();
+                await native.RestoringInput.Task.WaitAsync(token);
+                Button? StopButton() => rows.GetVisualDescendants().OfType<Button>().SingleOrDefault(button => button.IsEffectivelyVisible);
+                await UntilAsync(() => StopButton() is not null, token);
+                StopButton()!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await UntilAsync(() => native.CancellationRequested, token);
+                restore.SetResult();
+                Assert.Contains("Changed", (await executing.WaitAsync(token)).Content);
+                Assert.True((await fixture.Source.ExecuteAsync(committed.Context, committed.Request, token)).IsError);
+            }
+            finally { restore.TrySetResult(); }
+            window.Close();
+            await app.DisposeAsync();
+            Assert.Contains("Changed", (await fixture.InvokeAsync(new { action = "read", tabId })).Content);
+            Assert.Same(native.View, desktop.View.FindControl<Border>("NativePage")!.Child);
+        }
+        finally { if (window.IsVisible) window.Close(); }
+    });
 
     [DesktopBrowserFact]
     public Task PanelDrainsAcceptedWorkBeforeHandBackAndRejectsStaleDocument() => BrowserDesktop.RunAsync(async (fixture, desktop) =>

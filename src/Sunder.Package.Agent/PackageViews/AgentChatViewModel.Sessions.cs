@@ -13,7 +13,7 @@ public sealed partial class AgentChatViewModel
     {
         if (_shellViewService is null || link is not { IsAbsoluteUri: true, Scheme: "http" or "https" }
             || link.UserInfo.Length != 0 || link.AbsoluteUri.Length > 8192) return false;
-        return await _shellViewService.OpenViewPanelAsync("younics.ai.agent.tools.browser",
+        return await _shellViewService.OpenViewPanelAsync("younics.ai.agent.tools.browser.tabs",
             new Dictionary<string, string?> { ["openUrl"] = link.AbsoluteUri }, token);
     }
 

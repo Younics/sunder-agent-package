@@ -13,6 +13,7 @@ public sealed class BrowserTabs : IAsyncDisposable
     private readonly List<ClosedPage> _closed = [];
     private readonly Guid _userTabs = Guid.NewGuid();
     private Connection? _connection;
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
 
     private sealed record ClosedPage(Guid Session, Guid Id, string Url, string Reference);
@@ -38,10 +39,60 @@ public sealed class BrowserTabs : IAsyncDisposable
         internal BrowserLocalContent? Preview { get; } = preview;
         internal CancellationToken Caller { get; } = caller;
         internal bool Dispatched;
+        internal bool StopRequested;
         internal TaskCompletionSource<BrowserReply?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     internal bool IsConnected { get { lock (_gate) return _connection is not null; } }
+
+    // Observers share a single invalidation signal. A slow observer receives
+    // the latest state without ever reading from the Desktop command queue.
+    internal async IAsyncEnumerable<BrowserTabSnapshot> ObserveAsync([EnumeratorCancellation] CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            BrowserTabSnapshot snapshot;
+            Task changed;
+            lock (_gate)
+            {
+                if (_disposed) yield break;
+                snapshot = new(_connection is not null, _tabs.Values.Where(tab => tab.Ready)
+                    .Select(tab => new BrowserTabActivity(PublicTab(tab), StoppableAction(tab))).ToArray());
+                changed = _changed.Task;
+            }
+            yield return snapshot;
+            await changed.WaitAsync(token).ConfigureAwait(false);
+        }
+    }
+
+    private void Changed()
+    {
+        _changed.TrySetResult();
+        _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static BrowserViewTab PublicTab(Tab tab)
+        => tab.View with { Address = BrowserContent.PublicAddress(tab.View.Address) };
+
+    private static Guid? StoppableAction(Tab tab)
+        => tab.Ready && tab.Running is { Dispatched: true, StopRequested: false } pending
+            && !pending.Result.Task.IsCompleted && !pending.Request.UserLink && pending.Request.Action != "close"
+            && pending.Request.Target == tab.View.Target ? pending.Request.RequestId : null;
+
+    internal bool StopAction(BrowserViewTarget target, Guid actionId)
+    {
+        lock (_gate)
+        {
+            if (Find(target.SessionId, target.TabId) is not { } tab || tab.View.Target != target
+                || StoppableAction(tab) != actionId) return false;
+            var pending = tab.Running!;
+            pending.StopRequested = true;
+            Send(new(actionId, target, "cancel", false));
+            Changed();
+            return true;
+        }
+    }
 
     internal async IAsyncEnumerable<BrowserRequest> WatchAsync(Guid connectionId, [EnumeratorCancellation] CancellationToken token)
     {
@@ -50,6 +101,7 @@ public sealed class BrowserTabs : IAsyncDisposable
         {
             if (_disposed || _connection is not null || connectionId == Guid.Empty) throw BrowserSurfaceService.Unavailable();
             _connection = connection;
+            Changed();
         }
         try
         {
@@ -67,6 +119,7 @@ public sealed class BrowserTabs : IAsyncDisposable
                         if (!_tabs.TryGetValue(request.Target.TabId, out var tab) || tab.Running is not { } pending
                             || pending.Request != request || pending.Result.Task.IsCompleted || pending.Caller.IsCancellationRequested) continue;
                         pending.Dispatched = true;
+                        if (StoppableAction(tab).HasValue) Changed();
                     }
                 }
                 yield return request;
@@ -85,6 +138,7 @@ public sealed class BrowserTabs : IAsyncDisposable
         _connection = null;
         foreach (var tab in _tabs.Values) tab.Running?.Result.TrySetResult(null);
         _tabs.Clear();
+        Changed();
     }
 
     private void Send(BrowserRequest request)
@@ -96,8 +150,7 @@ public sealed class BrowserTabs : IAsyncDisposable
 
     internal IReadOnlyList<BrowserViewTab> ListViewTabs()
     {
-        lock (_gate) return _tabs.Values.Where(tab => tab.Ready).Select(tab => tab.View with
-            { Address = BrowserContent.PublicAddress(tab.View.Address) }).ToArray();
+        lock (_gate) return _tabs.Values.Where(tab => tab.Ready).Select(PublicTab).ToArray();
     }
 
     internal BrowserLocalContent? Preview(Guid connectionId, Guid requestId)
@@ -112,6 +165,9 @@ public sealed class BrowserTabs : IAsyncDisposable
         {
             if (_connection?.Id != connectionId || !Matches(reply.Tab, out var tab)
                 || tab.Running is not { Dispatched: true } pending || pending.Request.RequestId != reply.RequestId) return false;
+            // A native action can finish before the Desktop reads cancel.
+            // Keep its receipt and fence same-document approvals in either case.
+            if (pending.StopRequested) reply = reply with { Revoked = true };
             if (!pending.Result.TrySetResult(reply)) return false;
             // A cancelled caller still needs the document revision established
             // while draining. Later approvals must bind to that document.
@@ -123,6 +179,7 @@ public sealed class BrowserTabs : IAsyncDisposable
             // if the original caller stopped waiting just before completion.
             if (pending.Request.Action == "close" && reply is { Summary: not null, Content: not null })
                 Remove(tab, remember: true);
+            else if (tab.Ready) Changed();
             return true;
         }
     }
@@ -136,6 +193,7 @@ public sealed class BrowserTabs : IAsyncDisposable
                 || view.Target.Revision < tab.View.Target.Revision)) return false;
             if (view.Target.Revision >= tab.View.Target.Revision) tab.View = view;
             if (closed) Remove(tab, remember: tab.Ready);
+            else if (tab.Ready) Changed();
             return true;
         }
     }
@@ -229,7 +287,8 @@ public sealed class BrowserTabs : IAsyncDisposable
                 lock (_gate)
                 {
                     if (!pending.Dispatched) pending.Result.TrySetResult(null);
-                    else if (Matches(tab.View, out _)) Send(pending.Request with { Action = "cancel", Text = null, Selector = null, Url = null });
+                    else if (!pending.StopRequested && Matches(tab.View, out _))
+                        Send(new(pending.Request.RequestId, pending.Request.Target, "cancel", pending.Request.UserLink));
                 }
                 // Do not admit the next operation until the App has drained its native callbacks.
                 try { await pending.Result.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
@@ -250,7 +309,11 @@ public sealed class BrowserTabs : IAsyncDisposable
                             "click" or "fill" => "Use read to check the current tab and choose one visible, enabled element.",
                             _ => "The Browser action stopped. Check tabs in Sunder and read the current page.",
                         });
-                if (command.Action != "close") tab.Ready = true;
+                if (!tab.Ready && command.Action != "close")
+                {
+                    tab.Ready = true;
+                    Changed();
+                }
                 return new(reply.Summary, reply.Content, reply.Attachment, tab.View.Target);
             }
         }
@@ -274,6 +337,7 @@ public sealed class BrowserTabs : IAsyncDisposable
     {
         var target = tab.View.Target;
         _tabs.Remove(target.TabId);
+        if (tab.Ready) Changed();
         tab.Running?.Result.TrySetResult(null);
         if (remember && target.SessionId != _userTabs && !tab.View.IsPreview && BrowserContent.IsWebsite(tab.View.Address))
         {

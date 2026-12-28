@@ -76,6 +76,18 @@ to its own Worker and no longer requires `background-processes.v1`. The
 catalog reports active pull IDs and an opaque change token. The Worker
 retains `background-services.v1` and owns the queue through shutdown.
 
+The private Browser service adds `observe-tabs` and `stop-action` for paired
+views. Multiple observers can see the current tab titles and addresses with
+queries and fragments removed. The native Desktop owns the single `watch`
+stream, browser documents, input and preview files. Stop applies only to the
+displayed Agent action on the same session, tab and document revision. It
+invalidates queued approvals even when input already reached the page. The
+Worker keeps a completed action's result so a client can tell what happened.
+These two operations are the entire Browser RPC selection for this package.
+Chat and the native panel use the same `younics.ai.agent.tools.browser.tabs`
+view ID as the paired presentation. Upgrade Chat and Browser together. The
+package ID is unchanged; saved placements keyed by the former view ID reset.
+
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 16, including Browser and C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |

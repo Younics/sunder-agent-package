@@ -114,7 +114,7 @@ public sealed class AgentChatLayoutTests
         Assert.Null(shell.OpenedViewId);
         var link = new Uri("https://example.org/page?q=one%20two#section");
         Assert.True(await model.OpenBrowserLinkAsync(link, default));
-        Assert.Equal("younics.ai.agent.tools.browser", shell.OpenedViewId);
+        Assert.Equal("younics.ai.agent.tools.browser.tabs", shell.OpenedViewId);
         Assert.Equal(new KeyValuePair<string, string?>("openUrl", link.AbsoluteUri), Assert.Single(shell.Parameters!));
         using var unavailable = Chat(null);
         Assert.False(await unavailable.OpenBrowserLinkAsync(link, default));
