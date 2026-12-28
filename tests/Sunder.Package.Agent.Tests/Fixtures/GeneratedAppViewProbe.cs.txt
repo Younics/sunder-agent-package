@@ -290,14 +290,15 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
     foreach (var (id, name, icon, placement) in new[]
     {
         ("chat", "Agent Chat", "chat", PackageViewPlacement.Middle),
-        ("workspaces", "Workspaces", "workspace", PackageViewPlacement.RightTop),
+        ("workspaces", "Workspaces", "workspace", PackageViewPlacement.LeftTop),
         ("profiles", "Agents", "profile", PackageViewPlacement.RightTop),
-        ("history", "History", "session", PackageViewPlacement.RightTop),
+        ("history", "History", "session", PackageViewPlacement.LeftTop),
     })
     {
         var (type, registration) = registry.Views.Single(item => item.Registration.Id == "younics.ai.agent." + id);
         if (registration.Name != name || registration.IconAssetPath != "Assets/" + icon + "-icon.png"
-            || registration.DefaultPlacement != placement || !registration.ShowInHotbarByDefault) throw new Exception("Agent view metadata changed.");
+            || registration.DefaultPlacement != placement || !registration.ShowInHotbarByDefault)
+            throw new Exception($"Agent {id} metadata changed. Expected {placement}, found {registration.DefaultPlacement}.");
         AddPair(type, id != "history");
     }
     AddPair(registry.Settings.Single(), true);
