@@ -182,7 +182,7 @@ internal sealed partial class McpAppRuntimeGateway :
 
     private void LogObservationRetry(Exception exception, TimeSpan retryDelay)
         => _logger?.LogWarning(
-            "MCP owner change observation failed and will retry in {RetryDelayMilliseconds} ms ({ExceptionType}).",
+            "Retrying MCP owner change observation after {RetryDelayMilliseconds} ms ({ExceptionType}).",
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 

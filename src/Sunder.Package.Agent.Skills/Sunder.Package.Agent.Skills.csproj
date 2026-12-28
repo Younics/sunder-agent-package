@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Version>2.4.0</Version>
     <SunderPackageFamilyId>younics.ai.agent.skills</SunderPackageFamilyId>
+    <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <DefineConstants>$(DefineConstants);SUNDER_SKILLS_WORKER;SUNDER_SKILLS_APP</DefineConstants>

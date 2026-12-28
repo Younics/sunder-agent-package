@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
+using Sunder.Package.Agent.Shared.Presentation;
 
 namespace Sunder.Package.Agent.PackageViews;
 
@@ -24,7 +25,7 @@ public sealed partial class AgentProfilesViewModel
         {
             var token = mutation.CancellationToken;
             var created = await (workspaceId is not null ? _profileService.CreateWorkspaceProfileAsync(workspaceId, token)
-                : _profileService.CreateProfileAsync("New Agent", token)).WaitAsync(token).ConfigureAwait(false);
+                : _profileService.CreateProfileAsync("New Agent", token)).WaitAndObserveAsync(token).ConfigureAwait(false);
             DiscardPendingProfileRefresh();
             var profiles = await LoadProfilesAsync(mutation.CancellationToken).ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
@@ -227,7 +228,7 @@ public sealed partial class AgentProfilesViewModel
         var operation = BeginOperation(AgentProfileOperation.ReloadProviders);
         try
         {
-            await AgentViewReads.WaitAsync(_lifetimeCancellation.Token,
+            await PresentationWait.WhenAllAsync(_lifetimeCancellation.Token,
                     ChatBinding.RefreshAsync(ChatBinding.Selection, _lifetimeCancellation.Token),
                     EmbeddingBinding.RefreshAsync(EmbeddingBinding.Selection, _lifetimeCancellation.Token))
                 .ConfigureAwait(false);
@@ -301,7 +302,7 @@ public sealed partial class AgentProfilesViewModel
         var initializationTask = _profileNotifications is IAgentPresentationInitialization initialization
             ? initialization.InitializeAsync(cancellationToken)
             : Task.CompletedTask;
-        await AgentViewReads.WaitAsync(cancellationToken,
+        await PresentationWait.WhenAllAsync(cancellationToken,
                 initializationTask,
                 _profileService.ListInstalledLocalToolsAsync(cancellationToken))
             .ConfigureAwait(false);

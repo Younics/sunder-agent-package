@@ -508,7 +508,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
             try
             {
                 var targetsTask = _executionGateway.ListTargetsAsync(request.CancellationToken);
-                await AgentViewReads.WaitAsync(request.CancellationToken,
+                await PresentationWait.WhenAllAsync(request.CancellationToken,
                         _workspaceService.InitializeAsync(request.CancellationToken),
                         targetsTask)
                     .ConfigureAwait(false);

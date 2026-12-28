@@ -1,3 +1,5 @@
+using Sunder.Sdk.Rpc;
+
 namespace Sunder.Package.Agent.Shared.Presentation;
 
 internal interface IOwnerStreamAvailability
@@ -45,19 +47,13 @@ internal sealed class OwnerStreamObserver
         var consecutiveFailures = 0;
         try
         {
-            while (true)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 Exception failure;
                 try
                 {
                     await observeOnceAsync(MarkAvailable, cancellationToken).ConfigureAwait(false);
-                    cancellationToken.ThrowIfCancellationRequested();
                     failure = new EndOfStreamException("The owner change stream ended.");
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    return;
                 }
                 catch (Exception exception) when (!PresentationExceptionPolicy.IsFatal(exception))
                 {
@@ -65,16 +61,22 @@ internal sealed class OwnerStreamObserver
                 }
 
                 SetAvailability(false);
-                var retryDelay = CalculateRetryDelay(consecutiveFailures++, _nextJitter());
-                try
+                if (cancellationToken.IsCancellationRequested) return;
+
+                // Quit can close App admission well before this gateway is disposed.
+                // A replacement Runtime session cannot reopen this App activation.
+                if (failure is SunderRpcException
+                    {
+                        Error.Kind: SunderRpcErrorKind.Unavailable,
+                        Error.Code: "rpc.app.stopping",
+                        Error.DispatchState: SunderRpcDispatchState.NotDispatched,
+                        Error.RetrySafety: SunderRpcRetrySafety.Unsafe
+                    })
                 {
-                    _retrying?.Invoke(failure, retryDelay);
-                }
-                catch (Exception exception) when (!PresentationExceptionPolicy.IsFatal(exception))
-                {
-                    // A logging sink failure must not disable owner observation.
+                    return;
                 }
 
+                var retryDelay = CalculateRetryDelay(consecutiveFailures++, _nextJitter());
                 try
                 {
                     await _delayAsync(retryDelay, cancellationToken).ConfigureAwait(false);
@@ -84,8 +86,19 @@ internal sealed class OwnerStreamObserver
                     return;
                 }
 
+                if (cancellationToken.IsCancellationRequested) return;
+                try
+                {
+                    _retrying?.Invoke(failure, retryDelay);
+                }
+                catch (Exception exception) when (!PresentationExceptionPolicy.IsFatal(exception))
+                {
+                    // A logging sink failure must not disable owner observation.
+                }
+
                 void MarkAvailable()
                 {
+                    if (cancellationToken.IsCancellationRequested) return;
                     consecutiveFailures = 0;
                     SetAvailability(true);
                 }

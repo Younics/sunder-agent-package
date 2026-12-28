@@ -8,6 +8,7 @@
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentSharedCallbackFlow>true</SunderAgentSharedCallbackFlow>
+    <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
     <SunderPackageAssetsDirectory>$(MSBuildProjectDirectory)\Assets</SunderPackageAssetsDirectory>
   </PropertyGroup>

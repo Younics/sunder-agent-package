@@ -41,9 +41,9 @@ public sealed partial class SubagentsViewModel
         try
         {
             var created = scope is null
-                ? await _gateway.CreateSubagentAsync("New Subagent", mutation.CancellationToken).WaitAsync(mutation.CancellationToken)
+                ? await _gateway.CreateSubagentAsync("New Subagent", mutation.CancellationToken).WaitAndObserveAsync(mutation.CancellationToken)
                 : await _gateway.ChangeWorkspaceAsync(new(WorkspaceSubagentOperation.Create, scope), mutation.CancellationToken)
-                    .WaitAsync(mutation.CancellationToken) ?? throw new InvalidOperationException("The workspace subagent was not created.");
+                    .WaitAndObserveAsync(mutation.CancellationToken) ?? throw new InvalidOperationException("The workspace subagent was not created.");
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(mutation) || scope is not null && scope != _creationScope)
@@ -153,8 +153,8 @@ public sealed partial class SubagentsViewModel
         try
         {
             var saved = workspaceChange is null
-                ? await _gateway.SaveSubagentAsync(request!, mutation.CancellationToken).WaitAsync(mutation.CancellationToken)
-                : await _gateway.ChangeWorkspaceAsync(workspaceChange, mutation.CancellationToken).WaitAsync(mutation.CancellationToken)
+                ? await _gateway.SaveSubagentAsync(request!, mutation.CancellationToken).WaitAndObserveAsync(mutation.CancellationToken)
+                : await _gateway.ChangeWorkspaceAsync(workspaceChange, mutation.CancellationToken).WaitAndObserveAsync(mutation.CancellationToken)
                     ?? throw new InvalidOperationException("The workspace subagent was not saved.");
             await RunOnUiThreadAsync(() =>
             {
@@ -263,10 +263,10 @@ public sealed partial class SubagentsViewModel
             var deletedName = selectedSubagent.DisplayName;
             if (selectedSubagent.WorkspaceDigest is { } digest)
                 await _gateway.ChangeWorkspaceAsync(new(WorkspaceSubagentOperation.Delete, subagentId, digest), mutation.CancellationToken)
-                    .WaitAsync(mutation.CancellationToken);
+                    .WaitAndObserveAsync(mutation.CancellationToken);
             else
                 await _gateway.DeleteSubagentAsync(subagentId, mutation.CancellationToken)
-                    .WaitAsync(mutation.CancellationToken);
+                    .WaitAndObserveAsync(mutation.CancellationToken);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(mutation)
@@ -351,7 +351,7 @@ public sealed partial class SubagentsViewModel
         try
         {
             await ChatBinding.RefreshAsync(selection!, _lifetimeCancellation.Token)
-                .WaitAsync(_lifetimeCancellation.Token);
+                .WaitAndObserveAsync(_lifetimeCancellation.Token);
             await RunOnUiThreadAsync(() =>
             {
                 UpdateCurrentDraft();
