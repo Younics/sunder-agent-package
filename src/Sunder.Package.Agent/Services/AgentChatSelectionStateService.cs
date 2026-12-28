@@ -192,6 +192,9 @@ internal sealed class AgentChatPreferencesStore(
         try
         {
             var current = await LoadAsync(token).ConfigureAwait(false);
+            // Cancellation can race the gate handoff or a storage read. An
+            // abandoned update must not report a conflict or a successful no-op.
+            token.ThrowIfCancellationRequested();
             if (update.ExpectedRuntimeInstanceId != instanceId || update.ExpectedRevision != current.Revision) return current;
             if ((update.Selection is null) == (update.SendOnEnter is null))
                 throw new AgentOwnerOperationException("Choose one chat preference to update.");
