@@ -8,6 +8,7 @@
              x:DataType="vm:AgentMcpSettingsViewModel"
              Classes="agent-page">
   <UserControl.Styles>
+    <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
     <Style Selector="TextBlock.mcp-help">
       <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
@@ -138,7 +139,7 @@
                                    IsReadOnly="{Binding IsEditorReadOnly}" ShowLineNumbers="True"
                                    Background="{DynamicResource Sunder.Brush.Surface.Code}" Foreground="{DynamicResource Sunder.Brush.Foreground.Code}"
                                    FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" FontSize="{DynamicResource Sunder.FontSize.Body}"
-                                   Height="220" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+                                   Height="220" WordWrap="{Binding IsCompactLayout}" VerticalScrollBarVisibility="Auto" />
                   </Border>
                   <TextBlock Classes="mcp-help" IsVisible="{Binding HasSelectedServer}"
                              Text="*** means a value is saved. Type between the quotes to replace it, or remove the entry to delete it. An empty value keeps an existing secret." />

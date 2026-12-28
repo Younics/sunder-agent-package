@@ -59,10 +59,8 @@ internal sealed class TestApplication : Application
         {
             Source = new Uri("avares://LiveMarkdown.Avalonia/Styles.axaml"),
         });
-        Styles.Add(new StyleInclude(baseUri)
-        {
-            Source = new Uri("avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml"),
-        });
+        // Package-specific controls must also render outside the Desktop shell.
+        // Leave the editor theme to the MCP view.
         Styles.Add(new StyleInclude(baseUri)
         {
             Source = new Uri("avares://Sunder.App.Bridge/Themes/SunderPackageStyles.axaml"),
