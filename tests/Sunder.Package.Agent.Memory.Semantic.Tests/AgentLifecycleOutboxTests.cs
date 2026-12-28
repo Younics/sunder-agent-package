@@ -427,27 +427,38 @@ public sealed class AgentLifecycleOutboxTests
     public async Task PermanentlyFailingObserver_ReachesBoundedPoisonState()
     {
         using var scope = RegressionTestPackageScope.Create();
-        var store = new AgentLocalStore(scope.Context);
+        await using var store = new AgentLocalStore(scope.Context);
         CreateStartedRun(store);
-        var catalog = new RegressionTestExtensionCatalog();
+        using var catalog = new RegressionTestExtensionCatalog();
         var observer = new RecordingObserver("poison-observer") { AlwaysFail = true };
         catalog.AddProvider(RegressionTestBindings.DurableLifecycleObservers, observer);
-        await using var dispatcher = new AgentLifecycleDispatcher(store, catalog.DurableLifecycleObservers);
+        var logger = new RecordingEventLogger();
+        await using var dispatcher = new AgentLifecycleDispatcher(store, catalog.DurableLifecycleObservers, logger);
         await dispatcher.StartAsync();
         var subscriptionId = AgentLocalStore.BuildLifecycleSubscriptionId(
             "test.package",
             observer.ObserverId,
             "Durable");
 
-        await WaitUntilAsync(
-            () => store.GetLifecycleDeliveryState(subscriptionId, 1)?.Status == "Poison",
-            TimeSpan.FromSeconds(8));
+        // Each retry includes the real backoff, dispatch and SQLite commits.
+        // Wait for the post-commit event without competing for the database.
+        await logger.Poisoned.WaitAsync(TimeSpan.FromSeconds(30));
         await dispatcher.StopAsync();
 
         var state = Assert.IsType<AgentLifecycleDeliveryState>(store.GetLifecycleDeliveryState(subscriptionId, 1));
+        Assert.Equal("Poison", state.Status);
         Assert.Equal(AgentLocalStore.MaxLifecycleDeliveryAttempts, state.AttemptCount);
         Assert.Equal(AgentLocalStore.MaxLifecycleDeliveryAttempts, observer.DeliveryCount);
         Assert.NotNull(state.LastError);
+        Assert.Equal(AgentLocalStore.MaxLifecycleDeliveryAttempts, logger.Entries.Count);
+        for (var index = 0; index < logger.Entries.Count; index++)
+        {
+            var entry = logger.Entries[index];
+            Assert.Equal(index + 1, entry.Attributes["lifecycle.attempt"]);
+            Assert.Equal(observer.EventIds[index], entry.Attributes["lifecycle.event_id"]);
+            Assert.Equal(index == logger.Entries.Count - 1 ? "lifecycle.delivery.poisoned" : "lifecycle.delivery.retry",
+                entry.EventName);
+        }
     }
 
     [Fact]
@@ -1927,6 +1938,8 @@ public sealed class AgentLifecycleOutboxTests
 
     private sealed class RecordingEventLogger : IPackageEventLogger
     {
+        private readonly TaskCompletionSource _poisoned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Poisoned => _poisoned.Task;
         public List<RecordedLogEntry> Entries { get; } = [];
 
         public ValueTask WriteAsync(
@@ -1943,6 +1956,7 @@ public sealed class AgentLifecycleOutboxTests
                 message,
                 attributes ?? new Dictionary<string, object?>(),
                 exception));
+            if (eventName == "lifecycle.delivery.poisoned") _poisoned.TrySetResult();
             return ValueTask.CompletedTask;
         }
     }

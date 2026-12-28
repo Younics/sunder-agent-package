@@ -10,7 +10,7 @@ public sealed partial class AgentLocalStore
 
     private static readonly string BaselineSql = ReadMigration("agent-transcript-3.sql");
 
-    private static string ReadMigration(string name)
+    internal static string ReadMigration(string name)
     {
         using var stream = typeof(AgentLocalStore).Assembly.GetManifestResourceStream(name)
             ?? throw new InvalidOperationException($"Missing Agent migration '{name}'.");

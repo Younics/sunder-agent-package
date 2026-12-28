@@ -7,6 +7,10 @@ namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
 {
+    private static readonly string ReserveRequestSql = ReadMigration("reserve-request.sql");
+    private static readonly string InsertRequestSql = ReadMigration("insert-request.sql");
+    private static readonly string VerifyExecutionSql = ReadMigration("verify-execution.sql");
+
     private const string PendingPermissionColumns = "RequestId, SessionId, RunId, RunRevision, ProfileId, UserTurnId, UserMessage, CallId, ActionId, BoundaryId, Summary, ToolId, ArgumentsJson, Command, Path, WorkspaceId, BindingId, ResourceDisplayName, ResourceReference, IsMutation, CreatedAtUtc, ParentSessionId, RootSessionId, Status, ClaimToken, ClaimedAtUtc, DecidedAtUtc, DecisionSummary, ExecutionFingerprint, ContinuationToken, ClaimLeaseExpiresAtUtc, ContinuationConsumedAtUtc, ExecutionStartedAtUtc, ExecutionSnapshotJson, ToolExecutionId, ResourceClaimSetVersion, ResourceClaimsJson, ApproveForSession";
 
     private static readonly TimeSpan PermissionClaimLeaseDuration = TimeSpan.FromMinutes(5);
@@ -146,10 +150,7 @@ public sealed partial class AgentLocalStore
         }
 
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT OR IGNORE INTO AgentPendingPermissionRequests (RequestId, SessionId, RunId, RunRevision, ProfileId, UserTurnId, UserMessage, CallId, ActionId, BoundaryId, Summary, ToolId, ArgumentsJson, Command, Path, WorkspaceId, BindingId, ResourceDisplayName, ResourceReference, IsMutation, CreatedAtUtc, ParentSessionId, RootSessionId, Status, ClaimToken, ClaimedAtUtc, DecidedAtUtc, DecisionSummary, ExecutionFingerprint, ContinuationToken, ClaimLeaseExpiresAtUtc, ContinuationConsumedAtUtc, ExecutionStartedAtUtc, ExecutionSnapshotJson, ToolExecutionId, ResourceClaimSetVersion, ResourceClaimsJson)
-            VALUES ($requestId, $sessionId, $runId, $runRevision, $profileId, $userTurnId, $userMessage, $callId, $actionId, $boundaryId, $summary, $toolId, $argumentsJson, $command, $path, $workspaceId, $bindingId, $resourceDisplayName, $resourceReference, $isMutation, $createdAtUtc, $parentSessionId, $rootSessionId, $status, $claimToken, $claimedAtUtc, $decidedAtUtc, $decisionSummary, $executionFingerprint, $continuationToken, $claimLeaseExpiresAtUtc, $continuationConsumedAtUtc, $executionStartedAtUtc, $executionSnapshotJson, $toolExecutionId, $resourceClaimSetVersion, $resourceClaimsJson);
-            """;
+        command.CommandText = ReserveRequestSql;
         command.Parameters.AddWithValue("$requestId", record.RequestId);
         command.Parameters.AddWithValue("$sessionId", record.SessionId.ToString());
         command.Parameters.AddWithValue("$runId", record.RunId.ToString());
@@ -246,24 +247,7 @@ public sealed partial class AgentLocalStore
         var persisted = record with { ContinuationToken = continuationToken };
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            INSERT INTO AgentPendingPermissionRequests (
-                RequestId, SessionId, RunId, RunRevision, ProfileId, UserTurnId, UserMessage,
-                CallId, ActionId, BoundaryId, Summary, ToolId, ArgumentsJson, Command, Path,
-                WorkspaceId, BindingId, ResourceDisplayName, ResourceReference, IsMutation,
-                CreatedAtUtc, ParentSessionId, RootSessionId, Status, ClaimToken, ClaimedAtUtc,
-                DecidedAtUtc, DecisionSummary, ExecutionFingerprint, ContinuationToken,
-                ClaimLeaseExpiresAtUtc, ContinuationConsumedAtUtc, ExecutionStartedAtUtc,
-                ExecutionSnapshotJson, ToolExecutionId, ResourceClaimSetVersion, ResourceClaimsJson)
-            VALUES (
-                $requestId, $sessionId, $runId, $runRevision, $profileId, $userTurnId,
-                $userMessage, $callId, $actionId, $boundaryId, $summary, $toolId,
-                $argumentsJson, $command, $path, $workspaceId, $bindingId,
-                $resourceDisplayName, $resourceReference, $isMutation, $createdAtUtc,
-                $parentSessionId, $rootSessionId, $status, NULL, NULL, NULL, NULL,
-                $executionFingerprint, $continuationToken, NULL, NULL, NULL,
-                $executionSnapshotJson, $toolExecutionId, $resourceClaimSetVersion, $resourceClaimsJson);
-            """;
+        command.CommandText = InsertRequestSql;
         AddPendingPermissionParameters(command, persisted);
         if (command.ExecuteNonQuery() != 1)
         {
@@ -564,31 +548,7 @@ public sealed partial class AgentLocalStore
         {
             using var executionCommand = connection.CreateCommand();
             executionCommand.Transaction = transaction;
-            executionCommand.CommandText = """
-                SELECT 1
-                FROM AgentToolExecutions
-                WHERE ExecutionId = $executionId
-                  AND SessionId = $sessionId
-                  AND RunId = $runId
-                  AND RunRevision = $runRevision
-                  AND CallId = $callId
-                  AND ToolId = $toolId
-                  AND InvocationFingerprint = $invocationFingerprint
-                  AND Status = 'Prepared'
-                  AND EXISTS (
-                      SELECT 1
-                      FROM AgentRuns run
-                      WHERE run.RunId = $runId
-                        AND run.SessionId = $sessionId
-                        AND run.RunRevision = $runRevision
-                        AND run.Status = 'Running'
-                        AND run.FinishedAtUtc IS NULL
-                        AND NOT EXISTS (
-                            SELECT 1 FROM AgentRuns newer
-                            WHERE newer.SessionId = $sessionId
-                              AND newer.RunRevision > $runRevision))
-                LIMIT 1;
-                """;
+            executionCommand.CommandText = VerifyExecutionSql;
             executionCommand.Parameters.AddWithValue("$executionId", toolExecutionId.ToString());
             executionCommand.Parameters.AddWithValue("$sessionId", request.SessionId.ToString());
             executionCommand.Parameters.AddWithValue("$runId", request.RunId.ToString());

@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using IChildRunExecutorService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Child_Run_Executor.IChildRunExecutorService;
-using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Subagents.Runtime;
 using Sunder.Package.Agent.Subagents.Models;
@@ -12,7 +11,6 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Subagents.Services;
 
 internal sealed partial class SubagentChildRunCoordinator(
-    IServiceProviders<IRuntimeCatalogService> catalogs,
     IServiceProviders<IChildRunExecutorService> executors,
     SubagentDescriptorSchema descriptors,
     SubagentPermissionStatusAdapter permissionStatusAdapter,
@@ -33,23 +31,16 @@ internal sealed partial class SubagentChildRunCoordinator(
             return (null, _permissionStatusAdapter.CreateTaskFailure(resultToolId, "Task tool requires an active parent run context.", "task-context-missing"));
         }
 
-        AgentProfileRecord? parentProfile = null;
-        foreach (var provider in (await catalogs.ListAsync(token).ConfigureAwait(false)).Providers.Where(item => item.State == ServiceProviderState.Active))
-        {
-            using var invocation = CancellationTokenSource.CreateLinkedTokenSource(token, provider.RetirementToken);
-            await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-            parentProfile = string.IsNullOrWhiteSpace(context.ProfileId) ? null
-                : await provider.Service.GetProfileAsync(context.ProfileId, invocation.Token).ConfigureAwait(false);
-            await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-            break;
-        }
+        var parentProfile = string.IsNullOrWhiteSpace(context.ProfileId) ? null
+            : await _descriptors.ResolveProfileAsync(context.ProfileId, token).ConfigureAwait(false);
         if (parentProfile is null)
         {
             return (null, _permissionStatusAdapter.CreateTaskFailure(resultToolId, "Task tool requires the base Agent runtime catalog extension.", "task-runtime-unavailable"));
         }
 
         var childRunExecutorReference = (await executors.ListAsync(token).ConfigureAwait(false)).Providers
-            .FirstOrDefault(item => item.State == ServiceProviderState.Active && !item.RetirementToken.IsCancellationRequested);
+            .Where(item => item.State == ServiceProviderState.Active && !item.RetirementToken.IsCancellationRequested)
+            .OrderByDescending(IsOwnerExecutor).FirstOrDefault();
         if (childRunExecutorReference is null)
         {
             return (null, _permissionStatusAdapter.CreateTaskFailure(resultToolId, "Task tool requires the base Agent child-run executor extension.", "task-child-executor-unavailable"));
@@ -67,10 +58,13 @@ internal sealed partial class SubagentChildRunCoordinator(
         }
 
         await childRunExecutorReference.EnsureCurrentAsync(token).ConfigureAwait(false);
-        var owner = childRunExecutorReference.PackageId == "younics.ai.agent" && childRunExecutorReference.ProviderId == "agent.child.runs";
+        var owner = IsOwnerExecutor(childRunExecutorReference);
         return (new SubagentChildRunEnvironment(context, parentProfile, childRunExecutorReference,
             support.DurableAdmission && owner, support.BackgroundAdmission && owner, support.ChildSteering && owner), null);
     }
+
+    private static bool IsOwnerExecutor(ServiceProvider<IChildRunExecutorService> provider)
+        => provider.PackageId == "younics.ai.agent" && provider.ProviderId == "agent.child.runs";
 
     public async ValueTask<SubagentTaskResult> RunAsync(
         SubagentChildRunEnvironment environment,
@@ -109,6 +103,10 @@ internal sealed partial class SubagentChildRunCoordinator(
             try
             {
                 await executor.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
+                if (subagent.WorkspaceDigest is not null && (!IsOwnerExecutor(executor)
+                    || !await _descriptors.StillEnabledAsync(environment, subagent, invocation.Token).ConfigureAwait(false)))
+                    return _permissionStatusAdapter.CreateTaskFailure(resultToolId,
+                        "The workspace subagent or its parent changed. Refresh Subagents and review the assignment.", "subagent-not-enabled");
                 result = await executor.Service.RunChildAsync(new AgentChildRunRequest
                 {
                     ParentSessionId = context.SessionId!.Value, ParentRunId = context.RunId!.Value, ParentRunRevision = context.RunRevision!.Value,
@@ -154,7 +152,8 @@ internal sealed partial class SubagentChildRunCoordinator(
     internal static AgentProfileRecord BuildChildProfile(AgentProfileRecord parentProfile, SubagentRecord subagent)
     {
         var now = new SunderRpcOffsetDateTime(DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
-        var profileId = $"subagent-{subagent.SubagentId}-{BuildProfileSnapshotId(parentProfile, subagent)}";
+        var source = subagent.WorkspaceDigest is { } digest ? $"{subagent.SubagentId}:{digest}" : subagent.SubagentId;
+        var profileId = $"subagent-{source}-{BuildProfileSnapshotId(parentProfile, subagent)}";
         var parentChatBinding = FindModelBinding(parentProfile, AgentModelCapabilityKinds.Chat);
         var hasChatOverride = !string.IsNullOrWhiteSpace(subagent.ChatProviderId);
         var chatProviderId = hasChatOverride ? subagent.ChatProviderId : parentChatBinding?.ProviderId ?? parentProfile.ChatProviderId;

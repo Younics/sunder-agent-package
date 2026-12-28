@@ -195,6 +195,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable, 
     private AgentWorkspaceRecord? _selectedWorkspace;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedAgentLabel))]
     private AgentProfileRecord? _selectedProfile;
 
     [ObservableProperty]

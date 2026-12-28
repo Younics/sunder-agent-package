@@ -23,7 +23,7 @@ internal sealed partial class SkillAppRuntimeGateway
 
     private void LogObservationRetry(Exception exception, TimeSpan retryDelay)
         => _logger.LogWarning(
-            "Skills owner change observation failed and will retry in {RetryDelayMilliseconds} ms ({ExceptionType}).",
+            "Retrying Skills owner change observation after {RetryDelayMilliseconds} ms ({ExceptionType}).",
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 }

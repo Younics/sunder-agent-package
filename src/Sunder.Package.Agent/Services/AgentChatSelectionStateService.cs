@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Shared.Storage;
 using Sunder.Sdk.Abstractions;
@@ -139,7 +140,8 @@ public sealed class AgentChatSelectionStateService
         var current = await _read(new(), cancellationToken).ConfigureAwait(false);
         workspaceId = Normalize(workspaceId);
         var session = await GetSelectedSessionIdAsync(workspaceId, cancellationToken).ConfigureAwait(false);
-        await SaveSelectionAsync(new(current.Selection.ProfileId, workspaceId, session), current, cancellationToken).ConfigureAwait(false);
+        var profile = WorkspaceProfileId.Allows(current.Selection.ProfileId, workspaceId) ? current.Selection.ProfileId : null;
+        await SaveSelectionAsync(new(profile, workspaceId, session), current, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SaveSelectedSessionIdAsync(string? workspaceId, Guid? sessionId, CancellationToken cancellationToken = default)
@@ -166,7 +168,8 @@ public sealed class AgentChatSelectionStateService
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed class AgentChatPreferencesStore(
     IPackageKeyValueStore state, string instanceId,
-    Action<AgentChatPreferences?>? changed = null, Func<AgentChatSelection, bool>? valid = null)
+    Action<AgentChatPreferences?>? changed = null, Func<AgentChatSelection, bool>? valid = null,
+    Action? workspaceChanged = null)
 {
     private const string Key = "agent.chat.preferences.v1";
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -181,7 +184,8 @@ internal sealed class AgentChatPreferencesStore(
             var id = request.WorkspaceId;
             if (string.IsNullOrWhiteSpace(id) || id == current.Selection.WorkspaceId) return current;
             var session = await RememberedSessionAsync(id, token).ConfigureAwait(false);
-            return current with { Selection = new(current.Selection.ProfileId, id, session) };
+            var profile = WorkspaceProfileId.Allows(current.Selection.ProfileId, id) ? current.Selection.ProfileId : null;
+            return current with { Selection = new(profile, id, session) };
         }
         finally { _gate.Release(); }
     }
@@ -226,28 +230,39 @@ internal sealed class AgentChatPreferencesStore(
             {
                 _current = null;
                 changed?.Invoke(null);
+                if (current.Selection.WorkspaceId != next.Selection.WorkspaceId) workspaceChanged?.Invoke();
                 throw;
             }
             _current = next;
             changed?.Invoke(next);
+            if (current.Selection.WorkspaceId != next.Selection.WorkspaceId) workspaceChanged?.Invoke();
             return next;
         }
         finally { _gate.Release(); }
     }
 
+    // The catalog also serves other Workers. A cleared selection in a saved
+    // preference record must never fall back to the old Desktop workspace.
+    internal static async ValueTask<string?> ReadWorkspaceAsync(IPackageKeyValueStore state, CancellationToken token)
+        => await ReadSavedAsync(state, token).ConfigureAwait(false) is { } saved
+            ? saved.Selection.WorkspaceId
+            : Normalize(await state.GetValueAsync(WorkspaceProfileId.SelectionKey, token).ConfigureAwait(false));
+
+    private static async ValueTask<AgentChatPreferences?> ReadSavedAsync(IPackageKeyValueStore state, CancellationToken token)
+        => await state.GetValueAsync(Key, token).ConfigureAwait(false) is { } json
+            ? JsonSerializer.Deserialize<AgentChatPreferences>(json)
+                ?? throw new AgentOwnerOperationException("The saved chat preferences are invalid.")
+            : null;
+
     private async ValueTask<AgentChatPreferences> LoadAsync(CancellationToken token)
     {
         if (_current is not null) return _current;
-        if (await state.GetValueAsync(Key, token).ConfigureAwait(false) is { } json)
-        {
-            var saved = JsonSerializer.Deserialize<AgentChatPreferences>(json)
-                ?? throw new AgentOwnerOperationException("The saved chat preferences are invalid.");
+        if (await ReadSavedAsync(state, token).ConfigureAwait(false) is { } saved)
             return _current = saved with { RuntimeInstanceId = instanceId };
-        }
 
         // Existing installations keep the previous App preferences on first use.
         var profile = await state.GetValueAsync("agent.chat.selectedProfileId", token).ConfigureAwait(false);
-        var workspace = await state.GetValueAsync("agent.chat.selectedWorkspaceId", token).ConfigureAwait(false);
+        var workspace = await state.GetValueAsync(WorkspaceProfileId.SelectionKey, token).ConfigureAwait(false);
         var enter = await state.GetValueAsync("agent.chat.sendOnEnter", token).ConfigureAwait(false);
         var id = Normalize(workspace);
         var session = id is null ? null : await RememberedSessionAsync(id, token).ConfigureAwait(false);

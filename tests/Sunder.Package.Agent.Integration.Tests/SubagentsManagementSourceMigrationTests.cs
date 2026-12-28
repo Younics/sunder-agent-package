@@ -22,22 +22,33 @@ public sealed class SubagentsManagementSourceMigrationTests
     public async Task WorkerComposition_DefersRuntimeSubscriptionsUntilActivation()
     {
         using var package = RegressionTestPackageScope.Create();
-        using var state = new RegressionTestRpcState();
+        using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
+        // Hold the first event through shutdown. Activation must not wait for a Runtime snapshot.
+        var initialReset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = AgentSourceArtifactMigrationTests.AddRuntimeCatalogWithDeferredReset(state, initialReset.Task);
         var rpc = new RegressionTestRpcClient(state, "younics.ai.agent.subagents");
         var assembly = typeof(SubagentManagementService).Assembly;
         Assert.Null(assembly.GetType("Sunder.Package.Agent.Subagents.Runtime.SubagentsWorkerComposition"));
         Assert.Null(assembly.GetType("Sunder.Package.Agent.Subagents.Runtime.SubagentsWorkerBindings"));
-        var generated = AgentSourceArtifactMigrationTests.CreateGeneratedWorker(assembly, package.Context, rpc);
-        await using var lifetime = generated.Lifetime;
-        var options = generated.Options;
-        Assert.Equal(6, options.Providers.Count);
-        Assert.Equal(0, state.DiscoveryCount);
-        Assert.False(Directory.Exists(Path.Combine(package.RootPath, "subagents")));
-        await AgentSourceArtifactMigrationTests.ActivateGeneratedComposition(options).WaitAsync(TimeSpan.FromSeconds(5));
-        // Activation establishes metadata watches; it does not require a catalog snapshot.
-        Assert.Equal(0, state.DiscoveryCount);
-        Assert.True(Directory.Exists(Path.Combine(package.RootPath, "subagents")));
-        await lifetime.DisposeAsync();
+        var directory = Path.Combine(package.RootPath, "subagents");
+        var (options, lifetime, _) = AgentSourceArtifactMigrationTests.CreateGeneratedWorker(assembly, package.Context, rpc);
+        try
+        {
+            Assert.Equal(6, options.Providers.Count);
+            Assert.Equal(0, state.DiscoveryCount);
+            Assert.False(catalog.WatchStarted.Task.IsCompleted);
+            Assert.False(Directory.Exists(directory));
+
+            await AgentSourceArtifactMigrationTests.ActivateGeneratedComposition(options).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(Directory.Exists(directory));
+            await catalog.WatchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, catalog.SessionSubscriberCount);
+        }
+        finally
+        {
+            await lifetime.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(0, catalog.SessionSubscriberCount);
     }
 
     [AgentPublicSourceMigrationFact]

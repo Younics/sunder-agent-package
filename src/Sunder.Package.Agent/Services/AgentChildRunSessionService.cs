@@ -11,6 +11,12 @@ public sealed class AgentChildRunSessionService(
     private readonly AgentSessionService _sessionService = sessionService;
     private readonly AgentProfileService _profileService = profileService;
 
+    internal bool HasCurrentWorkspaceChild(AgentChildRunRequest request)
+        => WorkspaceProfileId.IsChild(request.ChildProfile.ProfileId)
+            && WorkspaceProfileId.Allows(request.ChildProfile.ProfileId, request.WorkspaceId)
+            && _sessionService.GetSession(request.ParentSessionId)?.WorkspaceId == request.WorkspaceId
+            && _sessionService.Store.CurrentWorkspaceChild(request.ChildProfile.ProfileId);
+
     internal AgentChildRunResult AdmitChild(AgentChildRunRequest request, int slot, bool background = false)
     {
         var (child, admission) = _sessionService.Store.StageChildAdmission(request, slot, background);

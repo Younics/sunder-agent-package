@@ -24,6 +24,7 @@ public sealed partial class AgentProfilesViewModel
         _operation.PropertyChanged -= OnOperationPropertyChanged;
         _operation.Dispose();
         _profileNotifications.ProfileChanged -= OnProfileChanged;
+        if (_selection is not null) _selection.SelectedWorkspaceChanged -= OnWorkspaceChanged;
         _profileNotifications.SelectableCapabilitiesChanged -= OnSelectableCapabilitiesChanged;
         if (_dashboardLoader is not null)
         {

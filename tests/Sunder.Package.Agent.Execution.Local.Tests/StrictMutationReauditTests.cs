@@ -412,20 +412,66 @@ public sealed class StrictMutationReauditTests : IDisposable
     [Theory]
     [InlineData("*config*")]
     [InlineData("**/*config*")]
+    [InlineData("**/config*.json")]
+    [InlineData("{.mcp.json,opencode.json,**/*config*.json,src/**/*.log}")]
+    [InlineData("**/src/config.json")]
+    [InlineData("**/src/**/config*.json")]
+    [InlineData("**/src/config.j?on")]
+    [InlineData("**/*.j?on")]
+    [InlineData("**/*con?ig*.j?on")]
     public void FilenameGlobs_SearchThousandsOfOrdinaryEntriesWithinOneBudget(string pattern)
     {
         var budget = new LocalGlobMatcher.LocalGlobMatchBudget(CancellationToken.None);
         var glob = LocalGlobMatcher.Compile(pattern, budget, posixPaths: true, includeHidden: false);
-        for (var index = 0; index < 10_000; index++)
+        Assert.True(glob.MatchEntry(0, "src").Descend);
+        for (var index = 0; index < 500; index++)
         {
-            var path = $"src/project-{index}/subdirectory/some-other-filename.cs";
-            Assert.False(glob.Matches(path, budget));
-            Assert.True(glob.MayMatchDescendants(path, budget));
+            Assert.True(glob.MatchEntry(1, $"project-{index}").Descend);
+            Assert.True(glob.MatchEntry(2, "subdirectory").Descend);
+            for (var file = 0; file < 300; file++)
+                Assert.Equal((false, true), glob.MatchEntry(3, $"some-other-filename-{file}.cs"));
         }
-        Assert.True(glob.Matches("src/config.json", budget));
-        Assert.False(glob.Matches("src/.config.json", budget));
-        Assert.False(glob.Matches("src/.cache/config.json", budget));
-        Assert.False(glob.MayMatchDescendants("src/.cache", budget));
+        Assert.True(glob.MatchEntry(1, "config.json").Matches);
+        Assert.False(glob.MatchEntry(1, ".config.json").Matches);
+        Assert.False(glob.MatchPath("src/.cache/config.json").Matches);
+        Assert.False(glob.MatchPath("src/.cache").Descend);
+        if (pattern.StartsWith("**/src/", StringComparison.Ordinal))
+        {
+            Assert.False(glob.MatchPath("other/config.json").Matches);
+            Assert.True(glob.MatchPath("project/src/config.json").Matches);
+            Assert.Equal(pattern.Contains("/**/", StringComparison.Ordinal),
+                glob.MatchPath("project/src/deeper/config.json").Matches);
+        }
+        if (pattern.StartsWith('{'))
+        {
+            Assert.True(glob.MatchPath("src/.mcp.json").Matches);
+            Assert.True(glob.MatchPath("src/app/build/test.log").Matches);
+            Assert.False(glob.MatchPath("src/.env/build/test.log").Matches);
+            Assert.False(glob.MatchPath("other/app/build/test.log").Matches);
+            var hidden = LocalGlobMatcher.Compile(".studio/**/*模型*模型*.log", budget, posixPaths: true, includeHidden: false);
+            Assert.True(hidden.MatchPath(".studio").Descend);
+            Assert.True(hidden.MatchPath(".studio/测试/模型-模型.log").Matches);
+            Assert.False(hidden.MatchPath(".studio/测试/模型.log").Matches);
+            Assert.False(hidden.MatchPath(".studio/.cache/模型-模型.log").Matches);
+        }
+    }
+
+    [Fact]
+    public void GlobMatcher_ChargesBraceAlternativesAcrossSiblingDirectories()
+    {
+        var alternatives = string.Join(',', Enumerable.Range(0, 200).Select(i => $"**/file-{i}"));
+        var glob = LocalGlobMatcher.Compile("{" + alternatives + "}", new(CancellationToken.None), posixPaths: true);
+        Assert.True(glob.MatchEntry(0, "file-199").Matches);
+        var error = Assert.Throws<LocalSecurePathException>(() =>
+        {
+            for (var directory = 0; directory < 200; directory++)
+            {
+                glob.MatchEntry(0, $"project-{directory}");
+                for (var file = 0; file < 150; file++)
+                    glob.MatchEntry(1, $"other-{file}");
+            }
+        });
+        Assert.Contains("comparison limit", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

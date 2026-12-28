@@ -29,8 +29,9 @@ namespace Sunder.Package.Agent.PackageViews
     public partial class AgentProfilesView
     {
         [ActivatorUtilitiesConstructor]
-        internal AgentProfilesView(AgentServices.IAgentProfileService profiles, AgentAppRuntimeGateway gateway, IPackageSettingsNavigationService navigation)
-            : this(OperatingSystem.IsBrowser() ? gateway : profiles, (IAgentProfileGateway)gateway, navigation) { }
+        internal AgentProfilesView(AgentServices.IAgentProfileService profiles, AgentAppRuntimeGateway gateway,
+            IPackageSettingsNavigationService navigation, AgentChatSelectionStateService selection)
+            : this(OperatingSystem.IsBrowser() ? gateway : profiles, (IAgentProfileGateway)gateway, navigation, selection) { }
     }
 
     public partial class AgentHistorySearchView
@@ -55,7 +56,7 @@ namespace Sunder.Package.Agent.Runtime
     {
         [ActivatorUtilitiesConstructor]
         internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, AgentOwnerResources resources,
-            IPackageContext context, AgentChatSelectionStateService selectionState)
-            : this(owner, (IAgentOwnerResources)resources, context.Logging.Events, selectionState) { }
+            IPackageContext context, AgentChatSelectionStateService selectionState, AgentServices.IAgentProfileService profiles)
+            : this(owner, (IAgentOwnerResources)resources, context.Logging.Events, selectionState, profiles) { }
     }
 }

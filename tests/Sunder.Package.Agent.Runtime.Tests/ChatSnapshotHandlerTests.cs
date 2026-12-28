@@ -3,6 +3,7 @@ extern alias AgentCore;
 using AgentCore::Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Storage;
+using Sunder.Package.Agent.TestSupport;
 using Xunit;
 using AgentAppRuntimePayloadLimits = AgentCore::Sunder.Package.Agent.Runtime.AgentRuntimePayloadLimits;
 using AgentChatSnapshotHandler = Sunder.Package.Agent.Runtime.AgentChatSnapshotHandler;
@@ -17,6 +18,249 @@ namespace Sunder.Package.Agent.Tests;
 [Collection("Runtime correctness")]
 public sealed class ChatSnapshotHandlerTests
 {
+    [Fact]
+    public async Task WorkspaceAgents_RequireReviewOfExactFileAndStayBoundToTheirWorkspace()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateSnapshotRuntime(scope.Context);
+        using var profiles = runtime.Profiles;
+        using var changes = runtime.Changes;
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "checkout")).FullName;
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var global = Assert.Single(profiles.ListProfiles());
+        var other = Assert.Single(runtime.Store.ListWorkspaces());
+        var workspace = runtime.Workspaces.CreateWorkspace("Local").WorkspaceId;
+        runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new("checkout", workspace, root, true, 0, default, default)], [], null);
+        var folder = Path.Combine(root, ".sunder", "agents");
+        Assert.True((await profiles.ListWorkspaceProfilesAsync(workspace)).CanCreate);
+        Assert.False(Directory.Exists(folder));
+        var created = await profiles.CreateWorkspaceProfileAsync(workspace);
+        var path = Assert.Single(Directory.GetFiles(folder, "*.json"));
+        profiles.SaveProfile(created.ProfileId, global.DisplayName, "Project specific", "Inspect this checkout",
+            "local", "chat", null, null, [new("tool", "read", "files")], chatModelSettingsJson: """{"speed":"fast"}""");
+        Assert.Equal("chat", profiles.GetChatBinding(created.ProfileId)?.ModelId);
+        Assert.Equal("read", Assert.Single(profiles.GetProfile(created.ProfileId)!.SelectableCapabilityAssignments!).CapabilityId);
+        var handler = new AgentChatSnapshotHandler(runtime.Store, changes);
+        var snapshot = await handler.HandleAsync(new(PreferredWorkspaceId: workspace, PreferredProfileId: created.ProfileId));
+        Assert.Equal(created.ProfileId, snapshot.SelectedProfile?.ProfileId);
+        Assert.Equal(2, snapshot.Profiles.Count);
+        Assert.Equal([created.ProfileId, global.ProfileId], snapshot.Profiles.Select(p => p.ProfileId));
+        Assert.All(snapshot.Profiles, p => Assert.Equal(global.DisplayName, p.DisplayName));
+        Assert.Null(snapshot.Profiles[0].Instructions);
+        Assert.Equal(global.ProfileId, (await handler.HandleAsync(new(PreferredWorkspaceId: workspace))).SelectedProfile?.ProfileId);
+        var switched = await handler.HandleAsync(new(PreferredWorkspaceId: other.WorkspaceId, PreferredProfileId: created.ProfileId));
+        Assert.Equal(global.ProfileId, Assert.Single(switched.Profiles).ProfileId);
+        Assert.False(WorkerModels.WorkspaceProfileId.Allows(created.ProfileId, other.WorkspaceId));
+        Assert.Throws<AgentSessionOperationException>(() =>
+            runtime.Sessions.CreateSession("Wrong workspace", profileId: created.ProfileId, workspaceId: other.WorkspaceId));
+        var session = runtime.Sessions.CreateSession("Scoped", profileId: created.ProfileId, workspaceId: workspace);
+        Assert.Equal(created.ProfileId, session.ProfileId);
+        var catalog = new AgentRuntimeCatalog(runtime.Sessions, profiles, runtime.Workspaces);
+        const string capability = WorkerModels.AgentModelCapabilityKinds.Chat;
+        Assert.Equal("chat", (await catalog.GetSessionModelBindingAsync(session.SessionId, capability))?.ModelId);
+        const string caller = "example.automation";
+        var request = Guid.NewGuid();
+        WorkerRuntime.AgentInputReceipt Submit(Guid id) => runtime.Store.SubmitSessionInput(caller, id,
+            session.SessionId, created.ProfileId, workspace, WorkerRuntime.AgentInputMode.Queue, 0, "Review this change");
+        runtime.Store.SetSubmissionGrant(session.SessionId, workspace, created.ProfileId, caller, false);
+        Assert.Equal(WorkerRuntime.AgentInputState.Pending, Submit(request).State);
+
+        var preferred = new WorkerRuntime.AgentChatSnapshotRequest(PreferredWorkspaceId: workspace, PreferredProfileId: created.ProfileId);
+        var enabled = await handler.HandleAsync(preferred);
+        Assert.Same(enabled, await handler.HandleAsync(preferred));
+        Assert.Equal(created.ProfileId, enabled.SelectedProfile?.ProfileId);
+        var approvedOriginal = File.ReadAllBytes(path);
+        var modified = File.GetLastWriteTimeUtc(path);
+        await File.WriteAllTextAsync(path, File.ReadAllText(path).Replace("Inspect this checkout", "Inspect that checkout"));
+        File.SetLastWriteTimeUtc(path, modified);
+        var changedSnapshot = await handler.HandleAsync(preferred);
+        Assert.Equal(enabled.Revision, changedSnapshot.Revision);
+        Assert.Equal(global.ProfileId, Assert.Single(changedSnapshot.Profiles).ProfileId);
+        Assert.Equal(global.ProfileId, changedSnapshot.SelectedProfile?.ProfileId);
+        File.WriteAllBytes(path, approvedOriginal);
+        Assert.Equal(created.ProfileId, (await handler.HandleAsync(preferred)).SelectedProfile?.ProfileId);
+
+        await File.WriteAllTextAsync(path, """{"displayName":"Tester","instructions":"Review me"}""");
+        Assert.Null(profiles.GetProfile(created.ProfileId));
+        Assert.Null(profiles.GetChatBinding(created.ProfileId));
+        Assert.Null(await catalog.GetSessionModelBindingAsync(session.SessionId, capability));
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(Guid.NewGuid()));
+        Assert.Throws<AgentUserTurnAdmissionException>(() =>
+            runtime.Store.SetSubmissionGrant(session.SessionId, workspace, created.ProfileId, caller, true));
+        Assert.Throws<AgentSessionOperationException>(() =>
+            runtime.Sessions.CreateSession("Changed", profileId: created.ProfileId, workspaceId: workspace));
+        Assert.Single((await handler.HandleAsync(new(PreferredWorkspaceId: workspace))).Profiles);
+        var pending = Assert.Single((await profiles.ListWorkspaceProfilesAsync(workspace)).Profiles);
+        Assert.True(WorkerModels.WorkspaceProfileId.IsReview(pending.ProfileId));
+        Assert.Null(profiles.GetProfile(pending.ProfileId));
+        await File.WriteAllTextAsync(path, """{"displayName":"Tester","instructions":"Changed during review"}""");
+        await Assert.ThrowsAsync<Sunder.Sdk.Rpc.SunderRpcException>(() => profiles.ApproveWorkspaceProfileAsync(pending.ProfileId));
+        await Assert.ThrowsAsync<Sunder.Sdk.Rpc.SunderRpcException>(() =>
+            profiles.SaveProfileAsync(pending.ProfileId, "Old draft", null, null, null, null, null, null));
+        Assert.Throws<AgentProfileOperationException>(() => profiles.DeleteProfile(pending.ProfileId));
+        Assert.Null(profiles.GetProfile(created.ProfileId));
+        Assert.Throws<AgentProfileOperationException>(() => profiles.DeleteProfile(created.ProfileId));
+        pending = Assert.Single((await profiles.ListWorkspaceProfilesAsync(workspace)).Profiles);
+        var approved = await profiles.ApproveWorkspaceProfileAsync(pending.ProfileId);
+        Assert.Equal(created.ProfileId, approved.ProfileId);
+        Assert.Equal("Changed during review", profiles.GetProfile(created.ProfileId)?.Instructions);
+        Assert.Empty(runtime.Store.GetSubmissionGrants(session.SessionId));
+        Assert.Equal(WorkerRuntime.AgentInputState.Cancelled, Submit(request).State);
+        Assert.Throws<AgentSubmissionAccessException>(() => Submit(Guid.NewGuid()));
+        runtime.Store.SetSubmissionGrant(session.SessionId, workspace, created.ProfileId, caller, false);
+        var changed = Guid.NewGuid();
+        Assert.Equal(WorkerRuntime.AgentInputState.Pending, Submit(changed).State);
+        var approvedBytes = File.ReadAllBytes(path);
+        await File.AppendAllTextAsync(path, " ");
+        Assert.Null(runtime.Store.AdmitNextQueuedInput());
+        Assert.Equal(WorkerRuntime.AgentInputState.Cancelled, Submit(changed).State);
+        Assert.Empty(runtime.Store.GetSubmissionGrants(session.SessionId));
+        File.WriteAllBytes(path, approvedBytes);
+        runtime.Store.SetSubmissionGrant(session.SessionId, workspace, created.ProfileId, caller, false);
+        using var reopened = new AgentLocalStore(scope.Context);
+        Assert.Equal("Tester", reopened.GetProfile(created.ProfileId)?.DisplayName);
+        await File.WriteAllTextAsync(Path.Combine(folder, "bad.json"), """{"displayName":"Bad","isInternal":true}""");
+        var report = await profiles.ListWorkspaceProfilesAsync(workspace);
+        Assert.NotNull(report.Warning);
+        Assert.Equal(created.ProfileId, Assert.Single(report.Profiles).ProfileId);
+        runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new("replacement", workspace, root, true, 0, default, default)], [], null);
+        Assert.Null(profiles.GetProfile(created.ProfileId));
+        Assert.True(WorkerModels.WorkspaceProfileId.IsReview(
+            Assert.Single((await profiles.ListWorkspaceProfilesAsync(workspace)).Profiles).ProfileId));
+        runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new("checkout", workspace, root, true, 0, default, default)], [], null);
+        profiles.DeleteProfile(created.ProfileId);
+        Assert.False(File.Exists(path));
+        Assert.Empty(runtime.Store.GetSubmissionGrants(session.SessionId));
+        Assert.Single(profiles.ListProfiles());
+    }
+
+    [Fact]
+    public async Task WorkspaceAgents_ResolveSharedSubagentNamesOnlyWithinTheApprovedCheckout()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateSnapshotRuntime(scope.Context);
+        using var profiles = runtime.Profiles;
+        using var changes = runtime.Changes;
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "checkout")).FullName;
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var workspace = runtime.Workspaces.CreateWorkspace("Local").WorkspaceId;
+        void SetRoot(string id) => runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new(id, workspace, root, true, 0, default, default)], [], null);
+        SetRoot("first");
+        var created = await profiles.CreateWorkspaceProfileAsync(workspace);
+        static string Scout(string id) => id[..(id.LastIndexOf('/') + 1)] + "scout";
+        var original = Scout(created.ProfileId);
+        const string source = "younics.ai.agent.subagents";
+        profiles.SaveProfile(created.ProfileId, "Planner", null, null, null, null, null, null,
+            [new("subagent", original, source), new("subagent", "global-reviewer", source)]);
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents")));
+        var json = await File.ReadAllTextAsync(path);
+        Assert.Contains("workspace:scout", json);
+        Assert.DoesNotContain(workspace, json);
+        SetRoot("second");
+        var pending = Assert.Single((await profiles.ListWorkspaceProfilesAsync(workspace)).Profiles);
+        Assert.True(WorkerModels.WorkspaceProfileId.IsReview(pending.ProfileId));
+        var approved = await profiles.ApproveWorkspaceProfileAsync(pending.ProfileId);
+        Assert.NotEqual(original, Scout(approved.ProfileId));
+        Assert.Equal([Scout(approved.ProfileId), "global-reviewer"],
+            approved.SelectableCapabilityAssignments!.Select(a => a.CapabilityId));
+        Assert.Throws<AgentProfileOperationException>(() =>
+            profiles.SaveProfile(approved.ProfileId, "Planner", null, null, null, null, null, null,
+                [new("subagent", original, source)]));
+        Assert.Equal(json, await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task WorkspaceAgents_BoundDiscoveryAndRejectMalformedOrPrivilegedFilesBeforeReview()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateSnapshotRuntime(scope.Context);
+        using var profiles = runtime.Profiles;
+        using var changes = runtime.Changes;
+        var workspace = Assert.Single(runtime.Store.ListWorkspaces()).WorkspaceId;
+        var root = Path.Combine(scope.RootPath, "checkout");
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        var folder = Directory.CreateDirectory(Path.Combine(root, ".sunder", "agents")).FullName;
+        runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new("checkout", workspace, root, true, 0, default, default)], [], null);
+        var created = await profiles.CreateWorkspaceProfileAsync(workspace);
+        var valid = """{"displayName":"Reviewer","chatProviderId":"demo","chatModelId":"chat","capabilities":[{"kind":"tool","capabilityId":"read"}]}""";
+        var invalid = new[]
+        {
+            """{"displayName":"Test","profileId":"spoof"}""", """{"displayName":"One","displayName":"Two"}""",
+            """{"displayName":"Test","permissions":["all"]}""", """{"displayName":"Test","apiKey":"dummy"}""",
+            """{"displayName":"Bad","capabilities":[null]}""", """{"displayName":"Test","chatModelSettingsJson":"[]"}""",
+            "{", new string(' ', 65536) + valid,
+        };
+        for (var i = 0; i < invalid.Length; i++) File.WriteAllText(Path.Combine(folder, $"bad-{i}.json"), invalid[i]);
+        File.WriteAllText(Path.Combine(folder, "Bad Name.json"), valid);
+        File.WriteAllText(Path.Combine(folder, "reviewer.json"), valid);
+        var list = await profiles.ListWorkspaceProfilesAsync(workspace);
+        Assert.NotNull(list.Warning);
+        Assert.Equal(2, list.Profiles.Count);
+        var review = Assert.Single(list.Profiles, p => WorkerModels.WorkspaceProfileId.IsReview(p.ProfileId));
+        Assert.Null(review.ChatProviderId);
+        Assert.Null(review.SelectableCapabilityAssignments);
+        Assert.Contains("demo", review.Instructions);
+        Assert.Null(profiles.GetProfile(review.ProfileId));
+        var enabled = await profiles.ApproveWorkspaceProfileAsync(review.ProfileId);
+        Assert.Equal("demo", enabled.ChatProviderId);
+        Assert.Equal("read", Assert.Single(enabled.SelectableCapabilityAssignments!).CapabilityId);
+        for (var i = 0; i < 33; i++) File.WriteAllText(Path.Combine(folder, $"agent-{i}.json"), valid);
+        var excess = await profiles.ListWorkspaceProfilesAsync(workspace);
+        Assert.False(excess.CanCreate);
+        Assert.Empty(excess.Profiles);
+        Assert.Null(profiles.GetProfile(created.ProfileId));
+        await Assert.ThrowsAsync<Sunder.Sdk.Rpc.SunderRpcException>(() => profiles.CreateWorkspaceProfileAsync(workspace));
+        for (var i = 0; i < 257; i++) File.WriteAllText(Path.Combine(folder, $"other-{i}"), "");
+        Assert.Contains("256", (await profiles.ListWorkspaceProfilesAsync(workspace)).Warning);
+        Assert.Single(profiles.ListProfiles());
+    }
+
+    [FileSystemFact(TestFileSystemCapability.FileSymbolicLinks, "Workspace agent containment requires links.",
+        TestFileSystemCapability.DirectorySymbolicLinks, TestFileSystemCapability.HardLinks)]
+    public async Task WorkspaceAgents_RefuseLinkedFilesAndDirectoriesForReadSaveAndDelete()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateSnapshotRuntime(scope.Context);
+        using var profiles = runtime.Profiles;
+        using var changes = runtime.Changes;
+        var workspace = Assert.Single(runtime.Store.ListWorkspaces()).WorkspaceId;
+        var root = Directory.CreateDirectory(Path.Combine(scope.RootPath, "checkout")).FullName;
+        if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
+        runtime.Workspaces.SaveWorkspaceAggregate(workspace, "Local", null,
+            [new("project", workspace, root, true, 0, default, default)], [], null);
+        var id = (await profiles.CreateWorkspaceProfileAsync(workspace)).ProfileId;
+        var folder = Path.Combine(root, ".sunder", "agents");
+        var path = Assert.Single(Directory.GetFiles(folder));
+        var original = File.ReadAllBytes(path);
+        var outside = Path.Combine(scope.RootPath, "outside");
+        Directory.Move(folder, outside);
+        var target = Path.Combine(outside, Path.GetFileName(path));
+        void Refused()
+        {
+            Assert.Null(profiles.GetProfile(id));
+            Assert.Throws<AgentProfileOperationException>(() => profiles.SaveProfile(id, "Replacement", null, null, null, null, null, null));
+            Assert.Throws<AgentProfileOperationException>(() => profiles.DeleteProfile(id));
+            Assert.Equal(original, File.ReadAllBytes(target));
+        }
+        Directory.CreateSymbolicLink(folder, outside);
+        Refused();
+        await Assert.ThrowsAsync<Sunder.Sdk.Rpc.SunderRpcException>(() => profiles.CreateWorkspaceProfileAsync(workspace));
+        Assert.Single(Directory.GetFiles(outside));
+        Directory.Delete(folder);
+        Directory.CreateDirectory(folder);
+        File.CreateSymbolicLink(path, target);
+        Refused();
+        File.Delete(path);
+        TestFileSystemCapabilities.CreateHardLink(path, target);
+        Refused();
+        Assert.Empty((await profiles.ListWorkspaceProfilesAsync(workspace)).Profiles);
+    }
+
     [Fact]
     public async Task ChatSnapshotHandler_ResolvesExplicitSelectionsWithoutReadingAppState()
     {

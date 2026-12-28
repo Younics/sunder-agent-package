@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>2.4.2</Version>
+    <Version>2.5.0</Version>
     <SunderPackageFamilyId>younics.ai.agent</SunderPackageFamilyId>
     <SunderPackageProject>true</SunderPackageProject>
     <SunderSdkWorkerReference>true</SunderSdkWorkerReference>
@@ -21,9 +21,12 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
-  <!-- Chat, History, Workspaces, Agents and Settings share the same owner.
-       The public profile, catalog, child-run and workspace APIs stay unselected. -->
+  <!-- Workspace review uses three private profile operations. Public extension
+       APIs and the separate workspace invalidation operation stay unselected. -->
   <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:approve-workspace-profile" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:create-workspace-profile" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:list-workspace-profiles" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:activity-members" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-discard" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-download" />
@@ -72,6 +75,8 @@
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentToolMedia.cs" Link="Services\AgentToolMedia.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Storage\SqliteWalCheckpointMaintenance.cs"
               Link="Storage\SqliteWalCheckpointMaintenance.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Storage\WorkspaceAgentDirectory.cs"
+             Link="Storage\WorkspaceAgentDirectory.cs" />
     <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderErrorDiagnosticExtractor.cs"
              Link="Services\ProviderErrorDiagnosticExtractor.cs" />
   </ItemGroup>

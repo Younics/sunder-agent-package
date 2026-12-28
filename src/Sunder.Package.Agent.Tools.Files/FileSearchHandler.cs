@@ -170,7 +170,9 @@ internal static class FileSearchHandler
     }
 
     private static string TruncationNotice(int limit, string? reason)
-        => $"[Search incomplete: {reason ?? "target-or-result-limit"}; requested at most {limit} matches. Narrow path/pattern/include or explicitly increase limit (maximum 1000).]";
+        => reason == "scan-limit"
+            ? "[Search incomplete: scan-limit. Narrow the search path to a subdirectory or use a more specific include pattern.]"
+            : $"[Search incomplete: {reason ?? "target-or-result-limit"}; requested at most {limit} matches. Narrow path/pattern/include or explicitly increase limit (maximum 1000).]";
 
     private static string EscapeDisplayPath(string path)
         => path.Replace("\r", "\\r", StringComparison.Ordinal)

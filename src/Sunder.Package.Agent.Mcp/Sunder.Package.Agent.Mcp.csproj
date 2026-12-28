@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>2.4.0</Version>
+    <Version>2.5.0</Version>
     <AssemblyName>Sunder.Package.Agent.Mcp</AssemblyName>
     <RootNamespace>Sunder.Package.Agent.Mcp</RootNamespace>
     <SunderPackageFamilyId>younics.ai.agent.mcp</SunderPackageFamilyId>
@@ -9,6 +9,7 @@
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
     <SunderAgentSharedCallbackFlow Condition="'$(SunderBrowserApp)' != 'true'">true</SunderAgentSharedCallbackFlow>
+    <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
     <SunderPackageAssetsDirectory>$(MSBuildProjectDirectory)\Assets</SunderPackageAssetsDirectory>
   </PropertyGroup>

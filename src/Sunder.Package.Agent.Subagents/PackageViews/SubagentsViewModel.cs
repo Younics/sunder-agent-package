@@ -55,7 +55,8 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         _listDetail = new KeyedAdaptiveListDetailState<string, SubagentRecord>(
             Subagents,
             static subagent => subagent.SubagentId,
-            keyComparer: StringComparer.OrdinalIgnoreCase);
+            keyComparer: StringComparer.OrdinalIgnoreCase,
+            itemComparer: new SubagentSnapshotComparer());
         _listDetail.SelectionChanging += OnSubagentSelectionChanging;
         _listDetail.PropertyChanged += OnListDetailPropertyChanged;
         _runtimeRefresh = new SerializedRefreshLoop(ReloadAsync, ReportRuntimeRefreshFailure);
@@ -286,8 +287,8 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         var request = _requests.Begin(ListRefreshChannel, linkedCancellation.Token);
         try
         {
-            var subagents = await _gateway.ListSubagentsAsync(request.CancellationToken)
-                .WaitAsync(request.CancellationToken);
+            var editor = await _gateway.LoadEditorAsync(request.CancellationToken)
+                .WaitAndObserveAsync(request.CancellationToken);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (_disposed || !_requests.IsCurrent(request))
@@ -295,7 +296,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                     return;
                 }
 
-                _listDetail.Reconcile(subagents);
+                ApplyEditor(editor);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (request.CancellationToken.IsCancellationRequested)
@@ -360,14 +361,13 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                 ?? Task.FromResult<IReadOnlyList<AgentToolDescriptor>>([]);
             var packageCapabilitiesTask = _gateway?.ListPackageCapabilitiesAsync(cancellationToken)
                 ?? Task.FromResult<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>>([]);
-            await Task.WhenAll(
+            await PresentationWait.WhenAllAsync(cancellationToken,
                     ChatBinding.RefreshAsync(draft!.ChatBinding, cancellationToken),
                     localToolsTask,
                     packageCapabilitiesTask)
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
-            var localTools = await localToolsTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-            var packageCapabilities = await packageCapabilitiesTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var localTools = await localToolsTask.ConfigureAwait(false);
+            var packageCapabilities = await packageCapabilitiesTask.ConfigureAwait(false);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_listDetail.IsCurrentDetail(ticket))
@@ -431,7 +431,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         await RunOnUiThreadAsync(() =>
         {
             subagent = SelectedSubagent;
-            if (subagent is null)
+            if (subagent is null || IsMutating)
             {
                 return;
             }
@@ -453,11 +453,10 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                 ?? Task.FromResult<IReadOnlyList<AgentToolDescriptor>>([]);
             var packageCapabilitiesTask = _gateway?.ListPackageCapabilitiesAsync(request.CancellationToken)
                 ?? Task.FromResult<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>>([]);
-            await Task.WhenAll(localToolsTask, packageCapabilitiesTask)
-                .WaitAsync(request.CancellationToken)
+            await PresentationWait.WhenAllAsync(request.CancellationToken, localToolsTask, packageCapabilitiesTask)
                 .ConfigureAwait(false);
-            var localTools = await localToolsTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
-            var packageCapabilities = await packageCapabilitiesTask.WaitAsync(request.CancellationToken).ConfigureAwait(false);
+            var localTools = await localToolsTask.ConfigureAwait(false);
+            var packageCapabilities = await packageCapabilitiesTask.ConfigureAwait(false);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(request)
@@ -558,6 +557,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         NotifyDescriptionStateChanged();
         DeleteSubagentCommand.NotifyCanExecuteChanged();
         CreateSubagentCommand.NotifyCanExecuteChanged();
+        CreateWorkspaceSubagentCommand.NotifyCanExecuteChanged();
         BackToSubagentListCommand.NotifyCanExecuteChanged();
     }
 
@@ -640,6 +640,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         if (e.PropertyName == nameof(KeyedAdaptiveListDetailState<string, SubagentRecord>.SelectedItem))
         {
             OnPropertyChanged(nameof(SelectedSubagent));
+            NotifyScopeChanged();
             OnPropertyChanged(nameof(HasSelectedSubagent));
             OnPropertyChanged(nameof(IsDirty));
             if (_listDetail.IsExistingDetail && SelectedSubagent is { } selected)
@@ -663,6 +664,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
     {
         _requests.Invalidate(MutationChannel);
         _operation.CancelCurrent();
+        FlushDeferredRefresh();
     }
 
     private void ShowSubagentListFromUserIntent()

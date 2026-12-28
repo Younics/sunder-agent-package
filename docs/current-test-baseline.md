@@ -94,7 +94,14 @@ unsupported messages retain their full source. Both App builds must agree
 on contract identities, view declarations and the reviewed dependency lock.
 
 Paired profile edits use the Agent owner's dashboard, catalog and profile
-commands. Workspaces accepts paths on the Host, including `~/` for the Host
+commands. Workspace agents also select three private profile methods:
+`list-workspace-profiles`, `create-workspace-profile` and
+`approve-workspace-profile`. Subagents selects `editor` and `change-workspace`
+for workspace edits. The Worker checks the exact file under review and
+announces committed workspace changes to the catalog. Paired clients cannot
+invoke `invalidate-workspace-selection`.
+
+Workspaces accepts paths on the Host, including `~/` for the Host
 user's home folder. The Worker checks the folders and documents before
 saving any part of a workspace. Shell and container configuration stays
 on the local Desktop. In Chat, attach files from the device you are using.
@@ -275,6 +282,20 @@ Separately, Agent's private pending-permission DTO includes the persisted
 `approveForSession` boolean. This records approval intent, not a permission grant;
 session permission still requires validated execution start. It does not alter a
 public contract tuple.
+
+The package-private `agent.profile` service adds the idempotent
+`list-workspace-profiles` query and the `create-workspace-profile` and
+`approve-workspace-profile` mutations. The list returns `canCreate`, profiles
+and an optional warning. The mutations declare `agent.owner.operation-failed`.
+`invalidate-workspace-selection` tells cached consumers to read the selected
+workspace again. Review copies belong to the owner editor. Public runtime
+catalog methods retain their signatures and list global profiles by default.
+
+The private `subagents.owner` service adds `editor` and `change-workspace`.
+`editor` combines workspace review records with the existing global records.
+`change-workspace` accepts a creation scope or an exact record identity and
+expected digest for approval, saving or deletion. Both operations declare
+`subagents.owner.operation-failed`. The public delegation contracts stay unchanged.
 
 The private Agent workspace command now carries a nullable `selectedProfileId`.
 Creating a workspace binds its first session to that profile only if it is still

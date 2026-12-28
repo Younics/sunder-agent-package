@@ -270,6 +270,13 @@ public sealed class PackageLocalRpcDescriptorProfileTests
         string contractId,
         string schemaPath)
     {
+        if (contractId == "younics.ai.agent.subagents.owner" && schemaPath == "#/$defs/WorkspaceSubagentOperation")
+        {
+            Assert.Equal("integer", value.GetProperty("type").GetString());
+            Assert.Equal([0, 1, 2, 3], enumValues.EnumerateArray().Select(static item => item.GetInt32()));
+            return;
+        }
+
         if (contractId == "younics.ai.agent.execution.docker.presentation"
             && schemaPath == "#/$defs/DockerImageStatus"
             || contractId == "younics.ai.agent.subagents.owner"

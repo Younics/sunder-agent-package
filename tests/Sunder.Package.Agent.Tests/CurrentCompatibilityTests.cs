@@ -128,10 +128,10 @@ public sealed class CurrentCompatibilityTests
     }
 
     [Theory]
-    [InlineData("younics.ai.agent.owner.runtime", 27)]
+    [InlineData("younics.ai.agent.owner.runtime", 30)]
     [InlineData("younics.ai.agent.tools.shell.commands", 3)]
     [InlineData("younics.ai.agent.memory.semantic.inspector", 16)]
-    [InlineData("younics.ai.agent.subagents.owner", 14)]
+    [InlineData("younics.ai.agent.subagents.owner", 16)]
     [InlineData("younics.sunder.package.maker.runtime", 2)]
     public void PairedViews_UseOnlyReviewedOwnerMethods(string contractId, int count)
     {
@@ -143,9 +143,17 @@ public sealed class CurrentCompatibilityTests
         var selected = project.Descendants("SunderBrowserRpcMethod").Select(item => item.Attribute("Include")!.Value).ToArray();
         var expected = contract.Methods.Where(method => package.Key == "agent-builder"
                 ? method is "paired-projects" or "request-build" : method != "memories")
-            .Select(method => $"{contractId}:{contract.Service}:{method}").Order(StringComparer.Ordinal);
+            .Select(method => $"{contractId}:{contract.Service}:{method}");
+        if (contractId == "younics.ai.agent.owner.runtime")
+        {
+            var profiles = CurrentContractInventory.Find("younics.ai.agent.agent.profile");
+            Assert.True(profiles.App && profiles.Exposure == "package" && profiles.PackageId == contract.PackageId);
+            string[] methods = ["approve-workspace-profile", "create-workspace-profile", "list-workspace-profiles"];
+            Assert.All(methods, method => Assert.Contains(method, profiles.Methods));
+            expected = expected.Concat(methods.Select(method => $"younics.ai.agent.agent.profile:{profiles.Service}:{method}"));
+        }
         Assert.Equal(count, selected.Length);
-        Assert.Equal(expected, selected);
+        Assert.Equal(expected.Order(StringComparer.Ordinal), selected);
         Assert.Empty(project.Descendants("SunderBrowserSetting"));
     }
 

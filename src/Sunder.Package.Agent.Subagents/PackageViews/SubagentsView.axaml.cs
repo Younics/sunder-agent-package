@@ -67,10 +67,14 @@ public partial class SubagentsView : UserControl, IDisposable, IPackageViewWarmu
         }
     }
 
-    public ValueTask OnNavigatedToAsync(
+    public async ValueTask OnNavigatedToAsync(
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
-        => WarmupAsync(cancellationToken);
+    {
+        await WarmupAsync(cancellationToken);
+        if ((_viewModel ?? DataContext as SubagentsViewModel) is { } model)
+            await model.RefreshWorkspaceAsync(cancellationToken);
+    }
 
     private void OnSubagentItemTapped(object? sender, TappedEventArgs e)
     {

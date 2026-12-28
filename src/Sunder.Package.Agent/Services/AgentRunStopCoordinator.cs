@@ -219,7 +219,8 @@ public sealed class AgentRunStopCoordinator(
         AgentActiveRunHandle activeRun,
         AgentRunCheckpointRecord stoppedCheckpoint)
     {
-        var profile = ResolveProfile(activeRun.ProfileId);
+        var profile = WorkspaceProfileId.Allows(activeRun.ProfileId, session.WorkspaceId)
+            ? ResolveProfile(activeRun.ProfileId) : null;
         if (profile is null)
         {
             return;

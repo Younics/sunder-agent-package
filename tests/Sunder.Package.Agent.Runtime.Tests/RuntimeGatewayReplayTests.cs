@@ -31,10 +31,11 @@ public sealed class RuntimeGatewayReplayTests
         client.ReleaseSnapshot();
         var loaded = await load;
         gateway.CompleteChatSnapshot(loaded, applied: true);
-        await WaitUntilAsync(() => client.AfterRevisions.Contains(snapshot.Revision));
+        // The client records its cursor before yielding the first change to the gateway.
+        await WaitUntilAsync(() => states.Contains(AgentRuntimeConnectionState.Connected));
 
+        Assert.Contains(snapshot.Revision, client.AfterRevisions);
         Assert.Equal(AgentRuntimeConnectionState.Connected, gateway.ConnectionState);
-        Assert.Contains(AgentRuntimeConnectionState.Connected, states);
         Assert.DoesNotContain(AgentRuntimeConnectionState.Reconnecting, states);
         Assert.DoesNotContain(AgentRuntimeConnectionState.Unavailable, states);
     }

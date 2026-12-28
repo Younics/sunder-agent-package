@@ -98,11 +98,15 @@ internal sealed partial class AgentAppRuntimeGateway :
     private int _observationGeneration;
     private int _chatSnapshotLoadGeneration;
 
+    private readonly AgentServices.IAgentProfileService? _workspaceProfiles;
+
     internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, IAgentOwnerResources? resources = null,
-        IPackageEventLogger? log = null, AgentChatSelectionStateService? selectionState = null)
+        IPackageEventLogger? log = null, AgentChatSelectionStateService? selectionState = null,
+        AgentServices.IAgentProfileService? workspaceProfiles = null)
     {
         _owner = owner;
         _selectionState = selectionState;
+        _workspaceProfiles = workspaceProfiles;
         _log = log ?? NullPackageLogging.Instance.Events;
         _resources = resources ?? owner as IAgentOwnerResources
             ?? throw new ArgumentException("An owner resource session is required.", nameof(resources));
@@ -141,6 +145,16 @@ internal sealed partial class AgentAppRuntimeGateway :
     public IReadOnlyList<AgentProfileRecord> ListProfiles() => ReadDashboardSnapshot().Profiles;
     async Task<IReadOnlyList<AgentProfileRecord>> AgentServices.IAgentProfileService.ListProfilesAsync(CancellationToken cancellationToken)
         => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles;
+    private AgentServices.IAgentProfileService WorkspaceProfiles
+        => _workspaceProfiles ?? throw new InvalidOperationException("The workspace profile service is unavailable.");
+    Task<WorkspaceProfileList> AgentServices.IAgentProfileService.ListWorkspaceProfilesAsync(string workspaceId, CancellationToken token)
+        => WorkspaceProfiles.ListWorkspaceProfilesAsync(workspaceId, token);
+    Task<AgentProfileRecord> AgentServices.IAgentProfileService.CreateWorkspaceProfileAsync(string workspaceId, CancellationToken token)
+        => WorkspaceProfiles.CreateWorkspaceProfileAsync(workspaceId, token);
+    Task<AgentProfileRecord> AgentServices.IAgentProfileService.ApproveWorkspaceProfileAsync(string profileId, CancellationToken token)
+        => WorkspaceProfiles.ApproveWorkspaceProfileAsync(profileId, token);
+    Task AgentServices.IAgentProfileService.InvalidateWorkspaceSelectionAsync(CancellationToken token)
+        => throw new NotSupportedException("The Agent Worker announces workspace changes when it saves the selection.");
     async Task<AgentProfileRecord?> AgentServices.IAgentProfileService.GetProfileAsync(string profileId, CancellationToken cancellationToken)
         => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles
             .FirstOrDefault(profile => string.Equals(profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
