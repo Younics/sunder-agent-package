@@ -6,6 +6,9 @@ namespace Sunder.Package.Agent.Storage;
 
 public sealed partial class AgentLocalStore
 {
+    private static readonly string AdvanceRunSql = ReadMigration("advance-run.sql");
+    private static readonly string TransitionRunSql = ReadMigration("transition-run.sql");
+
     private const long InitialRunEpoch = 1;
     private const string DurableRunColumns =
         "RunId, SessionId, RunRevision, Epoch, Status, ProfileId, UserMessage, "
@@ -151,27 +154,7 @@ public sealed partial class AgentLocalStore
         {
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE AgentRuns
-                SET Epoch = Epoch + 1,
-                    Status = 'Interrupted',
-                    UpdatedAtUtc = $updatedAtUtc,
-                    FinishedAtUtc = $updatedAtUtc
-                WHERE RunId = $runId
-                  AND SessionId = $sessionId
-                  AND RunRevision = $runRevision
-                   AND (Status IN ('Running', 'AwaitingParent', 'PreparingInline')
-                         OR (Status = 'Preparing' AND UserTurnId IS NULL))
-                   AND NOT EXISTS (
-                       SELECT 1
-                       FROM AgentParentContinuationWork continuation
-                       WHERE continuation.ParentRunId = AgentRuns.RunId
-                         AND continuation.ParentSessionId = AgentRuns.SessionId
-                         AND continuation.ParentRunRevision = AgentRuns.RunRevision
-                         AND continuation.Status = 'Dispatching'
-                         AND continuation.ExecutionStartedAtUtc IS NULL)
-                   AND FinishedAtUtc IS NULL;
-                """;
+            command.CommandText = AdvanceRunSql;
             command.Parameters.AddWithValue("$updatedAtUtc", now.ToString("O"));
             command.Parameters.AddWithValue("$runId", key.RunId.ToString());
             command.Parameters.AddWithValue("$sessionId", key.SessionId.ToString());
@@ -257,33 +240,7 @@ public sealed partial class AgentLocalStore
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE AgentRuns
-                SET Epoch = Epoch + 1,
-                    Status = $status,
-                    UpdatedAtUtc = $updatedAtUtc,
-                    FinishedAtUtc = CASE WHEN $isTerminal = 1 THEN $updatedAtUtc ELSE NULL END,
-                    SuspensionKind = CASE WHEN $isTerminal = 1 THEN NULL ELSE SuspensionKind END,
-                    ContinuationToken = CASE WHEN $isTerminal = 1 THEN NULL ELSE ContinuationToken END,
-                    SuspensionDataJson = CASE WHEN $isTerminal = 1 THEN NULL ELSE SuspensionDataJson END
-                WHERE RunId = $runId
-                  AND SessionId = $sessionId
-                  AND RunRevision = $runRevision
-                  AND Epoch = $expectedEpoch
-                  AND FinishedAtUtc IS NULL
-                  AND (
-                      (Status IN ('Preparing', 'PreparingInline', 'Idle') AND $status IN ('Running', 'Interrupted', 'Stopped', 'Failed'))
-                      OR (Status = 'Running' AND $status IN ('Running', 'Interrupted', 'Stopped', 'Completed', 'Failed'))
-                      OR (Status IN ('WaitingForApproval', 'WaitingForChildren', 'AwaitingParent', 'WaitingForAnswer', 'AnswerReady') AND $status IN ('Interrupted', 'Stopped', 'Failed'))
-                  )
-                  AND (
-                      $isTerminal = 1
-                      OR NOT EXISTS (
-                          SELECT 1 FROM AgentRuns newer
-                          WHERE newer.SessionId = $sessionId
-                            AND newer.RunRevision > $runRevision)
-                  );
-                """;
+            command.CommandText = TransitionRunSql;
             command.Parameters.AddWithValue("$status", status.ToString());
             command.Parameters.AddWithValue("$updatedAtUtc", now.ToString("O"));
             command.Parameters.AddWithValue("$isTerminal", isTerminal ? 1 : 0);

@@ -14,6 +14,8 @@ internal static class AgentDelegationProtocol
     internal const string BackgroundChild = "background-subagent";
     internal const string OwnerDefaultLoop = "agent-owned-default-loop.v1";
     internal const string SubagentsPackage = "younics.ai.agent.subagents";
+    // Catalog lookup for the editor only. Execution always uses the parent session.
+    internal const string SelectedWorkspace = "@selected";
     internal const int MaxBatchSize = 3;
     private const string AdmissionKindPrefix = "subagent.admission.v1/";
     private const string BackgroundKindPrefix = "subagent.background.v1/";

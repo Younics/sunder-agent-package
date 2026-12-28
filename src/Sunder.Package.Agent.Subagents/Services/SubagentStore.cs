@@ -7,7 +7,7 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Subagents.Services;
 
-public sealed class SubagentStore
+public sealed partial class SubagentStore
 {
     private const int CurrentVersion = 1;
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(30);
@@ -274,6 +274,8 @@ public sealed class SubagentStore
         for (var index = 0; index < records.Count; index++)
         {
             var record = records[index];
+            if (SubagentRecord.IsScoped(record.SubagentId) || record.WorkspaceDigest is not null || record.ReviewText is not null)
+                throw new InvalidDataException("Workspace subagents cannot be stored as global subagents.");
             if (string.IsNullOrWhiteSpace(record.SubagentId) || string.IsNullOrWhiteSpace(record.DisplayName))
             {
                 throw new InvalidDataException($"Subagent {source} item {index} is missing its id or display name.");

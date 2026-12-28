@@ -1,11 +1,16 @@
 using Sunder.Package.Agent.Shared.Storage;
+using Sunder.Package.Agent.Contracts.Models;
+using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Services;
 
 public sealed class AgentChatSelectionStateService
 {
-    private const string SelectedWorkspaceIdKey = "agent.chat.selectedWorkspaceId";
+    private const string SelectedWorkspaceIdKey = WorkspaceProfileId.SelectionKey;
+    private readonly AgentServices.IAgentProfileService? _profiles;
+    private string? _announcedWorkspace;
+    private bool _announced;
     private const string SelectedProfileIdKey = "agent.chat.selectedProfileId";
     private const string SendOnEnterKey = "agent.chat.sendOnEnter";
 
@@ -17,6 +22,10 @@ public sealed class AgentChatSelectionStateService
     {
         _state = packageContext.Storage.State;
     }
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    internal AgentChatSelectionStateService(IPackageContext context, AgentServices.IAgentProfileService profiles)
+        : this(context) => _profiles = profiles;
 
     internal event Action<string?>? SelectedWorkspaceChanged;
 
@@ -73,6 +82,20 @@ public sealed class AgentChatSelectionStateService
         if (!await TrySaveOrClearAsync(SelectedWorkspaceIdKey, normalized, cancellationToken))
         {
             return;
+        }
+        if (_profiles is not null && (!_announced || _announcedWorkspace != normalized))
+        {
+            try
+            {
+                await _profiles.InvalidateWorkspaceSelectionAsync(cancellationToken).ConfigureAwait(false);
+                _announcedWorkspace = normalized;
+                _announced = true;
+            }
+            catch (Exception ex) when (!Shared.Presentation.PresentationExceptionPolicy.IsFatal(ex))
+            {
+                // A reconnect or navigation also reads the persisted value.
+                _announced = false;
+            }
         }
         if (SelectedWorkspaceChanged is not { } changed)
         {

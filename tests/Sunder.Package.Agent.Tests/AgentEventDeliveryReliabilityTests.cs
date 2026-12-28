@@ -48,16 +48,23 @@ public sealed class AgentEventDeliveryReliabilityTests
             events.Current,
             out var schemaError), schemaError);
 
+        // Workspace edits invalidate the catalog separately from the reset on overflow.
+        var workspace = workspaces.CreateWorkspace("Runtime catalog");
+        Assert.True(await events.MoveNextAsync());
+        Assert.Equal("reset", events.Current.GetProperty("kind").GetString());
+        var before = events.Current.GetProperty("sequence").GetInt64();
         for (var index = 0; index < 300; index++)
         {
-            var workspace = workspaces.CreateWorkspace($"Runtime catalog {index}");
             sessions.CreateSession($"Session {index}", workspaceId: workspace.WorkspaceId);
         }
 
         Assert.True(await events.MoveNextAsync());
         Assert.Equal("reset", events.Current.GetProperty("kind").GetString());
+        var reset = events.Current.GetProperty("sequence").GetInt64();
+        Assert.True(reset > before + 1);
         Assert.True(await events.MoveNextAsync());
         Assert.Equal("session", events.Current.GetProperty("kind").GetString());
+        Assert.Equal(reset + 1, events.Current.GetProperty("sequence").GetInt64());
         cancellation.Cancel();
     }
 

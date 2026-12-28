@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <SunderSdkCapability Include="rpc.call-ownership.v1" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Storage\WorkspaceAgentDirectory.cs" Link="Storage\WorkspaceAgentDirectory.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs;$(_AgentSource)Runtime\AgentDelegationProtocol.cs" LinkBase="Runtime" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />

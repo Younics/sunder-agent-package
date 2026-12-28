@@ -98,6 +98,10 @@ internal sealed class WorkerBackedSubagentManagementGateway : ISubagentManagemen
     public Task<IReadOnlyList<SubagentRecord>> ListSubagentsAsync(CancellationToken cancellationToken = default)
         => _app.ListSubagentsAsync(cancellationToken);
 
+    public Task<SubagentProjection> LoadEditorAsync(CancellationToken token) => _app.LoadEditorAsync(token);
+    public Task<SubagentRecord?> ChangeWorkspaceAsync(WorkspaceSubagentChange change, CancellationToken token)
+        => _app.ChangeWorkspaceAsync(change, token);
+
     public Task<SubagentRecord> CreateSubagentAsync(string displayName, CancellationToken cancellationToken = default)
         => _app.CreateSubagentAsync(displayName, cancellationToken);
 

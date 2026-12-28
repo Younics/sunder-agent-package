@@ -8,7 +8,12 @@ namespace Sunder.Package.Agent.Subagents.PackageViews;
 public sealed partial class SubagentsViewModel
 {
     [RelayCommand(CanExecute = nameof(CanNavigateSubagents))]
-    private async Task CreateSubagentAsync()
+    private Task CreateSubagentAsync() => CreateAsync(null);
+
+    [RelayCommand(CanExecute = nameof(CanNavigateSubagents))]
+    private Task CreateWorkspaceSubagentAsync() => _creationScope is { } scope ? CreateAsync(scope) : Task.CompletedTask;
+
+    private async Task CreateAsync(string? scope)
     {
         if (_gateway is null)
         {
@@ -35,23 +40,25 @@ public sealed partial class SubagentsViewModel
         Task hydration = Task.CompletedTask;
         try
         {
-            var created = await _gateway.CreateSubagentAsync(
-                "New Subagent",
-                mutation.CancellationToken)
-                .WaitAsync(mutation.CancellationToken);
-            DiscardPendingSubagentRefresh();
+            var created = scope is null
+                ? await _gateway.CreateSubagentAsync("New Subagent", mutation.CancellationToken).WaitAsync(mutation.CancellationToken)
+                : await _gateway.ChangeWorkspaceAsync(new(WorkspaceSubagentOperation.Create, scope), mutation.CancellationToken)
+                    .WaitAsync(mutation.CancellationToken) ?? throw new InvalidOperationException("The workspace subagent was not created.");
             await RunOnUiThreadAsync(() =>
             {
-                if (!_requests.IsCurrent(mutation))
+                if (!_requests.IsCurrent(mutation) || scope is not null && scope != _creationScope)
                 {
                     return;
                 }
 
+                DiscardPendingSubagentRefresh();
                 var createdAlreadyPresent = Subagents.Any(subagent => string.Equals(
                     subagent.SubagentId,
                     created.SubagentId,
                     StringComparison.OrdinalIgnoreCase));
-                _listDetail.Reconcile(createdAlreadyPresent
+                if (scope is null) _globalOpen = true;
+                else _workspaceOpen = true;
+                Reconcile(createdAlreadyPresent
                     ? Subagents.Select(subagent => string.Equals(
                             subagent.SubagentId,
                             created.SubagentId,
@@ -100,6 +107,7 @@ public sealed partial class SubagentsViewModel
 
         SubagentRecord? selected = null;
         SubagentSaveRequest? request = null;
+        WorkspaceSubagentChange? workspaceChange = null;
         var intentRevision = 0L;
         var layoutRevision = 0L;
         var editRevision = 0L;
@@ -126,6 +134,12 @@ public sealed partial class SubagentsViewModel
                 ChatBinding.SelectedModel?.Id,
                 Capabilities.Assignments,
                 ChatBinding.SettingsJson);
+            if (selected.WorkspaceDigest is { } digest)
+            {
+                var approve = NeedsReview && !IsDirty;
+                workspaceChange = new(approve ? WorkspaceSubagentOperation.Approve : WorkspaceSubagentOperation.Save,
+                    selected.SubagentId, digest, approve ? null : request);
+            }
             mutation = _requests.Begin(MutationChannel, _lifetimeCancellation.Token);
             operation = BeginOperation(SubagentOperation.Save);
             started = true;
@@ -138,8 +152,10 @@ public sealed partial class SubagentsViewModel
         var selectedSubagent = selected!;
         try
         {
-            var saved = await _gateway.SaveSubagentAsync(request!, mutation.CancellationToken)
-                .WaitAsync(mutation.CancellationToken);
+            var saved = workspaceChange is null
+                ? await _gateway.SaveSubagentAsync(request!, mutation.CancellationToken).WaitAsync(mutation.CancellationToken)
+                : await _gateway.ChangeWorkspaceAsync(workspaceChange, mutation.CancellationToken).WaitAsync(mutation.CancellationToken)
+                    ?? throw new InvalidOperationException("The workspace subagent was not saved.");
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(mutation)
@@ -153,8 +169,12 @@ public sealed partial class SubagentsViewModel
                 }
 
                 var editedDuringSave = editRevision != _editRevision;
+                if (editedDuringSave && saved.SubagentId != selectedSubagent.SubagentId
+                    && _drafts.Remove(selectedSubagent.SubagentId, out var edited))
+                    _drafts[saved.SubagentId] = edited;
                 if (!editedDuringSave)
                 {
+                    _drafts.Remove(selectedSubagent.SubagentId);
                     _drafts.Remove(saved.SubagentId);
                 }
                 OnPropertyChanged(nameof(IsDirty));
@@ -173,12 +193,14 @@ public sealed partial class SubagentsViewModel
                         SubagentStatusKind.Success,
                         autoClear: !editedDuringSave);
                 }
-                _listDetail.Reconcile(Subagents.Select(subagent => string.Equals(
+                Reconcile(Subagents.Select(subagent => string.Equals(
                         subagent.SubagentId,
-                        saved.SubagentId,
+                        selectedSubagent.SubagentId,
                         StringComparison.OrdinalIgnoreCase)
                     ? saved
                     : subagent).ToArray());
+                if (saved.SubagentId != selectedSubagent.SubagentId && (!IsCompactLayout || editedDuringSave))
+                    _listDetail.ShowExistingDetail(saved);
             });
         }
         catch (OperationCanceledException) when (mutation.CancellationToken.IsCancellationRequested)
@@ -239,8 +261,12 @@ public sealed partial class SubagentsViewModel
         {
             var subagentId = selectedSubagent.SubagentId;
             var deletedName = selectedSubagent.DisplayName;
-            await _gateway.DeleteSubagentAsync(subagentId, mutation.CancellationToken)
-                .WaitAsync(mutation.CancellationToken);
+            if (selectedSubagent.WorkspaceDigest is { } digest)
+                await _gateway.ChangeWorkspaceAsync(new(WorkspaceSubagentOperation.Delete, subagentId, digest), mutation.CancellationToken)
+                    .WaitAsync(mutation.CancellationToken);
+            else
+                await _gateway.DeleteSubagentAsync(subagentId, mutation.CancellationToken)
+                    .WaitAsync(mutation.CancellationToken);
             await RunOnUiThreadAsync(() =>
             {
                 if (!_requests.IsCurrent(mutation)
@@ -261,7 +287,7 @@ public sealed partial class SubagentsViewModel
                 {
                     SetStatus($"Deleted subagent '{deletedName}'.", SubagentStatusKind.Success, autoClear: true);
                 }
-                _listDetail.Reconcile(Subagents.Where(subagent => !string.Equals(
+                Reconcile(Subagents.Where(subagent => !string.Equals(
                     subagent.SubagentId,
                     subagentId,
                     StringComparison.OrdinalIgnoreCase)).ToArray());
@@ -381,6 +407,7 @@ public sealed partial class SubagentsViewModel
         if (_operation.TryComplete(generation))
         {
             NotifyOperationStateChanged();
+            FlushDeferredRefresh();
         }
     }
 
@@ -393,6 +420,7 @@ public sealed partial class SubagentsViewModel
 
     private void DiscardPendingSubagentRefresh()
     {
+        _refreshPending |= !_runtimeRefresh.WhenIdle.IsCompleted;
         _runtimeRefresh.DiscardPending();
         _requests.Invalidate(ListRefreshChannel);
     }

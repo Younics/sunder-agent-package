@@ -18,6 +18,10 @@ internal interface ISubagentManagementGateway
     event Action? SubagentsChanged;
     event Action? CatalogChanged;
     Task<IReadOnlyList<SubagentRecord>> ListSubagentsAsync(CancellationToken cancellationToken = default);
+    async Task<SubagentProjection> LoadEditorAsync(CancellationToken token)
+        => new(Subagents: await ListSubagentsAsync(token).ConfigureAwait(false));
+    Task<SubagentRecord?> ChangeWorkspaceAsync(WorkspaceSubagentChange change, CancellationToken token)
+        => throw new NotSupportedException();
     Task<SubagentRecord> CreateSubagentAsync(string displayName, CancellationToken cancellationToken = default);
     Task<SubagentRecord> SaveSubagentAsync(SubagentSaveRequest request, CancellationToken cancellationToken = default);
     Task DeleteSubagentAsync(string subagentId, CancellationToken cancellationToken = default);
@@ -98,6 +102,11 @@ internal sealed partial class SubagentAppRuntimeGateway :
     }
 
     internal Task? OwnerObservationTask => _ownerObservationTask;
+
+    public Task<SubagentProjection> LoadEditorAsync(CancellationToken token)
+        => InvokeAsync(_client.EditorAsync(token), token);
+    public async Task<SubagentRecord?> ChangeWorkspaceAsync(WorkspaceSubagentChange change, CancellationToken token)
+        => (await InvokeAsync(_client.ChangeWorkspaceAsync(change, token), token).ConfigureAwait(false)).Subagent;
 
     public async Task<IReadOnlyList<SubagentRecord>> ListSubagentsAsync(CancellationToken cancellationToken = default)
     {
@@ -415,6 +424,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
     private void RequireResnapshot()
     {
         InvalidateRuntimeSnapshot();
+        Dispatch(SubagentsChanged);
         Dispatch(ResnapshotRequired);
     }
 

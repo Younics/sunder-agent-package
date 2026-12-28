@@ -90,8 +90,9 @@ internal static class RegressionTestAppViews
             AgentRoleBoundary.As<IAgentRunGateway>(runCoordinator), uiDispatcher, selectionState, toolPresentationService, activityQuietDelay,
             AsOptional<IAgentExecutionGateway>(warmupService), shellViewService, AsOptional<IAgentAttachmentGateway>(attachmentService), operationObserver));
 
-    internal static AgentProfilesViewModel Profiles(object profileService, IPackageSettingsNavigationService? settingsNavigationService = null)
-        => new(AgentRoleBoundary.As<AgentServices.IAgentProfileService>(profileService), AgentRoleBoundary.As<IAgentProfileGateway>(profileService), settingsNavigationService);
+    internal static AgentProfilesViewModel Profiles(object profileService, IPackageSettingsNavigationService? settingsNavigationService = null,
+        AgentChatSelectionStateService? selection = null)
+        => new(AgentRoleBoundary.As<AgentServices.IAgentProfileService>(profileService), AgentRoleBoundary.As<IAgentProfileGateway>(profileService), settingsNavigationService, selection);
     internal static AgentProfilesViewModel Profiles(object profileService, IPackageSettingsNavigationService? settingsNavigationService,
         IPresentationDispatcher uiDispatcher, TimeProvider? runtimeNoticeTimeProvider = null)
         => new(AgentRoleBoundary.As<AgentServices.IAgentProfileService>(profileService), AgentRoleBoundary.As<IAgentProfileGateway>(profileService), settingsNavigationService, uiDispatcher, runtimeNoticeTimeProvider);

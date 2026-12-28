@@ -468,6 +468,8 @@ public sealed class SubagentRuntimeChangeTests
 
     private abstract class SubagentManagementClientStub : SubagentManagementServices.ISubagentsManagementService
     {
+        public ValueTask<SunderContent> EditorAsync(CancellationToken token) => ManagementAsync(token);
+        public ValueTask<SunderContent> ChangeWorkspaceAsync(SubagentsApp::Sunder.Package.Agent.Subagents.Runtime.WorkspaceSubagentChange change, CancellationToken token) => Unavailable();
         public virtual ValueTask<SunderContent> ManagementAsync(CancellationToken cancellationToken = default) => Unavailable();
         public virtual ValueTask<SunderContent> ProviderModelsAsync(string providerId, CancellationToken cancellationToken = default) => Unavailable();
         public virtual ValueTask<SunderContent> RuntimeCatalogAsync(CancellationToken cancellationToken = default) => Unavailable();

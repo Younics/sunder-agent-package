@@ -10,6 +10,17 @@
              x:DataType="vm:SubagentsViewModel"
               mc:Ignorable="d" Classes="agent-page">
 
+  <UserControl.Resources>
+    <DataTemplate x:Key="SubagentListItem" x:DataType="m:SubagentRecord">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="3" MinWidth="0" Tapped="OnSubagentItemTapped">
+        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock Grid.Row="1" Text="{Binding DescriptionDisplay}"
+                   Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
+                   FontSize="{DynamicResource Sunder.FontSize.Caption}" TextTrimming="CharacterEllipsis" />
+      </Grid>
+    </DataTemplate>
+  </UserControl.Resources>
+
   <UserControl.Styles>
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
     <StyleInclude Source="/Presentation/ModelBindingStyles.axaml" />
@@ -138,15 +149,14 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
     </Style>
 
-    <Style Selector="Button.subagent-add-action">
-      <Setter Property="Width" Value="36" />
-      <Setter Property="MinWidth" Value="36" />
-      <Setter Property="Height" Value="34" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.PageTitle}" />
-      <Setter Property="FontWeight" Value="Regular" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Style Selector="Button.subagent-group">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="3,6,0,9" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
     <Style Selector="Border.subagent-card">
@@ -205,28 +215,26 @@
   </UserControl.Styles>
 
   <Border Classes="subagent-shell">
-    <Grid x:Name="SubagentAdaptiveLayout"
-          ColumnDefinitions="360,*"
-          ColumnSpacing="4">
+    <Grid x:Name="SubagentAdaptiveLayout" ColumnSpacing="4">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MaxWidth="360" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
       <Border x:Name="SubagentListPane"
               Classes="subagent-pane subagent-list-pane"
               IsVisible="{Binding ShowListPane}">
         <Grid RowDefinitions="Auto,*">
           <Border Grid.Row="0"
                   Classes="subagent-pane-header">
-            <Grid ColumnDefinitions="*,Auto"
-                  RowDefinitions="Auto,Auto"
-                  ColumnSpacing="12"
-                  RowSpacing="8">
-              <TextBlock Grid.Column="0"
-                         Classes="subagent-title"
-                         Text="Subagents"
-                         VerticalAlignment="Center" />
-              <Button Grid.Column="1"
-                      Classes="secondary-action compact-action subagent-add-action"
-                      Content="+"
-                      Command="{Binding CreateSubagentCommand}"
-                      ToolTip.Tip="New subagent" />
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+              <TextBlock Classes="subagent-title" Text="Subagents" VerticalAlignment="Center" />
+              <WrapPanel Grid.Column="1" HorizontalAlignment="Right" ItemSpacing="6" LineSpacing="6">
+                <Button Classes="secondary-action compact-action" Padding="7,0" IsVisible="{Binding CanCreateHere}"
+                        Content="+ Workspace" Command="{Binding CreateWorkspaceSubagentCommand}"
+                        ToolTip.Tip="Create a subagent in .sunder/subagents" />
+                <Button Classes="secondary-action compact-action" Padding="7,0" Content="+ Global"
+                        Command="{Binding CreateSubagentCommand}" ToolTip.Tip="Create a global subagent" />
+              </WrapPanel>
             </Grid>
           </Border>
 
@@ -234,28 +242,20 @@
                   Classes="subagent-list-body">
             <ScrollViewer HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto">
-              <ListBox Classes="subagent-list"
-                       IsEnabled="{Binding CanNavigateSubagents}"
-                       ItemsSource="{Binding Subagents}"
-                       SelectedItem="{Binding SelectedSubagent, Mode=TwoWay}">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="m:SubagentRecord">
-                    <Grid RowDefinitions="Auto,Auto"
-                          RowSpacing="3"
-                          MinWidth="0"
-                          Tapped="OnSubagentItemTapped">
-                      <TextBlock Text="{Binding DisplayName}"
-                                 FontWeight="SemiBold"
-                                 TextTrimming="CharacterEllipsis" />
-                      <TextBlock Grid.Row="1"
-                                 Text="{Binding DescriptionDisplay}"
-                                 Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
-                                 FontSize="{DynamicResource Sunder.FontSize.Caption}"
-                                 TextTrimming="CharacterEllipsis" />
-                    </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+              <StackPanel>
+                <TextBlock Classes="subagent-status-message" Text="{Binding WorkspaceWarning}"
+                           IsVisible="{Binding ShowWorkspaceWarning}" Margin="0,0,0,8" />
+                <Button Classes="subagent-group" Content="{Binding WorkspaceHeading}"
+                        Command="{Binding ToggleWorkspaceCommand}" IsVisible="{Binding HasWorkspaceSubagents}" />
+                <ListBox x:Name="WorkspaceSubagentList" Classes="subagent-list" IsEnabled="{Binding CanNavigateSubagents}"
+                         ItemsSource="{Binding WorkspaceSubagents}" IsVisible="{Binding ShowWorkspaceSubagents}"
+                         SelectedItem="{Binding SelectedLocal, Mode=TwoWay}" ItemTemplate="{StaticResource SubagentListItem}" />
+                <Button Classes="subagent-group" Content="{Binding GlobalHeading}"
+                        Command="{Binding ToggleGlobalCommand}" IsVisible="{Binding HasWorkspaceSubagents}" />
+                <ListBox x:Name="GlobalSubagentList" Classes="subagent-list" IsEnabled="{Binding CanNavigateSubagents}"
+                         ItemsSource="{Binding GlobalSubagents}" IsVisible="{Binding ShowGlobalSubagents}"
+                         SelectedItem="{Binding SelectedGlobal, Mode=TwoWay}" ItemTemplate="{StaticResource SubagentListItem}" />
+              </StackPanel>
             </ScrollViewer>
           </Border>
         </Grid>
@@ -271,6 +271,10 @@
             <StackPanel Spacing="8">
               <TextBlock Classes="subagent-title"
                          Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Classes="subagent-field-help" IsVisible="{Binding IsWorkspaceSubagent}"
+                         Text="{Binding SubagentFileName}" />
+              <TextBlock Classes="subagent-field-help warning-text" IsVisible="{Binding NeedsReview}"
+                         Text="Review these settings. Saving enables this subagent for this workspace." />
             </StackPanel>
           </Border>
 
@@ -415,6 +419,10 @@
                                   ItemTemplate="{StaticResource CapabilityGroupTemplate}" />
                   </StackPanel>
                 </Border>
+                <Expander Header="Original file settings" IsVisible="{Binding NeedsReview}">
+                  <SelectableTextBlock Text="{Binding ReviewText}" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+                </Expander>
               </StackPanel>
             </Border>
           </ScrollViewer>

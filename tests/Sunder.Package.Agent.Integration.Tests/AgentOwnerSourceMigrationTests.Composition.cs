@@ -82,7 +82,15 @@ public sealed partial class AgentOwnerSourceMigrationTests
                 contract => contract.GetProperty("contractId").GetString() == "younics.ai.agent.agent.profile");
             Assert.Equal(OwnerVersion, value.GetProperty("contractVersion").GetString());
             var descriptor = SunderRpcContractDescriptor.Parse(System.Text.Encoding.UTF8.GetBytes(value.GetProperty("canonicalDescriptor").GetString()!));
-            Assert.Equal(15, descriptor.Services.Single().Methods.Count);
+            Assert.Equal(new[]
+            {
+                "approve-workspace-profile", "create-profile", "create-workspace-profile", "delete-profile",
+                "get-chat-provider-readiness", "get-embedding-provider-readiness", "get-profile",
+                "has-profile-capability-consumers", "invalidate-workspace-selection", "list-behavior-loop-descriptors",
+                "list-chat-models", "list-chat-provider-descriptors", "list-embedding-models",
+                "list-embedding-provider-descriptors", "list-installed-local-tools", "list-profiles",
+                "list-selectable-profile-capabilities", "list-workspace-profiles", "save-profile",
+            }, descriptor.Services.Single().Methods.Select(method => method.MethodId).Order(StringComparer.Ordinal));
             return descriptor;
         }
     }
