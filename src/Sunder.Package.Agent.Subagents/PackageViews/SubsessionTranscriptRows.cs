@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
-using LiveMarkdown.Avalonia;
+#if !SUNDER_BROWSER
+using TranscriptBuffer = LiveMarkdown.Avalonia.ObservableStringBuilder;
+#endif
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Sdk.Avalonia.Theming;
@@ -56,7 +58,7 @@ public abstract partial class SubsessionTranscriptRowViewModel(Guid rowId, DateT
 public sealed class SubsessionTextTranscriptRowViewModel : SubsessionTranscriptRowViewModel
 {
     private string _content;
-    private ObservableStringBuilder _markdownBuilder;
+    private TranscriptBuffer _markdownBuilder;
 
     public SubsessionTextTranscriptRowViewModel(AgentTurnRecord turn, string content)
         : base(turn.TurnId, AgentTranscriptTime.Read(turn.CreatedAtUtc), TranscriptRowAnchorKey.Text(turn.TurnId))
@@ -65,7 +67,7 @@ public sealed class SubsessionTextTranscriptRowViewModel : SubsessionTranscriptR
         RoleLabel = turn.Role.ToString().ToUpperInvariant();
         RoleGlyph = ResolveRoleGlyph(turn.Role);
         _content = content;
-        _markdownBuilder = new ObservableStringBuilder().Append(content);
+        _markdownBuilder = new TranscriptBuffer().Append(content);
     }
 
     public AgentMessageRole Role { get; }
@@ -82,7 +84,7 @@ public sealed class SubsessionTextTranscriptRowViewModel : SubsessionTranscriptR
         private set => SetProperty(ref _content, value);
     }
 
-    public ObservableStringBuilder MarkdownBuilder
+    public TranscriptBuffer MarkdownBuilder
     {
         get => _markdownBuilder;
         private set => SetProperty(ref _markdownBuilder, value);

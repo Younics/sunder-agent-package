@@ -75,6 +75,7 @@ public partial class AgentChatView : UserControl,
     private bool _lastComposerExpanded;
     private bool _disposed;
 
+#if !SUNDER_BROWSER
     private void TranscriptLink_OnClick(object? sender, LiveMarkdown.Avalonia.LinkClickedEventArgs e)
     {
         if (e.Handled || e.HRef is not { IsAbsoluteUri: true, Scheme: "http" or "https" } link) return;
@@ -88,11 +89,16 @@ public partial class AgentChatView : UserControl,
         });
     }
 
+#endif
+
     public AgentChatView()
     {
         _tasks = new PresentationTaskScope(PresentationTaskScope.IgnoreExpectedFailure, PresentationDispatcher.Capture().ShutdownToken);
         _operations = PresentationOperationObserver.CreateUnreported("Agent Chat view");
         InitializeComponent();
+#if !SUNDER_BROWSER
+        AddHandler(LiveMarkdown.Avalonia.MarkdownTextBlock.LinkClickEvent, TranscriptLink_OnClick);
+#endif
         ConfigureComposerDropTarget(ExpandedComposerDropTarget);
         ConfigureComposerDropTarget(ExpandedComposerTextBox);
         ConfigureComposerDropTarget(CollapsedComposerDropTarget);

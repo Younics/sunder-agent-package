@@ -1,4 +1,6 @@
-using LiveMarkdown.Avalonia;
+#if !SUNDER_BROWSER
+using TranscriptBuffer = LiveMarkdown.Avalonia.ObservableStringBuilder;
+#endif
 using Sunder.Package.Agent.Contracts.Models;
 
 namespace Sunder.Package.Agent.Shared.PackageViews;
@@ -41,13 +43,13 @@ internal sealed class TranscriptToolDetailViewModel : IDisposable
         WasTransportTruncated = detail.WasTransportTruncated;
         ToolDiff = toolDiff;
         Revision = detail.Revision;
-        DetailMarkdownBuilder = new ObservableStringBuilder();
+        DetailMarkdownBuilder = new TranscriptBuffer();
         DetailMarkdownBuilder.Append(presentation.DetailMarkdown?.Trim() ?? string.Empty);
         _diffLineCount = toolDiff?.Files.Sum(file => file.Lines.Count) ?? 0;
         TranscriptToolDiagnostics.DetailViewModelCreated(_diffLineCount);
     }
 
-    public ObservableStringBuilder DetailMarkdownBuilder { get; }
+    public TranscriptBuffer DetailMarkdownBuilder { get; }
     public string OutputText { get; }
     public string ErrorCodeText { get; }
     public string BackendText { get; }

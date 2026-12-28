@@ -18,6 +18,26 @@
              Link="Presentation\PackageCallbackFlowRunner.cs" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(SunderAgentSharedTranscript)' == 'true'">
+    <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(SunderAgentSharedTranscript)' == 'true' and '$(SunderBrowserApp)' == 'true'">
+    <PackageReference Remove="LiveMarkdown.Avalonia" />
+    <PackageReference Include="Markdig" />
+    <Compile Include="$(MSBuildThisFileDirectory)PackageViews\BrowserMarkdownRenderer.cs"
+             Link="PackageViews\BrowserMarkdownRenderer.cs" />
+    <AvaloniaResource Include="$(MSBuildThisFileDirectory)PackageViews\BrowserMarkdown.axaml"
+                      Link="PackageViews\MarkdownStyles.axaml" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(SunderAgentSharedTranscript)' == 'true' and '$(SunderBrowserApp)' != 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)PackageViews\StableMarkdownRenderer.cs"
+             Link="PackageViews\StableMarkdownRenderer.cs" />
+    <AvaloniaResource Include="$(MSBuildThisFileDirectory)PackageViews\DesktopMarkdown.axaml"
+                      Link="PackageViews\MarkdownStyles.axaml" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(SunderAgentSharedTranscript)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)PackageViews\ActivityTicker.cs"
              Link="PackageViews\ActivityTicker.cs" />
@@ -28,8 +48,6 @@
              Link="PackageViews\InlineRenameFocusCoordinator.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PackageViews\StreamingMarkdownPresenter.cs"
              Link="PackageViews\StreamingMarkdownPresenter.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)PackageViews\StableMarkdownRenderer.cs"
-             Link="PackageViews\StableMarkdownRenderer.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PackageViews\ITranscriptAnchorItem.cs"
              Link="PackageViews\ITranscriptAnchorItem.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PackageViews\ITranscriptGeometrySource.cs"

@@ -100,6 +100,7 @@ public sealed class CurrentCompatibilityTests
     }
 
     [Theory]
+    [InlineData("younics.ai.agent.owner.runtime", 27)]
     [InlineData("younics.ai.agent.tools.shell.commands", 3)]
     [InlineData("younics.ai.agent.memory.semantic.inspector", 16)]
     [InlineData("younics.ai.agent.subagents.owner", 14)]

@@ -23,6 +23,8 @@
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport.Avalonia/Sunder.Package.Agent.TestSupport.Avalonia.csproj" />
     <Compile Include="../Shared/Rendered/*.cs;../Shared/Presentation/*.cs"
              Exclude="../Shared/Presentation/WorkerBackedSubagentManagementGateway.cs" Link="TestSupport/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Sunder.Package.Agent.Shared/PackageViews/BrowserMarkdownRenderer.cs"
+             Link="TestSupport/BrowserMarkdownRenderer.cs" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Controls.ItemsRepeater" />
     <PackageReference Include="AvaloniaEdit.TextMate" />

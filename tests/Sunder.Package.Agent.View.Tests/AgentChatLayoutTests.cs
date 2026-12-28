@@ -118,6 +118,27 @@ public sealed class AgentChatLayoutTests
         Assert.Equal(new KeyValuePair<string, string?>("openUrl", link.AbsoluteUri), Assert.Single(shell.Parameters!));
         using var unavailable = Chat(null);
         Assert.False(await unavailable.OpenBrowserLinkAsync(link, default));
+
+        var routed = new Uri("https://example.org/transcript");
+        var session = Assert.Single(services.SessionService.ListSessions());
+        services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant, $"[Read more]({routed})");
+        using var view = new AgentChatView(Chat(shell));
+        var window = new Window { Width = 760, Height = 540, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            await WaitForVisibleMarkdownToSettleAsync(view);
+            var text = Assert.Single(view.GetVisualDescendants().OfType<LiveMarkdown.Avalonia.MarkdownTextBlock>(),
+                block => block.Inlines?.Text == "Read more");
+            var click = new LiveMarkdown.Avalonia.LinkClickedEventArgs(
+                LiveMarkdown.Avalonia.MarkdownTextBlock.LinkClickEvent, text, routed);
+            text.RaiseEvent(click);
+            Assert.True(click.Handled);
+            await WaitUntilAsync(() => shell.Parameters?["openUrl"] == routed.AbsoluteUri);
+            Assert.Single(shell.Parameters!);
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]

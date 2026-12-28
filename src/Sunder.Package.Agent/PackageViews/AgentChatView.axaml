@@ -11,10 +11,6 @@
               mc:Ignorable="d">
   <UserControl.Resources>
     <ResourceDictionary>
-      <ResourceDictionary.MergedDictionaries>
-        <ResourceInclude Source="avares://LiveMarkdown.Avalonia/Defaults.axaml" />
-      </ResourceDictionary.MergedDictionaries>
-
       <StreamGeometry x:Key="AgentChat.Icon.Workspace">M3.25 3.25 L7.25 3.25 L7.25 7.25 L3.25 7.25 Z M8.75 3.25 L12.75 3.25 L12.75 7.25 L8.75 7.25 Z M3.25 8.75 L7.25 8.75 L7.25 12.75 L3.25 12.75 Z M8.75 8.75 L12.75 8.75 L12.75 12.75 L8.75 12.75 Z</StreamGeometry>
       <StreamGeometry x:Key="AgentChat.Icon.Path">M2.75 5.25 L6.25 5.25 L7.3 6.45 L13.25 6.45 L13.25 12.25 L2.75 12.25 Z</StreamGeometry>
 
@@ -285,7 +281,6 @@
                     HorizontalAlignment="Stretch"
                     IsVisible="{Binding ShowMarkdownDetails}">
               <shared:StreamingMarkdownPresenter MarkdownBuilder="{Binding DetailMarkdownBuilder}"
-                                                 LinkClick="TranscriptLink_OnClick"
                                                  MinWidth="0"
                                                  HorizontalAlignment="Stretch"
                                                  GeometryChanged="TranscriptMarkdown_OnRendered"
@@ -361,7 +356,6 @@
   </UserControl.Resources>
 
   <UserControl.Styles>
-    <StyleInclude Source="avares://LiveMarkdown.Avalonia/Styles.axaml" />
     <StyleInclude Source="avares://Sunder.Package.Agent.App/PackageViews/TranscriptStyles.axaml" />
 
     <Style Selector="Border.agent-chat-shell">
@@ -1084,7 +1078,6 @@
                   <StackPanel Spacing="10"
                               MinWidth="0">
                   <shared:StreamingMarkdownPresenter MarkdownBuilder="{Binding MarkdownBuilder}"
-                                                     LinkClick="TranscriptLink_OnClick"
                                                      MinWidth="0"
                                                      HorizontalAlignment="Stretch"
                                                      IsVisible="{Binding HasContent}"
@@ -1162,7 +1155,6 @@
                   <StackPanel Spacing="10"
                               MinWidth="0">
                   <shared:StreamingMarkdownPresenter MarkdownBuilder="{Binding MarkdownBuilder}"
-                                                     LinkClick="TranscriptLink_OnClick"
                                                      MinWidth="0"
                                                      HorizontalAlignment="Stretch"
                                                      IsVisible="{Binding HasContent}"

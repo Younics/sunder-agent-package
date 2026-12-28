@@ -83,6 +83,16 @@ The Host denies native settings reads, shell catalog edits and Docker CLI
 selection. Portable Docker responses omit the executable and replace stored
 diagnostics with status messages, including for unrelated catalog entries.
 
+Chat, History, Workspaces, Agents and Settings use 27 methods from the
+Agent's private owner contract. The paired presentation has no generic
+settings keys or public extension methods. With Browser packaging enabled,
+Agent and Subagents each compile a separate App from the same project.
+Local Desktop keeps LiveMarkdown and routes transcript links to Browser.
+Paired clients display selectable text with bounded Markdown formatting,
+show HTTP(S) destinations as text and leave images unloaded. Large or
+unsupported messages retain their full source. Both App builds must agree
+on contract identities, view declarations and the reviewed dependency lock.
+
 Paired Commands can list runs, read one command and stop it. Launching
 commands stays with the execution target. The Memory inspector uses the
 bounded `graph` page and excludes the `memories` list. Subagents uses its

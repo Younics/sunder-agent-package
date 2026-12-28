@@ -5,7 +5,9 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+#if !SUNDER_BROWSER
 using LiveMarkdown.Avalonia;
+#endif
 
 namespace Sunder.Package.Agent.Shared.PackageViews;
 
@@ -310,10 +312,14 @@ internal sealed partial class TranscriptScrollCoordinator
     }
 
     private bool HasActiveTextSelection()
-        => _scrollViewer.GetVisualDescendants()
+        =>
+#if !SUNDER_BROWSER
+           _scrollViewer.GetVisualDescendants()
                .OfType<MarkdownRenderer>()
                .Any(renderer => renderer.CanCopy)
-           || _scrollViewer.GetVisualDescendants()
+           ||
+#endif
+           _scrollViewer.GetVisualDescendants()
                .OfType<SelectableTextBlock>()
                .Any(block => !string.IsNullOrEmpty(block.SelectedText));
 

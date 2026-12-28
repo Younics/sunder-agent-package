@@ -21,6 +21,38 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <!-- Chat, History, Workspaces, Agents and Settings share the same owner.
+       The public profile, catalog, child-run and workspace APIs stay unselected. -->
+  <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:activity-members" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-discard" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-download" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-upload" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:catalog" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:changes" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:chat-preferences" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:chat-snapshot" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:compact-transcript-page" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:dashboard" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-search" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-state" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:permission-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:profile-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:run-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:run-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:session-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:session-package-access" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:tool-presentation" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transcript-around" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transcript-page" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transcript-tool-detail" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transport-profile" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:update-chat-preferences" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:workspace-command" />
+  </ItemGroup>
+
   <ItemGroup>
     <SunderSdkCapability Include="rpc.call-ownership.v1" />
     <EmbeddedResource Include="Storage\*.sql" LogicalName="%(Filename)%(Extension)" SunderPackageAssetRole="worker" />
