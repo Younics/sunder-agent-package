@@ -300,7 +300,7 @@ public sealed partial class AgentChatViewModel
             _navigationHighlightCancellation?.Dispose();
             _navigationHighlightCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
-                _lifetimeCancellation.Token);
+                _lifetimeToken);
             var highlightGeneration = Interlocked.Increment(ref _navigationHighlightGeneration);
             var highlightCancellation = _navigationHighlightCancellation.Token;
             foreach (var row in Messages)

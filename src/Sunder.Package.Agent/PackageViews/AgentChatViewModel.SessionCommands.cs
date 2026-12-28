@@ -149,14 +149,7 @@ public sealed partial class AgentChatViewModel
                 cancellationToken).ConfigureAwait(false);
         }
 
-        session.CancelRename();
-        if (finalSessionDeletion is { } authority)
-        {
-            await ApplySuccessfulFinalSessionDeletionAsync(
-                authority,
-                cancellationToken).ConfigureAwait(false);
-        }
-
+        await ApplySuccessfulDeletionAsync(session, finalSessionDeletion, cancellationToken).ConfigureAwait(false);
         await ReconcileChatSnapshotAsync(cancellationToken).ConfigureAwait(false);
     }
 

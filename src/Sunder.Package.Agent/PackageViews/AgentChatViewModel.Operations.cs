@@ -143,20 +143,23 @@ public sealed partial class AgentChatViewModel
         }
     }
 
-    private async Task ApplySuccessfulFinalSessionDeletionAsync(
-        FinalSessionDeletionAuthority authority,
+    private async Task ApplySuccessfulDeletionAsync(
+        AgentSessionListItemViewModel session,
+        FinalSessionDeletionAuthority? finalSession,
         CancellationToken cancellationToken)
     {
-        var applied = false;
+        FinalSessionDeletionAuthority? applied = null;
         await InvokeOnUiThreadAsync(() =>
         {
-            if (IsFinalSessionDeletionAuthorityCurrent(authority, requireDeletedEmptyState: false))
+            if (_disposed) return;
+            session.CancelRename();
+            if (finalSession is { } captured && IsFinalSessionDeletionAuthorityCurrent(captured, requireDeletedEmptyState: false))
             {
-                ApplySuccessfulFinalSessionDeletion(authority.SessionId);
-                applied = true;
+                ApplySuccessfulFinalSessionDeletion(captured.SessionId);
+                applied = captured;
             }
         }).ConfigureAwait(false);
-        if (!applied || _selectionState is null)
+        if (applied is not { } authority || _selectionState is null)
         {
             return;
         }

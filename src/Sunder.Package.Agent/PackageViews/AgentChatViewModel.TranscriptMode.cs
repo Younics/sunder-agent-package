@@ -15,7 +15,7 @@ public sealed partial class AgentChatViewModel
         var following = _timeline.IsFollowingLatest;
         _transcriptModeCancellation?.Cancel();
         _transcriptModeCancellation?.Dispose();
-        _transcriptModeCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
+        _transcriptModeCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken);
         var token = _transcriptModeCancellation.Token;
         _timeline.SetCompactMode(!detailed);
         _runActivity.Reset();
