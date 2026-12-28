@@ -33,6 +33,8 @@ public sealed class AgentChatSelectionStateService
     }
 
     internal bool UsesOwner { get; }
+    internal AgentChatSelection? CurrentSelection => Volatile.Read(ref _current)?.Selection;
+    internal event Action? SelectionChanged;
     internal event Action<string?>? SelectedWorkspaceChanged;
     internal event Action? SendOnEnterChanged;
     internal bool SendOnEnter => Volatile.Read(ref _current)?.SendOnEnter ?? true;
@@ -54,14 +56,8 @@ public sealed class AgentChatSelectionStateService
                 && !ReferenceEquals(startedWith, previous)) return;
         } while (!ReferenceEquals(Interlocked.CompareExchange(ref _current, preferences, previous), previous));
 
-        if ((previous?.SendOnEnter ?? true) != preferences.SendOnEnter && SendOnEnterChanged is { } listeners)
-        {
-            foreach (Action listener in listeners.GetInvocationList())
-            {
-                try { listener(); }
-                catch { /* A cached view cannot block the other listeners. */ }
-            }
-        }
+        if ((previous?.SendOnEnter ?? true) != preferences.SendOnEnter) Notify(SendOnEnterChanged);
+        if (previous?.Selection != preferences.Selection) Notify(SelectionChanged);
         if (previous?.Selection.WorkspaceId == preferences.Selection.WorkspaceId || SelectedWorkspaceChanged is not { } changed)
             return;
         foreach (Action<string?> handler in changed.GetInvocationList())
@@ -71,7 +67,17 @@ public sealed class AgentChatSelectionStateService
         }
     }
 
-    internal async Task LoadSendOnEnterAsync(CancellationToken token)
+    private static void Notify(Action? listeners)
+    {
+        if (listeners is null) return;
+        foreach (Action listener in listeners.GetInvocationList())
+        {
+            try { listener(); }
+            catch { /* A cached view cannot block the other listeners. */ }
+        }
+    }
+
+    internal async Task LoadPreferencesAsync(CancellationToken token)
     {
         await _enterPreferenceGate.WaitAsync(token).ConfigureAwait(false);
         try

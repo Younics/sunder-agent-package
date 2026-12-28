@@ -122,6 +122,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated += OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged += OnChatChanged;
         }
         if (_runtimeAvailability is not null)
         {
@@ -130,6 +131,9 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     }
 
     public ObservableCollection<AgentProfileRecord> Profiles { get; } = [];
+
+    public string? ChatProfileId => IsCompactLayout ? _dashboardLoader?.Chat?.CurrentSelection?.ProfileId : null;
+    private void OnChatChanged() => RunOnUiThread(() => OnPropertyChanged(nameof(ChatProfileId)));
 
     internal Task Initialization => InitializeAsync();
     internal Task CurrentRuntimeRefresh => _runtimeRefresh.WhenIdle;
@@ -605,6 +609,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         }
 
         OnPropertyChanged(nameof(IsCompactLayout));
+        OnPropertyChanged(nameof(ChatProfileId));
         OnPropertyChanged(nameof(IsEditorActive));
         NotifyLayoutChanged();
         NotifyHydrationStateChanged();

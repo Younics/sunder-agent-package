@@ -122,7 +122,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Small}" />
-      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Card}" />
+      <Setter Property="Padding" Value="0" />
       <Setter Property="Margin" Value="0,0,0,8" />
     </Style>
 
@@ -398,17 +398,22 @@
                        SelectedItem="{Binding SelectedWorkspace, Mode=TwoWay}">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="m:AgentWorkspaceRecord">
-                    <Grid RowDefinitions="Auto,Auto"
-                          RowSpacing="3"
-                          MinWidth="0"
-                          Tapped="OnWorkspaceItemTapped">
-                      <TextBlock Text="{Binding DisplayName}"
-                                 FontWeight="SemiBold"
-                                 TextTrimming="CharacterEllipsis" />
-                      <TextBlock Grid.Row="1"
-                                 Text="{Binding Description}"
-                                 Classes="workspace-list-meta"
-                                 TextTrimming="CharacterEllipsis" />
+                    <Grid Tapped="OnWorkspaceItemTapped" Background="Transparent">
+                      <Border Classes="chat-selection" IsHitTestVisible="False" Margin="-1" BorderThickness="1"
+                              CornerRadius="{DynamicResource Sunder.Radius.Small}"
+                              Background="{DynamicResource Sunder.Brush.Info.Soft}" BorderBrush="{DynamicResource Sunder.Brush.Accent}">
+                        <Border.IsVisible>
+                          <MultiBinding Converter="{x:Static ObjectConverters.AreAllEqual}">
+                            <Binding Path="WorkspaceId" />
+                            <Binding Path="$parent[UserControl].((vm:AgentWorkspacesViewModel)DataContext).ChatWorkspaceId" />
+                          </MultiBinding>
+                        </Border.IsVisible>
+                      </Border>
+                      <Grid RowDefinitions="Auto,Auto" RowSpacing="3" MinWidth="0" Margin="{DynamicResource Sunder.Padding.Card}">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Row="1" Text="{Binding Description}" Classes="workspace-list-meta"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Grid>
                     </Grid>
                   </DataTemplate>
                 </ListBox.ItemTemplate>

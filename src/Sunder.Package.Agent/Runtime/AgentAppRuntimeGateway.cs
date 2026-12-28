@@ -216,9 +216,13 @@ internal sealed partial class AgentAppRuntimeGateway :
             workspaceId, AgentWorkspaceBindingRoles.ExecutionTargetExtensionPoint, contributionId, displayRole,
             true, 0, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
     }
+    public AgentChatSelectionStateService? Chat => _selectionState;
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         StartObservingChanges();
+        if (Chat is { UsesOwner: true, CurrentSelection: null })
+            await Chat.LoadPreferencesAsync(cancellationToken).ConfigureAwait(false);
         _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
     }
 

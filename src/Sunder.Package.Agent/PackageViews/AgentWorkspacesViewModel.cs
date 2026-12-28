@@ -117,12 +117,16 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated += OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged += OnChatChanged;
         }
         if (_catalogNotifications is not null)
             _catalogNotifications.SelectableCapabilitiesChanged += OnEditorCatalogChanged;
     }
 
     public ObservableCollection<AgentWorkspaceRecord> Workspaces { get; } = [];
+
+    public string? ChatWorkspaceId => IsCompactLayout ? _dashboardLoader?.Chat?.CurrentSelection?.WorkspaceId : null;
+    private void OnChatChanged() => RunOnUiThread(() => OnPropertyChanged(nameof(ChatWorkspaceId)));
 
     public ObservableCollection<ExecutionTargetOption> ExecutionTargets { get; } = [];
 
@@ -299,6 +303,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated -= OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged -= OnChatChanged;
         }
         if (_catalogNotifications is not null)
             _catalogNotifications.SelectableCapabilitiesChanged -= OnEditorCatalogChanged;
@@ -682,6 +687,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
     private void OnListDetailPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         OnPropertyChanged(nameof(IsCompactLayout));
+        OnPropertyChanged(nameof(ChatWorkspaceId));
         OnPropertyChanged(nameof(IsEditorActive));
         OnPropertyChanged(nameof(IsListActive));
         OnPropertyChanged(nameof(ShowWideLayout));

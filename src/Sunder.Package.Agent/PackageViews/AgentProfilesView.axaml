@@ -124,7 +124,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Small}" />
-      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Card}" />
+      <Setter Property="Padding" Value="0" />
       <Setter Property="Margin" Value="0,0,0,8" />
     </Style>
 
@@ -249,18 +249,24 @@
                        SelectedItem="{Binding SelectedProfile, Mode=TwoWay}">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="m:AgentProfileRecord">
-                    <Grid RowDefinitions="Auto,Auto"
-                          RowSpacing="3"
-                          MinWidth="0"
-                          Tapped="OnProfileItemTapped">
-                      <TextBlock Text="{Binding DisplayName}"
-                                 FontWeight="SemiBold"
-                                 TextTrimming="CharacterEllipsis" />
-                      <TextBlock Grid.Row="1"
-                                 Text="{Binding Description}"
-                                 Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
-                                 FontSize="{DynamicResource Sunder.FontSize.Caption}"
-                                 TextTrimming="CharacterEllipsis" />
+                    <Grid Tapped="OnProfileItemTapped" Background="Transparent">
+                      <Border Classes="chat-selection" IsHitTestVisible="False" Margin="-1" BorderThickness="1"
+                              CornerRadius="{DynamicResource Sunder.Radius.Small}"
+                              Background="{DynamicResource Sunder.Brush.Info.Soft}" BorderBrush="{DynamicResource Sunder.Brush.Accent}">
+                        <Border.IsVisible>
+                          <MultiBinding Converter="{x:Static ObjectConverters.AreAllEqual}">
+                            <Binding Path="ProfileId" />
+                            <Binding Path="$parent[UserControl].((vm:AgentProfilesViewModel)DataContext).ChatProfileId" />
+                          </MultiBinding>
+                        </Border.IsVisible>
+                      </Border>
+                      <Grid RowDefinitions="Auto,Auto" RowSpacing="3" MinWidth="0" Margin="{DynamicResource Sunder.Padding.Card}">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Row="1" Text="{Binding Description}"
+                                   Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
+                                   FontSize="{DynamicResource Sunder.FontSize.Caption}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Grid>
                     </Grid>
                   </DataTemplate>
                 </ListBox.ItemTemplate>

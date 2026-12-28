@@ -107,6 +107,7 @@ internal sealed record AgentDashboardProjection(
 
 internal interface IAgentDashboardLoader
 {
+    AgentChatSelectionStateService? Chat => null;
     event Action? DashboardInvalidated;
 
     Task<AgentDashboardProjection> LoadDashboardAsync(

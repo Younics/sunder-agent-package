@@ -10,6 +10,7 @@ using Sunder.Sdk.Storage;
 using Xunit;
 using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentAppServices = AgentCore::Sunder.Generated.Packages.Younics_Ai_Agent_Services;
+using AppViews = AgentCore::Sunder.Package.Agent.PackageViews;
 using WorkerRuntime = Sunder.Package.Agent.Runtime;
 
 namespace Sunder.Package.Agent.Tests;
@@ -17,6 +18,54 @@ namespace Sunder.Package.Agent.Tests;
 [Collection("Runtime correctness")]
 public sealed class ChatSelectionStateTests
 {
+    [Fact]
+    public async Task NarrowSideListsFollowChatWithoutOpeningEditorsOrReplacingAnUnsavedDraft()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var catalog = new RegressionTestExtensionCatalog();
+        await using var runtime = RegressionTestRuntime.Create(scope.Context, catalog);
+        var store = runtime.GetRequiredService<AgentLocalStore>();
+        var first = Assert.Single(store.ListWorkspaces());
+        var profile = Assert.Single(store.ListProfiles());
+        var other = runtime.GetRequiredService<AgentWorkspaceService>().CreateWorkspace("Other");
+        var profiles = runtime.GetRequiredService<AgentProfileService>();
+        var second = await profiles.CreateProfileAsync("Second");
+        var owner = catalog.AddOwnerRuntimeProvider(runtime.GetRequiredService<WorkerRuntime.AgentOwnerRuntimeProvider>());
+        var original = await owner.GetChatPreferencesAsync(new(), default);
+        var selected = await owner.UpdateChatPreferencesAsync(
+            new(original.RuntimeInstanceId, original.Revision, new(profile.ProfileId, first.WorkspaceId, null)), default);
+        var resources = new AgentOwnerResources(catalog.GetServiceProviders<AgentAppServices.IAgentRuntimeService>(),
+            catalog.RpcForCaller("younics.ai.agent"));
+        await using var gateway = new AgentAppRuntimeGateway(owner, resources, selectionState: new(owner));
+        await gateway.InitializeAsync();
+        await RuntimeSnapshotFixture.WaitUntilAsync(() => gateway.IsRuntimeAvailable);
+        using var left = new AppViews.AgentWorkspacesViewModel(gateway, gateway, catalog.WorkspaceEditors) { IsCompactLayout = true };
+        using var right = new AppViews.AgentProfilesViewModel(AgentRoleBoundary.As<AgentAppServices.IAgentProfileService>(profiles),
+            gateway) { IsCompactLayout = true };
+        await left.InitializeAsync();
+        await right.InitializeAsync();
+        Assert.Equal(first.WorkspaceId, left.ChatWorkspaceId);
+        Assert.Equal(profile.ProfileId, right.ChatProfileId);
+        Assert.True(left.ShowCompactList && right.IsListActive);
+        left.ActivateWorkspace(left.Workspaces.Single(w => w.WorkspaceId == first.WorkspaceId));
+        left.DisplayName = "Unsaved edit";
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        right.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(right.ChatProfileId) && right.ChatProfileId == second.ProfileId)
+                changed.TrySetResult();
+        };
+        await owner.UpdateChatPreferencesAsync(
+            new(selected.RuntimeInstanceId, selected.Revision, new(second.ProfileId, other.WorkspaceId, null)), default);
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(other.WorkspaceId, left.ChatWorkspaceId);
+        Assert.Equal(first.WorkspaceId, left.SelectedWorkspace?.WorkspaceId);
+        Assert.Equal("Unsaved edit", left.DisplayName);
+        Assert.True(right.IsListActive);
+        right.IsCompactLayout = false;
+        Assert.Null(right.ChatProfileId);
+    }
+
     [Fact]
     public async Task HistoryWithoutChat_FollowsTheCurrentWorkspaceAcrossAReplayGapAndLiveChanges()
     {
@@ -91,7 +140,7 @@ public sealed class ChatSelectionStateTests
         await RuntimeSnapshotFixture.WaitUntilAsync(() => !preferences.SendOnEnter);
         var reopened = new AgentChatSelectionStateService(scope.Context);
         Assert.Equal(session.SessionId, await reopened.GetSelectedSessionIdAsync(second.WorkspaceId));
-        await reopened.LoadSendOnEnterAsync(default);
+        await reopened.LoadPreferencesAsync(default);
         Assert.False(reopened.SendOnEnter);
     }
 
@@ -164,7 +213,7 @@ public sealed class ChatSelectionStateTests
         var preferences = new AgentChatSelectionStateService(stub);
         var first = new AgentChatPreferences("one", 90, new(null, "first", null), true);
         preferences.Observe(first);
-        var pending = preferences.LoadSendOnEnterAsync(default);
+        var pending = preferences.LoadPreferencesAsync(default);
         preferences.Observe(new("two", 1, new(null, "other", null), false));
         stub.Response.SetResult(first with { Revision = 91 });
         await pending;

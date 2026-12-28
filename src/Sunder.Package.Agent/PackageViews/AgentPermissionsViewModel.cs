@@ -234,7 +234,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_selection is not null)
-            await _selection.LoadSendOnEnterAsync(cancellationToken).ConfigureAwait(false);
+            await _selection.LoadPreferencesAsync(cancellationToken).ConfigureAwait(false);
         var projection = _globalPermissionGateway is null
             ? new AgentPermissionProjection(
                 0,
