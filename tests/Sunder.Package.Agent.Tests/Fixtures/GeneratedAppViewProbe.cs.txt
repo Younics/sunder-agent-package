@@ -348,8 +348,12 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
     if (Field(controls[0], "TranscriptItemsControl")?.GetType().FullName != "Avalonia.Controls.ItemsRepeater"
         || Field(controls[6], "HistoryResultsRepeater")?.GetType().FullName != "Avalonia.Controls.ItemsRepeater")
         throw new Exception("Agent transcript/history controls were not compiled.");
-    PumpUntil(() => blocked.ActiveWatches == 1 && blocked.Active == 1);
-    if (blocked.Started != 1) throw new Exception("Agent shared bootstrap was duplicated before view initialization.");
+    // History starts transport negotiation, while Settings reads the shared
+    // preferences. Either owner call can reach the blocked scope first.
+    PumpUntil(() => blocked.ActiveWatches == 1 && blocked.Active == 2);
+    if (blocked.Started != 2 || !blocked.AgentMethods.Order(StringComparer.Ordinal)
+        .SequenceEqual(["agent-runtime:chat-preferences", "agent-runtime:transport-profile"]))
+        throw new Exception("Expected one shared preferences read and one transport negotiation. " + blocked.Diagnostic);
     if (blocked.Watches != 1) throw new Exception("Agent catalog observation was duplicated.");
 
     var loads = controls.Select(control => Initialize(control.DataContext!)).ToArray();
@@ -796,7 +800,8 @@ public class BlockedOwnerRpc : DispatchProxy
     public int CommandDetails;
     public static BlockedOwnerRpc? Latest { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _calls = new();
-    public string Diagnostic => $"started={Started}, active={Active}, watches={Watches}, activeWatches={ActiveWatches}; calls={string.Join(';', _calls)}";
+    public System.Collections.Concurrent.ConcurrentQueue<string> AgentMethods { get; } = new();
+    public string Diagnostic => $"started={Started}, active={Active}, watches={Watches}, activeWatches={ActiveWatches}; calls={string.Join(';', _calls)}; methods={string.Join(';', AgentMethods)}";
     private int _active, _started;
     private int _activeWatches, _watches;
     public string ContractId { get; set; } = "";
@@ -860,6 +865,12 @@ public class BlockedOwnerRpc : DispatchProxy
             }
             if (method?.Name == "CreateCallScopeAsync")
             {
+                if (ContractId == "younics.ai.agent.owner.runtime")
+                {
+                    var scope = DispatchProxy.Create<ISunderRpcCallScope, AgentViewScope>();
+                    ((AgentViewScope)scope).Owner = this;
+                    return ValueTask.FromResult(scope);
+                }
                 if (ContractId == "younics.ai.agent.tools.shell.commands")
                 {
                     var scope = DispatchProxy.Create<ISunderRpcCallScope, CommandsViewScope>();
@@ -874,7 +885,7 @@ public class BlockedOwnerRpc : DispatchProxy
             throw new Exception("Unexpected owner RPC: " + method?.Name);
         return new ValueTask<SunderRpcCatalogSnapshot>(WaitForRuntime<SunderRpcCatalogSnapshot>((CancellationToken)arguments[1]!));
     }
-    private async Task<T> WaitForRuntime<T>(CancellationToken token)
+    internal async Task<T> WaitForRuntime<T>(CancellationToken token)
     {
         Interlocked.Increment(ref _started); Interlocked.Increment(ref _active);
         try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); throw new Exception("Blocked discovery completed without cancellation."); }
@@ -886,6 +897,21 @@ public class BlockedOwnerRpc : DispatchProxy
         try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); }
         finally { Interlocked.Decrement(ref _activeWatches); }
         yield break;
+    }
+}
+
+public class AgentViewScope : DispatchProxy
+{
+    public BlockedOwnerRpc Owner { get; set; } = null!;
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+    {
+        if (method?.Name == "DisposeAsync") return ValueTask.CompletedTask;
+        if (method?.Name == "get_DeadlineUtc") return DateTimeOffset.UtcNow.AddMinutes(1);
+        if (method?.Name == "GetProviderAsync")
+            return ((ISunderRpcClient)Owner).GetProviderAsync((SunderRpcEndpointReference)args![0]!, (CancellationToken)args[1]!);
+        if (method?.Name != "InvokeAsync") throw new Exception("Unexpected Agent call: " + method?.Name);
+        Owner.AgentMethods.Enqueue($"{args![1]}:{args[2]}");
+        return new ValueTask<JsonElement>(Owner.WaitForRuntime<JsonElement>((CancellationToken)args[5]!));
     }
 }
 
