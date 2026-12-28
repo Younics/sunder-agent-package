@@ -117,6 +117,31 @@ public sealed partial class ProviderArchitectureTests
     }
 
     [Fact]
+    public void BrowserSettings_OnlySelectOwnerOperationsAndNonSecretModelOrBillingKeys()
+    {
+        foreach (var provider in new[] { "Anthropic", "Gemini", "LMStudio", "OpenAI" })
+        {
+            var name = $"Sunder.Package.Agent.Provider.{provider}";
+            var project = XDocument.Load(Path.Combine(GetRepositoryRoot(), "src", name, name + ".csproj"));
+            var package = "younics.ai.agent.provider." + provider.ToLowerInvariant();
+            var prefix = provider == "OpenAI" ? ".management:management:" : ".credentials:credential-settings:";
+            string[] allowed = provider switch
+            {
+                "OpenAI" => ["clear-credential", "disconnect-auth", "get-auth-status", "get-credential-status",
+                    "get-saved-auth-status", "rename-account", "select-account", "set-credential"],
+                "LMStudio" => ["clear", "get-endpoint", "get-status", "set"],
+                _ => ["clear", "get-status", "set"],
+            };
+            string[] fields = provider == "OpenAI" ? ["auth.mode", "utility.modelId"] : ["utility.modelId"];
+            Assert.Equal(allowed.Select(method => package + prefix + method), Includes("SunderBrowserRpcMethod"));
+            Assert.Equal(fields, Includes("SunderBrowserSetting"));
+
+            IEnumerable<string> Includes(string item) => project.Descendants(item)
+                .Select(element => element.Attribute("Include")!.Value).Order(StringComparer.Ordinal);
+        }
+    }
+
+    [Fact]
     public void ProviderSettingsViewModels_DoNotAccessRuntimeSecretsDirectly()
     {
         var sourceDirectory = Path.Combine(GetRepositoryRoot(), "src");

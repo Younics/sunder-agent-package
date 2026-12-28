@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "inventorySha256": "6e882bd370fe31f2a0229007b64f56e37e3fc5799ec82f890fd1ba4be7f42054",
+  "inventorySha256": "e6c0b2705b117438147d5f71e5295bfab82a492b770e44a9d40d71608c0d7405",
   "contracts": [
     {
       "packageId": "younics.ai.agent",
@@ -150,9 +150,9 @@
       "packageId": "younics.ai.agent.provider.lmstudio",
       "contractId": "younics.ai.agent.provider.lmstudio.credentials",
       "exposure": "package",
-      "canonicalDescriptor": "{\"$defs\":{\"CredentialSettingsClearResult\":{\"type\":\"boolean\"},\"CredentialSettingsGetStatusResult\":{\"type\":\"boolean\"},\"CredentialSettingsSetRequest\":{\"type\":\"string\"},\"CredentialSettingsSetResult\":{\"type\":\"boolean\"},\"Unit\":{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}},\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"contractId\":\"younics.ai.agent.provider.lmstudio.credentials\",\"descriptorVersion\":1,\"errors\":{\"provider.credential.required\":{\"description\":\"A non-empty credential is required.\"}},\"schemaProfile\":\"sunder.rpc.values.v1\",\"services\":{\"credential-settings\":{\"methods\":{\"clear\":{\"errors\":[],\"idempotency\":\"none\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/Unit\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsClearResult\"}},\"get-status\":{\"errors\":[],\"idempotency\":\"idempotent\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/Unit\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsGetStatusResult\"}},\"set\":{\"errors\":[\"provider.credential.required\"],\"idempotency\":\"none\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/CredentialSettingsSetRequest\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsSetResult\"}}}}},\"version\":\"2.0.0\"}",
-      "descriptorSha256": "f2cae5ee8b9db7085020b3b86cc9856f4ae6c218bdb07ebabbe07a41a3cc9615",
-      "abiSha256": "fbd30d690148d7211ffc22254d8064458ce12a8814615f7636b98245f0e559d9"
+      "canonicalDescriptor": "{\"$defs\":{\"CredentialSettingsClearResult\":{\"type\":\"boolean\"},\"CredentialSettingsGetEndpointResult\":{\"oneOf\":[{\"type\":\"null\"},{\"type\":\"string\"}]},\"CredentialSettingsGetStatusResult\":{\"type\":\"boolean\"},\"CredentialSettingsSetRequest\":{\"type\":\"string\"},\"CredentialSettingsSetResult\":{\"type\":\"boolean\"},\"Unit\":{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}},\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"contractId\":\"younics.ai.agent.provider.lmstudio.credentials\",\"descriptorVersion\":1,\"errors\":{\"provider.credential.required\":{\"description\":\"A non-empty credential is required.\"}},\"schemaProfile\":\"sunder.rpc.values.v1\",\"services\":{\"credential-settings\":{\"methods\":{\"clear\":{\"errors\":[],\"idempotency\":\"none\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/Unit\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsClearResult\"}},\"get-endpoint\":{\"errors\":[],\"idempotency\":\"idempotent\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/Unit\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsGetEndpointResult\"}},\"get-status\":{\"errors\":[],\"idempotency\":\"idempotent\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/Unit\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsGetStatusResult\"}},\"set\":{\"errors\":[\"provider.credential.required\"],\"idempotency\":\"none\",\"kind\":\"unary\",\"requestSchema\":{\"$ref\":\"#/$defs/CredentialSettingsSetRequest\"},\"responseSchema\":{\"$ref\":\"#/$defs/CredentialSettingsSetResult\"}}}}},\"version\":\"2.0.0\"}",
+      "descriptorSha256": "47bf9b7bd88394c43ea9bc5b36f16c02283ebb54955fbd0e8bb58580ad4cc73e",
+      "abiSha256": "c8f98b52f228320b98cc3e45984174f42736861da6edb2e87f61db49444b7e5b"
     },
     {
       "packageId": "younics.ai.agent.provider.openai",

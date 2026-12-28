@@ -10,6 +10,13 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.anthropic.credentials:credential-settings:clear" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.anthropic.credentials:credential-settings:get-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.anthropic.credentials:credential-settings:set" />
+    <SunderBrowserSetting Include="utility.modelId" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Anthropic" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />

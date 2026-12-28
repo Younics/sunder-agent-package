@@ -28,7 +28,7 @@ public sealed class LMStudioPackageCompositionTests
         var catalog = new LMStudioModelCatalogService(connection);
 
         Assert.IsAssignableFrom<Sunder.Sdk.Rpc.ISunderRpcServiceHandler>(
-            new CredentialSettingsService(credentials).CreateSunderRpcProviderRegistration().Handler);
+            new CredentialSettingsService(credentials, context.Settings).CreateSunderRpcProviderRegistration().Handler);
         using var chat = new LMStudioAgentProvider(context, connection, catalog);
         Assert.IsAssignableFrom<IChatProviderService>(chat);
         Assert.Equal("lmstudio.chat", chat.CreateSunderRpcProviderRegistration().ProviderId);

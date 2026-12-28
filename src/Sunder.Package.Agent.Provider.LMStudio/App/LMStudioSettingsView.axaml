@@ -62,14 +62,15 @@
             <StackPanel Spacing="6">
               <TextBlock Classes="caption"
                          Text="Base URL" />
-              <TextBox Text="{Binding BaseUrl, Mode=TwoWay}"
+              <TextBox IsVisible="{Binding CanChangeEndpoint}" Text="{Binding BaseUrl, Mode=TwoWay}"
                        PlaceholderText="http://127.0.0.1:1234/v1" />
+              <TextBlock IsVisible="{Binding !CanChangeEndpoint}" Text="{Binding BaseUrl}" TextWrapping="Wrap" />
             </StackPanel>
             <Button Classes="primary-action"
                     Content="Save Connection"
+                    IsVisible="{Binding CanChangeEndpoint}"
                     HorizontalAlignment="Left"
-                    Command="{Binding SaveConnectionCommand}"
-                    IsEnabled="{Binding CanSaveSettings}" />
+                    Command="{Binding SaveConnectionCommand}" />
           </StackPanel>
         </Border>
 

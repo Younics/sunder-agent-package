@@ -13,6 +13,19 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:clear-credential" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:disconnect-auth" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:get-auth-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:get-credential-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:get-saved-auth-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:rename-account" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:select-account" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.openai.management:management:set-credential" />
+    <SunderBrowserSetting Include="auth.mode" />
+    <SunderBrowserSetting Include="utility.modelId" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />

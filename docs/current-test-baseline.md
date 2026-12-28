@@ -83,6 +83,12 @@ The Host denies native settings reads, shell catalog edits and Docker CLI
 selection. Portable Docker responses omit the executable and replace stored
 diagnostics with status messages, including for unrelated catalog entries.
 
+The private LM Studio credential service adds `get-endpoint`. The Worker
+returns the complete normalized destination or `null` if validation fails
+or either URL exceeds 2,048 characters. Provider tests check the paired
+method and setting selections, key presence and Host-only endpoint edits.
+See [paired provider settings](providers.md#paired-settings-experimental).
+
 The private Browser service adds `observe-tabs` and `stop-action` for paired
 views. Multiple observers can see the current tab titles and addresses with
 queries and fragments removed. The native Desktop owns the single `watch`

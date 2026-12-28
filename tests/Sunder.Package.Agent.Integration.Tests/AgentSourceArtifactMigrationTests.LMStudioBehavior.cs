@@ -63,6 +63,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await using var appServices = CreateGeneratedApp(presentation, context, rpc);
             var credentials = appServices.GetRequiredService(presentation.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Provider_Lmstudio_Services.ICredentialSettingsService", true)!);
             Assert.False(await Credential("GetStatusAsync", [CancellationToken.None]));
+            var endpoint = credentials.GetType().GetMethod("GetEndpointAsync")!.CreateDelegate<Func<CancellationToken, ValueTask<string?>>>(credentials);
+            Assert.Equal("http://127.0.0.1:43123/api/v1", await endpoint(default));
             foreach (var kind in new[] { "chat", "embedding" })
             {
                 var descriptor = await Rpc(kind, "describe", new { });
@@ -164,6 +166,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("lmstudio-base-url-invalid", (await AssertRoleChatFailure(agentOwner, () => Read())).ErrorCode);
             Assert.Equal(requestCount, handler.Requests.Count);
             await context.Settings.SetValueAsync("connection.baseUrl", "https://rotated.test/v1/"); await Read();
+            Assert.Equal("https://rotated.test/v1", await endpoint(default));
             Assert.Equal("rotated.test", handler.Requests.Last().Uri.Host);
             Assert.Equal("https://rotated.test/v1", (await Rpc("embedding", "space-identity", "lmstudio/embedding-model")).GetString());
             Assert.False(await Credential("ClearAsync", [CancellationToken.None])); await Read();
