@@ -25,13 +25,14 @@ var subagents = assembly.GetName().Name == "Sunder.Package.Agent.Subagents.App";
 var builder = assembly.GetName().Name == "Sunder.Package.Agent.Builder.App";
 var agent = assembly.GetName().Name == "Sunder.Package.Agent.App";
 var shell = assembly.GetName().Name == "Sunder.Package.Agent.Tools.Shell.App";
+var docker = assembly.GetName().Name == "Sunder.Package.Agent.Execution.Docker.App";
 var module = (ISunderAppPackageModule)Activator.CreateInstance(assembly.GetType("Sunder.Generated.Package.AppModule", true)!)!;
 var context = DispatchProxy.Create<IPackageContext, MetadataHost>();
 var skillState = skills ? DispatchProxy.Create<IPackageKeyValueStore, SkillsStateProbe>() : null;
 var builderState = builder ? DispatchProxy.Create<IPackageKeyValueStore, BuilderStateProbe>() : null;
 var agentState = agent ? DispatchProxy.Create<IPackageKeyValueStore, AgentStateProbe>() : null;
 if ((skillState ?? builderState ?? agentState) is { } state) ((MetadataHost)context).Storage = new StateOnlyStorageProbe(state);
-var rpc = mcp || memory || skills || subagents || builder || agent || shell ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
+var rpc = mcp || memory || skills || subagents || builder || agent || shell || docker ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
 var blocked = rpc as BlockedOwnerRpc;
 if (blocked is not null)
 {
@@ -39,6 +40,7 @@ if (blocked is not null)
     blocked.PackageId = args[1];
     blocked.PackageVersion = args[2];
     blocked.ContractId = memory ? "younics.ai.agent.memory.semantic.inspector"
+        : docker ? "younics.ai.agent.execution.docker.presentation"
         : skills ? "younics.ai.agent.skills.owner" : subagents ? "younics.ai.agent.subagents.owner"
         : builder ? "younics.sunder.package.maker.runtime" : agent ? "younics.ai.agent.owner.runtime"
         : shell ? "younics.ai.agent.tools.shell.commands" : "younics.ai.agent.mcp.management";
@@ -214,12 +216,27 @@ if (mcp)
     text.SetValue(editor, "{\"edited\":true}");
     if (!Equals(model.GetType().GetProperty("EditorText")!.GetValue(model), "{\"edited\":true}")) throw new Exception("MCP editor edits did not reach the model.");
 }
-var docker = assembly.GetName().Name == "Sunder.Package.Agent.Execution.Docker.App";
-if (background.Subscriptions != (docker ? 2 : 0)) throw new Exception("The views lost their activation-owned queue subscriptions.");
+if (docker)
+{
+    if (blocked!.Started != 0) throw new Exception("Docker construction started image observation.");
+    // The Worker owns pulls. Each visible model observes the catalog once,
+    // including when the shell presents the same settings view again.
+    var navigation = new PackageViewNavigationContext(args[1] + ".settings", new Dictionary<string, string?>());
+    foreach (var view in new[] { first, second })
+    {
+        var observer = (IPackageViewNavigationPreparationTarget)view.DataContext!;
+        observer.OnNavigationPresentedAsync(navigation).GetAwaiter().GetResult();
+        observer.OnNavigationPresentedAsync(navigation).GetAwaiter().GetResult();
+        var expected = view == first ? 1 : 2;
+        PumpUntil(() => blocked.Started == expected && blocked.Active == expected);
+    }
+}
+if (background.Subscriptions != 0) throw new Exception("A settings view subscribed to the App queue.");
 VerifyViewModel(first, assembly);
 VerifyViewModel(second, assembly);
 registry.Close(first);
-if (background.Subscriptions != (docker ? 1 : 0)) throw new Exception("The disposed view retained its queue subscription.");
+if (background.Subscriptions != 0) throw new Exception("The disposed view changed the App queue subscriptions.");
+if (docker) PumpUntil(() => blocked!.Active == 1 && blocked.Started == 2);
 if (first.DataContext is not null) throw new Exception("The view retained its disposed model.");
 if (memory)
 {
@@ -252,7 +269,8 @@ registry.Close(second);
 if (background.Subscriptions != 0) throw new Exception("Queue subscriptions survived view disposal.");
 if (blocked is not null)
 {
-    PumpUntil(() => blocked.Active == 1 && (!memory || secondWarmup!.IsCompleted) && (secondInitialization?.IsCompleted ?? true));
+    PumpUntil(() => blocked.Active == (docker ? 0 : 1) && (!memory || secondWarmup!.IsCompleted) && (secondInitialization?.IsCompleted ?? true));
+    if (docker && blocked.Started != 2) throw new Exception("Docker restarted a disposed image observation.");
     secondInitialization?.GetAwaiter().GetResult();
     if (memory && (!secondWarmup!.IsCanceled || blocked.Started != 7)) throw new Exception("Memory warmup survived disposal or restarted.");
     var shutdown = services.DisposeAsync().AsTask();
@@ -824,6 +842,7 @@ public class BlockedOwnerRpc : DispatchProxy
                             "younics.ai.agent.memory.semantic.inspector" => "semantic.memory.inspector",
                             "younics.ai.agent.mcp.management" => "mcp.management",
                             "younics.ai.agent.tools.shell.commands" => "shell.commands",
+                            "younics.ai.agent.execution.docker.presentation" => "docker.presentation",
                             _ => throw new Exception("Unexpected fixture contract: " + contract),
                         };
                         provider = new(packageId, PackageVersion, providerId,
