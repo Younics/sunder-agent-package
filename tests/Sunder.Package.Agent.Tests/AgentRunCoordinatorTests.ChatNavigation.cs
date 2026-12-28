@@ -630,27 +630,45 @@ public sealed partial class AgentRunCoordinatorTests
             "Fallback Session",
             workspaceId: runtime.CurrentWorkspaceId
         );
+        using var dispatcher = new QueuedAgentPresentationDispatcher();
         using var viewModel = RegressionTestAppViews.Chat(
             runtime.ProfileService,
             runtime.WorkspaceService,
             runtime.SessionService,
             runtime.PermissionService,
-            runtime.RunCoordinator
+            runtime.RunCoordinator,
+            dispatcher
         );
         await viewModel.InitializeAsync();
-        var deletedSession = viewModel.Sessions.Single(session =>
-            session.SessionId == deletedSessionId
-        );
-        viewModel.SelectedSession = deletedSession;
-        viewModel.BeginRenameSessionCommand.Execute(deletedSession);
+        await dispatcher.InvokeAsync(() => viewModel.SelectedSession =
+            viewModel.Sessions.Single(session => session.SessionId == deletedSessionId));
+        await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(5));
 
-        viewModel.DeleteSessionCommand.Execute(deletedSession);
-
-        Assert.False(deletedSession.IsRenameActive);
-        Assert.Empty(deletedSession.RenameTitle);
+        // Run the command on the same queue as the selection and deletion snapshots.
+        // Leave that queue free to publish the fallback while the command completes.
+        AgentSessionListItemViewModel deletedSession = null!;
+        var deletion = Task.CompletedTask;
+        await dispatcher.InvokeAsync(() =>
+        {
+            deletedSession = Assert.IsType<AgentSessionListItemViewModel>(viewModel.SelectedSession);
+            Assert.Equal(deletedSessionId, deletedSession.SessionId);
+            Assert.Equal(deletedSessionId, viewModel.DisplayedSession?.SessionId);
+            viewModel.BeginRenameSessionCommand.Execute(deletedSession);
+            Assert.True(deletedSession.IsRenameActive);
+            deletedSession.RenameTitle = "Unfinished rename";
+            deletion = viewModel.DeleteSessionCommand.ExecuteAsync(deletedSession);
+        });
+        await deletion.WaitAsync(TimeSpan.FromSeconds(5));
+        await viewModel.PendingTranscriptActivities.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Null(runtime.SessionService.GetSession(deletedSessionId));
-        Assert.DoesNotContain(viewModel.Sessions, session => session.SessionId == deletedSessionId);
-        Assert.Equal(fallbackSession.SessionId, viewModel.SelectedSession?.SessionId);
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.False(deletedSession.IsRenameActive);
+            Assert.Empty(deletedSession.RenameTitle);
+            Assert.DoesNotContain(viewModel.Sessions, session => session.SessionId == deletedSessionId);
+            Assert.Equal(fallbackSession.SessionId, viewModel.SelectedSession?.SessionId);
+            Assert.Equal(fallbackSession.SessionId, viewModel.DisplayedSession?.SessionId);
+        });
     }
 
     [Fact]
