@@ -21,6 +21,13 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <ItemGroup>
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent:younics.ai.agent.profiles:profileId" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent:younics.ai.agent.chat:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+  </ItemGroup>
+
   <!-- Workspace review uses three private profile operations. Public extension
        APIs and the separate workspace invalidation operation stay unselected. -->
   <ItemGroup>

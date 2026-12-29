@@ -158,6 +158,31 @@ public sealed class CurrentCompatibilityTests
     }
 
     [Fact]
+    public void PairedViewLinks_SelectOnlyProfileAndTranscriptDestinations()
+    {
+        const string owner = "younics.ai.agent";
+        const string chat = $"{owner}:{owner}.chat";
+        const string history = $"{owner}:{owner}.history";
+        const string sessions = $"{owner}.subagents:{owner}.subagents.sessions";
+        const string anchor = "workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc";
+        foreach (var package in CurrentContractInventory.Packages)
+        {
+            var project = XDocument.Load(Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.ProjectPath));
+            string[] expected = package.Key switch
+            {
+                "agent" =>
+                [
+                    $"{chat}:{owner}:{owner}.profiles:profileId", $"{chat}:{sessions}:{anchor}",
+                    $"{history}:{chat}:{anchor}", $"{history}:{sessions}:{anchor}",
+                ],
+                "agent-subagents" => [$"{chat}:{sessions}:{anchor}", $"{history}:{sessions}:{anchor}"],
+                _ => [],
+            };
+            Assert.Equal(expected, project.Descendants("SunderBrowserViewLink").Select(item => item.Attribute("Include")!.Value));
+        }
+    }
+
+    [Fact]
     public void PairedStacks_SelectOnlyReviewedRuntimeContributors()
     {
         foreach (var package in CurrentContractInventory.Packages)

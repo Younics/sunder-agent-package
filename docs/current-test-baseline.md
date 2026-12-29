@@ -93,6 +93,14 @@ show HTTP(S) destinations as text and leave images unloaded. Large or
 unsupported messages retain their full source. Both App builds must agree
 on contract identities, view declarations and the reviewed dependency lock.
 
+On a compatible paired client, a History result opens its turn in Chat or
+Subsessions. Chat can also open a child session or the profile named in a
+setup notice. Agent and Subagents must both declare the same Subsessions
+links. Only the workspace selection is shared with other devices. The
+transcript location and profile ID stay on the device that followed the
+link. Without a matching destination, History keeps the search results
+available. These links cannot open external URLs or pass credentials.
+
 Paired profile edits use the Agent owner's dashboard, catalog and profile
 commands. Workspace agents also select three private profile methods:
 `list-workspace-profiles`, `create-workspace-profile` and

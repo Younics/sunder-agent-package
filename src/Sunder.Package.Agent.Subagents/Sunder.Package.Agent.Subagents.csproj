@@ -14,6 +14,8 @@
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
     <SunderBrowserStackProvider Include="subagents.stack" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:activity-members" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:around-turn" />
