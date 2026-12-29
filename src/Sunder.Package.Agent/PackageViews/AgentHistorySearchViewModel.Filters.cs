@@ -227,12 +227,7 @@ public sealed partial class AgentHistorySearchViewModel
 
     private void RebuildSessionOptions(string? selectedSessionId)
     {
-        var workspaceId = SelectedScope?.Id switch
-        {
-            CurrentWorkspaceScopeId => _currentWorkspaceId,
-            SpecificWorkspaceScopeId => SelectedWorkspace?.Id,
-            _ => null,
-        };
+        var workspaceId = ResolveWorkspaceId();
         var options = _allSessionOptions.Where(option => workspaceId is null
                                                          || string.Equals(
                                                              option.ParentId,
@@ -337,16 +332,10 @@ public sealed partial class AgentHistorySearchViewModel
         var sessionId = Guid.TryParse(SelectedSession?.Id, out var parsedSessionId)
             ? parsedSessionId
             : (Guid?)null;
-        var workspaceId = SelectedScope?.Id switch
-        {
-            AllWorkspacesScopeId => null,
-            SpecificWorkspaceScopeId => ResolveSpecificWorkspaceId(),
-            _ => _currentWorkspaceId,
-        };
         var (fromUtc, toUtc) = _dateRangeSnapshot ??= ResolveDateRange();
         return new HistorySearchRequest(
             QueryText,
-            workspaceId,
+            ResolveWorkspaceId(),
             sessionId,
             NormalizeFilterId(SelectedProfile?.Id),
             role,
@@ -408,32 +397,30 @@ public sealed partial class AgentHistorySearchViewModel
     private static string? NormalizeFilterId(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value;
 
-    private string ResolveSpecificWorkspaceId()
-    {
-        var selectedId = NormalizeFilterId(SelectedWorkspace?.Id);
-        return selectedId
-               ?? NormalizeFilterId(_currentWorkspaceId)
-               ?? MissingWorkspaceScopeId;
-    }
+    // Only an explicit All workspaces selection can remove the workspace
+    // constraint from the session picker or the search itself.
+    private string? ResolveWorkspaceId()
+        => SelectedScope?.Id switch
+        {
+            AllWorkspacesScopeId => null,
+            SpecificWorkspaceScopeId => NormalizeFilterId(SelectedWorkspace?.Id)
+                                        ?? NormalizeFilterId(_currentWorkspaceId) ?? MissingWorkspaceScopeId,
+            _ => NormalizeFilterId(_currentWorkspaceId) ?? MissingWorkspaceScopeId,
+        };
 
     private void ReconcileCurrentWorkspaceSessionFilter()
     {
-        if (SelectedScope?.Id != CurrentWorkspaceScopeId
-            || !Guid.TryParse(SelectedSession?.Id, out _)
-            || _currentWorkspaceId is not null
-            && string.Equals(
-                SelectedSession?.ParentId,
-                _currentWorkspaceId,
-                StringComparison.OrdinalIgnoreCase))
+        if (SelectedScope?.Id != CurrentWorkspaceScopeId || SessionOptions.Count == 0)
         {
             return;
         }
 
+        var selected = SelectedSession?.Id;
         _suppressSelectionChanges = true;
         try
         {
-            RebuildSessionOptions(selectedSessionId: null);
-            IncludeChildSessions = true;
+            RebuildSessionOptions(selected);
+            if (!IsSpecificSessionSelected) IncludeChildSessions = true;
         }
         finally
         {
