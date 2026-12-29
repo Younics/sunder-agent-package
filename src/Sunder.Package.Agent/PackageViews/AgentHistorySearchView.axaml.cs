@@ -28,6 +28,15 @@ public partial class AgentHistorySearchView : UserControl, IDisposable,
         SizeChanged += OnViewSizeChanged;
         HistoryScrollViewer.SizeChanged += OnScrollViewerSizeChanged;
         HistoryScrollViewer.LayoutUpdated += OnScrollViewerLayoutUpdated;
+        // Recycled buttons stay in the visual tree, in reuse order. Only
+        // realized results should receive Tab, in search order.
+        HistoryResultsRepeater.ElementPrepared += static (_, e) =>
+        {
+            e.Element.TabIndex = e.Index;
+            e.Element.IsTabStop = true;
+        };
+        HistoryResultsRepeater.ElementClearing += static (_, e) => e.Element.IsTabStop = false;
+        HistoryResultsRepeater.ElementIndexChanged += static (_, e) => e.Element.TabIndex = e.NewIndex;
         ApplyAdaptiveLayout(Bounds.Width);
     }
 
