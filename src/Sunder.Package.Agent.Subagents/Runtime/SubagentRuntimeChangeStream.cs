@@ -10,7 +10,9 @@ namespace Sunder.Package.Agent.Subagents.Runtime;
 
 internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposable
 {
-    private const int ReplayCapacity = 256;
+    // Replay is sent in one burst. Leave space in the 32-item Worker
+    // stream queue for Connected and changes during the handoff.
+    private const int ReplayCapacity = 16;
     private const int SubscriberCapacity = 64;
     private readonly SubagentService _service;
     private readonly SubagentEditorCapabilityCatalog _capabilities;

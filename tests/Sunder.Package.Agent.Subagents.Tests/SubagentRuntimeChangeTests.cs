@@ -85,6 +85,41 @@ public sealed class SubagentRuntimeChangeTests
     }
 
     [Fact]
+    public async Task ChangeStream_BacklogThatWouldFillWorkerQueueResnapshotsAndContinuesLive()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var catalog = new RegressionTestExtensionCatalog();
+        var service = new SubagentService(new SubagentStore(scope.Context));
+        await using var management = await catalog.CreateSubagentRuntimeManagementAsync(service);
+        var stream = management.Changes;
+        var cursor = stream.Revision;
+        for (var index = 0; index < 32; index++)
+        {
+            service.NotifySubagentsImported();
+        }
+        var latest = stream.Revision;
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var subscription = stream.SubscribeAsync(cursor, stop.Token).GetAsyncEnumerator();
+        Assert.True(await subscription.MoveNextAsync());
+        var reset = subscription.Current;
+        Assert.Equal(SubagentChangeKind.ResnapshotRequired, reset.Kind);
+        Assert.InRange(reset.Revision, latest, stream.Revision);
+        Assert.False(string.IsNullOrEmpty(reset.RuntimeInstanceId));
+
+        service.NotifySubagentsImported();
+        var live = await ReadUntilAsync(subscription, change => change.Kind == SubagentChangeKind.Subagents);
+        Assert.True(live.Revision > reset.Revision);
+        Assert.Equal(reset.RuntimeInstanceId, live.RuntimeInstanceId);
+
+        await using var resumed = stream.SubscribeAsync(reset.Revision, stop.Token).GetAsyncEnumerator();
+        Assert.Equal(live, await ReadUntilAsync(resumed, change => change.Kind == SubagentChangeKind.Subagents));
+        var connected = await ReadUntilAsync(resumed, change => change.Kind == SubagentChangeKind.Connected);
+        Assert.InRange(connected.Revision, live.Revision, stream.Revision);
+        Assert.Equal(reset.RuntimeInstanceId, connected.RuntimeInstanceId);
+    }
+
+    [Fact]
     public async Task ChangeStream_SlowSubscriberOverSixtyFourEventsRequiresResnapshot()
     {
         using var scope = RegressionTestPackageScope.Create();
