@@ -72,7 +72,10 @@ internal sealed partial class SkillAppRuntimeGateway :
     internal Task ObservationTask => _observationTask;
 
     public async Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default)
-        => (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
+    {
+        await WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
+        return (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
+    }
 
     public Task<ImportPreview> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default)
         => ReadPreviewAsync(_client.PreviewGitHubAsync(url, cancellationToken), cancellationToken);
@@ -237,6 +240,7 @@ internal sealed partial class SkillAppRuntimeGateway :
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
+            _firstObservation.TrySetResult();
             _lifetime.Cancel();
         }
     }

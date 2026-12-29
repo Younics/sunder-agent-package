@@ -5,19 +5,49 @@ namespace Sunder.Package.Agent.Skills.Runtime;
 
 internal sealed partial class SkillAppRuntimeGateway
 {
+    private readonly TaskCompletionSource _firstObservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private async Task WaitForInitialObservationAsync(CancellationToken token)
+    {
+        try
+        {
+            // A stalled subscription must not indefinitely block a usable list.
+            await _firstObservation.Task.WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // A later subscription now needs to refresh the unobserved snapshot.
+            _firstObservation.TrySetResult();
+        }
+        token.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    }
+
     private async Task ObserveChangesOnceAsync(
         Action markAvailable,
         CancellationToken cancellationToken)
     {
         var connected = false;
-        await foreach (var _ in _client.ChangesAsync(cancellationToken))
+        try
         {
-            if (!connected)
+            await foreach (var _ in _client.ChangesAsync(cancellationToken))
             {
-                connected = true;
-                markAvailable();
+                if (!connected)
+                {
+                    connected = true;
+                    markAvailable();
+                    // The Worker subscribes before emitting its initial signal.
+                    // The first query will already include everything up to it.
+                    if (_firstObservation.TrySetResult()) continue;
+                }
+                SkillsChanged?.Invoke();
             }
-            SkillsChanged?.Invoke();
+        }
+        finally
+        {
+            // Let the initial read proceed on failure. Reconnection, like any
+            // subsequent change, must invalidate the previous snapshot.
+            _firstObservation.TrySetResult();
         }
     }
 
