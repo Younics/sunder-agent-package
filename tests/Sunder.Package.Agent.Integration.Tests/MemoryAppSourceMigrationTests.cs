@@ -110,9 +110,13 @@ public sealed class MemoryAppSourceMigrationTests
             Assert.Equal("Updated through generated App", updated.Content);
             Assert.Equal(updated.Content, store.GetMemory(memory.MemoryId)!.Content);
             Assert.True((await gateway.SetPinnedAsync(memory.MemoryId, true)).IsPinned);
-            Assert.NotEmpty(await gateway.ListEvidenceAsync(memory.MemoryId));
-            Assert.Null(await gateway.GetSupersedingMemoryAsync(memory.MemoryId));
-            Assert.Empty(await gateway.ListSupersededMemoriesAsync(memory.MemoryId));
+            var details = await gateway.GetDetailsAsync(memory.MemoryId);
+            Assert.NotEmpty(details.Evidence!);
+            Assert.Null(details.SupersedingMemory);
+            Assert.Empty(details.SupersededMemories!);
+            Assert.Empty(details.CorrectionLineage!);
+            Assert.Equal(memory.MemoryId, details.Memory!.MemoryId);
+            Assert.True(details.Memory.IsPinned);
             Assert.NotNull(await gateway.GetSemanticWorkerStatusAsync());
             Assert.NotNull(await gateway.GetMetricsSnapshotAsync());
             using (var cancelled = new CancellationTokenSource())

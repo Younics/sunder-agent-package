@@ -71,17 +71,8 @@ internal sealed partial class MemoryAppRuntimeGateway :
     public async Task<MemoryGraphPage> GetGraphPageAsync(Guid sessionId, string? searchText, bool includeInactive, int limit, CancellationToken cancellationToken = default)
         => (await InvokeAsync(token => _service.GraphAsync(sessionId, searchText, includeInactive, limit, token), cancellationToken).ConfigureAwait(false)).Graph ?? new([], false);
 
-    public async Task<IReadOnlyList<StoredMemoryEvidenceRecord>> ListEvidenceAsync(Guid memoryId, CancellationToken cancellationToken = default)
-        => (await DetailsAsync(memoryId, cancellationToken).ConfigureAwait(false)).Evidence ?? [];
-
-    public async Task<StoredMemoryRecord?> GetSupersedingMemoryAsync(Guid memoryId, CancellationToken cancellationToken = default)
-        => (await DetailsAsync(memoryId, cancellationToken).ConfigureAwait(false)).SupersedingMemory;
-
-    public async Task<IReadOnlyList<StoredMemoryRecord>> ListSupersededMemoriesAsync(Guid memoryId, CancellationToken cancellationToken = default)
-        => (await DetailsAsync(memoryId, cancellationToken).ConfigureAwait(false)).SupersededMemories ?? [];
-
-    public async Task<IReadOnlyList<StoredMemoryRecord>> ListCorrectionLineageAsync(Guid memoryId, CancellationToken cancellationToken = default)
-        => (await DetailsAsync(memoryId, cancellationToken).ConfigureAwait(false)).CorrectionLineage ?? [];
+    public Task<MemoryProjection> GetDetailsAsync(Guid memoryId, CancellationToken cancellationToken = default)
+        => InvokeAsync(token => _service.DetailsAsync(memoryId, token), cancellationToken);
 
     public async Task<StoredMemoryRecord> UpdateMemoryAsync(Guid memoryId, string category, string content, string? note, CancellationToken cancellationToken = default)
         => (await InvokeAsync(token => _service.UpdateAsync(memoryId, category, content, note, token), cancellationToken).ConfigureAwait(false)).Memory!;
@@ -153,9 +144,6 @@ internal sealed partial class MemoryAppRuntimeGateway :
             _lifetime.Dispose();
         }
     }
-
-    private Task<MemoryProjection> DetailsAsync(Guid memoryId, CancellationToken cancellationToken)
-        => InvokeAsync(token => _service.DetailsAsync(memoryId, token), cancellationToken);
 
     private async Task<MemoryProjection> InvokeAsync(
         Func<CancellationToken, ValueTask<SunderContent>> invoke,

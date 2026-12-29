@@ -84,16 +84,13 @@ public sealed partial class MemoryInspectorViewModel
             return MemorySelectionDetails.Empty;
         }
 
-        var evidenceTask = _memoryInspectorService.ListEvidenceAsync(selection.MemoryId, cancellationToken);
-        var supersedingTask = _memoryInspectorService.GetSupersedingMemoryAsync(selection.MemoryId, cancellationToken);
-        var supersededTask = _memoryInspectorService.ListSupersededMemoriesAsync(selection.MemoryId, cancellationToken);
-        var lineageTask = _memoryInspectorService.ListCorrectionLineageAsync(selection.MemoryId, cancellationToken);
-        await Task.WhenAll(evidenceTask, supersedingTask, supersededTask, lineageTask).ConfigureAwait(false);
-        var current = (await lineageTask.ConfigureAwait(false)).FirstOrDefault(memory => memory.MemoryId == selection.MemoryId
-            && memory.SessionId == selection.Record.SessionId) ?? selection.Record;
+        // An expanded neighbor can be absent from the filtered page. Its lineage excludes the record itself.
+        var details = await _memoryInspectorService.GetDetailsAsync(selection.MemoryId, cancellationToken).ConfigureAwait(false);
+        var current = details.Memory is { } record && record.MemoryId == selection.MemoryId
+            && record.SessionId == selection.Record.SessionId ? record : selection.Record;
         var indexTask = _memoryInspectorService.GetSemanticIndexStatusAsync(current, semanticContext, cancellationToken);
-        var supersedingMemory = await supersedingTask.ConfigureAwait(false);
-        var supersededMemories = await supersededTask.ConfigureAwait(false);
+        var supersedingMemory = details.SupersedingMemory;
+        var supersededMemories = details.SupersededMemories ?? [];
         var supersedingStatusTask = supersedingMemory is null
             ? Task.FromResult<MemorySemanticIndexStatusRecord?>(null)
             : GetSemanticIndexStatusAsync(supersedingMemory, semanticContext, cancellationToken);
@@ -108,7 +105,7 @@ public sealed partial class MemoryInspectorViewModel
         await Task.WhenAll(supersedingStatusTask, supersededItemsTask, indexTask).ConfigureAwait(false);
         return new MemorySelectionDetails(
             new MemoryListItemViewModel(current, await indexTask.ConfigureAwait(false)),
-            (await evidenceTask.ConfigureAwait(false))
+            (details.Evidence ?? [])
                 .Select(item => new MemoryEvidenceItemViewModel(item))
                 .ToArray(),
             supersedingMemory is null
@@ -117,7 +114,7 @@ public sealed partial class MemoryInspectorViewModel
                     supersedingMemory,
                     (await supersedingStatusTask.ConfigureAwait(false))!),
             await supersededItemsTask.ConfigureAwait(false),
-            (await lineageTask.ConfigureAwait(false)).Count);
+            details.CorrectionLineage?.Count ?? 0);
     }
 
     private async Task<MemorySemanticIndexStatusRecord?> GetSemanticIndexStatusAsync(

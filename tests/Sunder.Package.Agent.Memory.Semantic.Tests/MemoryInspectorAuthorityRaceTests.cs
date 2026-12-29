@@ -53,11 +53,14 @@ public sealed class MemoryInspectorAuthorityRaceTests
         var gateway = new DeferredMemoryInspectorGateway([session]) { MemoryRecords = [record] };
         using var model = new MemoryInspectorViewModel(gateway);
         await model.InitializeAsync();
+        Assert.Equal(1, gateway.DetailsReads);
         Assert.Equal(0, model.SelectedTab);
         model.EditContent = "Draft";
         model.SelectedTab = 1;
         gateway.MemoryRecords = [record with { Content = "External" }];
         await model.RefreshCommand.ExecuteAsync(null);
+        Assert.Equal(2, gateway.DetailsReads);
+        Assert.Equal("External", model.SelectedMemory!.Content);
         model.SelectedTab = 0;
         Assert.Equal("Draft", model.EditContent);
         Assert.True(model.IsMemoryDirty);
@@ -100,9 +103,11 @@ public sealed class MemoryInspectorAuthorityRaceTests
         Assert.Contains(model.FilteredMemories, memory => memory.MemoryId == old.MemoryId);
         model.EditContent = "Correction draft";
         model.SelectedTab = 1;
+        gateway.MemoryRecords = [current, old with { Content = "Updated externally" }];
         await model.RefreshCommand.ExecuteAsync(null);
 
         Assert.Equal(old.MemoryId, model.SelectedMemory?.MemoryId);
+        Assert.Equal("Updated externally", model.SelectedMemory?.Content);
         Assert.Contains(model.Graph.Nodes, node => node.MemoryId == old.MemoryId);
         Assert.Equal("Correction draft", model.EditContent);
         Assert.True(model.IsMemoryDirty);
@@ -398,31 +403,23 @@ public sealed class MemoryInspectorAuthorityRaceTests
                 && (includeInactive || memory.State == "Active")
                 && (string.IsNullOrEmpty(searchText) || memory.Content.Contains(searchText, StringComparison.OrdinalIgnoreCase))).ToArray());
 
-        public async Task<IReadOnlyList<StoredMemoryEvidenceRecord>> ListEvidenceAsync(
+        public int DetailsReads { get; private set; }
+
+        public async Task<MemoryProjection> GetDetailsAsync(
             Guid memoryId,
             CancellationToken cancellationToken = default)
         {
+            DetailsReads++;
+            var records = MemoryRecords;
+            var selected = records.FirstOrDefault(memory => memory.MemoryId == memoryId);
+            var next = selected?.SupersededByMemoryId;
             if (DetailsRelease is not null) await DetailsRelease.Task.WaitAsync(cancellationToken);
-            return [];
+            return new(Memory: selected, Evidence: [],
+                SupersedingMemory: records.FirstOrDefault(memory => memory.MemoryId == next),
+                SupersededMemories: records.Where(memory => memory.SupersededByMemoryId == memoryId).ToArray(),
+                CorrectionLineage: records.Where(memory => memory.SupersededByMemoryId == memoryId
+                    || memory.MemoryId == next).ToArray());
         }
-
-        public Task<StoredMemoryRecord?> GetSupersedingMemoryAsync(
-            Guid memoryId,
-            CancellationToken cancellationToken = default)
-            => Task.FromResult(MemoryRecords.FirstOrDefault(memory => memory.MemoryId ==
-                MemoryRecords.FirstOrDefault(selected => selected.MemoryId == memoryId)?.SupersededByMemoryId));
-
-        public Task<IReadOnlyList<StoredMemoryRecord>> ListSupersededMemoriesAsync(
-            Guid memoryId,
-            CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<StoredMemoryRecord>>(MemoryRecords.Where(memory => memory.SupersededByMemoryId == memoryId).ToArray());
-
-        public Task<IReadOnlyList<StoredMemoryRecord>> ListCorrectionLineageAsync(
-            Guid memoryId,
-            CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<StoredMemoryRecord>>(MemoryRecords.Where(memory => memory.MemoryId == memoryId
-                || memory.SupersededByMemoryId == memoryId
-                || memory.MemoryId == MemoryRecords.FirstOrDefault(selected => selected.MemoryId == memoryId)?.SupersededByMemoryId).ToArray());
 
         public async Task<StoredMemoryRecord> UpdateMemoryAsync(
             Guid memoryId,

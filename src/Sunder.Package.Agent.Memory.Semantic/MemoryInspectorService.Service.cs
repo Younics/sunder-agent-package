@@ -36,8 +36,7 @@ public sealed partial class MemoryInspectorService
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["memory.semantic.operation-failed"])]
     public ValueTask<SunderContent> DetailsAsync(Guid memoryId, CancellationToken token = default)
-        => Project(() => new(Evidence: ListEvidence(memoryId), SupersedingMemory: GetSupersedingMemory(memoryId),
-            SupersededMemories: ListSupersededMemories(memoryId), CorrectionLineage: ListCorrectionLineage(memoryId)), token);
+        => Project(() => ReadDetails(memoryId), token);
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["memory.semantic.operation-failed"])]
     public ValueTask<SunderContent> SemanticStateAsync(Guid sessionId, string? profileId, CancellationToken token = default)

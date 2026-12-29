@@ -98,25 +98,17 @@ public sealed partial class MemoryInspectorService(
         CancellationToken cancellationToken)
         => FromResult(ListMemories(sessionId, searchText, includeInactive), cancellationToken);
 
-    Task<IReadOnlyList<StoredMemoryEvidenceRecord>> IMemoryInspectorGateway.ListEvidenceAsync(
+    Task<MemoryProjection> IMemoryInspectorGateway.GetDetailsAsync(
         Guid memoryId,
         CancellationToken cancellationToken)
-        => FromResult(ListEvidence(memoryId), cancellationToken);
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(ReadDetails(memoryId));
+    }
 
-    Task<StoredMemoryRecord?> IMemoryInspectorGateway.GetSupersedingMemoryAsync(
-        Guid memoryId,
-        CancellationToken cancellationToken)
-        => FromResult(GetSupersedingMemory(memoryId), cancellationToken);
-
-    Task<IReadOnlyList<StoredMemoryRecord>> IMemoryInspectorGateway.ListSupersededMemoriesAsync(
-        Guid memoryId,
-        CancellationToken cancellationToken)
-        => FromResult(ListSupersededMemories(memoryId), cancellationToken);
-
-    Task<IReadOnlyList<StoredMemoryRecord>> IMemoryInspectorGateway.ListCorrectionLineageAsync(
-        Guid memoryId,
-        CancellationToken cancellationToken)
-        => FromResult(ListCorrectionLineage(memoryId), cancellationToken);
+    private MemoryProjection ReadDetails(Guid memoryId)
+        => new(Memory: GetMemory(memoryId), Evidence: ListEvidence(memoryId), SupersedingMemory: GetSupersedingMemory(memoryId),
+            SupersededMemories: ListSupersededMemories(memoryId), CorrectionLineage: ListCorrectionLineage(memoryId));
 
     Task<StoredMemoryRecord> IMemoryInspectorGateway.UpdateMemoryAsync(
         Guid memoryId,
