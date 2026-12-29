@@ -152,5 +152,7 @@ public interface IAgentExecutionGateway
 
 internal interface IAgentPresentationInitialization
 {
+    // Only a live observation can identify preferences that are safe to reuse.
+    Task<string?> StartObservationAsync(CancellationToken cancellationToken);
     Task InitializeAsync(CancellationToken cancellationToken = default);
 }

@@ -78,6 +78,10 @@ internal sealed partial class AgentAppRuntimeGateway :
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _cacheLock = new();
     private readonly object _observationLock = new();
+    private readonly TaskCompletionSource _initialReplay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _replayComplete;
+    private bool _unobservedSnapshot;
+    private volatile bool _dashboardRequested;
     private readonly SemaphoreSlim _resnapshotGate = new(1, 1);
     private readonly ConcurrentDictionary<string, Lazy<Task<AgentCatalogProjection>>> _catalogs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<AgentSessionSnapshot>> _workspaceSessions = new(StringComparer.OrdinalIgnoreCase);
@@ -240,9 +244,9 @@ internal sealed partial class AgentAppRuntimeGateway :
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        StartObservingChanges();
-        if (Chat is { UsesOwner: true, CurrentSelection: null })
-            await Chat.LoadPreferencesAsync(cancellationToken).ConfigureAwait(false);
+        var observedRuntime = await StartObservationAsync(cancellationToken).ConfigureAwait(false);
+        if (Chat is { UsesOwner: true })
+            await Chat.LoadPreferencesAsync(cancellationToken, observedRuntime).ConfigureAwait(false);
         _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -774,11 +778,16 @@ internal sealed partial class AgentAppRuntimeGateway :
             catch { /* Presentation listeners cannot break Runtime transport state. */ }
         }
     }
-    private void SetConnectionStateIfCurrent(int generation, AgentRuntimeConnectionState state)
+    private void SetConnectionStateIfCurrent(int generation, AgentRuntimeConnectionState state, bool replayComplete = false)
     {
         lock (_observationLock)
         {
-            if (IsCurrentObservation(generation)) SetConnectionState(state);
+            if (!IsCurrentObservation(generation)) return;
+            if (replayComplete || state == AgentRuntimeConnectionState.Reconnecting)
+                _replayComplete = replayComplete;
+            SetConnectionState(state);
+            if ((replayComplete || state == AgentRuntimeConnectionState.Reconnecting) && IsCurrentObservation(generation))
+                _initialReplay.TrySetResult();
         }
     }
 }

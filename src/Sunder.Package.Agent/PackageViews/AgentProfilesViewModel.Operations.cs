@@ -307,9 +307,16 @@ public sealed partial class AgentProfilesViewModel
                 _profileService.ListInstalledLocalToolsAsync(cancellationToken))
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        while (!await TryRefreshProfileListAsync(cancellationToken).ConfigureAwait(false))
+        while (true)
         {
+            // Only the shared owner observation covers changes before this read.
+            // Independent profile services still need their queued refresh.
+            await _uiDispatcher.InvokeAsync(() =>
+            {
+                if (HasObservedWorkspace) _initializationRefreshPending = false;
+            }).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            if (await TryRefreshProfileListAsync(cancellationToken, initializing: true).ConfigureAwait(false)) break;
         }
         await _currentDetailLoad.WaitAsync(cancellationToken).ConfigureAwait(false);
         var replayPendingRefresh = false;

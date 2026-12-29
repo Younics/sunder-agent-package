@@ -23,6 +23,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private readonly CancellationToken _lifetimeToken;
     private readonly IPresentationDispatcher _uiDispatcher;
     private readonly Task _initialization;
+    private volatile bool _awaitingInitialRead = true;
     private long _appliedPermissionRevision = -1;
     private long _reloadGeneration;
     private bool _disposed;
@@ -230,11 +231,12 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         CancellationToken cancellationToken,
         long reloadGeneration,
         string? statusText,
-        bool automatic = false)
+        bool automatic = false,
+        string? observedRuntime = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_selection is not null)
-            await _selection.LoadPreferencesAsync(cancellationToken).ConfigureAwait(false);
+            await _selection.LoadPreferencesAsync(cancellationToken, observedRuntime).ConfigureAwait(false);
         var projection = _globalPermissionGateway is null
             ? new AgentPermissionProjection(
                 0,
@@ -310,12 +312,13 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         }
     }
 
-    private async Task<bool> TryReloadAsync(CancellationToken cancellationToken = default)
+    private async Task<bool> TryReloadAsync(CancellationToken cancellationToken, string? observedRuntime = null)
     {
         var reloadGeneration = Interlocked.Increment(ref _reloadGeneration);
         try
         {
-            return await ReloadCoreAsync(cancellationToken, reloadGeneration, string.Empty, automatic: true)
+            return await ReloadCoreAsync(cancellationToken, reloadGeneration, string.Empty,
+                    automatic: true, observedRuntime: observedRuntime)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (
@@ -348,11 +351,16 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         var cancellationToken = _lifetimeToken;
         try
         {
+            string? observedRuntime = null;
             if (_permissionService is IAgentPresentationInitialization initialization)
             {
-                await initialization.InitializeAsync(cancellationToken).ConfigureAwait(false);
+                var initialSelection = _selection is { UsesOwner: true, CurrentSelection: null };
+                var runtime = await initialization.StartObservationAsync(cancellationToken).ConfigureAwait(false);
+                if (initialSelection) observedRuntime = runtime;
             }
-            _ = await TryReloadAsync(cancellationToken).ConfigureAwait(false);
+            // This read covers the initial replay. Keep invalidations during the read live.
+            _awaitingInitialRead = false;
+            _ = await TryReloadAsync(cancellationToken, observedRuntime).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (
             cancellationToken.IsCancellationRequested
@@ -372,10 +380,16 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 }
             }).ConfigureAwait(false);
         }
+        finally
+        {
+            _awaitingInitialRead = false;
+        }
     }
 
     private void OnRuntimeConnectionStateChanged(AgentRuntimeConnectionState state)
-        => _tasks.Run(async cancellationToken =>
+    {
+        if (state == AgentRuntimeConnectionState.Connected && _awaitingInitialRead) return;
+        _tasks.Run(async cancellationToken =>
         {
             if (state == AgentRuntimeConnectionState.Connected)
             {
@@ -393,6 +407,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 }).ConfigureAwait(false);
             }
         });
+    }
 
     // A preference change must not reload or discard pending permission edits.
     private void OnSendOnEnterChanged()
@@ -405,7 +420,9 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         }, token));
 
     private void OnGlobalPermissionsInvalidated()
-        => _tasks.Run(async cancellationToken =>
+    {
+        if (_awaitingInitialRead) return;
+        _tasks.Run(async cancellationToken =>
         {
             Interlocked.Increment(ref _reloadGeneration);
             await _uiDispatcher.InvokeAsync(() =>
@@ -418,6 +435,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 .ConfigureAwait(false);
             _ = await TryReloadAsync(cancellationToken).ConfigureAwait(false);
         });
+    }
 
     public void Dispose()
     {

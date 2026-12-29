@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 
 namespace Sunder.Package.Agent.PackageViews;
@@ -72,11 +73,15 @@ public sealed partial class AgentProfilesViewModel
         if (_disposed || id == _workspaceId && _requestedWorkspace == id) return;
         _requestedWorkspace = id;
         Interlocked.Increment(ref _workspaceRevision);
-        _requests.Invalidate(ListRefreshChannel);
+        // Cancelling the list can synchronously apply its replacement. Retire
+        // the old workspace's editor and permissions before that can happen.
+        var refresh = _isInitialized;
+        if (!refresh) _initializationRefreshPending = true;
         if (IsWorkspaceAgent) ShowProfileListFromUserIntent();
         CanCreateHere = false;
         OnPropertyChanged(nameof(CanCreateHere));
-        OnProfileChanged("");
+        _requests.Invalidate(ListRefreshChannel);
+        if (refresh) OnProfileChanged("");
     });
 
     private string? _requestedWorkspace;
@@ -84,10 +89,16 @@ public sealed partial class AgentProfilesViewModel
     private sealed record ProfileList(long Revision, string? Workspace, WorkspaceProfileList Local,
         IReadOnlyList<AgentProfileRecord> Global);
 
-    private async Task<ProfileList> LoadProfilesAsync(CancellationToken token)
+    private bool HasObservedWorkspace => _runtimeAvailability?.IsRuntimeAvailable == true
+        && _profileNotifications is IAgentPresentationInitialization
+        && _selection is { UsesOwner: true } && ReferenceEquals(_selection, _dashboardLoader?.Chat);
+
+    private async Task<ProfileList> LoadProfilesAsync(CancellationToken token, bool initializing = false)
     {
         var revision = Interlocked.Read(ref _workspaceRevision);
-        var id = _selection is null ? null : await _selection.GetSelectedWorkspaceIdAsync(token).ConfigureAwait(false);
+        var observed = initializing && HasObservedWorkspace ? _selection?.CurrentSelection : null;
+        var id = observed is not null ? observed.WorkspaceId
+            : _selection is null ? null : await _selection.GetSelectedWorkspaceIdAsync(token).ConfigureAwait(false);
         var global = await _profileService.ListProfilesAsync(token).ConfigureAwait(false);
         var local = id is null ? new WorkspaceProfileList(false, [])
             : await _profileService.ListWorkspaceProfilesAsync(id, token).ConfigureAwait(false);

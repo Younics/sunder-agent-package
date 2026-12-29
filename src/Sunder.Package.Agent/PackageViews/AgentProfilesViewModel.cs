@@ -650,13 +650,13 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     private async Task RefreshProfileListAsync(CancellationToken cancellationToken)
         => _ = await TryRefreshProfileListAsync(cancellationToken).ConfigureAwait(false);
 
-    private async Task<bool> TryRefreshProfileListAsync(CancellationToken cancellationToken)
+    private async Task<bool> TryRefreshProfileListAsync(CancellationToken cancellationToken, bool initializing = false)
     {
         var request = _requests.Begin(ListRefreshChannel, cancellationToken);
         var applied = false;
         try
         {
-            var profiles = await LoadProfilesAsync(request.CancellationToken).ConfigureAwait(false);
+            var profiles = await LoadProfilesAsync(request.CancellationToken, initializing).ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (_requests.IsCurrent(request))

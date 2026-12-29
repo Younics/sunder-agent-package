@@ -78,12 +78,13 @@ public sealed class AgentChatSelectionStateService
         }
     }
 
-    internal async Task LoadPreferencesAsync(CancellationToken token)
+    internal async Task LoadPreferencesAsync(CancellationToken token, string? observedRuntime = null)
     {
         await _enterPreferenceGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             var before = Volatile.Read(ref _current);
+            if (observedRuntime is not null && before?.RuntimeInstanceId == observedRuntime) return;
             Observe(await _read(new(), token).ConfigureAwait(false), before);
         }
         finally { _enterPreferenceGate.Release(); }
