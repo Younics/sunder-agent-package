@@ -16,6 +16,8 @@ internal static class BuilderProjectDriverOutputs
     private const int MaximumMetadata = 1024 * 1024;
     private const string Manifest = "manifest/sunder-package.json";
     private const string Index = "manifest/content-index.json";
+    private const string BrowserRid = "browser-wasm";
+    private const string BrowserRoot = "payload/app/" + BrowserRid + "/";
 
     internal static string DevelopmentFolder(BuilderProjectInspection project, string configuration)
     {
@@ -57,7 +59,7 @@ internal static class BuilderProjectDriverOutputs
         using var index = BuilderProjectFiles.Json(indexBytes);
         var entries = ValidateIndex(index.RootElement);
         if (!entries.ContainsKey(Manifest)) throw new InvalidDataException("The development output index omits its manifest.");
-        _ = ResolveEntryPoints(targets, entries.Keys);
+        ValidateEntryPoints(targets, entries);
         long total = 0;
         foreach (var (name, evidence) in entries)
         {
@@ -95,23 +97,25 @@ internal static class BuilderProjectDriverOutputs
         var targets = ValidateManifest(manifest.RootElement, project, rid, requireApp: false);
         using var index = BuilderProjectFiles.Json(await ReadEntryAsync(archive.GetEntry(Index), token).ConfigureAwait(false));
         var evidence = ValidateIndex(index.RootElement);
-        var entryPoints = ResolveEntryPoints(targets, evidence.Keys);
+        ValidateEntryPoints(targets, evidence);
         if (!evidence.TryGetValue(Manifest, out var manifestEvidence) || manifestEvidence.Size != manifestBytes.Length ||
             !string.Equals(manifestEvidence.Hash, Convert.ToHexStringLower(SHA256.HashData(manifestBytes)), StringComparison.OrdinalIgnoreCase) ||
-            entryPoints.Any(target => archive.GetEntry(target) is null))
-            throw new InvalidDataException("The package archive is missing its indexed manifest or entry points.");
+            evidence.ContainsKey(Index) || archive.Entries.Count != evidence.Count + 1 ||
+            evidence.Any(file => archive.GetEntry(file.Key)?.Length != file.Value.Size))
+            throw new InvalidDataException("The package archive differs from its indexed manifest or payload.");
     }
 
     private sealed record OutputTarget(string Role, string Rid, string EntryPoint);
 
     private static OutputTarget[] ValidateManifest(JsonElement manifest, BuilderProjectInspection project, string rid, bool requireApp)
     {
-        if (manifest.GetProperty("archiveFormatVersion").GetInt32() != 1 || manifest.GetProperty("manifestVersion").GetInt32() != 1 ||
+        var version = manifest.GetProperty("manifestVersion").GetInt32();
+        if (manifest.GetProperty("archiveFormatVersion").GetInt32() != 1 || version is not (1 or 2) ||
             manifest.GetProperty("id").GetString() != project.PackageId || string.IsNullOrEmpty(manifest.GetProperty("version").GetString()))
             throw new InvalidDataException("Output manifest does not describe the selected canonical Sunder package.");
         var targets = manifest.GetProperty("targets");
-        if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() is < 1 or > 32)
-            throw new InvalidDataException("Output manifest must contain 1–32 targets.");
+        if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() < 1 || targets.GetArrayLength() > (version == 2 ? 13 : 12))
+            throw new InvalidDataException("Output manifest contains an invalid number of targets.");
         if (project.Kind == BuilderProjectKind.Dotnet && project.TargetFramework is not (null or SupportedFramework))
             throw new InvalidDataException($"Package Maker requires a single {SupportedFramework} target.");
         var workerFramework = project.Kind == BuilderProjectKind.Dotnet ? SupportedFramework : "node24";
@@ -125,6 +129,21 @@ internal static class BuilderProjectDriverOutputs
             if (target.Role is not ("app" or "runtime") || target.Rid.Length is < 1 or > 40 ||
                 target.Rid.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '-') || !keys.Add((target.Role, target.Rid)))
                 throw new InvalidDataException("Output manifest contains an invalid or duplicate target key.");
+            if (target.Rid == BrowserRid)
+            {
+                if (version != 2 || target.Role != "app" || item.GetProperty("kind").GetString() != "browser" ||
+                    !item.TryGetProperty("sdkVersion", out var sdk) || sdk.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(sdk.GetString()) ||
+                    target.EntryPoint != "index.html" || item.TryGetProperty("targetFramework", out _) ||
+                    item.TryGetProperty("avaloniaVersion", out _) || item.TryGetProperty("executionRuntime", out _) ||
+                    !item.TryGetProperty("views", out var views) || views.ValueKind != JsonValueKind.Array || views.GetArrayLength() is < 1 or > 32 ||
+                    !item.TryGetProperty("requiredHostCapabilities", out var capabilities) || capabilities.ValueKind != JsonValueKind.Array ||
+                    !capabilities.EnumerateArray().Any(capability => capability.ValueKind == JsonValueKind.String && capability.GetString() == "browser-bridge.v1"))
+                    throw new InvalidDataException("Output manifest contains an invalid Browser presentation.");
+                result[index++] = target;
+                continue;
+            }
+            if (item.TryGetProperty("browserAccess", out _))
+                throw new InvalidDataException("Output manifest contains an invalid native target.");
             // Shell-built output can be applied without evaluating the project.
             var framework = (target.Role, item.GetProperty("kind").GetString()) switch
             {
@@ -139,25 +158,40 @@ internal static class BuilderProjectDriverOutputs
             ValidateRelativePath(target.EntryPoint);
             result[index++] = target;
         }
+        if (version == 2 && (!keys.Contains(("app", BrowserRid)) || !result.Any(t => t.Role == "app" && t.Rid != BrowserRid)))
+            throw new InvalidDataException("A version 2 manifest requires both native and Browser App targets.");
         if (!keys.Contains(("runtime", rid)) || requireApp && !keys.Contains(("app", rid)))
             throw new InvalidDataException($"Output manifest has no complete current-RID ({rid}) development target.");
+        if (version == 2 && result.Any(t => t.Rid is not (BrowserRid or "win-x64" or "win-arm64" or "linux-x64" or "linux-arm64" or "osx-x64" or "osx-arm64")))
+            throw new InvalidDataException("Output manifest contains an invalid platform.");
         return result;
     }
 
-    private static string[] ResolveEntryPoints(IEnumerable<OutputTarget> targets, IEnumerable<string> paths)
+    private static void ValidateEntryPoints(OutputTarget[] targets, IReadOnlyDictionary<string, (long Size, string Hash)> indexed)
     {
-        var indexed = paths.ToHashSet(StringComparer.Ordinal);
-        return targets.Select(target =>
+        var browserFiles = indexed.Where(file => file.Key.StartsWith(BrowserRoot, StringComparison.Ordinal)).ToArray();
+        if (targets.Any(t => t.Rid == BrowserRid) != (browserFiles.Length != 0) || browserFiles.Length > 512 ||
+            browserFiles.Any(file => file.Value.Size > 32L * 1024 * 1024) || browserFiles.Sum(file => file.Value.Size) > 64L * 1024 * 1024)
+            throw new InvalidDataException("The indexed Browser payload is missing, unexpected or oversized.");
+        foreach (var target in targets)
         {
-            // Entry points are logical paths in the canonical v1 payload union, not
-            // archive-root paths. Layers may supply a path once; they never override it.
+            // Only native targets see shared layers. The Host validates the complete
+            // presentation and its access declarations before admission.
+            if (target.Rid == BrowserRid)
+            {
+                var path = BrowserRoot + target.EntryPoint;
+                if (!indexed.TryGetValue(path, out var entry) || entry.Size == 0)
+                    throw new InvalidDataException("The Browser payload requires its own nonempty index.html.");
+                continue;
+            }
             string[] candidates = [$"payload/shared/{target.EntryPoint}", $"payload/{target.Role}/shared/{target.EntryPoint}",
                 $"payload/{target.Role}/{target.Rid}/{target.EntryPoint}"];
-            var matches = candidates.Where(indexed.Contains).ToArray();
-            return matches.Length == 1 ? matches[0] : throw new InvalidDataException(matches.Length == 0
-                ? $"Output entry point '{target.EntryPoint}' does not resolve in target '{target.Role}/{target.Rid}' payload layers."
-                : $"Output entry point '{target.EntryPoint}' is ambiguous across target '{target.Role}/{target.Rid}' payload layers.");
-        }).ToArray();
+            var matches = candidates.Count(indexed.ContainsKey);
+            if (matches != 1)
+                throw new InvalidDataException(matches == 0
+                    ? $"Output entry point '{target.EntryPoint}' does not resolve in target '{target.Role}/{target.Rid}' payload layers."
+                    : $"Output entry point '{target.EntryPoint}' is ambiguous across target '{target.Role}/{target.Rid}' payload layers.");
+        }
     }
 
     private static Dictionary<string, (long Size, string Hash)> ValidateIndex(JsonElement index)

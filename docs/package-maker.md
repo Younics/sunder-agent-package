@@ -106,6 +106,12 @@ loads or reloads a package, including one already loaded. **Retry setup**, archi
 creation, and name edits likewise do not replace a loaded activation. Builds reuse
 unchanged restore and compiler inputs where supported.
 
+For a project with a Browser presentation, Maker accepts a version 2 manifest
+with a native App and a separate `app/browser-wasm` target. The presentation
+needs its own `index.html` under `payload/app/browser-wasm/`. A file in a
+shared layer cannot supply it. The Host still validates the package and
+controls which paired devices can open its views.
+
 **Hotreload Package** requires an existing Maker-owned development session. It
 performs one finite build, stages that exact validated output revision, awaits the
 required App retirement, and verifies the matching applied Runtime/App revision.

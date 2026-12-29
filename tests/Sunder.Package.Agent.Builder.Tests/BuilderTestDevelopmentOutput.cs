@@ -17,7 +17,8 @@ internal static class BuilderTestDevelopmentOutput
     }
 
     internal static async Task WriteFilesAsync(MakerApp.BuilderProjectInspection project, string folder,
-        string workerFramework, string? appFramework = null)
+        string workerFramework, string? appFramework = null, int version = 1, bool browser = false,
+        string? browserHtml = null, bool sharedHtml = false, string? invalidBrowserField = null)
     {
         var rid = MakerApp.BuilderToolchainPlatform.Current.DotnetRid;
         Directory.CreateDirectory(Path.Combine(folder, "manifest"));
@@ -32,9 +33,40 @@ internal static class BuilderTestDevelopmentOutput
             await File.WriteAllTextAsync(Path.Combine(app.FullName, "App.dll"), "inert output fixture");
             targets.Add(new { role = "app", rid, kind = "avalonia", entryPoint = "App.dll", targetFramework = appFramework });
         }
+        if (browser)
+        {
+            var presentation = new Dictionary<string, object?>
+            {
+                ["role"] = "app", ["rid"] = "browser-wasm", ["kind"] = "browser", ["entryPoint"] = "index.html",
+                ["sdkVersion"] = "1.3.0", ["views"] = new[] { new { viewId = "notes", displayName = "Notes", route = "/notes" } },
+                ["requiredHostCapabilities"] = new[] { "browser-bridge.v1" }
+            };
+            if (invalidBrowserField is not null)
+                presentation[invalidBrowserField] = invalidBrowserField switch
+                {
+                    "role" => "runtime",
+                    "kind" => "web",
+                    "entryPoint" => "app.js",
+                    "requiredHostCapabilities" => new[] { "web-bridge.v1" },
+                    _ => null
+                };
+            targets.Add(presentation);
+        }
+        if (browserHtml is not null || sharedHtml)
+        {
+            var presentation = Directory.CreateDirectory(Path.Combine(folder, "payload", "app", "browser-wasm"));
+            await File.WriteAllTextAsync(Path.Combine(presentation.FullName, "app.js"), "// inert fixture");
+            if (browserHtml is not null)
+                await File.WriteAllTextAsync(Path.Combine(presentation.FullName, "index.html"), browserHtml);
+            if (sharedHtml)
+            {
+                var shared = Directory.CreateDirectory(Path.Combine(folder, "payload", "app", "shared"));
+                await File.WriteAllTextAsync(Path.Combine(shared.FullName, "index.html"), "native");
+            }
+        }
         await File.WriteAllTextAsync(Path.Combine(folder, "manifest", "sunder-package.json"), JsonSerializer.Serialize(new
         {
-            archiveFormatVersion = 1, manifestVersion = 1, id = project.PackageId, version = "1.0.0", targets,
+            archiveFormatVersion = 1, manifestVersion = version, id = project.PackageId, version = "1.0.0", targets,
         }));
         var files = Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != "content-index.json")
             .Select(path => new { path = Path.GetRelativePath(folder, path).Replace('\\', '/'), size = new FileInfo(path).Length,
