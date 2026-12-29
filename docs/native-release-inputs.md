@@ -31,6 +31,21 @@ freeze **all** owned baselines before the first native Build. The producer verif
 their frozen/published state; it does not refresh locks or freeze contracts. Keep
 source, locks and tools unchanged during the complete native operation.
 
+Projects with an Avalonia App include a Browser presentation. Install `wasm-tools`
+with the pinned SDK for local builds and source tests. Each standalone build
+produces its own presentation for the current RID. For a distributed build,
+only the first RID in `eng/ci/platforms.json` produces it. The other jobs
+set `SunderPackageBrowser=false` throughout restore, build and testing.
+The composer uses the same RID order to replay the qualified inputs.
+
+The Browser producer records `browserTargetSha256` for the complete target,
+including views and service access. Projects with a separate Browser compilation
+also retain Core's `browserApp` qualification. Only files in
+`payload/app/browser-wasm/` belong to that presentation. Composition checks
+those files against the producer and includes them once in the V2 archive.
+The six native installation plans and their measured footprints exclude the
+Browser projection. Worker-only packages keep manifest V1.
+
 From the Agent repository root:
 
 ```powershell

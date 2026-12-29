@@ -152,7 +152,7 @@ class AgentPipelineTests(unittest.TestCase):
     def test_public_postchecks_require_all_exact_identities_and_current_rid_roles(self):
         provenance = self.provenance()
         rids = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")
-        manifest = dict(version="2.0.0", targets=[dict(role=role, rid=rid, kind="worker" if role == "runtime" else "avalonia",
+        manifest = dict(version="2.0.0", manifestVersion=1, targets=[dict(role=role, rid=rid, kind="worker" if role == "runtime" else "avalonia",
             targetFramework="net11.0", avaloniaVersion=None if role == "runtime" else "12.2.2",
             requiredHostCapabilities=(["core.v1", "worker-framework-selection.v1", "worker-protocol.v2"]
                                       if role == "runtime" else ["core.v1", "app-bridge.v1"]))
@@ -166,6 +166,10 @@ class AgentPipelineTests(unittest.TestCase):
             rid = request["compatibility"]["rid"]
             self.assertEqual({"profiles", "rid"}, set(request["compatibility"]))
             app, worker = request["compatibility"]["profiles"]
+            self.assertTrue(all(p["manifestVersions"] == list(range(1, manifest["manifestVersion"] + 1))
+                                for p in (app, worker)))
+            for package in request["packages"]:
+                self.assertEqual([dict(role=role, rid=rid) for role in ("runtime", "app")], package["desiredTargets"])
             self.assertEqual(("app", "avalonia", [1], ["net11.0"], "12.2.2"),
                 (app["role"], app["kind"], app["sdkMajors"], app["targetFrameworks"], app["avaloniaVersion"]))
             self.assertEqual(["app-bridge.v1", "core.v1"], app["hostCapabilities"])
@@ -184,12 +188,19 @@ class AgentPipelineTests(unittest.TestCase):
             if mutation == "missing-app": items[0]["artifacts"].pop(1)
             if mutation == "duplicate-projection": items[0]["artifacts"].append(items[0]["artifacts"][0])
             if mutation == "foreign-projection": items[0]["artifacts"].append(dict(kind="app", rid="osx-arm64"))
+            if mutation == "browser-projection": items[0]["artifacts"].append(dict(kind="app", rid="browser-wasm"))
             return 200, json.dumps(dict(success=True, errors=[], conflicts=[], items=items)).encode(), False
         with patch.object(pipeline.r, "archive_metadata", return_value=(manifest, {}, "")), patch.object(pipeline.cohort, "http", side_effect=http):
             pipeline.install_plans("/candidate", provenance)
             self.assertEqual(list(rids), [item["compatibility"]["rid"] for item in calls])
+            manifest["manifestVersion"] = 2
+            manifest["targets"].append(dict(role="app", rid="browser-wasm", kind="browser",
+                                            requiredHostCapabilities=["browser-bridge.v1"]))
+            calls.clear()
+            pipeline.install_plans("/candidate", provenance)
+            self.assertEqual(list(rids), [item["compatibility"]["rid"] for item in calls])
             for mutation in ("identity", "missing", "rid", "role", "foreign-target", "duplicate-target", "missing-app",
-                             "duplicate-projection", "foreign-projection"):
+                             "duplicate-projection", "foreign-projection", "browser-projection"):
                 with self.subTest(mutation=mutation), self.assertRaises(ValueError): pipeline.install_plans("/candidate", provenance)
 
 

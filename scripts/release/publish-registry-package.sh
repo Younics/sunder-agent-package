@@ -185,6 +185,10 @@ projection_directory_allowed() {
     [[ "$path" == 'payload/shared' || "$path" == payload/shared/* ]]
     return
   fi
+  if [[ "$rid" == browser-wasm ]]; then
+    [[ "$kind" == app && ( "$path" == payload/app || "$path" == payload/app/browser-wasm || "$path" == payload/app/browser-wasm/* ) ]]
+    return
+  fi
   [[ "$path" == "payload/$kind" \
     || "$path" == "payload/$kind/shared" \
     || "$path" == "payload/$kind/shared/"* \
@@ -292,11 +296,24 @@ if ! jq -e --arg package_id "$package_id" --arg version "$version" '
   type == "object"
   and .id == $package_id
   and .version == $version
+  and .archiveFormatVersion == 1
   and (.targets | type == "array")
+  and (if any(.targets[]; .rid == "browser-wasm") then
+         .manifestVersion == 2 and any(.targets[]; .role == "app" and .rid != "browser-wasm")
+       else .manifestVersion == 1 end)
   and all(.targets[];
     type == "object"
     and ((.role == "runtime") or (.role == "app"))
-    and (.rid | type == "string" and test("^(win|linux|osx)-(x64|arm64)$")))
+    and (if .rid == "browser-wasm" then
+           .role == "app" and .kind == "browser" and .entryPoint == "index.html"
+           and (.sdkVersion | type == "string" and length > 0)
+           and (.views | type == "array" and length >= 1 and length <= 32 and all(.[]; type == "object"))
+           and (.requiredHostCapabilities | type == "array" and index("browser-bridge.v1") != null)
+           and (has("targetFramework") or has("executionRuntime") or has("avaloniaVersion") | not)
+         else
+           .kind != "browser" and (has("browserAccess") | not)
+           and (.rid | type == "string" and test("^(win|linux|osx)-(x64|arm64)$"))
+         end))
   and ([.targets[] | "\(.role)/\(.rid)"] | length == (unique | length))
 ' "$local_manifest_path" >/dev/null; then
   printf "Local canonical manifest does not match package '%s' %s or has invalid target keys.\n" \
@@ -307,6 +324,7 @@ expected_manifest_sha="$(hash_file "$local_manifest_path")"
 expected_manifest_size="$(file_size "$local_manifest_path")"
 if ! jq -e \
   --arg manifest_sha "$expected_manifest_sha" \
+  --slurpfile manifest "$local_manifest_path" \
   --argjson manifest_size "$expected_manifest_size" '
     def portable_path:
       type == "string"
@@ -329,6 +347,17 @@ if ! jq -e \
       and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
       and (.size | type == "number" and floor == . and . >= 0))
     and ([.files[].path] | length == (unique | length))
+    and ("payload/app/browser-wasm/" as $root
+      | [.files[] | select(.path | startswith($root)) | .path |= ltrimstr($root)]
+      | if $manifest[0].manifestVersion == 2 then
+          length <= 512 and any(.[]; .path == "index.html" and .size > 0)
+          and all(.[]; .size <= 33554432 and (.path | length <= 200 and (test("[^A-Za-z0-9._~/-]") | not)
+            and (split("/") | length <= 24 and all(.[]; test("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\.|$)"; "i") | not))))
+          and (map(.size) | add) <= 67108864
+          and (map(.path) as $assets
+            | all($manifest[0].targets[] | select(.rid == "browser-wasm") | .views[] | select(has("icon")) | .icon;
+                type == "string" and (. as $icon | $assets | index($icon) != null)))
+        else length == 0 end)
     and ([.files[] | select(.path == "manifest/sunder-package.json")]
       == [{path: "manifest/sunder-package.json", sha256: $manifest_sha, size: $manifest_size}])
   ' "$local_content_index_path" >/dev/null; then
@@ -461,6 +490,8 @@ inspect_projection_archive() {
     def belongs:
       if $kind == "shared" then
         startswith("payload/shared/")
+      elif $rid == "browser-wasm" then
+        startswith("payload/app/browser-wasm/")
       else
         startswith("payload/" + $kind + "/shared/")
         or startswith("payload/" + $kind + "/" + $rid + "/")
@@ -490,6 +521,8 @@ inspect_projection_archive() {
         | map(select(
           if $kind == "shared" then
             .path | startswith("payload/shared/")
+          elif $rid == "browser-wasm" then
+            .path | startswith("payload/app/browser-wasm/")
           else
             (.path | startswith("payload/" + $kind + "/shared/"))
             or (.path | startswith("payload/" + $kind + "/" + $rid + "/"))
@@ -626,6 +659,7 @@ PY
       type == "object"
       and has("rid")
       and ((.kind == "shared" and .rid == null)
+        or (.kind == "app" and .rid == "browser-wasm")
         or ((.kind == "runtime" or .kind == "app")
           and (.rid | type == "string" and test("^(win|linux|osx)-(x64|arm64)$"))))
       and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))

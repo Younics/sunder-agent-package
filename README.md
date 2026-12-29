@@ -221,7 +221,13 @@ need a Core checkout. For unpublished imports, supply the exact Agent archive
 selected by the contract locks and the matching platform catalog from the
 public Sunder Registry.
 
+The 14 projects with an Avalonia App also build a Browser presentation.
+Install the WebAssembly workload from the repository root using the pinned
+SDK. The [native release guide](docs/native-release-inputs.md) explains how
+the six platform builds share one presentation.
+
 ```sh
+dotnet workload install wasm-tools --skip-manifest-update
 python3 -B scripts/ci/agent_ci.py prepare --work /tmp/agent-public-build \
   --catalog /path/to/selected-catalog.json --candidate /path/to/exact-agent-archive.sunderpkg
 python3 -B scripts/ci/agent_ci.py run --state /tmp/agent-public-build/ci-state.json -- \

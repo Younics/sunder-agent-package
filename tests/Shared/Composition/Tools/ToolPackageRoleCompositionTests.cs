@@ -25,7 +25,9 @@ public sealed partial class ToolPackageRoleCompositionTests
         using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(package.ManifestPath));
         var actual = manifest.RootElement.GetProperty("provides").EnumerateArray()
             .Select(static provider => "rpc-provider:" + provider.GetProperty("providerId").GetString()).ToList();
-        if (manifest.RootElement.GetProperty("targets")[0].GetProperty("requiredHostCapabilities")
+        var worker = Assert.Single(manifest.RootElement.GetProperty("targets").EnumerateArray(),
+            static target => target.GetProperty("role").GetString() == "runtime");
+        if (worker.GetProperty("requiredHostCapabilities")
             .EnumerateArray().Any(static capability => capability.GetString() == "settings.schema.v1"))
         {
             actual.Add("settings-schema");

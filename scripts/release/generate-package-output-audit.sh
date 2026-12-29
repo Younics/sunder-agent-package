@@ -82,7 +82,7 @@ while IFS= read -r package_id; do
   unzip -p "$archive" manifest/content-index.json > "$index"
   jq -e --arg package_id "$package_id" '
     .archiveFormatVersion == 1
-    and .manifestVersion == 1
+    and (.manifestVersion == 1 or .manifestVersion == 2)
     and .id == $package_id
     and (.version | type == "string" and length > 0)
   ' "$manifest" >/dev/null \
@@ -106,9 +106,16 @@ while IFS= read -r package_id; do
     --argjson bytes "$(file_size "$archive")" \
     --argjson files "$(( $(jq '.files | length' "$index") + 1 ))" \
     '{path: $path, sha256: $sha256, files: $files, bytes: $bytes}')"
-  # Validate the complete matrix once. App targets are either absent or present on every RID.
+  # A Browser presentation accompanies a complete native App matrix and is
+  # excluded from each native installed projection below.
   jq -e --argjson rids "$rid_policy" --arg tfm "$target_framework" --argjson runtime "$runtime_requirement" '
-    ([.targets[] | select(.role == "runtime") | .rid] | sort) == ($rids | sort)
+    [.targets[] | select(.rid == "browser-wasm")] as $browser
+    | all(.targets[]; .role == "app" or .role == "runtime")
+    and ($browser | length) == (.manifestVersion - 1)
+    and all($browser[]; .role == "app" and .kind == "browser" and .entryPoint == "index.html"
+      and (.requiredHostCapabilities | index("browser-bridge.v1") != null)
+      and (has("targetFramework") or has("executionRuntime") or has("avaloniaVersion") | not))
+    and ([.targets[] | select(.role == "runtime") | .rid] | sort) == ($rids | sort)
     and all(.targets[] | select(.role == "runtime");
       .kind == "worker"
       and .targetFramework == $tfm
@@ -120,12 +127,12 @@ while IFS= read -r package_id; do
       and all(.requiredHostCapabilities[]; startswith("sdk-baseline-") | not)
       and ([.requiredHostCapabilities[] | select(startswith("worker-protocol."))] == ["worker-protocol.v2"])
       and all(.requiredHostCapabilities[]; . != "rpc.v2" and . != "rpc.v3"))
-    and all(.targets[] | select(.role == "app");
-      .targetFramework == $tfm and (.requiredHostCapabilities | index("worker-framework-selection.v1") == null))
-    and (([.targets[] | select(.role == "app") | .rid] | sort) as $app_rids
-      | ($app_rids == [] or $app_rids == ($rids | sort)))
+    and all(.targets[] | select(.role == "app" and .rid != "browser-wasm");
+      .kind == "avalonia" and .targetFramework == $tfm and (.requiredHostCapabilities | index("worker-framework-selection.v1") == null))
+    and (([.targets[] | select(.role == "app" and .rid != "browser-wasm") | .rid] | sort) as $app_rids
+      | (($app_rids == [] and $browser == []) or $app_rids == ($rids | sort)))
   ' "$manifest" >/dev/null || {
-    printf 'Package output audit found an invalid V1 target matrix for %s.\n' "$package_id" >&2; exit 1
+    printf 'Package output audit found an invalid target matrix for %s.\n' "$package_id" >&2; exit 1
   }
   has_app="$(jq -r 'any(.targets[]; .role == "app")' "$manifest")"
   rid_audits="$work/$package_id.rids.jsonl"

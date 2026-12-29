@@ -342,9 +342,11 @@ class AgentCiTests(unittest.TestCase):
         with patch.object(ci, "PORTABLE_GRAPH_SHA256", ci.inputs.sha(data)), \
              patch.object(ci, "head", return_value=self.source_sha), patch.object(ci.subprocess, "run", side_effect=run) as calls, \
              patch("sys.stdout", new_callable=io.StringIO):
-            for native, raw in ((True, data), (False, data.replace(b"\n", b"\r\n"))):
+            for native, rid in [(True, None), *[(mode, rid) for mode in (True, False) for rid in ci_platforms.RIDS]]:
+                raw = data if native else data.replace(b"\n", b"\r\n")
                 graph.write_bytes(raw)
-                args = argparse.Namespace(source=self.source, work=self.root / f"native-{native}", mode="source",
+                args = argparse.Namespace(source=self.source, work=self.root / f"native-{native}-{rid}", mode="source", rid=rid,
+                                          producer_rid=rid if native else None,
                                           packages=json.dumps([owner]), inputs=None, candidate=[], catalog=self.catalog_path,
                                           native=native, release_leaf=None if native else self.root / "leaf")
                 calls.reset_mock()
@@ -354,6 +356,10 @@ class AgentCiTests(unittest.TestCase):
                 staged = args.work.resolve() / graph.name
                 restore, = [c.args[0] for c in calls.call_args_list if c.args[0][:2] == ["dotnet", "restore"]]
                 self.assertIn("-p:RuntimeIdentifierGraphPath=" + str(staged), restore)
+                disabled = rid in ci_platforms.RIDS[1:]
+                self.assertEqual(disabled, "-p:SunderPackageBrowser=false" in restore)
+                self.assertEqual("false" if disabled else None, state["properties"].get("SunderPackageBrowser"))
+                self.assertEqual("false" if disabled else None, env.get("SunderPackageBrowser"))
                 self.assertEqual(str(staged), env["RuntimeIdentifierGraphPath"])
                 self.assertEqual(data, staged.read_bytes())
                 self.assertEqual(raw, graph.read_bytes())
@@ -545,8 +551,23 @@ class AgentCiTests(unittest.TestCase):
         self.assertEqual(value["native"], value["behavior"])
         self.assertEqual(["self-hosted", "linux", "ARM64"], next(row["runner"] for row in value["native"]["include"] if row["rid"] == "linux-arm64"))
         self.assertTrue(all(row["runner"] == ["self-hosted", "linux", "ARM64"] for row in value["behavior"]["include"] if row["rid"] == "linux-arm64"))
+        self.assertEqual(ci_platforms.RIDS[0], value["native"]["include"][0]["rid"])
         for labels in ('[]', '"ubuntu-latest"', '["linux\\noutput=changed"]'):
             with self.assertRaises(ValueError): ci_platforms.matrices(variables={"SUNDER_AGENT_RUNNER_LINUX_ARM64": labels})
+
+    def test_wasm_workload_is_installed_for_source_and_only_the_browser_producer_at_release(self):
+        github = SCRIPTS.parent / ".github"
+        setup = (github / "actions/setup/action.yml").read_text()
+        self.assertIn("if: inputs.wasm == 'true'", setup)
+        self.assertIn("working-directory: sunder-agent-package\n      run: dotnet workload install wasm-tools --skip-manifest-update", setup)
+        for key, arg in (("ship", "platforms"), ("component", "matrix")):
+            workflow = (github / f"workflows/sunder-package-{key}.yml").read_text()
+            self.assertEqual(1, workflow.count("wasm:"))
+            self.assertIn("wasm: ${{ matrix.rid == fromJSON(inputs." + arg + ").include[0].rid }}", workflow.split("\n  compose:")[0])
+        smoke = (github / "workflows/sunder-package-smoke.yml").read_text()
+        self.assertIn("wasm: 'true'", smoke.split("\n  behavior:")[1])
+        build = (SCRIPTS / "release/build-native-family.ps1").read_text()
+        self.assertIn('"--native", "--producer-rid", $Rid', build)
 
     def test_validation_runs_each_selected_suite_on_each_abi_once(self):
         package = "younics.ai.agent.execution.local"

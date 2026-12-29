@@ -219,8 +219,10 @@ def source_artifacts(state_path):
         native.require(rid in native.RIDS and target.is_absolute(), "Invalid evaluated source-artifact output")
         leaf = target.resolve(strict=True) / "sunder-targets" / rid / "sunder-dev"
         files = native.tree(leaf)
-        manifest = native.validate_manifest(native.read_bytes(leaf / "manifest/sunder-package.json"), package_id, version, [rid])
-        package = dict(packageId=package_id, leaf=dict(hasApp=any(item["role"] == "app" for item in manifest["targets"]), files=list(files.values())))
+        manifest = native.validate_manifest(native.read_bytes(leaf / "manifest/sunder-package.json"), package_id, version, [rid],
+                                            files=files)
+        package = dict(packageId=package_id, leaf=dict(hasApp=any(item["role"] == "app" for item in manifest["targets"]),
+                                                      files=list(files.values()), **native.browser_identity(manifest)))
         (output / (package_id + ".source.json")).write_bytes(native.compact(dict(runtimeIdentifier=rid, **package)) + b"\n")
         archive = output / (package_id + "." + version + ".sunderpkg")
         command = ["dotnet", "msbuild", project, "-t:PackSunderPackage", "-p:RuntimeIdentifier=" + rid,

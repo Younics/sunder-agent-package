@@ -119,7 +119,8 @@ class CurrentContractsTests(unittest.TestCase):
                         usesContracts=[dict(role="runtime", contractId=target, required=False, actions=["discover"], contractVersion=verifier.contract_version(contracts[target], self.expected), abiSha256="b" * 64)],
                         dependsOn=[dict(packageId=verifier.AGENT, versionRange=">=2.0.0 <3.0.0", presence="required")],
                         providerImports=[dict(packageId=verifier.AGENT, contractId=tool)],
-                        targets=[dict(role="runtime", kind="worker", requiredHostCapabilities=self.inventory["capabilities"][package["packageId"]])])
+                        manifestVersion=1, targets=[dict(role="runtime", rid="osx-arm64", kind="worker",
+                                                        requiredHostCapabilities=self.inventory["capabilities"][package["packageId"]])])
         verifier.verify_manifest(manifest, package, self.expected, self.inventory)
         changes = [
             lambda m: m["provides"][0].update(audience="owner"),
@@ -157,9 +158,26 @@ class CurrentContractsTests(unittest.TestCase):
                                                 bundleRefs=[dict(contractId=cid) for cid in sorted(ids) if contracts[cid]["exposure"] == "public"],
                                                 useRefs=[dict(role="runtime", contractId=cid) for cid in sorted(ids) if contracts[cid]["exposure"] == "public"])],
                         providerImports=[dict(packageId=verifier.AGENT, contractId=cid, presence="optional") for cid in package["providers"].values() if contracts[cid]["exposure"] == "public"],
-                        targets=[dict(role=role, kind="avalonia" if role == "app" else "worker",
-                                      requiredHostCapabilities=self.inventory["capabilities"][package["packageId"]]) for role in ("app", "runtime")])
+                        manifestVersion=2, targets=[
+                            dict(role="app", rid="osx-arm64", kind="avalonia", sdkVersion="1.3.0",
+                                 requiredHostCapabilities=["rpc.v1", "rpc.consumer-requirements.v1"]),
+                            dict(role="runtime", rid="osx-arm64", kind="worker",
+                                 requiredHostCapabilities=self.inventory["capabilities"][package["packageId"]]),
+                            dict(role="app", rid="browser-wasm", kind="browser", sdkVersion="1.3.0", entryPoint="index.html",
+                                 views=[dict(viewId=package["packageId"] + ".projects", displayName="Projects",
+                                             route="/" + package["packageId"] + ".projects", defaultPlacement="middle", showInHotbar=True)],
+                                 browserAccess=dict(rpcMethods=[], settings=[]),
+                                 requiredHostCapabilities=["browser-bridge.v1", "core.v1", "rpc.consumer-requirements.v1", "rpc.v1", "views.v1"])])
         verifier.verify_manifest(manifest, package, self.expected, self.inventory)
+        for change in (lambda m: m.update(manifestVersion=1), lambda m: m["targets"].pop(),
+                       lambda m: m["targets"].append(m["targets"][-1]),
+                       lambda m: m["targets"][-1].update(targetFramework="net11.0"),
+                       lambda m: m["targets"][-1]["requiredHostCapabilities"].append("worker-protocol.v2"),
+                       lambda m: m["targets"][0]["requiredHostCapabilities"].remove("rpc.consumer-requirements.v1"),
+                       lambda m: m["targets"][1].update(browserAccess={})):
+            bad = copy.deepcopy(manifest)
+            change(bad)
+            with self.assertRaises(ValueError): verifier.verify_manifest(bad, package, self.expected, self.inventory)
         for section in ("dependsOn", "packageApiImports", "providerImports"):
             with self.subTest(section=section):
                 bad = copy.deepcopy(manifest)

@@ -1,6 +1,9 @@
 name: Agent toolchains
-description: Install Agent's .NET and optional Node toolchain.
+description: Install Agent's .NET SDK and optional WebAssembly and Node toolchains.
 inputs:
+  wasm:
+    description: Build Browser presentations from source.
+    default: 'false'
   node:
     description: Install Agent's Node/npm development toolchain.
     default: 'true'
@@ -30,6 +33,11 @@ runs:
       uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
       with:
         global-json-file: sunder-agent-package/global.json
+    - name: Install the pinned SDK's WebAssembly tools
+      if: inputs.wasm == 'true'
+      shell: bash
+      working-directory: sunder-agent-package
+      run: dotnet workload install wasm-tools --skip-manifest-update
     - name: Install the pinned Node.js toolchain
       id: node
       if: inputs.node == 'true'

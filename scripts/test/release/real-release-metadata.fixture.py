@@ -16,8 +16,10 @@ import sys
 import tempfile
 import zipfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
+sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "release"), str(Path(__file__).resolve().parents[1])]
 import agent_release as release
+import current_source_inputs
+import native_release_inputs as native
 
 
 def main(source, cli):
@@ -46,10 +48,11 @@ def main(source, cli):
                             and receipt["inventory"] == public and receipt["publicInventorySha256"] == inventory_sha,
                             "Release metadata differs from the actual Core Format inspection")
             runtime = [t for t in manifest["targets"] if t["role"] == "runtime"]
-            app = [t for t in manifest["targets"] if t["role"] == "app"]
+            app = [t for t in manifest["targets"] if t["role"] == "app" and t["rid"] != native.BROWSER_RID]
             inspected.append({"packageId": package_id, "publicContractCount": public["publicContractCount"],
                               "packageContentIdentity": public["packageContentIdentity"], "publicInventorySha256": inventory_sha,
                               "workerFiles": [t["entryPoint"] for t in runtime], "appFiles": [t["entryPoint"] for t in app],
+                              "browserFiles": [t["entryPoint"] for t in manifest["targets"] if t["rid"] == native.BROWSER_RID],
                               "sdkVersions": sorted({t["sdkVersion"] for t in runtime})})
         release.require(release.locks(source) == before, "Read-only metadata inspection changed a lock")
         print(release.encoded({"familyArchives": len(family["packages"]), "coreInspections": inspected, "lockSetUnchanged": before}).decode())
@@ -84,7 +87,7 @@ def local_handoff(source, handoff_path):
 
     evidence = {}
     for package in family["packages"]:
-        package_id, project = package["packageId"], Path(package["projectPath"])
+        package_id = package["packageId"]
         row, identity = rows[package_id], reviewed[package["key"]]
         release.require(identity["packageId"] == package_id and identity["projectPath"] == package["projectPath"], "Current package coordinates differ")
         archive = archives / f"{package_id}.{package['version']}.sunderpkg"
@@ -100,34 +103,12 @@ def local_handoff(source, handoff_path):
         pin(qualification_path, row["roleInputsSha256"])
         release.require(release.file_sha(qualification_path) == pinned[qualification_path], "Qualified source-use evidence changed after handoff")
         qualification = release.load(qualification_path)
-        frame = qualification["inputs"]
-        release.require(frame["packageId"] == package_id and frame["packageVersion"] == package["version"]
-                        and frame["project"] == project.relative_to("src").as_posix()
-                        and frame["configuration"] == handoff["configuration"] and frame["runtimeIdentifier"] == handoff["rid"],
-                        "Local source qualification coordinates differ")
-        for field in ("ownedBaseline", "contractLock"):
-            path = release.qualified_owned_baseline(source / "src", frame) if field == "ownedBaseline" else release.source_file(source / "src", frame[field])
-            if path is not None:
-                pin(path, frame[field + "Sha256"])
-        # Authenticate the complete current source frame, including sibling inputs.
-        tree = {item["path"]: item for item in frame["sources"]}
-        for name, item in tree.items():
-            pin(release.source_file(source / "src", name), item["sha256"])
-        pin(release.source_file(source / "src", frame["project"]), tree[frame["project"]]["sha256"])
-        tracked = {item["path"]: item for item in frame["externalInputs"]}
-        for item in frame["items"]:
-            if item["kind"] in ("compile", "resource"):
-                key = item["kind"] + ":" + item["identity"]
-                release.require(key in tracked, "Evaluated local input is absent from qualified external inputs: " + key)
-                pin(release.source_file(source / "src", item["identity"]), tracked[key]["sha256"])
+        current_source_inputs.verify_sources(source, identity, package["version"], qualification,
+                                             handoff["configuration"], handoff["rid"], pin)
         evidence[package_id] = release.source_role_use_evidence(qualification)
         with zipfile.ZipFile(archive) as packed:
-            content = packed.read("manifest/sunder-package.json")
-        qualified_manifest = [item for item in qualification["files"] if item["path"] == "manifest/sunder-package.json"]
-        release.require(len(qualified_manifest) == 1 and qualified_manifest[0]["sha256"] == release.sha(content),
-                        "Archive manifest differs from source-qualified bytes")
-        release.require(manifest["name"] == package["releaseTitle"] and {target["rid"] for target in manifest["targets"]} == {handoff["rid"]},
-                        "Local manifest display/RID differs")
+            release.require(current_source_inputs.verify_archive(packed, qualification) == manifest, "Archive manifest changed")
+        release.require(manifest["name"] == package["releaseTitle"], "Local manifest display name differs")
     release.require(all(release.file_sha(path) == expected for path, expected in pinned.items()), "Local source/evidence bytes differ from qualification")
     verified = release.verify_family(source, archives, registry=None, source_role_uses=evidence)
     release.require(release.locks(source) == before and all(release.file_sha(path) == expected for path, expected in pinned.items()),

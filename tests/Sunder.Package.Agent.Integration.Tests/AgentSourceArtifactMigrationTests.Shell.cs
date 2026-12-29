@@ -40,7 +40,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.True(appUse.GetProperty("required").GetBoolean());
         Assert.All(uses.Except([appUse]), use => { Assert.Equal("runtime", use.GetProperty("role").GetString()); Assert.False(use.GetProperty("required").GetBoolean()); });
         Assert.Equal(3, value.GetProperty("providerImports").GetArrayLength()); Assert.Single(value.GetProperty("packageApiImports").EnumerateArray());
-        Assert.Equal(new[] { "app", "runtime" }, value.GetProperty("targets").EnumerateArray().Select(target => target.GetProperty("role").GetString()).Order());
+        Assert.Equal(new[] { "app", "runtime" }, AgentPackageRepositoryInventory.NativeTargets(value).Select(target => target.GetProperty("role").GetString()).Order());
         Assert.True(!value.TryGetProperty("platformImports", out var platforms) || platforms.GetArrayLength() == 0);
         Assert.Equal("required", Assert.Single(value.GetProperty("dependsOn").EnumerateArray()).GetProperty("presence").GetString());
         await ProjectCanonicalWorker(worker);

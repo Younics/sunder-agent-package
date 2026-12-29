@@ -145,7 +145,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         }, root.GetProperty("usesContracts").EnumerateArray()
             .Select(use => use.GetProperty("role").GetString() + ":" + use.GetProperty("contractId").GetString())
             .Order(StringComparer.Ordinal).ToArray());
-        Assert.Equal(2, root.GetProperty("targets").GetArrayLength());
+        Assert.Equal(2, AgentPackageRepositoryInventory.NativeTargets(root).Length);
         Assert.Contains(archive.Entries, entry => entry.FullName.EndsWith("/Sunder.Package.Agent.dll", StringComparison.Ordinal));
         Assert.Contains(archive.Entries, entry => entry.FullName.EndsWith("/Sunder.Package.Agent.App.dll", StringComparison.Ordinal));
         var appAssembly = Assert.Single(archive.Entries, entry => entry.FullName.EndsWith("/Sunder.Package.Agent.App.dll", StringComparison.Ordinal));

@@ -190,8 +190,11 @@ if (memory)
         new("younics.ai.agent.memory.semantic.inspector", new Dictionary<string, string?>())).AsTask();
     PumpUntil(() => blocked.Started == 7 && blocked.Active == 7);
 }
-if (mcp || skills)
-    if (blocked!.Started != 3 || blocked.Active != 3) throw new Exception("Construction lost its shared observation or per-view initialization.");
+// The blocked Skills subscription must release both initial reads at its
+// observation deadline. MCP's local initialization still starts immediately.
+if (skills) PumpUntil(() => blocked!.Started == 3 && blocked.Active == 3);
+if (mcp && (blocked!.Started != 3 || blocked.Active != 3))
+    throw new Exception("Construction lost its shared observation or per-view initialization. " + blocked.Diagnostic);
 if (skills)
 {
     if (((SkillsStateProbe)skillState!).Queries != 1) throw new Exception("The shared Skills gateway did not replay cleanup exactly once.");

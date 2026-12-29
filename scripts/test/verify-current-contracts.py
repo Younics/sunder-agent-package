@@ -16,8 +16,10 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "release"), str(Path(__file__).resolve().parent)]
 import agent_release as release
+import native_release_inputs as native
+import current_source_inputs
 
 INVENTORY = "compatibility/agent-current-inventory.json"
 RECORDS = "compatibility/agent-current-contracts.json"
@@ -234,16 +236,24 @@ def verify_manifest(manifest, package, expected, inventory):
         refs = platform_imports[0]["providerRefs"]
         require(len(refs) == len(stacks) and {r["providerId"] for r in refs} == stacks, "Platform provider closure differs")
     else: require(not platform_imports, "Unexpected platform import")
-    targets = manifest["targets"]
+    targets = [t for t in manifest["targets"] if t["rid"] != native.BROWSER_RID]
     require(sorted(t["role"] for t in targets) == (["app", "runtime"] if package["hasApp"] else ["runtime"]), "Role topology differs")
-    require(all(t["kind"] == ("worker" if t["role"] == "runtime" else "avalonia") for t in targets), "Role kind differs")
+    require(all(t["kind"] == ("worker" if t["role"] == "runtime" else "avalonia") and "browserAccess" not in t
+                for t in targets), "Role kind or Browser access differs")
     actual_caps = {cap for t in targets for cap in t["requiredHostCapabilities"]}
     expected_caps = set(inventory["capabilities"][package["packageId"]])
     require(actual_caps == expected_caps, f"Capability inventory differs ({package['packageId']}): missing={sorted(expected_caps - actual_caps)}, extra={sorted(actual_caps - expected_caps)}")
+    require(manifest["manifestVersion"] == (2 if package["hasApp"] else 1)
+            and len(manifest["targets"]) == len(targets) + int(package["hasApp"]), "Browser presentation count differs")
+    if package["hasApp"]:
+        browser = native.browser_target(manifest)
+        app = next(t for t in targets if t["role"] == "app")
+        native.check_browser_target(package["packageId"], browser, [app])
+    return targets
 
 
-def qualified_contract_lock(root, frame, package, owner, projection, additions):
-    path = release.source_file(root / "src", frame["contractLock"])
+def qualified_contract_lock(root, frame, package, owner, projection, additions, *, source_root=None):
+    path = release.source_file(source_root or root / "src", frame["contractLock"])
     require(release.file_sha(path) == frame["contractLockSha256"], "Qualified contract lock bytes differ")
     selected = release.load(path)
     reviewed = release.load(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
@@ -335,23 +345,8 @@ def propose(root, evidence_path, expected, inventory):
         archive_path = pin(release.source_file(root, row["archive"]["path"]), row["archive"]["sha256"])
         qualification = release.load(qualification_path)
         frame, plan = qualification["inputs"], qualification["rolePlan"]
-        require(qualification["schemaVersion"] == 1 and qualification["leaf"] == "sunder-dev", "Expected Core role qualification V1")
-        require(frame["packageId"] == package_id and frame["packageVersion"] == package_version(package_id, expected)
-                and frame["project"] == PurePosixPath(package["projectPath"]).relative_to("src").as_posix()
-                and frame["configuration"] == evidence["configuration"] and frame["runtimeIdentifier"] == evidence["rid"]
-                and frame["targetFramework"] == "net11.0", "Qualified source coordinates differ")
-        require(plan["hasApp"] == package["hasApp"] and [r["role"] for r in plan["roles"]] == (["worker", "app"] if package["hasApp"] else ["worker"]), "Qualified roles differ")
-        for item in frame["sources"]:
-            pin(release.source_file(root / "src", item["path"]), item["sha256"])
-        for field in ("ownedBaseline", "contractLock"):
-            path = release.qualified_owned_baseline(root / "src", frame) if field == "ownedBaseline" else release.source_file(root / "src", frame[field])
-            if path is not None: pin(path, frame[field + "Sha256"])
-        tracked = index(frame["externalInputs"], "path")
-        for item in frame["items"]:
-            if item["kind"] in ("compile", "resource"):
-                key = item["kind"] + ":" + item["identity"]
-                require(key in tracked, "Evaluated source/resource lacks qualification")
-                pin(release.source_file(root / "src", item["identity"]), tracked[key]["sha256"])
+        source_root = current_source_inputs.verify_sources(root, package, package_version(package_id, expected), qualification,
+                                                          evidence["configuration"], evidence["rid"], pin)
         source_uses = release.source_role_use_evidence(qualification)
         receipt = release.decode(plan["roles"][0]["receipt"].encode())
         emitted = index(receipt["contracts"], "contractKey")
@@ -377,22 +372,17 @@ def propose(root, evidence_path, expected, inventory):
                 require(release.sha(b"sunder.rpc.abi.v1\0" + current["canonicalAbiProjection"].encode()) == record["abiSha256"], "Owned ABI digest differs")
             records.append(record)
         manifest = owner_manifest if package_id == AGENT else release.archive_metadata(archive_path)[0]
-        verify_manifest(manifest, package, expected, inventory)
-        require({t["rid"] for t in manifest["targets"]} == {evidence["rid"]}, "Qualified artifact RID differs")
+        targets = verify_manifest(manifest, package, expected, inventory)
+        require({t["rid"] for t in targets} == {evidence["rid"]} and evidence["rid"] in native.RIDS, "Qualified artifact RID differs")
         pin(release.source_file(root, (PurePosixPath(package["projectPath"]).parent / "sunder-contracts.lock.json").as_posix()))
-        locked = qualified_contract_lock(root, frame, package, owner, projection, additions)
+        locked = qualified_contract_lock(root, frame, package, owner, projection, additions, source_root=source_root)
         imports = index(manifest.get("packageArtifactImports", []), "packageId")
         require(imports.keys() == locked["packageArtifacts"].keys()
                 and all(imports[key][field] == value for key in imports for field, value in owner.items()),
                 "Archive does not select the exact qualified owner")
         release.verify_consumer_projection(locked, manifest, role_uses=source_uses["roleUses"])
         with zipfile.ZipFile(archive_path) as archive:
-            qualified_files = index(qualification["files"], "path")
-            names = [i.filename for i in archive.infolist() if not i.is_dir()]
-            require(len(names) == len(set(names)) and set(names) == qualified_files.keys(), "Qualified/archive file closure differs")
-            for name in names:
-                raw = archive.read(name)
-                require(len(raw) == qualified_files[name]["bytes"] and release.sha(raw) == qualified_files[name]["sha256"], "Qualified archive bytes differ")
+            require(current_source_inputs.verify_archive(archive, qualification) == manifest, "Archive manifest changed")
             by_id = index(list(emitted.values()), "contractId")
             for bundle in manifest["contractBundles"]:
                 snapshot = by_id[bundle["contractId"]]

@@ -204,7 +204,7 @@ public sealed class SkillsWorkerTopologyTests
         Assert.True(File.Exists(manifestPath), $"Composed manifest was not found: {manifestPath}");
         using var document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
         var root = document.RootElement;
-        var targets = root.GetProperty("targets").EnumerateArray().ToArray();
+        var targets = AgentPackageRepositoryInventory.NativeTargets(root);
         var app = Assert.Single(targets, static target => target.GetProperty("role").GetString() == "app");
         var worker = Assert.Single(targets, static target => target.GetProperty("role").GetString() == "runtime");
 

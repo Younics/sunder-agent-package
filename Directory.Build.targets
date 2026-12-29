@@ -1,4 +1,9 @@
 <Project>
+  <!-- Ordinary builds include the presentation for the current platform.
+       Distributed release builds disable it on the other five native jobs. -->
+  <PropertyGroup Condition="'$(SunderPackageProject)' == 'true' and '$(SunderSdkAvaloniaReference)' == 'true'">
+    <SunderPackageBrowser Condition="'$(SunderPackageBrowser)' == ''">true</SunderPackageBrowser>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' == 'true' and '$(SunderPackageProject)' == 'true'">
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>

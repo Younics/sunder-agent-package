@@ -47,6 +47,7 @@ jobs:
       - uses: ./sunder-agent-package/.github/actions/setup
         with:
           node: 'false'
+          wasm: ${{ matrix.rid == fromJSON(inputs.matrix).include[0].rid }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.bootstrap && 'agent-prepared-dependencies' || 'agent-dependency-inputs' }}
