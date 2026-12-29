@@ -244,9 +244,9 @@ internal sealed partial class AgentAppRuntimeGateway :
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        var observedRuntime = await StartObservationAsync(cancellationToken).ConfigureAwait(false);
-        if (Chat is { UsesOwner: true })
-            await Chat.LoadPreferencesAsync(cancellationToken, observedRuntime).ConfigureAwait(false);
+        await StartObservationAsync(cancellationToken).ConfigureAwait(false);
+        if (Chat is { UsesOwner: true } chat)
+            await chat.LoadPreferencesAsync(cancellationToken, this).ConfigureAwait(false);
         _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
     }
 

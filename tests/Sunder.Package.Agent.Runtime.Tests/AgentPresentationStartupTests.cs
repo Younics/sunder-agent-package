@@ -61,12 +61,14 @@ public sealed class AgentPresentationStartupTests
         var initializing = gateway.InitializeAsync();
         await client.Replaying.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("old", selection.CurrentSelection?.WorkspaceId);
+        Assert.Null(gateway.ObservedRuntimeFor(selection));
 
         await initializing.WaitAsync(TimeSpan.FromSeconds(6));
 
         Assert.Equal("first", selection.CurrentSelection?.WorkspaceId);
         Assert.Equal(1, client.PreferenceReads);
         Assert.Equal(1, client.Subscriptions);
+        Assert.Null(gateway.ObservedRuntimeFor(selection));
     }
 
     [Fact]
@@ -90,6 +92,30 @@ public sealed class AgentPresentationStartupTests
         Assert.Equal(("replacement", 2), await connected.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(2, client.PreferenceReads);
         Assert.Equal(1, client.Subscriptions);
+        Assert.Equal("new", gateway.ObservedRuntimeFor(selection));
+        Assert.Null(gateway.ObservedRuntimeFor(new(client)));
+    }
+
+    [Fact]
+    public async Task QueuedPreferenceReadRechecksTheSubscriptionAfterAnEarlierRead()
+    {
+        var client = new StartupClient { PauseFirstPreferenceRead = true };
+        var selection = new AgentChatSelectionStateService(client);
+        await using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
+        client.FinishReplay.SetResult();
+        await gateway.StartObservationAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("owner", gateway.ObservedRuntimeFor(selection));
+
+        var earlier = selection.LoadPreferencesAsync(default);
+        await client.PreferenceStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var queued = selection.LoadPreferencesAsync(default, gateway);
+        Assert.False(queued.IsCompleted);
+        await gateway.DisposeAsync();
+        client.ReleasePreference.SetResult();
+        await Task.WhenAll(earlier, queued).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, client.PreferenceReads);
+        Assert.Equal("changed", selection.CurrentSelection?.WorkspaceId);
     }
 
     [Fact]
@@ -130,6 +156,9 @@ public sealed class AgentPresentationStartupTests
         Assert.Equal(changeDuringList ? ["first", "second"] : new[] { "first" }, client.Workspaces.ToArray());
         Assert.Equal(1, client.PreferenceReads);
         Assert.Equal(1, client.DashboardReads);
+        Assert.Equal(0, client.CatalogReads);
+        await gateway.ListInstalledLocalToolsAsync();
+        Assert.Equal(1, client.CatalogReads);
     }
 
     [Fact]
@@ -200,6 +229,7 @@ public sealed class AgentPresentationStartupTests
         Assert.False(view.IsUnrestrictedModeEnabled);
         Assert.Equal(0, client.DashboardReads);
         Assert.Equal(1, client.Subscriptions);
+        Assert.Equal(1, client.PreferenceReads);
     }
 
     private sealed class InlineDispatcher : IPresentationDispatcher
@@ -210,11 +240,12 @@ public sealed class AgentPresentationStartupTests
 
     private sealed class StartupClient : OwnerServiceStub
     {
-        public int DashboardReads, PreferenceReads, PermissionReads, Subscriptions;
+        public int DashboardReads, CatalogReads, PreferenceReads, PermissionReads, Subscriptions;
         private AgentChatPreferences _preferences = new("owner", 0, new(null, "first", null), false);
         public int? ResetRevision { get; init; }
         public bool DelaySubscription { get; init; }
         public bool ReplayOldSelection { get; init; }
+        public bool PauseFirstPreferenceRead { get; init; }
         public bool PausePermissionRead { get; init; }
         public bool PauseList { get; init; }
         public bool ChangeProfile { get; init; }
@@ -223,6 +254,8 @@ public sealed class AgentPresentationStartupTests
         public TaskCompletionSource FinishReplay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ListStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseList { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource PreferenceStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleasePreference { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource PermissionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleasePermission { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ChangeDuringList { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -247,8 +280,13 @@ public sealed class AgentPresentationStartupTests
                     result = new AgentDashboardProjection(3, [], [], []);
                     break;
                 case AgentChatPreferencesRequest:
-                    Interlocked.Increment(ref PreferenceReads);
                     result = _preferences;
+                    if (Interlocked.Increment(ref PreferenceReads) == 1 && PauseFirstPreferenceRead)
+                    {
+                        PreferenceStarted.SetResult();
+                        await ReleasePreference.Task.WaitAsync(cancellationToken);
+                        _preferences = new("owner", 1, new(null, "changed", null), false);
+                    }
                     break;
                 case AgentPermissionCommand:
                     var initial = Interlocked.Increment(ref PermissionReads) == 1;
@@ -261,6 +299,7 @@ public sealed class AgentPresentationStartupTests
                         new(Guid.Empty, initial), [], [], []);
                     break;
                 case AgentCatalogRequest:
+                    Interlocked.Increment(ref CatalogReads);
                     result = RuntimeSnapshotFixture.CreateProfileDashboardFixture(3).Catalog;
                     break;
                 default:

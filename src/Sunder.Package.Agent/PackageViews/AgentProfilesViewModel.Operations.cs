@@ -302,10 +302,17 @@ public sealed partial class AgentProfilesViewModel
         var initializationTask = _profileNotifications is IAgentPresentationInitialization initialization
             ? initialization.InitializeAsync(cancellationToken)
             : Task.CompletedTask;
-        await PresentationWait.WhenAllAsync(cancellationToken,
-                initializationTask,
-                _profileService.ListInstalledLocalToolsAsync(cancellationToken))
-            .ConfigureAwait(false);
+        // The owner dashboard supplies the list. Only the editor needs the
+        // catalog, and a replay can invalidate a speculative catalog read.
+        // Independent profile services still need their own readiness check.
+        if (_profileNotifications is IAgentPresentationInitialization
+            && ReferenceEquals(_profileService, _profileNotifications))
+            await initializationTask.WaitAndObserveAsync(cancellationToken).ConfigureAwait(false);
+        else
+            await PresentationWait.WhenAllAsync(cancellationToken,
+                    initializationTask,
+                    _profileService.ListInstalledLocalToolsAsync(cancellationToken))
+                .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         while (true)
         {

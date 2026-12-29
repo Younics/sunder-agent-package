@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 
@@ -14,12 +15,12 @@ internal sealed partial class AgentAppRuntimeGateway
         Recovery,
     }
 
-    public async Task<string?> StartObservationAsync(CancellationToken cancellationToken)
+    public async Task StartObservationAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfUnavailable();
         StartObservingChanges();
-        if (_selectionState is not { UsesOwner: true }) return null;
+        if (_selectionState is not { UsesOwner: true }) return;
 
         // The owner registers the subscriber before replay. A dashboard read
         // during replay can be invalidated by every earlier profile or workspace.
@@ -36,12 +37,17 @@ internal sealed partial class AgentAppRuntimeGateway
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfUnavailable();
+    }
+
+    public string? ObservedRuntimeFor(AgentChatSelectionStateService selection)
+    {
         lock (_observationLock)
         {
-            ThrowIfUnavailable();
             // A timeout in the middle of replay must read the current preferences,
             // even when an older event already supplied the correct instance ID.
-            return _replayComplete && _observationCancellation is not null && IsRuntimeAvailable
+            return !_disposed && _replayComplete && _observationCancellation is not null && IsRuntimeAvailable
+                && selection is { UsesOwner: true } && ReferenceEquals(selection, _selectionState)
                 ? _runtimeInstanceId : null;
         }
     }

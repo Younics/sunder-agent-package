@@ -232,11 +232,11 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         long reloadGeneration,
         string? statusText,
         bool automatic = false,
-        string? observedRuntime = null)
+        IAgentPresentationInitialization? observation = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_selection is not null)
-            await _selection.LoadPreferencesAsync(cancellationToken, observedRuntime).ConfigureAwait(false);
+            await _selection.LoadPreferencesAsync(cancellationToken, observation).ConfigureAwait(false);
         var projection = _globalPermissionGateway is null
             ? new AgentPermissionProjection(
                 0,
@@ -312,13 +312,15 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         }
     }
 
-    private async Task<bool> TryReloadAsync(CancellationToken cancellationToken, string? observedRuntime = null)
+    // Automatic refreshes share the subscription that delivers preference
+    // changes. Explicit Save and recovery always read the owner via ReloadAsync.
+    private async Task<bool> TryReloadAsync(CancellationToken cancellationToken, bool allowReuse = true)
     {
         var reloadGeneration = Interlocked.Increment(ref _reloadGeneration);
         try
         {
             return await ReloadCoreAsync(cancellationToken, reloadGeneration, string.Empty,
-                    automatic: true, observedRuntime: observedRuntime)
+                    automatic: true, observation: allowReuse ? _permissionService as IAgentPresentationInitialization : null)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (
@@ -351,16 +353,12 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         var cancellationToken = _lifetimeToken;
         try
         {
-            string? observedRuntime = null;
+            var initialSelection = _selection is { UsesOwner: true, CurrentSelection: null };
             if (_permissionService is IAgentPresentationInitialization initialization)
-            {
-                var initialSelection = _selection is { UsesOwner: true, CurrentSelection: null };
-                var runtime = await initialization.StartObservationAsync(cancellationToken).ConfigureAwait(false);
-                if (initialSelection) observedRuntime = runtime;
-            }
+                await initialization.StartObservationAsync(cancellationToken).ConfigureAwait(false);
             // This read covers the initial replay. Keep invalidations during the read live.
             _awaitingInitialRead = false;
-            _ = await TryReloadAsync(cancellationToken, observedRuntime).ConfigureAwait(false);
+            _ = await TryReloadAsync(cancellationToken, allowReuse: initialSelection).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (
             cancellationToken.IsCancellationRequested

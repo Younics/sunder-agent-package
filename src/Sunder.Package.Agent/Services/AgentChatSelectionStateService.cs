@@ -78,13 +78,15 @@ public sealed class AgentChatSelectionStateService
         }
     }
 
-    internal async Task LoadPreferencesAsync(CancellationToken token, string? observedRuntime = null)
+    internal async Task LoadPreferencesAsync(CancellationToken token, IAgentPresentationInitialization? observation = null)
     {
         await _enterPreferenceGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            token.ThrowIfCancellationRequested();
+            // A queued read can outlive the subscription while a save is in flight.
             var before = Volatile.Read(ref _current);
-            if (observedRuntime is not null && before?.RuntimeInstanceId == observedRuntime) return;
+            if (observation?.ObservedRuntimeFor(this) is { } runtime && before?.RuntimeInstanceId == runtime) return;
             Observe(await _read(new(), token).ConfigureAwait(false), before);
         }
         finally { _enterPreferenceGate.Release(); }
