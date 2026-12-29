@@ -229,6 +229,61 @@ public sealed class SubagentRuntimeChangeTests
         Assert.Equal(SubagentChangeKind.ResnapshotRequired, reset.Kind);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AppGateway_InitialResetIsCoveredByFirstEditorAndSessionReads(bool replay)
+    {
+        var client = new InitialResetClient(replay);
+        await using var gateway = new SubagentAppRuntimeGateway(client);
+        using var editor = new SubagentsViewModel(gateway);
+        using var sessions = new SubsessionsViewModel(gateway, gateway, gateway, gateway);
+        var editorLoad = editor.InitializeAsync();
+        var sessionsLoad = sessions.InitializeAsync();
+        await client.Subscribed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var cancelled = new CancellationTokenSource();
+        var waiter = gateway.InitializeAsync(cancelled.Token);
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+        Assert.Equal((0, 0), (client.EditorReads, client.SessionReads));
+
+        client.Reset.TrySetResult();
+        if (replay)
+        {
+            await client.ReplaySent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(gateway.InitializeAsync().IsCompleted);
+            Assert.Equal((0, 0), (client.EditorReads, client.SessionReads));
+            client.Connect.TrySetResult();
+        }
+        await Task.WhenAll(editorLoad, sessionsLoad).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(gateway.IsOwnerStreamAvailable);
+        Assert.False(sessions.HasLoadError);
+        Assert.Equal((1, 1), (client.EditorReads, client.SessionReads));
+
+        client.LiveChange.TrySetResult();
+        await client.Refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal((2, 2), (client.EditorReads, client.SessionReads));
+    }
+
+    [Fact]
+    public async Task AppGateway_LateConnectionAfterTimeoutInvalidatesUnobservedSnapshot()
+    {
+        var client = new InitialResetClient(replay: false, empty: true);
+        await using var gateway = new SubagentAppRuntimeGateway(client);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.ResnapshotRequired += () => changed.TrySetResult();
+
+        await gateway.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(gateway.IsOwnerStreamAvailable);
+        await gateway.ListSessionsAsync();
+        Assert.Equal(1, client.SessionReads);
+        client.Reset.TrySetResult();
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(gateway.IsOwnerStreamAvailable);
+        await gateway.ListSessionsAsync();
+        Assert.Equal(2, client.SessionReads);
+    }
+
     [Fact]
     public async Task AppGateway_ReconnectsFromLastRevisionAndNewRuntimeRequiresResnapshot()
     {
@@ -563,6 +618,58 @@ public sealed class SubagentRuntimeChangeTests
 
         private static ValueTask<SunderContent> Unavailable()
             => ValueTask.FromException<SunderContent>(new NotSupportedException());
+    }
+
+    private sealed class InitialResetClient(bool replay, bool empty = false) : SubagentManagementClientStub
+    {
+        internal TaskCompletionSource Subscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Reset { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReplaySent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Connect { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource LiveChange { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Refreshed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int EditorReads;
+        internal int SessionReads;
+
+        public override async IAsyncEnumerable<SunderContent> ChangesAsync(
+            long afterRevision,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Subscribed.TrySetResult();
+            await Reset.Task.WaitAsync(cancellationToken);
+            var revision = empty ? 0 : replay ? 2 : 20;
+            if (replay)
+            {
+                yield return Content(new SubagentChanged(1, SubagentChangeKind.ResnapshotRequired, RuntimeInstanceId: "test"));
+                yield return Content(new SubagentChanged(2, SubagentChangeKind.Session, SessionId: Guid.NewGuid(), RuntimeInstanceId: "test"));
+                ReplaySent.TrySetResult();
+                await Connect.Task.WaitAsync(cancellationToken);
+            }
+            var kind = replay || empty ? SubagentChangeKind.Connected : SubagentChangeKind.ResnapshotRequired;
+            yield return Content(new SubagentChanged(revision, kind, RuntimeInstanceId: "test"));
+            await LiveChange.Task.WaitAsync(cancellationToken);
+            yield return Content(new SubagentChanged(revision + 1, SubagentChangeKind.ResnapshotRequired, RuntimeInstanceId: "test"));
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        public override ValueTask<SunderContent> ManagementAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref EditorReads);
+            return Reply();
+        }
+
+        public override ValueTask<SunderContent> RuntimeCatalogAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref SessionReads);
+            return Reply();
+        }
+
+        private ValueTask<SunderContent> Reply()
+        {
+            if (Volatile.Read(ref EditorReads) >= 2 && Volatile.Read(ref SessionReads) >= 2)
+                Refreshed.TrySetResult();
+            return ValueTask.FromResult(Content(new SubagentProjection(Subagents: [], Sessions: [])));
+        }
     }
 
     private sealed class ReconnectingSubagentRuntimeClient : SubagentManagementClientStub

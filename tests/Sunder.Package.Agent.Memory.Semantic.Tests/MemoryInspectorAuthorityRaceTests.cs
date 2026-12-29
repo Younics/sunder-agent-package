@@ -224,6 +224,22 @@ public sealed class MemoryInspectorAuthorityRaceTests
     }
 
     [Fact]
+    public async Task SubscriptionResetBeforeReads_IsCoveredByTheInitialSnapshot()
+    {
+        var current = Session("Current");
+        var gateway = new DeferredMemoryInspectorGateway([current]) { ResetOnSubscribe = true };
+        using var viewModel = new MemoryInspectorViewModel(gateway);
+
+        await viewModel.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(1, gateway.SessionListCallCount);
+        Assert.Equal(1, gateway.WorkerStatusCallCount);
+        Assert.Equal(1, gateway.MetricsCallCount);
+        Assert.Equal(current.SessionId, Assert.Single(viewModel.Sessions).SessionId);
+        Assert.Equal("worker", viewModel.SemanticWorkerStatusText);
+    }
+
+    [Fact]
     public async Task EventsDuringInitialization_ReplaySessionAndWorkerRefreshes()
     {
         var stale = Session("Stale");
@@ -318,7 +334,10 @@ public sealed class MemoryInspectorAuthorityRaceTests
         private SemanticMemoryWorkerStatusRecord _workerStatus = WorkerStatus("worker");
         private int _sessionListCallCount;
         private int _workerStatusCallCount;
+        private int _metricsCallCount;
 
+        public bool ResetOnSubscribe { get; init; }
+        public int MetricsCallCount => Volatile.Read(ref _metricsCallCount);
         public int SessionListCallCount => Volatile.Read(ref _sessionListCallCount);
 
         public int WorkerStatusCallCount => Volatile.Read(ref _workerStatusCallCount);
@@ -335,7 +354,10 @@ public sealed class MemoryInspectorAuthorityRaceTests
         public event Action? ResetRequired;
 
         public Task InitializeAsync(CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        {
+            if (ResetOnSubscribe) RaiseResetRequired();
+            return Task.CompletedTask;
+        }
 
         public DeferredResult<IReadOnlyList<AgentSessionRecord>> DeferNextSessionList()
         {
@@ -495,7 +517,10 @@ public sealed class MemoryInspectorAuthorityRaceTests
 
         public Task<SemanticMemoryMetricsSnapshot> GetMetricsSnapshotAsync(
             CancellationToken cancellationToken = default)
-            => Task.FromResult(new SemanticMemoryMetricsSnapshot(0, 0, 0, 0, 0, 0));
+        {
+            Interlocked.Increment(ref _metricsCallCount);
+            return Task.FromResult(new SemanticMemoryMetricsSnapshot(0, 0, 0, 0, 0, 0));
+        }
 
         private static SemanticMemoryWorkerStatusRecord WorkerStatus(string statusText)
             => new(

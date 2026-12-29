@@ -15,6 +15,7 @@ internal sealed class OwnerStreamObserver
     private readonly Action<Exception, TimeSpan>? _retrying;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitter;
+    private readonly TaskCompletionSource _initialObservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _isAvailable;
 
     internal OwnerStreamObserver(Action<Exception, TimeSpan>? retrying = null)
@@ -39,6 +40,24 @@ internal sealed class OwnerStreamObserver
 
     internal event Action<bool>? AvailabilityChanged;
 
+    // Each protocol decides when its initial notifications have been delivered.
+    // Availability alone does not mean the Worker has finished replaying changes.
+    internal bool TryCompleteInitialObservation() => _initialObservation.TrySetResult();
+
+    internal async Task WaitForInitialObservationAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _initialObservation.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // The first read can proceed. A late connection must refresh that snapshot.
+            TryCompleteInitialObservation();
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
     internal async Task RunAsync(
         Func<Action, CancellationToken, Task> observeOnceAsync,
         CancellationToken cancellationToken)
@@ -61,6 +80,8 @@ internal sealed class OwnerStreamObserver
                 }
 
                 SetAvailability(false);
+                // Release initial reads before retry backoff, including on a clean stream exit.
+                TryCompleteInitialObservation();
                 if (cancellationToken.IsCancellationRequested) return;
 
                 // Quit can close App admission well before this gateway is disposed.
@@ -107,6 +128,7 @@ internal sealed class OwnerStreamObserver
         finally
         {
             SetAvailability(false);
+            TryCompleteInitialObservation();
         }
     }
 

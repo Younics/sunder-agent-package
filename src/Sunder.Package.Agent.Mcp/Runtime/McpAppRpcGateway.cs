@@ -62,6 +62,9 @@ internal sealed partial class McpAppRuntimeGateway :
 
     internal Task ObservationTask => _observationTask;
 
+    public Task WaitForInitialCatalogAsync(CancellationToken cancellationToken)
+        => _observer.WaitForInitialObservationAsync(cancellationToken);
+
     public async Task<IReadOnlyList<McpServerSummary>> ListAsync(
         CancellationToken cancellationToken = default)
     {
@@ -210,6 +213,7 @@ internal sealed partial class McpAppRuntimeGateway :
         CancellationToken cancellationToken)
     {
         var connected = false;
+        var serversObserved = false;
         await foreach (var change in _client.ChangesAsync(cancellationToken))
         {
             if (!connected)
@@ -221,9 +225,12 @@ internal sealed partial class McpAppRuntimeGateway :
             {
                 case McpChangeKind.Servers:
                     ServersChanged?.Invoke();
+                    serversObserved = true;
                     break;
                 case McpChangeKind.Status:
                     StatusChanged?.Invoke();
+                    // The Worker subscribes to both sources, then emits Servers followed by Status.
+                    if (serversObserved) _observer.TryCompleteInitialObservation();
                     break;
                 default:
                     throw new InvalidDataException("The MCP Runtime returned a malformed change event.");
@@ -260,6 +267,7 @@ internal sealed partial class McpAppRuntimeGateway :
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
+            _observer.TryCompleteInitialObservation();
             _lifetime.Cancel();
         }
     }

@@ -56,7 +56,13 @@ internal sealed partial class MemoryAppRuntimeGateway :
         {
             _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
         }
-        return Task.CompletedTask;
+        return WaitForInitialObservationAsync(cancellationToken);
+    }
+
+    private async Task WaitForInitialObservationAsync(CancellationToken cancellationToken)
+    {
+        await _observer.WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
     }
 
     public async Task<IReadOnlyList<AgentSessionRecord>> ListSessionsAsync(CancellationToken cancellationToken = default)
@@ -133,6 +139,7 @@ internal sealed partial class MemoryAppRuntimeGateway :
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
+            _observer.TryCompleteInitialObservation();
             _lifetime.Cancel();
         }
     }
@@ -182,6 +189,7 @@ internal sealed partial class MemoryAppRuntimeGateway :
                 default:
                     throw new InvalidDataException("The Semantic Memory Runtime returned a malformed change event.");
             }
+            _observer.TryCompleteInitialObservation();
         }
     }
 

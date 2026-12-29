@@ -7,6 +7,7 @@ namespace Sunder.Package.Agent.Mcp.Runtime;
 internal interface IMcpManagementGateway
 {
     bool IsPaired => false;
+    Task WaitForInitialCatalogAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     event Action? ServersChanged;
     event Action? StatusChanged;
     IReadOnlyList<McpCatalogDiagnostic> Diagnostics { get; }

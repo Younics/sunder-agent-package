@@ -9,6 +9,14 @@ public sealed partial class MemoryInspectorViewModel
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
         await _memoryInspectorService.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        // The upcoming reads cover subscription notifications already delivered to the UI.
+        // Keep replaying any changes that arrive while the reads are in flight.
+        await _uiDispatcher.InvokeAsync(() =>
+        {
+            _initializationSessionRefreshPending = false;
+            _initializationWorkerRefreshPending = false;
+        }).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         var sessionsTask = _memoryInspectorService.ListSessionsAsync(cancellationToken);
         var workerStatusTask = _memoryInspectorService.GetSemanticWorkerStatusAsync(cancellationToken);
         var metricsTask = _memoryInspectorService.GetMetricsSnapshotAsync(cancellationToken);

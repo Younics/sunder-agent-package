@@ -161,6 +161,65 @@ public sealed class MemorySemanticWorkerTopologyTests
     }
 
     [Fact]
+    public async Task InitialObservation_PrecedesReadsAndSurvivesCancelledWaiters()
+    {
+        var service = new DeferredInspectorService();
+        var (gateway, lifetime) = CreateGateway(service);
+        await using var owner = lifetime;
+        var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.ResetRequired += () => reset.TrySetResult();
+
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = gateway.InitializeAsync(cancellation.Token);
+        await service.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var second = gateway.InitializeAsync();
+        Assert.False(second.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        Assert.False(second.IsCompleted);
+
+        service.Release.TrySetResult();
+        await second.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(reset.Task.IsCompletedSuccessfully);
+        Assert.True(IsOwnerStreamAvailable(lifetime));
+        Assert.Equal(1, service.Subscriptions);
+    }
+
+    [Fact]
+    public async Task InitialObservation_DisposalReleasesWaitersAndDrainsSubscription()
+    {
+        var service = new DeferredInspectorService();
+        var (gateway, lifetime) = CreateGateway(service);
+        var waiting = gateway.InitializeAsync();
+        await service.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        await lifetime.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting);
+        Assert.True(ObservationTask(lifetime)!.IsCompletedSuccessfully);
+        Assert.False(IsOwnerStreamAvailable(lifetime));
+        Assert.Equal(1, service.Subscriptions);
+    }
+
+    [Fact]
+    public async Task InitialObservation_StalledStreamAllowsReadsAndStillDeliversLateReset()
+    {
+        var service = new DeferredInspectorService();
+        var (gateway, lifetime) = CreateGateway(service);
+        await using var owner = lifetime;
+        var reset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.ResetRequired += () => reset.TrySetResult();
+
+        await gateway.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(IsOwnerStreamAvailable(lifetime));
+        Assert.False(reset.Task.IsCompleted);
+        service.Release.TrySetResult();
+        await reset.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(IsOwnerStreamAvailable(lifetime));
+        Assert.Equal(1, service.Subscriptions);
+    }
+
+    [Fact]
     public async Task AppGateway_TransfersLargeMemoryProjectionThroughContentReference()
     {
         var content = new string('m', (1024 * 1024) + 64 * 1024);
@@ -426,6 +485,23 @@ public sealed class MemorySemanticWorkerTopologyTests
         {
             yield return new(AppMemoryChangeKind.Session, Memory.SessionId);
             yield return new(AppMemoryChangeKind.Worker);
+            yield return new(AppMemoryChangeKind.ResetRequired);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        }
+    }
+
+    private sealed class DeferredInspectorService : InspectorService
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Subscriptions;
+
+        public override async IAsyncEnumerable<AppMemoryChanged> ChangesAsync(
+            [EnumeratorCancellation] CancellationToken token = default)
+        {
+            Interlocked.Increment(ref Subscriptions);
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(token);
             yield return new(AppMemoryChangeKind.ResetRequired);
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
         }

@@ -38,6 +38,7 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
     private ISubsessionChangeNotifications? _changeNotifications;
     private Task _transcriptLoadOperation = Task.CompletedTask;
     private int _forceRuntimeTranscriptRefresh;
+    private volatile bool _snapshotStarted;
     private int _suppressAutomaticTranscriptLoad;
     private bool _disposed;
 
@@ -324,6 +325,7 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
             throw new InvalidOperationException("The Agent runtime is not available.");
         }
 
+        _snapshotStarted = true;
         var refresh = _requests.Begin(ListRefreshChannel, cancellationToken);
         var selectionAuthorityRevision = 0L;
         var currentSelectionId = selectedSessionId;
@@ -522,7 +524,9 @@ public sealed partial class SubsessionsViewModel : ObservableObject, IDisposable
                StringComparison.OrdinalIgnoreCase);
 
     private void OnSessionChanged(Guid sessionId)
-        => _tasks.Run(_ => _runtimeRefresh.MarkDirty());
+    {
+        if (_snapshotStarted) _tasks.Run(_ => _runtimeRefresh.MarkDirty());
+    }
 
     private void ApplySessionChanged(Guid sessionId)
     {

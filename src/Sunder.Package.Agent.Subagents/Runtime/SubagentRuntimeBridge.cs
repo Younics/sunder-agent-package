@@ -55,6 +55,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
     private readonly OwnerStreamObserver _observer;
     private long _changeRevision;
     private string? _changeRuntimeInstanceId;
+    private bool _initialReplayComplete;
 
     internal SubagentAppRuntimeGateway(ISubagentsManagementService client)
         : this(client, loggerFactory: null)
@@ -76,16 +77,18 @@ internal sealed partial class SubagentAppRuntimeGateway :
         lock (_runtimeSnapshotLock)
         {
             ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
-            return _observationStartup ??= _lifetime.RunAsync(StartObservingChangesAsync);
+            _observationStartup ??= _lifetime.RunAsync(StartObservingChangesAsync);
+            return _observationStartup.WaitAsync(cancellationToken);
         }
     }
 
-    private async Task StartObservingChangesAsync(CancellationToken _)
+    private async Task StartObservingChangesAsync(CancellationToken cancellationToken)
     {
         // Register startup before yielding. Quit must be able to drain both
         // startup and the subscription after the UI dispatcher has stopped.
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         _ownerObservationTask = _lifetime.Track(token => _observer.RunAsync(ObserveChangesOnceAsync, token));
+        await _observer.WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public event Action? SubagentsChanged;
@@ -352,25 +355,34 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 var previousInstanceId = _changeRuntimeInstanceId;
                 _changeRuntimeInstanceId = change.RuntimeInstanceId;
                 Interlocked.Exchange(ref _changeRevision, change.Revision);
-                if (previousInstanceId is not null
-                    && !string.Equals(
-                        previousInstanceId,
-                        change.RuntimeInstanceId,
-                        StringComparison.Ordinal))
+                var replaced = previousInstanceId is not null
+                    && !string.Equals(previousInstanceId, change.RuntimeInstanceId, StringComparison.Ordinal);
+                // If the first read already ran after a timeout or a failed connection,
+                // even an empty replay must reconcile it with the newly observed Runtime.
+                var late = !_initialReplayComplete && !_observer.TryCompleteInitialObservation();
+                _initialReplayComplete = true;
+                if (replaced || late)
                 {
                     RequireResnapshot();
                 }
                 continue;
             }
+            var previousRevision = Interlocked.Read(ref _changeRevision);
             if (change.Kind == SubagentChangeKind.ResnapshotRequired)
             {
                 _changeRuntimeInstanceId = change.RuntimeInstanceId ?? _changeRuntimeInstanceId;
                 Interlocked.Exchange(ref _changeRevision, change.Revision);
                 RequireResnapshot();
+                // A reset that skips revisions replaces replay and has no Connected
+                // marker. A contiguous reset can itself be one of the replayed events.
+                if (!_initialReplayComplete && change.Revision > previousRevision + 1)
+                {
+                    _initialReplayComplete = true;
+                    _observer.TryCompleteInitialObservation();
+                }
                 continue;
             }
 
-            var previousRevision = Interlocked.Read(ref _changeRevision);
             if (change.Revision <= previousRevision)
             {
                 continue;

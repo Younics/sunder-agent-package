@@ -40,6 +40,8 @@ public sealed partial class SubagentsViewModel
         {
             await initialization.InitializeAsync(cancellationToken)
                 .WaitAsync(cancellationToken);
+            // The first editor read includes changes already delivered during replay.
+            await RunOnUiThreadAsync(() => _refreshPending = false);
         }
 
         await ReloadAsync(cancellationToken);

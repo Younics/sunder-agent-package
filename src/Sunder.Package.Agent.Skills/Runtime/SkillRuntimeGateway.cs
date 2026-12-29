@@ -73,7 +73,8 @@ internal sealed partial class SkillAppRuntimeGateway :
 
     public async Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default)
     {
-        await WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
+        await _observer.WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         return (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
     }
 
@@ -240,7 +241,7 @@ internal sealed partial class SkillAppRuntimeGateway :
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _firstObservation.TrySetResult();
+            _observer.TryCompleteInitialObservation();
             _lifetime.Cancel();
         }
     }

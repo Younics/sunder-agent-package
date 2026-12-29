@@ -26,6 +26,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private readonly KeyedAdaptiveListDetailState<string, McpServerRow> _listDetail;
     private readonly SerializedRefreshLoop _runtimeRefresh;
     private readonly Task _initialization;
+    private volatile bool _awaitingInitialCatalog;
     private bool _suppressEditorTracking;
     private bool _disposed;
     private long _editorRevision;
@@ -62,13 +63,14 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         _runtimeRefresh = new SerializedRefreshLoop(RefreshRuntimeAsync);
         _operations = new(this, gateway, jobs);
         jobs.Changed += OnJobsChanged;
+        _awaitingInitialCatalog = gateway.IsPaired;
         _gateway.ServersChanged += OnServersChanged;
         _gateway.StatusChanged += OnServersChanged;
-        IsRuntimeAvailable = _ownerAvailability?.IsOwnerStreamAvailable ?? true;
         if (_ownerAvailability is not null)
         {
             _ownerAvailability.OwnerStreamAvailabilityChanged += OnOwnerStreamAvailabilityChanged;
         }
+        IsRuntimeAvailable = _ownerAvailability?.IsOwnerStreamAvailable ?? true;
         _initialization = InitializeCoreAsync(_lifetimeCancellation.Token);
     }
 
@@ -90,7 +92,17 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     {
         try
         {
-            if (!IsPaired) await _gateway.InitializeAsync(token).WaitAsync(token);
+            if (IsPaired)
+            {
+                // Drain the initial availability update before scheduling the first paired read.
+                // Subsequent invalidations, including those during the read, enter the refresh loop.
+                await _gateway.WaitForInitialCatalogAsync(token);
+                await RunOnUiAsync(() => _awaitingInitialCatalog = false);
+            }
+            else
+            {
+                await _gateway.InitializeAsync(token).WaitAsync(token);
+            }
             await RefreshCatalogAsync().WaitAsync(token);
             if (CatalogDiagnostics.Count > 0)
                 await RunOnUiAsync(() => PresentNotice($"{CatalogDiagnostics.Count} malformed catalog entries skipped.", McpStatusKind.Warning));
@@ -588,7 +600,10 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     }
 
     internal Task RefreshCatalogAsync() => _runtimeRefresh.MarkDirty();
-    private void OnServersChanged() => _ = RefreshCatalogAsync();
+    private void OnServersChanged()
+    {
+        if (!_awaitingInitialCatalog) _ = RefreshCatalogAsync();
+    }
 
     private async Task RefreshRuntimeAsync(CancellationToken token)
     {
