@@ -1,7 +1,7 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <AssemblyName>Sunder.Package.Agent.Mcp</AssemblyName>
     <RootNamespace>Sunder.Package.Agent.Mcp</RootNamespace>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>

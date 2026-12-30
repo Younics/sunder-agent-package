@@ -1,6 +1,6 @@
 <Project Sdk="Sunder.Package.Build">
   <PropertyGroup>
-    <Version>0.3.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
   <ItemGroup>
