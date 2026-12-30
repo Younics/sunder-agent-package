@@ -49,9 +49,9 @@
       },
       "Sunder.Sdk.Worker": {
         "type": "Direct",
-        "requested": "[1.4.0, )",
-        "resolved": "1.4.0",
-        "contentHash": "mDT75VQrcoLyVf3k+ZHp/rVCXxF/olgQGf+mRZQBXfFsfV9eYdqWDpx8rY/ODcwGOqO9OK7jpicSPRTIFs9wnA==",
+        "requested": "[1.5.0, )",
+        "resolved": "1.5.0",
+        "contentHash": "msdf35fnmhGmDRCzfchdCEOVlcnrg7tHiZ1+LrSMzNurjPzLdNLB932wkoaVPlkPhPseHkKJT55ntVfQ5IEw2w==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "11.0.1",
           "Sunder.Sdk": "[1.4.0]"
@@ -181,7 +181,7 @@
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "[11.0.1, )",
           "Sunder.Sdk": "[1.4.0, )",
-          "Sunder.Sdk.Worker": "[1.4.0, )"
+          "Sunder.Sdk.Worker": "[1.5.0, )"
         }
       },
       "sunder.package.agent.testsupport": {
