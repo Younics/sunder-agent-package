@@ -23,7 +23,7 @@ internal static class FileReadHandler
                 IsDirectory: false);
         }
 
-        var acceptMedia = args.Offset is null && args.Limit is null
+        var acceptMedia = args.Offset is null && args.Limit is null && args.NearText is null
             && FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.MediaFileRead);
         var result = await target.Service.ReadFileAsync(new()
         {
