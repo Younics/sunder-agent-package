@@ -46,6 +46,11 @@ those files against the producer and includes them once in the V2 archive.
 The six native installation plans and their measured footprints exclude the
 Browser projection. Worker-only packages keep manifest V1.
 
+The process census requires one Worker per package. Windows may start one
+system `conhost.exe` directly under a Worker. The fixture verifies its executable
+path and start time, tracks its retirement and includes it in the diagnostic
+tree. Any additional live or unreadable descendant fails the process budget.
+
 The package project SDK resolves through `global.json`. Its version must match
 the direct `Sunder.Package.Build` entry in the Integration test project's
 `packages.release.lock.json`. During preparation NuGet checks the cached

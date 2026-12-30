@@ -486,8 +486,25 @@ public sealed partial class AgentNativeReleaseSmokeTests
             Console.WriteLine("Native Worker process tree for " + packageId + ": " + JsonSerializer.Serialize(processTree));
             Assert.Contains(processTree, row => row.ProcessId == process.Id && row.IsAlive is true
                 && row.StartedAtUtcTicks == processStartedAtUtc.Ticks);
-            // An unreadable child might still be alive. Count it conservatively.
-            var workerProcessCount = processTree.Count(row => row.IsAlive is not false);
+            // Windows can allocate a console host for a hidden Worker. Keep
+            // its birth identity for retirement, without counting it as a Worker.
+            // Unreadable and additional descendants still count against the limit.
+            var live = processTree.Where(row => row.IsAlive is not false).ToArray();
+            var workerProcessCount = live.Length;
+            if (OperatingSystem.IsWindows() && live.Length == 2)
+            {
+                var child = live.Single(row => row.ProcessId != process.Id);
+                if (child.IsAlive is true && child.ParentProcessId == process.Id)
+                {
+                    using var candidate = Process.GetProcessById(child.ProcessId);
+                    var observed = ProcessIdentity.Observe(candidate);
+                    if (IsSystemConsole(child, observed, processStartedAtUtc))
+                    {
+                        observedProcesses.Add(observed);
+                        workerProcessCount--;
+                    }
+                }
+            }
             await WorkerReleaseMetrics.RecordAsync(
                 "dotnetWorker",
                 rid,
@@ -499,6 +516,13 @@ public sealed partial class AgentNativeReleaseSmokeTests
                 Path.Combine(metricsDirectory, $"{packageId}.{rid}.json"));
         }
     }
+
+    private static bool IsSystemConsole(NativeProcessDiagnostic child, ExecutionRuntimeProcessObservation observed,
+        DateTimeOffset workerStartedAtUtc)
+        => child.ProcessId == observed.ProcessId && child.StartedAtUtcTicks == observed.StartedAtUtc.UtcTicks
+            && observed.StartedAtUtc >= workerStartedAtUtc
+            && string.Equals(observed.ExecutablePath, Path.Combine(Environment.SystemDirectory, "conhost.exe"),
+                StringComparison.OrdinalIgnoreCase);
 
     private static WorkerActivationMeasurement CaptureActivationMeasurement(ProcessRuntimeWorker worker)
     {
@@ -780,6 +804,15 @@ public sealed partial class AgentNativeReleaseSmokeTests
             """);
         Assert.Equal(new[] { 640, 900, 901, 902, 903, 904 }, GetWorkerProcessTree(640, parents));
         Assert.Equal(new[] { 748, 868 }, GetWorkerProcessTree(748, parents));
+
+        var started = new DateTimeOffset(500, TimeSpan.Zero);
+        var child = new NativeProcessDiagnostic(900, 640, true, "conhost", 510, null);
+        var console = new ExecutionRuntimeProcessObservation(900, "test", started.AddTicks(10),
+            Path.Combine(Environment.SystemDirectory, "conhost.exe"));
+        Assert.True(IsSystemConsole(child, console, started));
+        Assert.False(IsSystemConsole(child, console with { ExecutablePath = Path.Combine("other", "conhost.exe") }, started));
+        Assert.False(IsSystemConsole(child, console with { StartedAtUtc = started.AddTicks(11) }, started));
+        Assert.False(IsSystemConsole(child, console, started.AddTicks(20)));
     }
 
     private static IReadOnlyList<int> GetWorkerProcessTree(
