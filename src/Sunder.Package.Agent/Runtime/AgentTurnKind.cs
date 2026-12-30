@@ -5,7 +5,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <summary>
 /// Classifies the semantic purpose of a persisted transcript turn.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentTurnKind
 {
     /// <summary>A conversational message whose items can include text and attachments.</summary>

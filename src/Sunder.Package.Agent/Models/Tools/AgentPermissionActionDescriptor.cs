@@ -8,7 +8,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="DisplayName">The action name shown in permission settings.</param>
 /// <param name="Description">A user-facing explanation of the operation being controlled.</param>
 /// <param name="Boundaries">The stable, non-overlapping resource classifications supported by this action.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentPermissionActionDescriptor(
     string ActionId,
     string DisplayName,
@@ -22,7 +21,6 @@ public sealed record AgentPermissionActionDescriptor(
 /// <param name="DisplayName">The boundary name shown to users.</param>
 /// <param name="Description">A user-facing explanation of what resources fall inside the boundary.</param>
 /// <param name="DefaultDecision">The fail-safe decision used when no persisted override or session approval applies.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentPermissionBoundaryDescriptor(
     string BoundaryId,
     string DisplayName,

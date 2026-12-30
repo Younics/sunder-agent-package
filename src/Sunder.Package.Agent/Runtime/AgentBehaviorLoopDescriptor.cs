@@ -13,7 +13,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="SourceId">An optional package/source identifier that disambiguates equal loop identifiers.</param>
 /// <param name="FeatureKinds">Optional stable capability tags advertised by the loop, such as support for orchestration.</param>
 /// <param name="SettingsSchemaJson">Optional extension-defined JSON describing the profile settings accepted by this loop, typically a JSON Schema document.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentBehaviorLoopDescriptor(
     string LoopId,
     string DisplayName,

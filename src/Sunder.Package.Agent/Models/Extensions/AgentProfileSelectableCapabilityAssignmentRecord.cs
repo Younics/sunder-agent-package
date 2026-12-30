@@ -22,7 +22,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <see langword="null"/> for an intentionally unscoped assignment. Unscoped matching can be broader and must
 /// not be treated as authorization.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentProfileSelectableCapabilityAssignmentRecord(
     string Kind,
     string CapabilityId,

@@ -50,7 +50,7 @@ internal static class TranscriptCompactPayload
     }
 
     internal static AgentTranscriptInvocationCursor Cursor(AgentTurnRecord turn, AgentTurnItemRecord item)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { CreatedAtUtc = turn.CreatedAtUtc, TurnId = turn.TurnId, SequenceNumber = item.SequenceNumber, ItemId = item.ItemId, TurnSequence = turn.TurnSequence };
 #else
         => new(turn.CreatedAtUtc, turn.TurnId, item.SequenceNumber, item.ItemId) { TurnSequence = turn.TurnSequence };
@@ -59,7 +59,7 @@ internal static class TranscriptCompactPayload
     private static int Size<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions).Length;
 
     private static AgentCompactTranscriptEntry Copy(AgentCompactTranscriptEntry entry, AgentTurnRecord message)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { EntryId = entry.EntryId, CreatedAtUtc = entry.CreatedAtUtc, TurnId = entry.TurnId, Message = message, Group = entry.Group, TurnSequence = entry.TurnSequence };
 #else
         => entry with { Message = message };
@@ -67,7 +67,7 @@ internal static class TranscriptCompactPayload
 
     private static AgentCompactTranscriptPage Copy(AgentCompactTranscriptPage page,
         IReadOnlyList<AgentCompactTranscriptEntry> entries, bool older, bool newer)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { Entries = entries, HasOlder = older, HasNewer = newer, AnchorEntryId = page.AnchorEntryId, TranscriptEpoch = page.TranscriptEpoch };
 #else
         => page with { Entries = entries, HasOlder = older, HasNewer = newer };
@@ -75,7 +75,7 @@ internal static class TranscriptCompactPayload
 
     private static AgentTranscriptActivityMembersPage Members(IReadOnlyList<AgentTurnRecord> headers, bool more,
         AgentTranscriptInvocationCursor continuation)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { Headers = headers, HasMore = more, Continuation = continuation };
 #else
         => new(headers, more, continuation);
@@ -87,7 +87,7 @@ internal static class TranscriptCompactPayload
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal static class TranscriptCompactDirections
 {
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
     internal const AgentCompactTranscriptDirection Recent = AgentCompactTranscriptDirection.Value0;
     internal const AgentCompactTranscriptDirection Before = AgentCompactTranscriptDirection.Value1;
     internal const AgentCompactTranscriptDirection After = AgentCompactTranscriptDirection.Value2;

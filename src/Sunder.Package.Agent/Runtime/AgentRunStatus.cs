@@ -10,7 +10,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// A session can start a newer run revision after any terminal state; callers must not compare statuses from different
 /// revisions as if they were one transition sequence.
 /// </remarks>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentRunStatus
 {
     /// <summary>No provider execution is active for the run revision, typically before its running transition.</summary>

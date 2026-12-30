@@ -5,7 +5,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <summary>
 /// Identifies the author or provider channel represented by a transcript turn.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentMessageRole
 {
     /// <summary>Host-authorized system guidance. Untrusted recalled context must not be assigned this role.</summary>

@@ -2,11 +2,9 @@
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.skills</SunderPackageFamilyId>
     <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
-    <DefineConstants>$(DefineConstants);SUNDER_SKILLS_WORKER;SUNDER_SKILLS_APP</DefineConstants>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />

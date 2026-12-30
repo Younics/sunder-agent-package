@@ -14,7 +14,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="UpdatedAtUtc">The UTC time of the latest persisted workspace change.</param>
 /// <param name="Paths">Configured host paths, or <see langword="null"/> to expose an empty collection. The supplied collection is retained.</param>
 /// <param name="Documents">Configured workspace documents, or <see langword="null"/> to expose an empty collection. The supplied collection is retained.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentWorkspaceRecord(
     string WorkspaceId,
     string DisplayName,
@@ -46,7 +45,6 @@ public sealed record AgentWorkspaceRecord(
 /// <param name="SortOrder">The ascending display order; equal values are secondarily ordered by path by the built-in store.</param>
 /// <param name="CreatedAtUtc">The UTC time at which the path entry was created.</param>
 /// <param name="UpdatedAtUtc">The UTC time at which the path entry was last changed.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentWorkspacePathRecord(
     string PathId,
     string WorkspaceId,
@@ -65,7 +63,6 @@ public sealed record AgentWorkspacePathRecord(
 /// <param name="SortOrder">The ascending display order; equal values are secondarily ordered by path by the built-in store.</param>
 /// <param name="CreatedAtUtc">The UTC time at which the document entry was created.</param>
 /// <param name="UpdatedAtUtc">The UTC time at which the document entry was last changed.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentWorkspaceDocumentRecord(
     string DocumentId,
     string WorkspaceId,

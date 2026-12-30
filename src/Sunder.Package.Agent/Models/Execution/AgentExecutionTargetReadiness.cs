@@ -13,7 +13,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Message">
 /// A user-facing explanation or remediation hint. Producers must avoid including credentials, environment secrets, or unnecessarily sensitive paths.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionTargetReadiness(
     string TargetKind,
     string TargetId,

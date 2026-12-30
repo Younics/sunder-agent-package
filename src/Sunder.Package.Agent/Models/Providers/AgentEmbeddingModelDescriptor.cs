@@ -7,7 +7,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="DisplayName">The model name shown to users.</param>
 /// <param name="Dimensions">The fixed vector length, or <see langword="null" /> when unknown or configurable.</param>
 /// <param name="IsRecommended">Whether the provider recommends this model as a catalog default; it does not force selection.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentEmbeddingModelDescriptor(
     string ModelId,
     string DisplayName,

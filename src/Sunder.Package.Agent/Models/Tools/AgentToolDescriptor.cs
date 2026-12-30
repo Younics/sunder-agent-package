@@ -27,7 +27,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="RuntimeInstructions">Optional trusted package-authored instructions added to the system prompt while the tool is available.</param>
 /// <param name="ActivationRequirement">An optional capability assignment that replaces normal tool/group selection.</param>
 /// <param name="Priority">The relative catalog and model preference when multiple tools can satisfy a task.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolDescriptor(
     string ToolId,
     string DisplayName,
@@ -60,7 +59,6 @@ public sealed record AgentToolDescriptor(
 /// <summary>
 /// Defines whether independent calls to a tool may execute concurrently within one provider turn.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentToolConcurrencyMode
 {
     /// <summary>Each call forms a scheduling barrier and executes after earlier calls complete.</summary>

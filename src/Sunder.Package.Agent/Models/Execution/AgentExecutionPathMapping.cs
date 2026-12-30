@@ -12,7 +12,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="IsInsideAllowedRoot">
 /// Whether the physical host path is the configured root itself or is contained beneath an allowed host root after canonicalization.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionPathMapping(
     string ExecutionPath,
     string HostPath,

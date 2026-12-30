@@ -92,7 +92,7 @@ def verify_source(root, expected):
     for package in expected["packages"]:
         require(sorted(providers.get(package["packageId"], [])) == sorted(package["providers"]), "Authored providers differ: " + package["key"])
         project = ET.parse(release.source_file(root, package["projectPath"]))
-        require(project.findtext(".//SunderPackageFamilyId") == package["packageId"], "Source family differs")
+        require(project.find(".//SunderPackageFamilyId") is None, "Runtime identity must be authored only in PackageMetadata.cs")
         require(solution.count(package["projectPath"]) == 1, "Canonical project absent/duplicated in solution")
         require(not any(project.findall(".//" + tag) for tag in ("SunderPackageRole", "SunderPackageAppProject", "SunderPackagePrimaryProject", "ProjectReference")), "Noncanonical authored role graph")
         require((project.findtext(".//SunderSdkAvaloniaReference") == "true") == package["hasApp"], "Authored App role differs")

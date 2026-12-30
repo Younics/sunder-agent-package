@@ -1,7 +1,6 @@
 namespace Sunder.Package.Agent.Contracts.Models;
 
 /// <summary>Identifies one authoritative tool invocation detail lookup.</summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentTranscriptToolDetailRequest(
     Guid SessionId,
     Guid? ToolExecutionId = null,
@@ -11,7 +10,6 @@ public sealed record AgentTranscriptToolDetailRequest(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long? RunRevision = null);
 
 /// <summary>Contains the authoritative persisted fields used to present one tool invocation.</summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentTranscriptToolDetailRecord(
     Guid SessionId,
     Guid? ToolExecutionId,

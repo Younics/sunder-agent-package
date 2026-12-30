@@ -45,8 +45,9 @@ public sealed class CurrentCompatibilityTests
         {
             Assert.Single(solution.Descendants("Project"), value => value.Attribute("Path")!.Value.Replace('\\', '/') == package.ProjectPath);
             var project = XDocument.Load(Path.Combine(root, package.ProjectPath));
-            Assert.Equal("Microsoft.NET.Sdk", project.Root!.Attribute("Sdk")!.Value);
-            Assert.Equal(package.PackageId, Assert.Single(project.Descendants("SunderPackageFamilyId")).Value);
+            var usesProjectSdk = package.Key is "agent-tools-files" or "agent-provider-gemini";
+            Assert.Equal(usesProjectSdk ? "Sunder.Package.Build" : "Microsoft.NET.Sdk", project.Root!.Attribute("Sdk")!.Value);
+            Assert.Empty(project.Descendants("SunderPackageFamilyId"));
             Assert.Equal(package.HasApp ? new[] { "true" } : [], project.Descendants("SunderSdkAvaloniaReference").Select(value => value.Value));
             Assert.Contains($"Id = \"{package.PackageId}\"", File.ReadAllText(Path.Combine(root, package.SourceDirectory, "PackageMetadata.cs")), StringComparison.Ordinal);
             foreach (var name in new[] { "SunderPackageRole", "SunderPackageAppProject", "SunderPackagePrimaryProject", "SunderRpcBinding", "SunderRpcProvider", "SunderUsesContract", "SunderContractBundle", "Target", "ProjectReference" })
@@ -61,13 +62,16 @@ public sealed class CurrentCompatibilityTests
             Assert.Equal(excludedPresentation.Select(name => "../Sunder.Package.Agent.Shared/Presentation/" + name).Order(StringComparer.Ordinal),
                 project.Descendants("Compile").SelectMany(item => (item.Attribute("Remove")?.Value ?? "").Replace('\\', '/')
                     .Split(';', StringSplitOptions.RemoveEmptyEntries)).Order(StringComparer.Ordinal));
-            var defaults = package.Key == "agent" ? project : XDocument.Load(Path.Combine(root, "Sunder.Agent.Worker.props"));
-            Assert.Equal("true", Assert.Single(defaults.Descendants("SunderPackageProject")).Value);
-            Assert.Equal("true", Assert.Single(defaults.Descendants("SunderSdkWorkerReference")).Value);
-            foreach (var name in new[] { "SelfContained", "UseAppHost", "PublishSingleFile", "PublishTrimmed", "EnableRuntimePackDownload", "EnableAppHostPackDownload" })
-                Assert.Equal("false", Assert.Single(defaults.Descendants(name)).Value);
-            Assert.Equal("win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64", Assert.Single(defaults.Descendants("RuntimeIdentifiers")).Value);
-            Assert.All(defaults.Descendants("OutputType"), value => Assert.Equal("Library", value.Value));
+            if (!usesProjectSdk)
+            {
+                var defaults = package.Key == "agent" ? project : XDocument.Load(Path.Combine(root, "Sunder.Agent.Worker.props"));
+                Assert.Equal("true", Assert.Single(defaults.Descendants("SunderPackageProject")).Value);
+                Assert.Equal("true", Assert.Single(defaults.Descendants("SunderSdkWorkerReference")).Value);
+                foreach (var name in new[] { "SelfContained", "UseAppHost", "PublishSingleFile", "PublishTrimmed", "EnableRuntimePackDownload", "EnableAppHostPackDownload" })
+                    Assert.Equal("false", Assert.Single(defaults.Descendants(name)).Value);
+                Assert.Equal("win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64", Assert.Single(defaults.Descendants("RuntimeIdentifiers")).Value);
+                Assert.All(defaults.Descendants("OutputType"), value => Assert.Equal("Library", value.Value));
+            }
             foreach (var directory in new[] { "src", package.SourceDirectory })
                 foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props" })
                     Assert.False(File.Exists(Path.Combine(root, directory, name)), $"Unexpected nested build override: {directory}/{name}");

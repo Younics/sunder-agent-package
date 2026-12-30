@@ -661,8 +661,8 @@ public sealed partial class BuilderServiceTests
         public ValueTask<SunderContent> ReadDevelopmentCommandAsync(string appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask CompleteDevelopmentCommandAsync(string appId, string requestId, string responseJson, string? error, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask<string> GetBackendIdAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public ValueTask<SunderContent> DiscoverAsync(string folder, CancellationToken cancellationToken = default) => ValueTask.FromResult(new SunderContent(
-            "application/json", "builder-result.json", 1, new string('0', 64), null, true,
+        public ValueTask<SunderContent> DiscoverAsync(string folder, CancellationToken cancellationToken = default) => ValueTask.FromResult(TestSupport.TestRpcInvocation.ReceivedContent(
+            "application/json", "builder-result.json", 1, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData([0])),
             _ => ValueTask.FromResult<Stream>(new MemoryStream([0, 1]))));
         public ValueTask<SunderContent> InspectAsync(string entryPoint, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask<SunderContent> GetToolchainsAsync(string kind, bool checkUpdates, CancellationToken cancellationToken = default) => throw new NotSupportedException();

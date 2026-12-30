@@ -10,7 +10,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// Claims are data, not authority. They may be fingerprinted and persisted. Process-local capability
 /// tokens and retained handles must never be placed in a claim.
 /// </remarks>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentResourceClaim(
     [property: SunderValueConstraints(Minimum = "0")] int Version,
     string NamespaceId,
@@ -39,7 +38,6 @@ public sealed record AgentResourceClaim(
 /// This context is intentionally transient. <see cref="AuthorityActivationId"/> must not be copied
 /// into durable claims, permission fingerprints, or persisted permission records.
 /// </remarks>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentResourceOperationContext(
     Guid RunId,
     [property: SunderValueConstraints(Minimum = "0")] long RunRevision,

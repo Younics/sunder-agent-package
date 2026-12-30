@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.tools.shell</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 

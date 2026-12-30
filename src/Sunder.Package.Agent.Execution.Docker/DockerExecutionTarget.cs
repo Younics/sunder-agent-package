@@ -12,13 +12,9 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Docker;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "docker.execution.target")]
-#if SUNDER_AGENT_LIVE_COMMANDS
 [SunderServiceProvider(typeof(Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService), ProviderId = "docker.execution.target.commands")]
-#endif
 public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAsyncDisposable
-#if SUNDER_AGENT_LIVE_COMMANDS
     , Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService
-#endif
 {
     internal const string DefaultNetworkPolicy = "none";
     internal const string DefaultMemoryLimit = "2g";
@@ -86,10 +82,8 @@ public sealed partial class DockerExecutionTarget : IExecutionTargetService, IAs
         Facets =
         [
             AgentExecutionFacetIds.ProcessExecution,
-#if SUNDER_AGENT_LIVE_COMMANDS
             AgentExecutionFacetIds.LiveCommands,
             AgentExecutionFacetIds.LoopbackServer,
-#endif
             AgentExecutionFacetIds.ResourceAuthority,
             AgentExecutionFacetIds.ExecutionScope,
             AgentExecutionFacetIds.PathMapping,

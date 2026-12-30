@@ -1,6 +1,5 @@
 namespace Sunder.Package.Agent.Memory.Semantic.Services;
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record SemanticEmbeddingContext(
     string StatusLabel,
     string StatusText,

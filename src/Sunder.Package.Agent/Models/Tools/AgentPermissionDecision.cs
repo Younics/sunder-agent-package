@@ -3,7 +3,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <summary>
 /// Defines the policy action taken for a classified tool invocation.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentPermissionDecision
 {
     /// <summary>The invocation may proceed without an interactive prompt.</summary>

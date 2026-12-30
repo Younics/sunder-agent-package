@@ -18,7 +18,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="TimeoutSeconds">
 /// An optional positive timeout. <see langword="null"/> selects the target's configured default, and targets may reject values outside their limits.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentProcessCommandRequest(
     string FileName,
     IReadOnlyList<string> Arguments,

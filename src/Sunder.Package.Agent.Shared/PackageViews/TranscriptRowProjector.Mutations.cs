@@ -69,7 +69,7 @@ internal sealed partial class TranscriptRowProjector<TRow>
         updatedTurn = currentTurn with
         {
             Items = items,
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
             UpdatedAtUtc = AgentTranscriptTime.Write(mutation.UpdatedAtUtc),
 #else
             UpdatedAtUtc = mutation.UpdatedAtUtc,

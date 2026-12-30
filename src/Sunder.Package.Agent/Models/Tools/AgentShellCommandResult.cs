@@ -8,7 +8,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="TimedOut">Whether the target stopped waiting because its timeout elapsed.</param>
 /// <param name="WorkingDirectory">The target-resolved working directory, or <see langword="null" /> when unavailable.</param>
 /// <param name="WasTruncated">Whether output was omitted because the target's output limit was reached.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentShellCommandResult(
     int ExitCode,
     string Output,

@@ -137,7 +137,7 @@ internal sealed class TranscriptCompactWindow<TRow> : IDisposable where TRow : c
     }
 
     private static AgentCompactTranscriptEntry GroupEntry(AgentTranscriptActivityGroup group)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { EntryId = group.First.ItemId, TurnId = group.First.TurnId, CreatedAtUtc = group.First.CreatedAtUtc,
             TurnSequence = group.First.TurnSequence, Group = group };
 #else
@@ -145,7 +145,7 @@ internal sealed class TranscriptCompactWindow<TRow> : IDisposable where TRow : c
 #endif
 
     private static AgentCompactTranscriptPage GroupPage(AgentCompactTranscriptEntry entry, long epoch)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { Entries = [entry], HasOlder = false, HasNewer = false, TranscriptEpoch = epoch };
 #else
         => new([entry], false, false) { TranscriptEpoch = epoch };
@@ -466,21 +466,21 @@ internal sealed class TranscriptCompactWindow<TRow> : IDisposable where TRow : c
         => header.Items.Single().ToolDetailRevision;
 
     private static AgentCompactTranscriptEntry WithMessage(AgentCompactTranscriptEntry entry, AgentTurnRecord turn)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { EntryId = entry.EntryId, CreatedAtUtc = entry.CreatedAtUtc, TurnId = entry.TurnId, Group = entry.Group, Message = turn, TurnSequence = entry.TurnSequence };
 #else
         => entry with { Message = turn };
 #endif
 
     private static AgentCompactTranscriptEntry MessageEntry(AgentTurnRecord turn)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { EntryId = turn.TurnId, CreatedAtUtc = turn.CreatedAtUtc, TurnId = turn.TurnId, Message = turn, TurnSequence = turn.TurnSequence };
 #else
         => new(turn.TurnId, turn.CreatedAtUtc, turn.TurnId, turn, null) { TurnSequence = turn.TurnSequence };
 #endif
 
     private static AgentTranscriptActivityMembersRequest MembersRequest(AgentTranscriptActivityGroup group, AgentTranscriptInvocationCursor? after)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { SessionId = group.SessionId, FirstItemId = group.First.ItemId, TranscriptEpoch = group.TranscriptEpoch, Through = group.Last, After = after, Limit = 100 };
 #else
         => new(group.SessionId, group.First.ItemId, group.TranscriptEpoch, group.Last, after);

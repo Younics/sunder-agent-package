@@ -13,7 +13,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="SupportedAuthModes">The authentication flows the provider can use; this list contains no credential material.</param>
 /// <param name="SupportsStreaming">Whether chat clients can deliver incremental response updates.</param>
 /// <param name="SupportsInterruptibleRuns">Whether clients observe cancellation while a request or response stream is active; remote work or charges may still continue.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentProviderDescriptor(
     string ProviderId,
     string DisplayName,

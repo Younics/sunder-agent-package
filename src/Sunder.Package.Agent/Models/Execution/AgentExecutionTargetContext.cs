@@ -25,7 +25,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// flag does not disable target-owned path validation, is insufficient without exact approved resource references, and does not turn the backend
 /// into a security sandbox; callers must set it only after permission approval.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionTargetContext(
     Guid? SessionId,
     string? ProfileId,

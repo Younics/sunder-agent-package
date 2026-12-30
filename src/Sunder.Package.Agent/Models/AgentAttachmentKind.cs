@@ -3,7 +3,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <summary>
 /// Classifies attachment content for provider capability negotiation and prompt projection.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentAttachmentKind
 {
     /// <summary>Text decoded by the host and supplied through a bounded text projection.</summary>

@@ -2,12 +2,11 @@
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.subagents</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentSharedTranscript>true</SunderAgentSharedTranscript>
     <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
-    <DefineConstants>$(DefineConstants);SUNDER_SUBAGENTS_WORKER;SUNDER_SUBAGENTS_APP</DefineConstants>
+    <DefineConstants>$(DefineConstants);SUNDER_SUBAGENTS_MODELS</DefineConstants>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />

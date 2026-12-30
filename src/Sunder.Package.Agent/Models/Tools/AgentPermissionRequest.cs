@@ -23,7 +23,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ResourceDisplayName">An optional user-facing name for the resolved resource.</param>
 /// <param name="ResourceReference">An optional canonical, non-secret resource identity used to bind approval.</param>
 /// <param name="IsMutation">Whether the invocation can change external or persisted state; this is audit metadata, not authorization.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentPermissionRequest(
     string ActionId,
     string BoundaryId,

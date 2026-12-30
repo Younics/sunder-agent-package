@@ -13,7 +13,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Path">The workspace-relative or execution-target-resolvable destination path.</param>
 /// <param name="Content">The complete text content to write.</param>
 /// <param name="Overwrite">Whether an existing regular file's contents may be overwritten.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentFileWriteRequest(
     string Path,
     string Content,

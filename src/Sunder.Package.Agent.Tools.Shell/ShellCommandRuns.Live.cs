@@ -1,4 +1,3 @@
-#if SUNDER_AGENT_LIVE_COMMANDS
 using System.Diagnostics;
 using System.Text.Json;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
@@ -175,4 +174,3 @@ internal sealed partial class ShellCommandRuns
         }, token).ConfigureAwait(false);
     }
 }
-#endif

@@ -188,8 +188,8 @@ qualification.
 
 The offline package-boundary fixtures check active release coordinates, providers,
 roles and capability owners against `compatibility/agent-current-inventory.json`.
-Project evaluation distinguishes NuGet `PackageId` from runtime
-`SunderPackageFamilyId`, including Package Maker's explicit identity. Protocol
+Project evaluation distinguishes NuGet `PackageId` from the assembly's
+`[SunderPackage]` identity in `PackageMetadata.cs`, including Package Maker. Protocol
 dependencies and artifacts remain prohibited; no remote absence audit is used.
 
 After updating the public Sunder package versions in `Directory.Packages.props`,

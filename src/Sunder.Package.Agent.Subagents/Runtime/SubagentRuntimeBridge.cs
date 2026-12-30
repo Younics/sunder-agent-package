@@ -6,9 +6,7 @@ using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Package.Agent.Subagents.Models;
 using Sunder.Package.Agent.Subagents.Services;
 using Sunder.Sdk.Services;
-#if SUNDER_SUBAGENTS_APP
 using Sunder.Generated.Packages.Younics_Ai_Agent_Subagents_Services;
-#endif
 
 namespace Sunder.Package.Agent.Subagents.Runtime;
 
@@ -32,7 +30,6 @@ internal interface ISubagentManagementGateway
     Task<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>> ListPackageCapabilitiesAsync(CancellationToken cancellationToken = default);
 }
 
-#if SUNDER_SUBAGENTS_APP
 internal sealed partial class SubagentAppRuntimeGateway :
     ISubagentManagementGateway,
     ISubsessionSessionReader,
@@ -520,4 +517,3 @@ internal sealed partial class SubagentAppRuntimeGateway :
 
     public ValueTask DisposeAsync() => _lifetime.DisposeAsync();
 }
-#endif

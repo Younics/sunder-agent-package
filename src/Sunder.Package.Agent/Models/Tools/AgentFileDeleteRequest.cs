@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// </remarks>
 /// <param name="Path">The workspace-relative or execution-target-resolvable path to delete.</param>
 /// <param name="Recursive">Whether a directory and all of its descendants may be removed.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentFileDeleteRequest(string Path, bool Recursive = false)
 {
     /// <summary>

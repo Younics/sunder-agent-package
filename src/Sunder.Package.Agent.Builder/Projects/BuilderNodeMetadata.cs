@@ -37,7 +37,6 @@ internal static class BuilderNodeMetadata
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in capabilities.EnumerateArray()) if (item.ValueKind != JsonValueKind.String || !known.Contains(item.GetString()!) || !seen.Add(item.GetString()!)) throw new InvalidDataException("Unsupported or duplicate worker capability.");
         }
-        else throw new InvalidDataException("workerCapabilities must be an explicit array.");
         if (config.TryGetProperty("outputDirectory", out var output)) RelativePath(output.GetString()!, source: false);
         if (config.TryGetProperty("maximumPackageBytes", out var maximum) && (!maximum.TryGetInt64(out var limit) || limit is < 1 or > 536870912)) throw new InvalidDataException("maximumPackageBytes must be a positive integer at most 536870912.");
         if (config.TryGetProperty("summary", out var summary) && (summary.ValueKind != JsonValueKind.String || summary.GetString()!.Length is < 1 or > 2048)) throw new InvalidDataException("summary must be a nonempty string of at most 2048 characters.");

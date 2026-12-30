@@ -157,7 +157,7 @@ internal sealed class TranscriptToolDetailState : IDisposable
             _projection.SessionId,
             _projection.AnchorKey,
             _projection.DetailRevision,
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
             new AgentTranscriptToolDetailRequest
             {
                 SessionId = _projection.SessionId, ToolExecutionId = _projection.ToolExecutionId, CallId = _projection.CallId,
@@ -266,7 +266,7 @@ internal sealed class TranscriptToolDetailState : IDisposable
                || string.Equals(request.DetailRequest.CallId, detail.CallId, StringComparison.Ordinal));
 
     private static AgentTurnItemRecord CreateItem(TranscriptToolExpansionRequest request, AgentTranscriptToolDetailRecord detail)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new()
         {
             ItemId = detail.ResultItemId ?? detail.CallItemId ?? request.DetailRequest.ItemId ?? Guid.Empty,

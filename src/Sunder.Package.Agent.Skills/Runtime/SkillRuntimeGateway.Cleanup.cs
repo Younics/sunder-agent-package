@@ -5,7 +5,6 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
 
-#if SUNDER_SKILLS_WORKER
 internal sealed partial class SkillRuntimeHandler
 {
     private const int MaximumOrphanedTransferCleanups = 64;
@@ -193,4 +192,3 @@ internal sealed partial class SkillRuntimeHandler
         }
     }
 }
-#endif

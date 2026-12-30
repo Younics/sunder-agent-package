@@ -153,7 +153,7 @@ internal sealed class CapabilitySelectionState : INotifyPropertyChanged
 {
     private static readonly CapabilityAssignmentComparer AssignmentComparer = new();
     private static AgentProfileSelectableCapabilityAssignmentRecord CreateAssignment(string kind, string capabilityId, string? sourceId)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { Kind = kind, CapabilityId = capabilityId, SourceId = sourceId };
 #else
         => new(kind, capabilityId, sourceId);

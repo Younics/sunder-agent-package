@@ -37,13 +37,16 @@ async function evaluations() {
   const result = [];
   for (const path of (await files(root)).filter((path) => path.endsWith(".csproj")).sort()) {
     const { stdout } = await exec(process.env.DOTNET_HOST_PATH ?? "dotnet", ["msbuild", path, "-nologo",
-      "-getProperty:PackageId,SunderPackageFamilyId,IsPackable", "-p:Configuration=Release"], {
+      "-getProperty:PackageId,SunderPackageProject,SunderPackageFamilyId,IsPackable", "-p:Configuration=Release"], {
       cwd: root, timeout: 30_000, maxBuffer: 1024 * 1024,
       env: { ...process.env, DOTNET_CLI_USE_MSBUILD_SERVER: "0", MSBUILDDISABLENODEREUSE: "1" },
     });
     const properties = JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1)).Properties;
+    if (properties.SunderPackageFamilyId) throw new Error(`${path} duplicates the assembly package identity.`);
+    const metadata = properties.SunderPackageProject === "true" ? await readFile(resolve(dirname(path), "PackageMetadata.cs"), "utf8") : "";
+    const ids = [...metadata.matchAll(/^\s*\[assembly:\s*SunderPackage\(\s*Id\s*=\s*"([^"]+)"\s*,/gmu)];
     result.push({ projectPath: path.slice(root.length + 1).replaceAll("\\", "/"),
-      packageId: properties.PackageId, familyId: properties.SunderPackageFamilyId, isPackable: properties.IsPackable });
+      packageId: properties.PackageId, familyId: ids.length === 1 ? ids[0][1] : undefined, isPackable: properties.IsPackable });
   }
   return result;
 }
@@ -83,7 +86,7 @@ export async function checkPackageBoundaries({ inventoryText, expectedText, reti
     }
     for (const expectedPackage of expected.packages) {
       if (byPath.get(expectedPackage.projectPath)?.familyId !== expectedPackage.packageId)
-        failures.push(`${expectedPackage.projectPath} has a missing/incorrect SunderPackageFamilyId evaluation.`);
+        failures.push(`${expectedPackage.projectPath} has a missing/incorrect SunderPackage assembly identity.`);
     }
   } catch (error) {
     failures.push(`Current package boundary failed closed: ${error.message ?? error}`);

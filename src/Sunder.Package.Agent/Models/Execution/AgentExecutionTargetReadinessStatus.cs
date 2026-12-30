@@ -7,7 +7,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// Readiness is a point-in-time operational assessment, not a reservation or permission decision. Value <c>2</c> is currently unassigned;
 /// serialized consumers should tolerate unknown values from newer contract versions.
 /// </remarks>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentExecutionTargetReadinessStatus
 {
     /// <summary>

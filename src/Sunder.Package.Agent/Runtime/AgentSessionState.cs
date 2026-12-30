@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// These values are not permanently terminal for the conversation: queueing a newer run revision can return an
 /// interrupted, stopped, completed, or failed session to <see cref="Active"/>.
 /// </remarks>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentSessionState
 {
     /// <summary>The session can accept work and its latest run is preparing, running, idle, or waiting for approval.</summary>

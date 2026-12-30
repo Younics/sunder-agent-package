@@ -10,7 +10,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="CapabilityKind">The required selectable-capability kind.</param>
 /// <param name="SourceId">An optional source identifier that the assignment must match.</param>
 /// <param name="CapabilityId">An optional capability identifier that the assignment must match.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolActivationRequirement(
     string CapabilityKind,
     string? SourceId = null,

@@ -12,7 +12,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Command">The complete command interpreted using the selected shell's syntax.</param>
 /// <param name="WorkingDirectory">An optional workspace-relative or target-resolvable working directory.</param>
 /// <param name="TimeoutSeconds">An optional positive timeout; <see langword="null" /> uses the target's bounded default.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentShellCommandRequest(
     string Command,
     string? WorkingDirectory = null,

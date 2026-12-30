@@ -922,6 +922,21 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task QueueUserMessageAsync_UnrelatedRpcFailureDoesNotRepeatTheProviderRequest()
+    {
+        var nested = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.unrelated", "connection timeout"));
+        var provider = new ScriptedProvider((_, index) => index == 1
+            ? throw new InvalidOperationException("connection interrupted", nested)
+            : Complete("duplicate request"));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var sessionId = await runtime.CreateSessionAsync("noop");
+        var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Send once.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Failed, checkpoint.Status);
+        Assert.Single(provider.Requests);
+    }
+
+    [Fact]
     public async Task QueueUserMessageAsync_RetriesTransientFailureBeforeAnyOutput()
     {
         var provider = new ScriptedProvider(
