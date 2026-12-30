@@ -7,9 +7,9 @@ for the current authoring boundary and compatibility policy.
 
 ## 1. Create One Package Project
 
-Use the .NET 11 SDK and Sunder's `1.5.0` templates. For Agent `2.6.0`,
-use App, Host and CLI `1.5.0` or later. This headless example needs no
-WebAssembly workload.
+Use the .NET 11 SDK and Sunder's `1.5.0` templates. To test with Agent
+`2.6.0`, use App and Host `1.5.1` or later and CLI `1.5.0` or later.
+This headless example needs no WebAssembly workload.
 
 ```sh
 dotnet new install Sunder.Package.Templates@1.5.0

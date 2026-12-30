@@ -15,9 +15,11 @@ an independent semantic version; private contracts follow package versions. Cros
 APIs and manifest-declared providers, not implementation assembly references.
 
 Use .NET 11 for development. App and CLI `1.4.0` introduced support for
-scoped imports. For the `2.6.0` family, use App, Host and CLI `1.5.0` or
-later to read packages with Browser presentations. The headless template's
-project SDK supplies the package defaults:
+scoped imports. Version `1.5.0` added support for packages with Browser
+presentations. For the `2.6.0` family, use App and Host `1.5.1` or later
+for [recovery after a temporary Agent failure](#recover-skills-and-subagents).
+The CLI can stay at `1.5.0`. The headless template's project SDK supplies
+the package defaults:
 
 ```xml
 <Project Sdk="Sunder.Package.Build/1.5.0">
@@ -145,6 +147,23 @@ Check the generated `sunder-package.json`, not a source manifest:
 - No implementation/host assemblies were packaged as private dependencies.
 
 Runtime validates the package graph before worker launch. A dependency-range or SDK-baseline error cannot be fixed inside worker code.
+
+### Recover Skills and Subagents
+
+If Skills or Subagents shows **Failed** with `rpc.required-provider-unsatisfied`,
+check **Packages** on the computer running the Host. Both extensions need
+services from **AI Agent**. Check that Agent is enabled and running, and
+that the extensions have permission to use those services.
+
+Host `1.5.1` retries affected extensions when a compatible Agent service
+returns after a Worker failure. On an older Host, Agent can recover while
+its extensions stay **Failed**. To restart them without reinstalling:
+
+1. Finish active runs. Restarting the Runtime interrupts work on every connected device.
+2. In Sunder Desktop on the Host, choose **Devices → This device → Restart Runtime**.
+   In the older layout, choose **Sunder Server → Restart Runtime**.
+3. Check Agent, Skills and Subagents in **Packages**. If the error returns,
+   check the first Agent failure and the [required service registrations](#rpc-provider-is-missing).
 
 ### A View Is Missing On A Paired Device
 

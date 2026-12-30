@@ -11,9 +11,9 @@ the desktop shell, local Host, CLI and package tooling.
 
 ## Install
 
-For the `2.6.0` family, update Sunder App, Host and CLI to `1.5.0` or later
-first. Packages with views include a Browser presentation and require a Host
-that understands manifest V2, even when you only use local Desktop.
+Before installing Agent `2.6.0`, update Sunder App and Host to `1.5.1` or
+later and the CLI to `1.5.0` or later. Host `1.5.1` can restart Skills
+and Subagents after Agent recovers from a temporary failure.
 Preview each install through your configured Registry, then replace `--dry-run`
 with `--yes` to apply it. Install Agent before its extensions.
 
@@ -28,6 +28,8 @@ Upgrading an existing installation? In **Packages**, use **Update All** for
 packages following `latest`. For pinned packages, select Agent `2.6.0`
 first, then `2.6.0` for each installed extension, including Browser.
 Older .NET 10 packages stay installed and inactive until you update them.
+If **Skills** or **Subagents** still shows **Failed** after Agent starts,
+see [Recover Skills and Subagents](docs/release-compatibility-troubleshooting.md#recover-skills-and-subagents).
 
 For unpublished development, build archives or load the generated `sunder-dev`
 folders. Local API selection uses exact candidates and a Core catalog without a Registry.
@@ -189,8 +191,10 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 
 Agent and its 2.x extensions move to .NET 11 at `2.4.0`, and Browser at `0.3.0`.
 The first .NET 11 packages require App `1.3.0` or later. App and CLI `1.4.0`
-added scoped service permissions. For Agent `2.6.0`, update App, Host and CLI
-to `1.5.0` or later first. Then update all installed Agent packages together.
+added scoped service permissions. Agent `2.6.0` packages with views include
+Browser presentations. Even on local Desktop, the Host must understand
+manifest V2, introduced in `1.5.0`. Follow the [upgrade order](#install)
+to get the Host recovery fix and update all installed Agent packages.
 Earlier .NET 10 Workers cannot run on the new Host. Keep your existing package
 data when updating.
 
