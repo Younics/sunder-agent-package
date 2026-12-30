@@ -13,18 +13,30 @@ public sealed class CodexResponsesRequestBuilderTests
     {
         var request = CodexResponsesRequestBuilder.Build(new AgentChatClientContext("openai", "openai/gpt-5.5"),
         [
-            new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("capture-1", "maker_screenshot", new Dictionary<string, object?>())]),
-            new ChatMessage(ChatRole.Tool, [new FunctionResultContent("capture-1", new List<AIContent>
-                { new TextContent("Untrusted package pixels"), new DataContent(new byte[] { 1, 2, 3 }, "image/png") })]),
+            new ChatMessage(ChatRole.Assistant, [
+                new FunctionCallContent("capture-1", "maker_screenshot", new Dictionary<string, object?>()),
+                new FunctionCallContent("file-2", "read", new Dictionary<string, object?> { ["path"] = "photo.jpg" })]),
+            new ChatMessage(ChatRole.Tool, [
+                new FunctionResultContent("capture-1", new List<AIContent>
+                    { new TextContent("Untrusted package pixels"), new DataContent(new byte[] { 1, 2, 3 }, "image/png") }),
+                new FunctionResultContent("file-2", new List<AIContent>
+                    { new TextContent("Read photo.jpg"), new DataContent(new byte[] { 4, 5, 6 }, "image/jpeg") })]),
         ], new ChatOptions(), toolAware: true);
         using var json = JsonDocument.Parse(request.Body);
-        var result = json.RootElement.GetProperty("input")[1];
+        var input = json.RootElement.GetProperty("input");
+        Assert.Equal(4, input.GetArrayLength());
+        var result = input[2];
         Assert.Equal("function_call_output", result.GetProperty("type").GetString());
         Assert.Equal("capture-1", result.GetProperty("call_id").GetString());
         var output = result.GetProperty("output");
         Assert.Equal(JsonValueKind.Array, output.ValueKind);
         Assert.Equal("input_image", output[1].GetProperty("type").GetString());
         Assert.Equal("data:image/png;base64,AQID", output[1].GetProperty("image_url").GetString());
+        Assert.Equal("file-2", input[3].GetProperty("call_id").GetString());
+        var second = input[3].GetProperty("output");
+        Assert.Equal("Read photo.jpg", second[0].GetProperty("text").GetString());
+        Assert.Equal("input_image", second[1].GetProperty("type").GetString());
+        Assert.Equal("data:image/jpeg;base64,BAUG", second[1].GetProperty("image_url").GetString());
     }
     [Fact]
     public void Build_Gpt55TextRequest_AppliesCodexDefaults()
@@ -450,7 +462,7 @@ public sealed class CodexResponsesRequestBuilderTests
                 ]),
                 new ChatMessage(ChatRole.Tool,
                 [
-                    new FunctionResultContent("call-1", "file contents")
+                    new FunctionResultContent("call-1", "file's contents\nsecond line")
                 ])
             ],
             new ChatOptions { ConversationId = "session-123" },
@@ -465,7 +477,7 @@ public sealed class CodexResponsesRequestBuilderTests
         Assert.Equal("README.md", JsonDocument.Parse(input[0].GetProperty("arguments").GetString()!).RootElement.GetProperty("path").GetString());
         Assert.Equal("function_call_output", input[1].GetProperty("type").GetString());
         Assert.Equal("call-1", input[1].GetProperty("call_id").GetString());
-        Assert.Equal("file contents", input[1].GetProperty("output").GetString());
+        Assert.Equal("file's contents\nsecond line", input[1].GetProperty("output").GetString());
     }
 
     [Fact]

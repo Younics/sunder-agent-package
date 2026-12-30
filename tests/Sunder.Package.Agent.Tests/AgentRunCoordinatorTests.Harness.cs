@@ -1152,12 +1152,14 @@ public sealed partial class AgentRunCoordinatorTests
             // requiring automatic approval opt in on their own session tree.
             permissionService.SetSessionUnrestrictedMode(Guid.Empty, false);
             var executionTargetService = new AgentExecutionTargetService(extensionCatalog.ExecutionTargets);
+            var attachmentService = new AgentAttachmentService(packageContext);
             var toolService = new AgentToolService(
                 sessionService,
                 workspaceService,
                 executionTargetService,
                 extensionCatalog.ToolSources,
                 extensionCatalog.ObservedToolExecutions,
+                attachmentService,
                 eventLogger: runEventLogger
             );
             var profileService = extensionCatalog.CreateProfileService(store, toolService);
@@ -1178,7 +1180,6 @@ public sealed partial class AgentRunCoordinatorTests
                     new AgentSessionContinuityGenerationService(providerResolver))
                 : new AgentSessionContextProjectionService(sessionService);
             var promptComposer = new AgentSystemPromptComposer(extensionCatalog.SystemPromptContributors);
-            var attachmentService = new AgentAttachmentService(packageContext);
             extensionCatalog.AddProvider(
                 RegressionTestBindings.SessionCleaners,
                 attachmentService
@@ -1497,6 +1498,8 @@ public sealed partial class AgentRunCoordinatorTests
 
         public List<long> DataContentBytesByRequest { get; } = [];
 
+        public List<Dictionary<string, byte[]>> ToolMediaByRequest { get; } = [];
+
         public Func<AgentProviderRequest, int, UsageDetails?>? UsageHandler { get; set; }
 
         public Func<int, ChatFinishReason?>? FinishReasonHandler { get; set; }
@@ -1625,6 +1628,9 @@ public sealed partial class AgentRunCoordinatorTests
                 {
                     _provider.Requests.Add(capturedRequest);
                     _provider.DataContentBytesByRequest.Add(dataContentBytes);
+                    _provider.ToolMediaByRequest.Add(requestMessages.SelectMany(m => m.Contents)
+                        .OfType<FunctionResultContent>().Where(r => r.Result is IEnumerable<AIContent>)
+                        .ToDictionary(r => r.CallId, r => ((IEnumerable<AIContent>)r.Result!).OfType<DataContent>().Single().Data.ToArray()));
                     if (options is not null)
                     {
                         _provider.RequestOptions.Add(options);
@@ -2072,6 +2078,7 @@ public sealed partial class AgentRunCoordinatorTests
             private static string RenderFunctionResult(object? result) =>
                 result switch
                 {
+                    IEnumerable<AIContent> parts => string.Join("\n", parts.OfType<TextContent>().Select(t => t.Text)),
                     null => string.Empty,
                     string text => text,
                     JsonElement jsonElement => jsonElement.GetRawText(),

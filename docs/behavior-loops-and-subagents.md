@@ -79,6 +79,8 @@ Agent and Subsessions keep one status row at the latest transcript end while wor
 
 Identical successful observations do not stop a run. Eight identical failed invocations produce corrective model feedback; sixteen without a changed outcome interrupt the run for guidance. Arguments are canonicalized, and the full meaningful text/structured outcome is fingerprinted rather than a short prefix. Changed results or success reset this streak. Corrective feedback grants no additional authority.
 
+If every call in a provider response rereads unchanged media, the next request reminds the model to use the results it already has. Agent compares the latest validated bytes for each request in the run, keeping up to 64 request fingerprints. The reminder does not skip permissions, file access or validation. Changes in file content are visible immediately.
+
 ### Session Context Compaction
 
 The default loop does not compact after a fixed number of turns. It reuses the active durable continuity checkpoint and advances it when estimated request size or provider-reported context usage reaches the model-specific compaction threshold, below the usable input limit. The input limit reserves output capacity; the compaction threshold reserves additional recovery headroom.

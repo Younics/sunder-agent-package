@@ -431,16 +431,20 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
                 context,
                 cancellationToken);
             providerMessages = WithContinuation(providerMessages, continuationInstruction);
-            var assessment = AgentProviderRequestBudget.Assess(
-                providerMessages.Messages,
-                preparation.SystemInstructions,
-                preparation.AvailableTools,
-                context.RunCapabilities);
-            var requireHistoricalAttachmentEviction = ShouldEvictHistoricalAttachments(
-                providerMessages.Messages,
-                context,
-                preparation,
-                assessment);
+            AgentProviderRequestAssessment assessment;
+            bool requireHistoricalAttachmentEviction;
+            do
+            {
+                assessment = AgentProviderRequestBudget.Assess(
+                    providerMessages.Messages, preparation.SystemInstructions,
+                    preparation.AvailableTools, context.RunCapabilities);
+                requireHistoricalAttachmentEviction = ShouldEvictHistoricalAttachments(
+                    providerMessages.Messages, context, preparation, assessment);
+                // Prefer removing historical uploads. If that still would not
+                // fit, keep the current uploads and as many recent tool files
+                // as possible. Reassess the complete request after each change.
+            } while (!assessment.FitsPayloadLimit && !requireHistoricalAttachmentEviction
+                     && OmitOldestToolAttachment(providerMessages.Messages));
             if (!assessment.NeedsCompaction)
             {
                 return new AdmittedProviderRequest(
@@ -476,6 +480,26 @@ public sealed partial class DefaultAgentBehaviorLoop : IAgentBehaviorLoop, Rpc.P
                 cancellationToken);
             providerSession.Options.Instructions = preparation.SystemInstructions;
         }
+    }
+
+    private static bool OmitOldestToolAttachment(IReadOnlyList<ChatMessage> messages)
+    {
+        // Only the newly materialized request is mutable. Retain the paired
+        // call, caption and durable attachment, including on a later retry.
+        foreach (var message in messages)
+        {
+            for (var i = 0; i < message.Contents.Count; i++)
+            {
+                if (message.Contents[i] is not FunctionResultContent { Result: IEnumerable<AIContent> parts } result
+                    || !parts.Any(part => part is DataContent)) continue;
+                var caption = string.Join("\n", parts.OfType<TextContent>().Select(text => text.Text));
+                message.Contents[i] = new FunctionResultContent(result.CallId, caption
+                    + "\n[Attachment omitted to fit the provider request size limit. Use the available results. "
+                    + "If needed, compare fewer or smaller files in a separate request.]");
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool ShouldEvictHistoricalAttachments(

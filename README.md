@@ -214,9 +214,23 @@ approved document. Some pages ignore synthetic input. When a screenshot is
 unavailable, the Agent can still read the same tab and check the visible text,
 controls and positions of numbers.
 
+To compare images or PDFs with Files, ask for them together. For a model
+that supports the file type, Agent includes up to eight distinct attachments
+(8 MiB total) from the newest media batch in the current run. Each file can
+be up to 2 MiB. Duplicate results point to one copy in the request. Your
+current uploads take priority if the combined request would exceed 32 MiB
+after encoding. Agent reports omitted files so you can review just those
+in a smaller batch.
+
+Each read still checks permissions and reads the current file. Within a
+session, Agent stores identical file content once and keeps changed versions
+separately. Tool attachments and package screenshots share a limit of 64
+files or 32 MiB per session. Older copies stay available and count toward
+that limit. If a new attachment would exceed it, start a new session.
+
 Browser screenshots stay in memory. Agent keeps up to four per session and
-16 across the Worker (32 MiB maximum). Only the latest tool image from the
-current run goes to a model that accepts images. The transcript keeps the
+16 across the Worker (32 MiB maximum). When a screenshot is the newest
+media result, only that screenshot goes to an image-capable model. The transcript keeps the
 dimensions and up to 160 characters from the last read of that document.
 This excerpt can miss changes since the read and details drawn on a canvas.
 After a restart the text remains; request another screenshot for a fresh view.

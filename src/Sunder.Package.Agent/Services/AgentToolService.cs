@@ -181,6 +181,12 @@ public sealed partial class AgentToolService(
                 return await AdoptToolImageAsync(result, context, cancellationToken, resolvedTool.Invocation.OwnerPackageId)
                     .ConfigureAwait(false);
             }
+            catch (ToolMediaQuotaException error)
+            {
+                return new(toolId, error.Message,
+                    Content: $"{error.Message} Do not retry this call.",
+                    IsError: true, ErrorCode: "tool-media-quota-exceeded");
+            }
             catch (Exception error) when (error is InvalidDataException or JsonException or FormatException or InvalidOperationException)
             { return new(toolId, "Tool image rejected", Content: "The returned image could not be validated or stored. No image was sent to the model.", IsError: true, ErrorCode: "tool-image-invalid"); }
         }
