@@ -40,9 +40,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var selected = File.ReadAllBytes(Path.Combine(directory, "sunder-contracts.lock.json"));
         var baseline = CanonicalPackageRoles.ReadOwnedBaseline(directory);
         using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(CanonicalPackageRoles.Analysis(directory), "authoring-receipt.v1.json")));
-        Assert.Equal(21, receipt.RootElement.GetProperty("bundles").GetArrayLength());
+        Assert.Equal(8, receipt.RootElement.GetProperty("bundles").GetArrayLength());
         Assert.Equal(5, receipt.RootElement.GetProperty("providers").GetArrayLength());
-        Assert.Equal(20, receipt.RootElement.GetProperty("uses").GetArrayLength());
+        Assert.Equal(3, receipt.RootElement.GetProperty("uses").GetArrayLength());
         Assert.Equal(4, receipt.RootElement.GetProperty("providerImports").GetArrayLength());
         Assert.Empty(receipt.RootElement.GetProperty("platformImports").EnumerateArray());
         var required = Assert.Single(receipt.RootElement.GetProperty("uses").EnumerateArray(), use => use.GetProperty("required").GetBoolean());
@@ -175,7 +175,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
 
         var mismatch = delivery with { PayloadHash = new string('a', 64) };
         var fault = await Assert.ThrowsAsync<SunderRpcException>(() => handle(rpc, JsonSerializer.Serialize(mismatch, inputJson), default));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+        Assert.True(fault.IsHandlerFailure);
         Assert.Equal(count, store.ListMemories(sessionId).Count);
         var rollback = MemoryEnvelope("artifact-memory-rollback", AgentLifecycleEventKind.TranscriptRolledBack,
             new() { SessionId = sessionId, RootSessionId = sessionId, WorkspaceId = "workspace.memory", DeletedTurnIds = [turnId], DeletedTurnCount = 1 });

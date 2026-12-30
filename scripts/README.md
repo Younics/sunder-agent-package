@@ -201,6 +201,12 @@ NuGet locks before release qualification.
 
 ### Current contract records
 
+When the reviewed public inventory changes, refresh the interface table in
+`docs/service-contracts.md` with
+`python3 -B scripts/test/verify-current-contracts.py --source-only --write-name-map`.
+Review the table with the inventory. The source check rejects drift without
+modifying either file.
+
 After owning public Accept/Freeze, current selection and all-family qualification,
 check current artifacts against independently authored source expectations:
 

@@ -162,7 +162,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var large = await Present(new { kind = "get-settings" });
             Assert.Equal(2500, large.GetProperty("images").GetArrayLength());
             state.FailNextResponseContentRegistration(new IOException("private docker content failure"));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => Present(new { kind = "get-settings" }))).Error.Kind);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => Present(new { kind = "get-settings" }))).IsHandlerFailure);
             await state.RetireAsync(management);
             images.GetType().GetProperty("Count")!.SetValue(images, 8500);
             catalog = await AgentRoleBoundary.Await(images.GetType().GetMethod("CreateAsync")!.Invoke(images, [context, runner, CancellationToken.None])!)!;
@@ -170,7 +170,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             management = presentationService;
             managementRegistration = managementReceiver.Register(management, "younics.ai.agent.execution.docker.presentation");
             state.Add("younics.ai.agent.execution.docker", CurrentPrivateRpcDescriptors.Get("younics.ai.agent.execution.docker.presentation"), management, managementRegistration.Handler, Noop.Instance, managementRegistration.ProviderId, context.Version);
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => Present(new { kind = "get-settings" }))).Error.Kind);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => Present(new { kind = "get-settings" }))).IsHandlerFailure);
             await state.RetireAsync(management);
             Assert.Equal("rpc.provider-not-found", (await Assert.ThrowsAsync<SunderRpcException>(() => Present(new { kind = "get-settings" }))).Error.Code);
             await composition.DisposeAsync();

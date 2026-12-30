@@ -121,7 +121,7 @@ public sealed class SubagentsManagementSourceMigrationTests
         await using (var faulted = client.ChangesAsync(management.Changes.Revision).GetAsyncEnumerator())
         {
             var fault = await Assert.ThrowsAsync<SunderRpcException>(() => faulted.MoveNextAsync().AsTask());
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+            Assert.True(fault.IsHandlerFailure);
             Assert.DoesNotContain("private subagents content failure", fault.Message, StringComparison.Ordinal);
         }
         Assert.Single((await ReadProjectionAsync(client.ManagementAsync())).Subagents!);

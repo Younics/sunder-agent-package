@@ -1,3 +1,5 @@
+using Sunder.Package.Agent.Contracts.Models;
+
 namespace Sunder.Package.Agent.Provider.Shared;
 
 internal static class ProviderContextWindowFailureClassifier
@@ -82,17 +84,8 @@ internal static class ProviderContextWindowFailureClassifier
            || Contains(value, "payload too large");
 
     private static bool Matches(Exception exception, Func<string?, bool> classifier)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (classifier(current.Message))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+        => AgentProviderFailureClassifier.Causes(exception).Any(current =>
+            current is not AggregateException && classifier(ProviderErrorDiagnosticExtractor.Extract(current.Message)));
 
     private static bool Contains(string? value, string signal)
         => value?.Contains(signal, StringComparison.OrdinalIgnoreCase) == true;

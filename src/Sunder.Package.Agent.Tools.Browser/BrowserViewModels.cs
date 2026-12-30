@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Sunder.Sdk.Packaging;
 using Sunder.Sdk.Services;
@@ -38,13 +37,9 @@ internal static class BrowserContent
 
     internal static async Task<T> ReadAsync<T>(SunderContent content, CancellationToken token)
     {
-        if (content.MediaType != "application/json" || content.Length is not (> 0 and <= MaxBytes))
+        if (content.MediaType != "application/json" || content.Length is not > 0)
             throw new InvalidDataException("Invalid Browser content.");
-        await using var stream = await content.OpenReadAsync(token);
-        var bytes = new byte[(int)content.Length.Value];
-        await stream.ReadExactlyAsync(bytes, token);
-        if (await stream.ReadAsync(new byte[1], token) != 0 || content.Sha256 != Convert.ToHexStringLower(SHA256.HashData(bytes)))
-            throw new InvalidDataException("Incomplete Browser content.");
+        var bytes = await content.ReadAllBytesAsync(MaxBytes, requireSha256: true, cancellationToken: token);
         return JsonSerializer.Deserialize<T>(bytes) ?? throw new InvalidDataException("Missing Browser content.");
     }
 

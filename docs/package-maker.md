@@ -133,7 +133,10 @@ rather than bookmark metadata, determines the resulting identity and edit eligib
 - **Build** produces the current-platform development package without loading or reloading it.
 - **Hotreload Package** builds once and applies the exact revision to an already loaded package.
 - **Create package archive** checks the reviewed APIs and creates a `.sunderpkg`.
-  It does not publish to a Registry. Publication is a separate workflow.
+  Maker validates the archive offline, including the manifest, payload hashes
+  and file inventory, then checks the package against the selected project.
+  **Build output** shows the SHA-256 of the verified archive. Compare it with
+  the file you plan to distribute. Publication is a separate workflow.
 - **Package logs** opens Sunder's package-filtered developer logs, useful for
   runtime and App activation failures.
 - **Build output** contains bounded output for this project. Switching projects
@@ -337,10 +340,12 @@ or repairing Node/npm or the .NET SDK does not read developer feeds.
 ```
 
 3. **Pin and build** in a scratch project. In `package.json`, for example, use
-   `"@younics/sunder-sdk": "1.0.3"`. For .NET, pin the Worker package in the
-   `.csproj`, e.g. `Include="Sunder.Sdk.Worker" Version="[1.3.0]"`. Maker reads
-   the Worker's exact `Sunder.Sdk` dependency. If that version is unpublished,
-   include the matching SDK archive in the feed too. If your Avalonia or
+   `"@younics/sunder-sdk": "1.4.0"`. In a standalone .NET project, pin the
+   project SDK, for example `<Project Sdk="Sunder.Package.Build/1.4.0">`.
+   Maker reads its default Worker version and the Worker's exact `Sunder.Sdk`
+   dependency from the retained archives. Include each unpublished dependency
+   in the feed. Existing projects with an explicit Worker reference can
+   keep their exact pin, for example `Version="[1.4.0]"`. If your Avalonia or
    Stacks package also requires that SDK build, pin its matching version in the
    starter's `Views/Avalonia.PackageReferences.props` or `Stacks/Stacks.PackageReferences.props`. Use **Setup**.
    Output identifies the local package and version. Ordinary ranges continue

@@ -68,7 +68,12 @@ internal static class AgentChatMapper
         {
             foreach (var content in resources)
             {
-                if (content.Length is < 0 or > MaxContentBytes) throw new InvalidDataException("Chat binary content exceeds the transfer limit.");
+                if (content.Length.HasValue)
+                {
+                    result.Add(content, await content.ReadAllBytesAsync(MaxContentBytes, cancellationToken: cancellationToken).ConfigureAwait(false));
+                    continue;
+                }
+                // Local, single-read inputs can have no declared length.
                 await using var source = await content.OpenReadAsync(cancellationToken).ConfigureAwait(false);
                 using var destination = new MemoryStream();
                 var buffer = new byte[64 * 1024];
@@ -78,8 +83,6 @@ internal static class AgentChatMapper
                     if (destination.Length + count > MaxContentBytes) throw new InvalidDataException("Chat binary content exceeds the transfer limit.");
                     destination.Write(buffer, 0, count);
                 }
-                if (content.Length is { } length && destination.Length != length)
-                    throw new InvalidDataException("Chat binary content length does not match its metadata.");
                 result.Add(content, destination.ToArray());
             }
             return result;

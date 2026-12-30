@@ -122,7 +122,7 @@ public sealed partial class AgentLocalStore
         EnableSecureDelete(connection);
         using var transaction = connection.BeginTransaction(deferred: false);
 
-        var sessions = ResolveSessionTree(connection, transaction, sessionId);
+        var sessions = ResolveSessionTree(ListSessions(connection, transaction), sessionId);
         foreach (var session in sessions.Reverse())
         {
             DeleteSession(connection, transaction, session.SessionId.ToString());
@@ -164,28 +164,7 @@ public sealed partial class AgentLocalStore
         EnableSecureDelete(connection);
         using var transaction = connection.BeginTransaction(deferred: false);
 
-        var workspaceSessions = ListSessions(connection, transaction)
-            .Where(session => string.Equals(session.WorkspaceId, workspaceId, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        var workspaceSessionIds = workspaceSessions.Select(session => session.SessionId).ToHashSet();
-        var sessionTrees = workspaceSessions
-            .Where(session => session.ParentSessionId is null || !workspaceSessionIds.Contains(session.ParentSessionId.Value))
-            .Select(session => ResolveSessionTree(connection, transaction, session.SessionId)
-                .Where(item => workspaceSessionIds.Contains(item.SessionId))
-                .ToArray())
-            .Where(tree => tree.Length > 0)
-            .ToArray();
-
-        var deletedSessionIds = DeleteSessionTreesForWorkspace(connection, transaction, workspaceId);
-
-        foreach (var tree in sessionTrees)
-        {
-            EnqueueSessionDeletedLifecycleEvent(
-                connection,
-                transaction,
-                tree[0],
-                tree.Select(session => session.SessionId).ToArray());
-        }
+        var deletedSessionIds = DeleteSessionTreesForWorkspace(connection, transaction, workspaceId, publishSessionEvents: true);
         EnqueueSessionCleanupJobs(
             connection,
             transaction,
@@ -292,26 +271,7 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT CheckpointId, SessionId, RunRevision, Status, Summary, CreatedAtUtc
-            FROM AgentRunCheckpoints
-            WHERE SessionId = $sessionId AND RunRevision = $runRevision
-            ORDER BY CreatedAtUtc DESC, rowid DESC
-            LIMIT 1;
-            """;
-        command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
-        command.Parameters.AddWithValue("$runRevision", runRevision);
-        using var reader = command.ExecuteReader();
-        return reader.Read()
-            ? new AgentRunCheckpointRecord(
-                Guid.Parse(reader.GetString(0)),
-                Guid.Parse(reader.GetString(1)),
-                reader.GetInt64(2),
-                Enum.Parse<AgentRunStatus>(reader.GetString(3), ignoreCase: true),
-                reader.IsDBNull(4) ? null : reader.GetString(4),
-                DateTimeOffset.Parse(reader.GetString(5)))
-            : null;
+        return GetRunCheckpoint(connection, null, sessionId, runRevision);
     }
 
     private static AgentRunCheckpointRecord? GetLatestCheckpoint(
@@ -380,7 +340,8 @@ public sealed partial class AgentLocalStore
         return ReadSessions(command);
     }
 
-    private static IReadOnlyList<AgentSessionRecord> ListSessionsForWorkspace(SqliteConnection connection, string workspaceId)
+    private static IReadOnlyList<AgentSessionRecord> ListSessionsForWorkspace(
+        SqliteConnection connection, string workspaceId, SqliteTransaction? transaction = null)
     {
         var normalizedWorkspaceId = NormalizeWorkspaceId(workspaceId);
         if (normalizedWorkspaceId is null)
@@ -389,6 +350,7 @@ public sealed partial class AgentLocalStore
         }
 
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT SessionId, Title, State, CreatedAtUtc, UpdatedAtUtc, ParentSessionId, RootSessionId, ParentRunId, ParentRunRevision, ParentToolCallId, TaskId, ProfileId, BehaviorLoopId, AgentKind, WorkspaceId FROM AgentSessions WHERE WorkspaceId = $workspaceId ORDER BY UpdatedAtUtc DESC;";
         command.Parameters.AddWithValue("$workspaceId", normalizedWorkspaceId);
 
@@ -453,71 +415,77 @@ public sealed partial class AgentLocalStore
         => NormalizeWorkspaceId(workspaceId)
            ?? throw new InvalidOperationException("Sessions must be created with an assigned workspace.");
 
-    private static IReadOnlyList<Guid> DeleteSessionTreesForWorkspace(SqliteConnection connection, SqliteTransaction transaction, string workspaceId)
+    private IReadOnlyList<Guid> DeleteSessionTreesForWorkspace(
+        SqliteConnection connection, SqliteTransaction transaction, string workspaceId, bool publishSessionEvents = false)
     {
-        var normalizedWorkspaceId = NormalizeWorkspaceId(workspaceId);
-        if (normalizedWorkspaceId is null)
-        {
-            return [];
-        }
-
-        var candidateSessionIds = ListSessions(connection, transaction)
-            .Where(session => string.Equals(session.WorkspaceId, normalizedWorkspaceId, StringComparison.OrdinalIgnoreCase))
-            .Select(session => session.SessionId)
-            .ToArray();
+        var sessions = ListSessionsForWorkspace(connection, workspaceId, transaction);
+        var idsInWorkspace = sessions.Select(item => item.SessionId).ToHashSet();
+        var visited = new HashSet<Guid>();
+        var children = GroupChildren(sessions);
+        var roots = sessions.Where(item => item.ParentSessionId is not { } parent || !idsInWorkspace.Contains(parent));
         var deletedSessionIds = new List<Guid>();
-        var deletedSessionIdSet = new HashSet<Guid>();
-        foreach (var sessionId in candidateSessionIds)
+        // Process ordinary roots first, then any cycles in damaged records.
+        foreach (var root in roots.Concat(sessions))
         {
-            if (deletedSessionIdSet.Contains(sessionId))
-            {
-                continue;
-            }
-
-            var sessions = ResolveSessionTree(connection, transaction, sessionId);
-            foreach (var session in sessions.Reverse())
-            {
-                DeleteSession(connection, transaction, session.SessionId.ToString());
-            }
-
-            foreach (var session in sessions)
-            {
-                if (deletedSessionIdSet.Add(session.SessionId))
-                {
-                    deletedSessionIds.Add(session.SessionId);
-                }
-            }
+            if (visited.Contains(root.SessionId)) continue;
+            var ids = WalkSessionTree(root, children, visited: visited).Select(item => item.SessionId).ToArray();
+            foreach (var id in ids.Reverse()) DeleteSession(connection, transaction, id.ToString());
+            deletedSessionIds.AddRange(ids);
+            if (publishSessionEvents) EnqueueSessionDeletedLifecycleEvent(connection, transaction, root, ids);
         }
-
         return deletedSessionIds;
     }
 
-    private static IReadOnlyList<AgentSessionRecord> ResolveSessionTree(SqliteConnection connection, SqliteTransaction transaction, Guid sessionId)
-    {
-        var sessions = ListSessions(connection, transaction);
-        var rootSession = sessions.FirstOrDefault(session => session.SessionId == sessionId);
-        if (rootSession is null)
-        {
-            return [];
-        }
+    internal IReadOnlyList<AgentSessionRecord> ListSessionTree(Guid sessionId)
+        => ResolveSessionTree(ListSessions(), sessionId);
 
-        var descendantsByParent = sessions
-            .Where(session => session.ParentSessionId is not null)
+    // Read membership from the sessions themselves. A saved permission request's
+    // root/parent hints may be stale. UNION also bounds damaged cycles.
+    private const string SessionTreeSql = """
+        WITH RECURSIVE SessionTree(SessionId, WorkspaceId, ParentSessionId) AS (
+            SELECT SessionId, WorkspaceId, ParentSessionId FROM AgentSessions WHERE SessionId = $sessionId
+            UNION
+            SELECT c.SessionId, c.WorkspaceId, c.ParentSessionId FROM AgentSessions c
+            JOIN SessionTree p ON c.ParentSessionId = p.SessionId AND c.WorkspaceId = p.WorkspaceId
+            UNION
+            SELECT p.SessionId, p.WorkspaceId, p.ParentSessionId FROM AgentSessions p
+            JOIN SessionTree c ON p.SessionId = c.ParentSessionId AND p.WorkspaceId = c.WorkspaceId
+            WHERE $includeParents
+        )
+        """;
+
+    private static IReadOnlyList<AgentSessionRecord> ResolveSessionTree(IReadOnlyList<AgentSessionRecord> sessions, Guid sessionId)
+    {
+        var root = sessions.FirstOrDefault(session => session.SessionId == sessionId);
+        return root is null ? [] : WalkSessionTree(root, GroupChildren(sessions));
+    }
+
+    private static Dictionary<Guid, AgentSessionRecord[]> GroupChildren(IEnumerable<AgentSessionRecord> sessions)
+        => sessions.Where(session => session.ParentSessionId is not null)
             .GroupBy(session => session.ParentSessionId!.Value)
             .ToDictionary(group => group.Key, group => group.ToArray());
-        var ordered = new List<AgentSessionRecord> { rootSession };
-        var queue = new Queue<Guid>();
-        queue.Enqueue(rootSession.SessionId);
-        while (queue.Count > 0)
-        {
-            var parentId = queue.Dequeue();
-            if (!descendantsByParent.TryGetValue(parentId, out var children))
-            {
-                continue;
-            }
 
+    // Stop, rollback and deletion must agree on membership. A parent link
+    // cannot extend ownership beyond the workspace, even in a damaged tree.
+    private static IReadOnlyList<AgentSessionRecord> WalkSessionTree(AgentSessionRecord root,
+        Dictionary<Guid, AgentSessionRecord[]> descendantsByParent, IReadOnlySet<string>? rollbackCalls = null,
+        HashSet<Guid>? visited = null)
+    {
+        visited ??= [];
+        visited.Add(root.SessionId);
+        var ordered = new List<AgentSessionRecord>();
+        if (rollbackCalls is null) ordered.Add(root);
+        var queue = new Queue<Guid>();
+        queue.Enqueue(root.SessionId);
+        while (queue.TryDequeue(out var parentId))
+        {
+            if (!descendantsByParent.TryGetValue(parentId, out var children)) continue;
             foreach (var child in children)
             {
+                if (root.WorkspaceId is null || child.WorkspaceId != root.WorkspaceId || !visited.Add(child.SessionId)) continue;
+                if (parentId == root.SessionId && rollbackCalls is not null
+                    && (string.IsNullOrWhiteSpace(child.ParentToolCallId) || !rollbackCalls.Contains(child.ParentToolCallId)))
+                    continue;
                 ordered.Add(child);
                 queue.Enqueue(child.SessionId);
             }
@@ -606,7 +574,11 @@ public sealed partial class AgentLocalStore
 
         using var deletePendingPermissionRequests = connection.CreateCommand();
         deletePendingPermissionRequests.Transaction = transaction;
-        deletePendingPermissionRequests.CommandText = "DELETE FROM AgentPendingPermissionRequests WHERE SessionId = $sessionId OR ParentSessionId = $sessionId OR RootSessionId = $sessionId;";
+        deletePendingPermissionRequests.CommandText = """
+            DELETE FROM AgentPendingPermissionRequests
+            WHERE SessionId = $sessionId OR ((ParentSessionId = $sessionId OR RootSessionId = $sessionId)
+                AND NOT EXISTS (SELECT 1 FROM AgentSessions s WHERE s.SessionId = AgentPendingPermissionRequests.SessionId));
+            """;
         deletePendingPermissionRequests.Parameters.AddWithValue("$sessionId", sessionId);
         deletePendingPermissionRequests.ExecuteNonQuery();
 

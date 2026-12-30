@@ -116,11 +116,11 @@ public sealed partial class AgentPublicSourceMigrationTests
         runtime.Block = false;
         runtime.Failure = new SunderRpcException(new(SunderRpcErrorKind.Domain, "agent.run-control.capability-unavailable", "private unrelated domain error"));
         var forged = await Assert.ThrowsAsync<SunderRpcException>(() => control.SaveCheckpointAsync(invocationId, AgentRunStatus.Completed, "Done").AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, forged.Error.Kind);
+        Assert.True(forged.IsHandlerFailure);
         Assert.DoesNotContain("private unrelated", forged.Message, StringComparison.Ordinal);
         runtime.Failure = new IOException("private run storage failure");
         var failure = await Assert.ThrowsAsync<SunderRpcException>(() => control.ListTurnsAsync(invocationId).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
+        Assert.True(failure.IsHandlerFailure);
         Assert.DoesNotContain("private run storage", failure.Message, StringComparison.Ordinal);
         runtime.Failure = null;
         lease.Dispose();

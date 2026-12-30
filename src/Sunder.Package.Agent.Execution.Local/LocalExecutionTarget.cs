@@ -130,7 +130,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         {
             if (!string.IsNullOrWhiteSpace(path) && !path.Contains('\0'))
                 return LocalResourceResolver.ResolveFileResource(
-                    config, path, allowOutsideConfiguredScope: true, context, _resourceReferences);
+                    config, path, allowOutsideConfiguredScope: true, context, _resourceReferences, cancellationToken);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException
             or ArgumentException { ParamName: "path" })

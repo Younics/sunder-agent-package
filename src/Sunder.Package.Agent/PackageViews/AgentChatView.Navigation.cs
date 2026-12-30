@@ -82,8 +82,7 @@ public partial class AgentChatView
         }
 
         _preparedHistoryNavigation = null;
-        CancelPendingToolExpansion();
-        _pendingToolRefreshHeaders.Clear();
+        _toolExpansion.Reset();
         var wasInitialized = viewModel.IsInitialized;
         var needsInitialPlacement = !wasInitialized || _transcriptBehavior.IsInitialPlacementCanceled;
         var displayedTranscriptSessionId = viewModel.DisplayedTranscriptSessionId;

@@ -5,6 +5,7 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Provider.OpenAI.Auth;
 using Sunder.Package.Agent.Provider.OpenAI.Transport;
 using Sunder.Package.Agent.Provider.TestSupport;
+using Sunder.Sdk.Rpc;
 using Xunit;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Tests;
@@ -168,6 +169,11 @@ public sealed partial class OpenAiAgentProviderTests
     [Theory]
     [InlineData(429, """{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}""", "subscription_sharing_usage_limit_exceeded", "chatgpt.com/settings/usage", AgentChatProviderFailureKind.QuotaExceeded)]
     [InlineData(400, """{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools[0]"}}""", "subscription_sharing_unsupported_capability", "tools[0]", AgentChatProviderFailureKind.InvalidRequest)]
+    [InlineData(400, """{"error":{"code":"context_length_exceeded"}}""", "context_length_exceeded", "context window", AgentChatProviderFailureKind.ContextWindowExceeded)]
+    [InlineData(400, """{"error":{"type":"authentication_error","code":"context_length_exceeded"}}""", "context_length_exceeded", "registration", AgentChatProviderFailureKind.Authentication)]
+    [InlineData(400, """{"error":{"code":"invalid_api_key","code":"context_length_exceeded"}}""", "openai-plan-error", "request option", AgentChatProviderFailureKind.InvalidRequest)]
+    [InlineData(200, """data: {"type":"response.failed","response":{"error":{"code":"\uD800"}}}""", "openai-plan-error", "workspace policy", AgentChatProviderFailureKind.Unknown)]
+    [InlineData(403, """{"error":{"code":"subscription_sharing_usage_unavailable"}}""", "subscription_sharing_usage_unavailable", "registration", AgentChatProviderFailureKind.Authentication)]
     [InlineData(503, """{"detail":"private upstream diagnostic"}""", "openai-plan-error", "detail", AgentChatProviderFailureKind.Overloaded)]
     [InlineData(200, """data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_user_not_eligible"}}}""", "subscription_sharing_user_not_eligible", "workspace policy", AgentChatProviderFailureKind.ContentPolicy)]
     public async Task ChatGptPlan_ReportsRequestFailuresWithoutReplay(int status, string payload, string code, string hint, AgentChatProviderFailureKind kind)
@@ -197,6 +203,8 @@ public sealed partial class OpenAiAgentProviderTests
     [InlineData("catalog")]
     [InlineData("send")]
     [InlineData("stream")]
+    [InlineData("error-body")]
+    [InlineData("rejected-body")]
     [InlineData("stop")]
     public async Task ChatGptPlan_ConnectionLossIsTypedAndStopWins(string stage)
     {
@@ -206,6 +214,17 @@ public sealed partial class OpenAiAgentProviderTests
             if (request.Method == HttpMethod.Get && stage != "catalog")
                 return new(HttpStatusCode.OK) { Content = new StringContent(PlanCatalog) };
             if (stage == "stream") return new(HttpStatusCode.OK) { Content = new StreamContent(new DisconnectingStream()) };
+            if (stage is "error-body" or "rejected-body")
+            {
+                Exception failure = stage == "rejected-body"
+                    ? new HttpRequestException("private failure", null, HttpStatusCode.Unauthorized)
+                    : new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault", "private failure",
+                        SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
+                var response = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                    { Content = new StreamContent(new DisconnectingStream(failure)) };
+                response.Headers.TryAddWithoutValidation("retry-after-ms", "12000");
+                return response;
+            }
             if (stage == "stop") stop.Cancel();
             throw new HttpRequestException(HttpRequestError.ConnectionError, "private address");
         });
@@ -218,8 +237,20 @@ public sealed partial class OpenAiAgentProviderTests
         else
         {
             var error = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(stream));
-            Assert.Equal(AgentChatProviderFailureKind.Transient, error.FailureKind);
-            Assert.Equal("openai-connection-interrupted", error.ErrorCode);
+            if (stage is "error-body" or "rejected-body")
+            {
+                Assert.Equal(stage == "rejected-body" ? AgentChatProviderFailureKind.Authentication : AgentChatProviderFailureKind.Overloaded,
+                    error.FailureKind);
+                Assert.Equal(503, error.StatusCode);
+                Assert.Equal(12_000, error.RetryAfterMilliseconds);
+                Assert.Equal(stage == "rejected-body" ? "openai-plan-error" : "rpc.worker.unsafe-dispatch", error.ErrorCode);
+                Assert.Null(error.InnerException);
+            }
+            else
+            {
+                Assert.Equal(AgentChatProviderFailureKind.Transient, error.FailureKind);
+                Assert.Equal("openai-connection-interrupted", error.ErrorCode);
+            }
             Assert.DoesNotContain("private", error.Content);
         }
         Assert.Equal(stage == "catalog" ? 1 : 2, handler.Requests.Count);

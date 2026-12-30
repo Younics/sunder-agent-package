@@ -15,7 +15,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         AssertImportedRoleModel(assembly, "AgentResolvedExecutionResource");
         if (app)
         {
-            AssertImportedRoleModel(assembly, "AgentModelDescriptor");
+            Assert.Null(assembly.GetType(ImportedModels + "AgentModelDescriptor"));
+            AssertImportedRoleModel(assembly, "AgentProfileRecord");
             Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name is "Sunder.Sdk.Worker" or "Sunder.Sdk.Stacks");
         }
         else

@@ -945,12 +945,17 @@ public sealed partial class AgentRunCoordinatorTests
         public int ExecutionCount { get; private set; }
 
         public int PreflightCount { get; private set; }
+        public bool FailPreflight { get; init; }
+        public bool ReturnNewAuthorityOnApproval { get; init; }
+        public Action? BeforePermissionReturn { get; init; }
+        public Func<Task>? DuringPreflight { get; init; }
 
         public bool PreflightAllowedOutsideConfiguredScope { get; private set; }
 
         public bool ExecutionAllowedOutsideConfiguredScope { get; private set; }
 
         public IReadOnlyList<string> ExecutionApprovedResourceReferences { get; private set; } = [];
+        public IReadOnlyList<string> ExecutionApprovedResourceCapabilities { get; private set; } = [];
 
         public IReadOnlyList<string> PreflightApprovedResourceReferences { get; private set; } = [];
 
@@ -1000,23 +1005,31 @@ public sealed partial class AgentRunCoordinatorTests
             ExecutionCount++;
             ExecutionAllowedOutsideConfiguredScope = context.AllowOutsideConfiguredScope;
             ExecutionApprovedResourceReferences = context.ApprovedResourceReferences.ToArray();
+            ExecutionApprovedResourceCapabilities = context.ApprovedResourceCapabilities.ToArray();
             return ValueTask.FromResult(new AgentToolResult(
                 request.ToolId,
                 "Executed preflight tool.",
                 Content: "Executed."));
         }
 
-        public ValueTask<AgentToolResult?> PreflightExecutionAsync(
+        public async ValueTask<AgentToolResult?> PreflightExecutionAsync(
             AgentToolExecutionContext context,
             AgentToolRequest request,
             CancellationToken cancellationToken = default)
         {
             PreflightCount++;
+            if (FailPreflight)
+                throw new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault", "Preflight failed."));
+            if (DuringPreflight is not null)
+            {
+                await DuringPreflight();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             PreflightAllowedOutsideConfiguredScope = context.AllowOutsideConfiguredScope;
             PreflightApprovedResourceReferences = context.ApprovedResourceReferences.ToArray();
             PreflightApprovedResourceClaims = context.ApprovedResourceClaims.ToArray();
             PreflightApprovedResourceCapabilities = context.ApprovedResourceCapabilities.ToArray();
-            return ValueTask.FromResult<AgentToolResult?>(deferInPreflight
+            return deferInPreflight
                 ? new AgentToolResult(
                     request.ToolId,
                     "Deferred by preflight.",
@@ -1026,7 +1039,7 @@ public sealed partial class AgentRunCoordinatorTests
                 {
                     RequiresPromptContextRefresh = true,
                 }
-                : null);
+                : null;
         }
 
         public ValueTask<AgentPermissionRequest?> BuildPermissionRequestAsync(
@@ -1038,6 +1051,7 @@ public sealed partial class AgentRunCoordinatorTests
                 boundaryId,
                 AgentPermissionBoundaryIds.OutsideConfiguredScope,
                 StringComparison.Ordinal);
+            BeforePermissionReturn?.Invoke();
             return ValueTask.FromResult<AgentPermissionRequest?>(new AgentPermissionRequest(
                     ActionId,
                     boundaryId,
@@ -1052,8 +1066,10 @@ public sealed partial class AgentRunCoordinatorTests
                         ? [CreateOutsideClaim(context)]
                         : [],
                 ResourceCapabilities = isOutside
-                        ? ["test-transient-outside-authority"]
-                        : [],
+                        ? ReturnNewAuthorityOnApproval && context.ResourceOperation is { CanIssueOutsideAuthority: false }
+                            ? ["test-transient-outside-authority", "unexpected-authority", "unexpected-authority"]
+                            : ["test-transient-outside-authority"]
+                        : context.ResourceOperation is { CanIssueOutsideAuthority: true } ? ["test-directory-lease"] : [],
             });
         }
 
@@ -1108,6 +1124,17 @@ public sealed partial class AgentRunCoordinatorTests
         : IAgentExecutionTarget, IAgentResourceAuthorityExecutionTarget
     {
         public List<string> ReleasedCapabilities { get; } = [];
+        public Action? OnRevalidation { get; init; }
+        public bool FailRelease { get; init; }
+        private int _generations;
+
+        public ValueTask<string?> GetConfigurationGenerationAsync(
+            AgentExecutionTargetContext context, CancellationToken cancellationToken = default)
+        {
+            if (++_generations == 2) OnRevalidation?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<string?>(null);
+        }
 
         public AgentExecutionTargetDescriptor Descriptor { get; } = new(
             "release-tracking-target",
@@ -1167,7 +1194,12 @@ public sealed partial class AgentRunCoordinatorTests
             => ValueTask.FromResult(new AgentResourceAuthorityValidation(true));
 
         public void ReleaseResourceAuthority(IReadOnlyList<string> resourceCapabilities)
-            => ReleasedCapabilities.AddRange(resourceCapabilities);
+        {
+            ReleasedCapabilities.AddRange(resourceCapabilities);
+            if (FailRelease)
+                throw new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault",
+                    "Release failed for " + resourceCapabilities[0]));
+        }
     }
 
     private sealed class TestSystemPromptContributor : IAgentSystemPromptContributor

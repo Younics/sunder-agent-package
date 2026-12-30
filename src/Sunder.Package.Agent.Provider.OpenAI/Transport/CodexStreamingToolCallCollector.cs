@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Provider.Shared;
+using static Sunder.Package.Agent.Provider.OpenAI.Transport.CodexResponsesStreamParser;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Transport;
 
@@ -50,10 +51,7 @@ internal sealed class CodexStreamingToolCallCollector(bool allowMultipleToolCall
         }
 
         accumulator.CallId ??= TryGetString(root, "call_id");
-        if (root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.String)
-        {
-            accumulator.AppendArguments(delta.GetString());
-        }
+        accumulator.AppendArguments(TryGetString(root, "delta"));
     }
 
     public CodexToolCall? Complete(JsonElement root)
@@ -101,11 +99,6 @@ internal sealed class CodexStreamingToolCallCollector(bool allowMultipleToolCall
             detail,
             $"### OpenAI returned a malformed tool call\n\n{detail}",
             "openai-malformed-tool-call");
-
-    private static string? TryGetString(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.String
-            ? property.GetString()
-            : null;
 
     private static int TryGetInt32(JsonElement element, string propertyName)
         => element.TryGetProperty(propertyName, out var property)

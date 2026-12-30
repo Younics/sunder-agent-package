@@ -22,7 +22,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private readonly PresentationOperationObserver _operations;
     private readonly CancellationToken _lifetimeToken;
     private readonly IPresentationDispatcher _uiDispatcher;
-    private readonly Task _initialization;
+    private readonly Lazy<Task> _initialization;
     private long _appliedPermissionRevision = -1;
     private long _reloadGeneration;
     private bool _disposed;
@@ -76,7 +76,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         {
             _globalPermissionGateway.GlobalPermissionsInvalidated += OnGlobalPermissionsInvalidated;
         }
-        _initialization = _tasks.Track(_ => InitializeCoreAsync());
+        _initialization = new(() => _tasks.Track(_ => InitializeCoreAsync()));
     }
 
     public ObservableCollection<PermissionBoundaryRowViewModel> Rows { get; } = [];
@@ -112,7 +112,8 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
     {
-        await _initialization.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await _initialization.Value.WaitAsync(cancellationToken);
         return true;
     }
 

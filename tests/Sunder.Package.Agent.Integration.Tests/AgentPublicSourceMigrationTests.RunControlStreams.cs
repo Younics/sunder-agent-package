@@ -115,7 +115,8 @@ public sealed partial class AgentPublicSourceMigrationTests
             var chat = new RunControlChatProbe([update]) { Failure = stage == "stream" ? underlying : null, DisposeFailure = stage == "dispose" ? underlying : new IOException("private cleanup detail") };
             runtime.ChatFactory = () => stage == "create" ? throw underlying : chat;
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => ReadRunControlStream(fixture.Client, invocationId, simple, null));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+            Assert.True(error.IsHandlerFailure);
+            Assert.Equal(SunderRpcRetrySafety.Unsafe, error.Error.RetrySafety);
             Assert.DoesNotContain("private", error.Message, StringComparison.Ordinal);
             Assert.Same(underlying, fixture.State.LastInvocationFailure);
             if (stage != "create") { Assert.True(chat.Disposed); Assert.True(chat.EnumerationDisposed); }

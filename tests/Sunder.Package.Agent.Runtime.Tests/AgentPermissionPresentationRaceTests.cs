@@ -69,6 +69,8 @@ public sealed class AgentPermissionPresentationRaceTests
     {
         var gateway = new RacingReloadPermissionGateway();
         using var viewModel = new AgentPermissionsViewModel(gateway, InlineDispatcher.Instance);
+        Assert.False(gateway.FirstLoadStarted.Task.IsCompleted);
+        var navigation = viewModel.PrepareNavigationAsync(NavigationContext()).AsTask();
         await gateway.FirstLoadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var newerApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         viewModel.Rows.CollectionChanged += (_, _) =>
@@ -83,7 +85,7 @@ public sealed class AgentPermissionPresentationRaceTests
         await newerApplied.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         gateway.ReleaseFirstLoad.TrySetResult();
-        await viewModel.PrepareNavigationAsync(NavigationContext()).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        await navigation.WaitAsync(TimeSpan.FromSeconds(2));
 
         var row = Assert.Single(viewModel.Rows);
         Assert.Equal(AgentPermissionDecision.Allow, row.SelectedDecision);
@@ -118,11 +120,12 @@ public sealed class AgentPermissionPresentationRaceTests
     {
         var gateway = new RacingReloadPermissionGateway();
         var viewModel = new AgentPermissionsViewModel(gateway, InlineDispatcher.Instance);
+        var navigation = viewModel.PrepareNavigationAsync(NavigationContext()).AsTask();
         await gateway.FirstLoadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         viewModel.Dispose();
         gateway.ReleaseFirstLoad.TrySetResult();
-        await viewModel.PrepareNavigationAsync(NavigationContext()).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        await navigation.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.Empty(viewModel.Rows);
         Assert.Empty(viewModel.StatusText);

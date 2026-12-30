@@ -74,6 +74,22 @@ public sealed class AgentBehaviorLoopResolverTests
     }
 
     [Fact]
+    public async Task Resolve_FailedDescriptionCannotSilentlyReplaceTheSelectedBehavior()
+    {
+        await using var fixture = new ResolverFixture();
+        var external = new ProbeBehaviorLoop("external-loop", "external.loop");
+        var provider = fixture.BehaviorLoops.Add(external, "external.package");
+        var profile = Profile("external-loop", "external.loop");
+        external.Failure = new(new(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault", "Description failed."));
+
+        var failure = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.Resolver.ResolveAsync(profile).AsTask());
+        Assert.Same(external.Failure, failure);
+        Assert.False(provider.RetirementToken.IsCancellationRequested);
+        external.Failure = null;
+        Assert.Equal("external.package", (await fixture.Resolver.ResolveAsync(profile)).OwnerPackageId);
+    }
+
+    [Fact]
     public async Task Resolve_UnknownSelectionFallsBackToReusableLocalSingleton()
     {
         await using var fixture = new ResolverFixture();
@@ -133,6 +149,8 @@ public sealed class AgentBehaviorLoopResolverTests
 
     private sealed class ProbeBehaviorLoop(string loopId, string sourceId) : AgentServices.IBehaviorLoopService
     {
+        public SunderRpcException? Failure { get; set; }
+
         public AgentBehaviorLoopDescriptor Descriptor { get; } = new(
             loopId,
             loopId,
@@ -142,6 +160,7 @@ public sealed class AgentBehaviorLoopResolverTests
         public ValueTask<AgentBehaviorLoopDescriptor> DescribeAsync(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Failure is not null) throw Failure;
             return ValueTask.FromResult(Descriptor);
         }
 

@@ -135,6 +135,12 @@ project. `task` and `delegate_tasks` resolve an assigned ID first and accept
 a display name only when it identifies one eligible subagent. A missing
 workspace ID cannot fall back to a same-named global subagent.
 
+Agent follows parent links only within the owning workspace. Stop, rollback,
+deletion and history search use that boundary, as do pending questions and
+permission requests. An old root ID alone cannot grant a session approval.
+If a stored task points to a child in a different workspace, delegation fails
+before changing the profile or starting a new run.
+
 The child snapshot includes the project, configured root, filename and source
 digest in its identity. A source change requires review before more work can
 start. Existing child transcripts remain available. Reassign a subagent after
@@ -156,7 +162,19 @@ Changing parent or subagent configuration creates a distinct profile snapshot id
 
 `task` launches one enabled subagent. `delegate_tasks` launches up to three tasks concurrently, but only when every selected subagent can be proven read-only. Any unresolved assignment, group assignment, or mutating tool makes batch delegation ineligible; use single-task delegation instead.
 
-If a child waits for approval, the tool result uses `child-waiting-for-approval` and the parent durable run suspends/join state rather than pretending the child completed. Parent continuation work is durable, claimed with run/revision tokens, and resumed only after all required child results are recorded. Process restart can drain pending continuation work.
+When a child needs approval, `child-waiting-for-approval` suspends the parent.
+The dispatcher joins each child using the original tool call, batch slot and
+run revision. It reads the child's terminal checkpoint and output and records
+the result in one transaction. A later run in the same child session cannot
+replace that result. After a restart, the dispatcher can finish outstanding
+joins and resume the parent once all required results are recorded.
+
+For a background delegation, keep the returned `steer_run_id`. Pass it to
+`task` with the follow-up prompt to address that run. A pending receipt means
+the child can pick up the prompt at its next input boundary. If the reply is
+lost, Agent checks the saved request and the addressed run before acknowledging
+it. Repeating the same tool call cannot enqueue a second prompt. Closing the
+run cancels undelivered steering; a later run never inherits it.
 
 ## Building An Orchestration Package
 

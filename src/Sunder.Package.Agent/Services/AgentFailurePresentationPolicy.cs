@@ -50,40 +50,12 @@ internal static class AgentFailurePresentationPolicy
     }
 
     internal static bool IsDeadline(Exception exception)
-        => ContainsRpcFailure(exception, error => error.Kind == SunderRpcErrorKind.DeadlineExceeded
-            && error.Code is "rpc.call.deadline-exceeded" or "rpc.provider.deadline-exceeded");
+        => AgentProviderFailureClassifier.Causes(exception).Any(cause => cause is SunderRpcException rpc
+            && rpc.Error.Kind == SunderRpcErrorKind.DeadlineExceeded
+            && rpc.Error.Code is "rpc.call.deadline-exceeded" or "rpc.provider.deadline-exceeded");
 
     internal static bool IsStreamQueueLimit(Exception exception)
-        => ContainsRpcFailure(exception, error => error.Code == AgentChatFailureProjection.StreamQueueLimitErrorCode);
-
-    private static bool ContainsRpcFailure(Exception exception, Func<SunderRpcError, bool> predicate)
-    {
-        ArgumentNullException.ThrowIfNull(exception);
-        var pending = new Stack<Exception>();
-        pending.Push(exception);
-        while (pending.TryPop(out var current))
-        {
-            if (current is SunderRpcException rpcException
-                && predicate(rpcException.Error))
-            {
-                return true;
-            }
-
-            if (current is AggregateException aggregate)
-            {
-                for (var index = aggregate.InnerExceptions.Count - 1; index >= 0; index--)
-                {
-                    pending.Push(aggregate.InnerExceptions[index]);
-                }
-            }
-            else if (current.InnerException is not null)
-            {
-                pending.Push(current.InnerException);
-            }
-        }
-
-        return false;
-    }
+        => AgentProviderFailureClassifier.RpcRecoveryBlock(exception) == AgentChatFailureProjection.StreamQueueLimitErrorCode;
 
     internal sealed record FailurePresentation(
         string Markdown,

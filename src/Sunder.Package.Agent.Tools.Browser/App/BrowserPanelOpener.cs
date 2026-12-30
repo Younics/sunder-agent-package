@@ -110,6 +110,7 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
                             Track(DispatchAsync(id, request, session.Token));
                     }
                 }
+                catch (SunderRpcException error) when (error.IsAppStopping) { return; }
                 catch (SunderRpcException) { }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 finally

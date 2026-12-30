@@ -2,6 +2,9 @@ name: Release
 on:
   push:
     branches: [main]
+    paths:
+      - packages.json
+      - src/Sunder.Package.Agent*/Sunder.Package.Agent*.csproj
   workflow_dispatch:
 permissions: {}
 concurrency:

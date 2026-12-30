@@ -1026,7 +1026,6 @@ internal sealed class PermissionHardeningRuntime : IAsyncDisposable
                 activeRunRegistry,
                 defaultBehaviorLoop);
             var providerResolver = new AgentRunProviderResolver(profileService, catalog.ChatProviders);
-            var childRunSessionService = new AgentChildRunSessionService(sessionService, profileService);
             var parentRunContinuationService = new AgentParentRunContinuationService(
                 sessionService,
                 profileService,
@@ -1035,7 +1034,6 @@ internal sealed class PermissionHardeningRuntime : IAsyncDisposable
                 activeRunRegistry,
                 hostFactory,
                 behaviorLoopResolver,
-                childRunSessionService,
                 runEventLogger);
             var resumeCoordinator = new AgentPermissionResumeCoordinator(
                 sessionService,

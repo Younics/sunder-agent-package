@@ -45,8 +45,7 @@ public sealed class CurrentCompatibilityTests
         {
             Assert.Single(solution.Descendants("Project"), value => value.Attribute("Path")!.Value.Replace('\\', '/') == package.ProjectPath);
             var project = XDocument.Load(Path.Combine(root, package.ProjectPath));
-            var usesProjectSdk = package.Key is "agent-tools-files" or "agent-provider-gemini";
-            Assert.Equal(usesProjectSdk ? "Sunder.Package.Build" : "Microsoft.NET.Sdk", project.Root!.Attribute("Sdk")!.Value);
+            Assert.Equal("Sunder.Package.Build", project.Root!.Attribute("Sdk")!.Value);
             Assert.Empty(project.Descendants("SunderPackageFamilyId"));
             Assert.Equal(package.HasApp ? new[] { "true" } : [], project.Descendants("SunderSdkAvaloniaReference").Select(value => value.Value));
             Assert.Contains($"Id = \"{package.PackageId}\"", File.ReadAllText(Path.Combine(root, package.SourceDirectory, "PackageMetadata.cs")), StringComparison.Ordinal);
@@ -62,16 +61,9 @@ public sealed class CurrentCompatibilityTests
             Assert.Equal(excludedPresentation.Select(name => "../Sunder.Package.Agent.Shared/Presentation/" + name).Order(StringComparer.Ordinal),
                 project.Descendants("Compile").SelectMany(item => (item.Attribute("Remove")?.Value ?? "").Replace('\\', '/')
                     .Split(';', StringSplitOptions.RemoveEmptyEntries)).Order(StringComparer.Ordinal));
-            if (!usesProjectSdk)
-            {
-                var defaults = package.Key == "agent" ? project : XDocument.Load(Path.Combine(root, "Sunder.Agent.Worker.props"));
-                Assert.Equal("true", Assert.Single(defaults.Descendants("SunderPackageProject")).Value);
-                Assert.Equal("true", Assert.Single(defaults.Descendants("SunderSdkWorkerReference")).Value);
-                foreach (var name in new[] { "SelfContained", "UseAppHost", "PublishSingleFile", "PublishTrimmed", "EnableRuntimePackDownload", "EnableAppHostPackDownload" })
-                    Assert.Equal("false", Assert.Single(defaults.Descendants(name)).Value);
-                Assert.Equal("win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64", Assert.Single(defaults.Descendants("RuntimeIdentifiers")).Value);
-                Assert.All(defaults.Descendants("OutputType"), value => Assert.Equal("Library", value.Value));
-            }
+            foreach (var name in new[] { "SelfContained", "UseAppHost", "PublishSingleFile", "PublishTrimmed", "EnableRuntimePackDownload",
+                         "EnableAppHostPackDownload", "RuntimeIdentifiers", "SunderPackageProject", "SunderSdkWorkerReference", "OutputType" })
+                Assert.Empty(project.Descendants(name));
             foreach (var directory in new[] { "src", package.SourceDirectory })
                 foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props" })
                     Assert.False(File.Exists(Path.Combine(root, directory, name)), $"Unexpected nested build override: {directory}/{name}");
@@ -82,19 +74,29 @@ public sealed class CurrentCompatibilityTests
             var text = File.ReadAllText(path);
             Assert.DoesNotContain("PreCanonicalProjects", text, StringComparison.Ordinal);
             Assert.DoesNotContain("compatibility/identity-migration", text.Replace('\\', '/'), StringComparison.Ordinal);
-            foreach (var reference in XDocument.Load(path).Descendants("ProjectReference"))
+            var document = XDocument.Load(path);
+            if (document.Descendants("SunderPackageReference").Any())
+                Assert.Single(document.Descendants("Import"), import => import.Attribute("Sdk")?.Value == "Sunder.Package.Build"
+                    && import.Attribute("Project")?.Value == "TestReferences.targets");
+            foreach (var reference in document.Descendants().Where(value => value.Name.LocalName is "ProjectReference" or "SunderPackageReference"))
             {
-                var include = reference.Attribute("Include")!.Value.Replace('\\', '/');
+                if (reference.Attribute("Include") is not { } pathAttribute) continue;
+                var include = pathAttribute.Value.Replace('\\', '/');
                 if (include.Contains("$(", StringComparison.Ordinal)) continue;
                 var target = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path)!, include));
                 Assert.True(File.Exists(target), $"Missing project reference: {target}");
                 var package = CurrentContractInventory.Packages.SingleOrDefault(value => Path.Combine(root, value.ProjectPath) == target);
-                if (package is null) continue;
-                Assert.Contains(reference.Attribute("Targets")?.Value, new[] { "GetSunderPackageRoleReference", "GetSunderPackageRoleInputs" });
-                if (reference.Attribute("Targets")?.Value == "GetSunderPackageRoleInputs")
+                if (reference.Name == "SunderPackageReference")
+                {
+                    Assert.NotNull(package);
+                    Assert.Contains(reference.Attribute("Role")?.Value, package.HasApp ? new[] { "worker", "app" } : ["worker"]);
+                }
+                else if (package is not null)
+                {
+                    Assert.Equal("GetSunderPackageRoleInputs", reference.Attribute("Targets")?.Value);
                     Assert.Equal("false", reference.Attribute("ReferenceOutputAssembly")?.Value);
-                Assert.Contains(reference.Attribute("AdditionalProperties")?.Value,
-                    package.HasApp ? new[] { "SunderPackageReferenceRole=worker", "SunderPackageReferenceRole=app" } : ["SunderPackageReferenceRole=worker"]);
+                    Assert.Equal("SunderPackageReferenceRole=worker", reference.Attribute("AdditionalProperties")?.Value);
+                }
             }
         }
         var targets = XDocument.Load(Path.Combine(root, "Directory.Build.targets"));

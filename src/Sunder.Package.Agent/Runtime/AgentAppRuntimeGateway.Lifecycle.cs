@@ -6,6 +6,30 @@ internal sealed partial class AgentAppRuntimeGateway
     private readonly HashSet<Task> _retainedProducerTasks = [];
     private TaskCompletionSource? _disposalCompletion;
     private volatile bool _disposed;
+    private CancellationTokenRegistration _activationStop;
+    private bool _activationStarted;
+
+    // Watches remain demand-driven. A Runtime reconnect keeps the same App
+    // lifetime; revocation ends all producers, including pending resnapshots.
+    public void Start(CancellationToken activationCancellationToken)
+    {
+        activationCancellationToken.ThrowIfCancellationRequested();
+        lock (_producerTaskLock)
+        {
+            if (_disposed || _activationStarted) return;
+            _activationStarted = true;
+        }
+        var registration = activationCancellationToken.Register(Dispose);
+        lock (_producerTaskLock)
+        {
+            if (!_disposed)
+            {
+                _activationStop = registration;
+                return;
+            }
+        }
+        registration.Unregister();
+    }
 
     private Task<T> StartRetainedProducerTask<T>(Func<Task<T>> start)
     {
@@ -110,6 +134,7 @@ internal sealed partial class AgentAppRuntimeGateway
             _retainedProducerTasks.Clear();
         }
         _resnapshotGate.Dispose();
+        _activationStop.Unregister();
         _lifetime.Dispose();
         completion.TrySetResult();
     }

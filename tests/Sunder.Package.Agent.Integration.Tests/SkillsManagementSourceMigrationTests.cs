@@ -92,7 +92,7 @@ public sealed class SkillsManagementSourceMigrationTests
 
         state.FailNextResponseContentRegistration(new IOException("private skills content failure"));
         var fault = await Assert.ThrowsAsync<SunderRpcException>(() => client.QueryAsync().AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+        Assert.True(fault.IsHandlerFailure);
         Assert.DoesNotContain("private skills content failure", fault.Message, StringComparison.Ordinal);
         using (var cancelled = new CancellationTokenSource())
         {

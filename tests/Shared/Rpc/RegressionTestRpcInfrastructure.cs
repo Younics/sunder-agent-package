@@ -1,8 +1,8 @@
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Worker;
 using Xunit;
@@ -103,12 +103,8 @@ internal static class RegressionRpcDeadline
 {
     // Generated subscriptions belong to the receiver. Applying the ordinary
     // fixture timeout here disconnects a live Browser panel after five minutes.
-    private static readonly Func<SunderRpcCallOptions, bool> ReceiverOwned = typeof(SunderRpcCallOptions)
-        .GetProperty("ReceiverOwnedScope", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .GetMethod!.CreateDelegate<Func<SunderRpcCallOptions, bool>>();
-
     public static DateTimeOffset ForScope(SunderRpcCallOptions? options, DateTimeOffset? parent)
-        => Limit(options?.DeadlineUtc, parent, options is not null && ReceiverOwned(options));
+        => Limit(options?.DeadlineUtc, parent, TestRpcInvocation.ReceiverOwned(options));
 
     public static DateTimeOffset ForInvocation(SunderRpcCallOptions? options, bool subscription, DateTimeOffset? scope = null)
         => Limit(options?.DeadlineUtc ?? (scope == DateTimeOffset.MaxValue ? null : scope), scope, subscription);
@@ -306,9 +302,6 @@ internal sealed class RegressionTestRpcCallScope(
         return ValueTask.CompletedTask;
     }
 
-    internal object CreateInvocationAuthority(SunderRpcEndpointReference endpoint)
-        => RegressionTestInvocationAuthority.Create(this, endpoint);
-
     internal ValueTask<Stream> OpenRequestContentAsync(
         SunderRpcEndpointReference endpoint,
         SunderRpcContentReference reference,
@@ -419,76 +412,6 @@ internal sealed class RegressionTestRpcCallScope(
         public byte[] Content { get; } = content;
         public int RemainingUses { get; set; } = remainingUses;
     }
-}
-
-// The published SDK deliberately keeps host authority internal. Bind that exact
-// test seam at runtime so a new owning suite does not need a new SDK friend grant.
-// All content, endpoint, lifetime and revocation checks remain in the real scope.
-public class RegressionTestInvocationAuthority : DispatchProxy
-{
-    internal static readonly Type AuthorityType = typeof(SunderRpcInvocationContext).Assembly
-        .GetType("Sunder.Sdk.Rpc.ISunderRpcInvocationAuthority", throwOnError: true)!;
-    private RegressionTestRpcCallScope _scope = null!;
-    private SunderRpcEndpointReference _endpoint = null!;
-    private readonly CancellationTokenSource _revocation = new();
-
-    internal static object Create(RegressionTestRpcCallScope scope, SunderRpcEndpointReference endpoint)
-    {
-        var authority = (RegressionTestInvocationAuthority)Create(AuthorityType, typeof(RegressionTestInvocationAuthority));
-        authority._scope = scope;
-        authority._endpoint = endpoint;
-        return authority;
-    }
-
-    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        => targetMethod?.Name switch
-        {
-            "get_RevocationToken" => RevocationToken,
-            nameof(RegisterContentAsync) => RegisterContentAsync((Stream)args![0]!, (SunderRpcContentRegistrationOptions)args[1]!, (CancellationToken)args[2]!),
-            nameof(RegisterContentFileAsync) => RegisterContentFileAsync((string)args![0]!, (SunderRpcContentRegistrationOptions)args[1]!, (CancellationToken)args[2]!),
-            nameof(OpenContentAsync) => OpenContentAsync((SunderRpcContentReference)args![0]!, (CancellationToken)args[1]!),
-            nameof(Revoke) => RevokeInvocation(),
-            _ => throw new MissingMethodException(AuthorityType.FullName, targetMethod?.Name),
-        };
-
-    private object? RevokeInvocation()
-    {
-        Revoke();
-        return null;
-    }
-
-    public CancellationToken RevocationToken => _revocation.Token;
-
-    public ValueTask<SunderRpcContentReference> RegisterContentAsync(
-        Stream source,
-        SunderRpcContentRegistrationOptions options,
-        CancellationToken cancellationToken)
-    {
-        ThrowIfRevoked();
-        return _scope.RegisterResponseContentAsync(source, options, cancellationToken);
-    }
-
-    public async ValueTask<SunderRpcContentReference> RegisterContentFileAsync(
-        string filePath,
-        SunderRpcContentRegistrationOptions options,
-        CancellationToken cancellationToken)
-    {
-        ThrowIfRevoked();
-        await using var source = File.OpenRead(filePath);
-        return await RegisterContentAsync(source, options, cancellationToken).ConfigureAwait(false);
-    }
-
-    public ValueTask<Stream> OpenContentAsync(
-        SunderRpcContentReference reference,
-        CancellationToken cancellationToken)
-    {
-        ThrowIfRevoked();
-        return _scope.OpenRequestContentAsync(_endpoint, reference, cancellationToken);
-    }
-
-    public void Revoke() => _revocation.Cancel();
-
-    private void ThrowIfRevoked() => _revocation.Token.ThrowIfCancellationRequested();
 }
 
 internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBoundary = false) : IDisposable
@@ -677,23 +600,10 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
                 return ValueTask.FromResult(false);
             }
 
-            entry.Active = false;
-            entry.Retirement.Cancel();
-            var snapshot = entry.Snapshot with
-            {
-                CatalogRevision = ++_revision,
-                State = SunderRpcProviderState.Faulted,
-                FaultCode = "rpc.provider.invariant-violation",
-            };
             Volatile.Write(ref _lastInvariantViolationEndpoint, endpoint);
             Volatile.Write(ref _lastInvariantViolationPackageId, entry.Snapshot.PackageId);
             Interlocked.Increment(ref _invariantViolationReportCount);
-            Publish(new SunderRpcCatalogEvent(
-                _revision,
-                ++_sequence,
-                SunderRpcCatalogEventKind.Faulted,
-                snapshot));
-            if (entry.ActiveCalls == 0) entry.Drained.TrySetResult();
+            FaultProvider(entry, "rpc.provider.invariant-violation");
             return ValueTask.FromResult(true);
         }
     }
@@ -800,18 +710,21 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         var entry = Acquire(endpoint);
         using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entry.Retirement.Token);
         var context = CreateContext(callerPackageId, entry.Snapshot, invocation.Token, scope, deadline: deadline);
-        var providerInvoked = false;
+        var inHandler = false;
+        var validatingOutput = false;
         try
         {
             ValidatePayload(entry, serviceId, methodId, request, output: false);
-            providerInvoked = true;
+            inHandler = true;
             var response = await entry.Handler.InvokeUnaryAsync(
                 context,
                 serviceId,
                 methodId,
                 request,
                 invocation.Token).ConfigureAwait(false);
-            ValidatePayload(entry, serviceId, methodId, response, output: true);
+            inHandler = false;
+            validatingOutput = true;
+            ValidateProviderOutput(entry, serviceId, methodId, response);
             return response;
         }
         catch (OperationCanceledException) when (entry.Retirement.IsCancellationRequested)
@@ -828,12 +741,10 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
             Volatile.Write(ref _lastInvocationFailure, exception);
             throw;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!validatingOutput)
         {
             Volatile.Write(ref _lastInvocationFailure, exception);
-            // Host-side request validation precedes dispatch. Only failures from
-            // the provider/output boundary receive worker-style sanitization.
-            var projected = providerInvoked ? ProjectProviderFailure(entry, serviceId, methodId, exception, context) : exception;
+            var projected = inHandler ? ProjectProviderFailure(entry, serviceId, methodId, exception, context) : exception;
             if (ReferenceEquals(projected, exception)) throw;
             throw projected;
         }
@@ -977,14 +888,7 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         foreach (var watcher in _watchers.ToArray()) watcher.TryWrite(item);
     }
 
-    private static readonly ConstructorInfo ContextConstructor = typeof(SunderRpcInvocationContext).GetConstructor(
-        BindingFlags.Instance | BindingFlags.NonPublic, binder: null,
-        [typeof(string), typeof(string), typeof(SunderRpcProviderSnapshot), typeof(DateTimeOffset),
-         typeof(int), typeof(CancellationToken), RegressionTestInvocationAuthority.AuthorityType], modifiers: null)
-        ?? throw new MissingMethodException(typeof(SunderRpcInvocationContext).FullName, ".ctor");
-    internal static readonly Action<SunderRpcInvocationContext> RevokeContext = typeof(SunderRpcInvocationContext)
-        .GetMethod("Revoke", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .CreateDelegate<Action<SunderRpcInvocationContext>>();
+    internal static void RevokeContext(SunderRpcInvocationContext context) => TestRpcInvocation.Revoke(context);
 
     internal static SunderRpcInvocationContext CreateContext(
         string callerPackageId,
@@ -993,14 +897,14 @@ internal sealed partial class RegressionTestRpcState(bool workerStyleProviderBou
         RegressionTestRpcCallScope? scope = null,
         string callerPackageVersion = "1.0.0",
         DateTimeOffset? deadline = null)
-        => (SunderRpcInvocationContext)ContextConstructor.Invoke([
+        => TestRpcInvocation.Create(
             callerPackageId,
             callerPackageVersion,
             provider,
             deadline ?? scope?.DeadlineUtc ?? DateTimeOffset.UtcNow.AddMinutes(1),
-            1,
             cancellationToken,
-            scope?.CreateInvocationAuthority(provider.Endpoint)]);
+            scope is null ? null : scope.RegisterResponseContentAsync,
+            scope is null ? null : (reference, token) => scope.OpenRequestContentAsync(provider.Endpoint, reference, token));
 
     private sealed class Entry(
         object implementation,

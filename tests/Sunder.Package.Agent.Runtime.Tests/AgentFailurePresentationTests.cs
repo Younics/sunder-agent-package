@@ -25,6 +25,8 @@ public sealed class AgentFailurePresentationTests
     public static IEnumerable<object[]> StreamQueueExceptionChains()
     {
         yield return [StreamQueueFailure("direct queue diagnostic")];
+        yield return [new AgentChatProviderException("private diagnostic", "private detail",
+            AgentChatFailureProjection.StreamQueueLimitErrorCode)];
         yield return
         [
             new InvalidOperationException(

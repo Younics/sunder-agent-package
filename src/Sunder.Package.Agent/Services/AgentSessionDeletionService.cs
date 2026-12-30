@@ -15,7 +15,7 @@ internal sealed class AgentSessionDeletionService(
         Guid sessionId,
         CancellationToken cancellationToken = default)
     {
-        var tree = ResolveSessionTree(sessionId);
+        var tree = sessions.Store.ListSessionTree(sessionId);
         if (tree.Count == 0)
         {
             return;
@@ -49,34 +49,28 @@ internal sealed class AgentSessionDeletionService(
         var sessionIds = targetSessions
             .Select(session => session.SessionId)
             .ToHashSet();
-        var initialGates = await EnterGatesAsync(sessionIds, cancellationToken).ConfigureAwait(false);
         IDisposable? fence = null;
-        IReadOnlyList<AgentActiveRunHandle> inFlight;
         try
         {
-            fence = deletionFence.Enter(sessionIds, workspaceId);
-            inFlight = activeRuns.ListInFlight(sessionIds);
-            foreach (var session in targetSessions)
+            var cancellations = new AgentActiveRunRegistry.CancellationBatch(activeRuns);
+            IReadOnlyList<AgentActiveRunHandle> inFlight;
+            await using (var stopped = new AgentPreparedTools.StoppedRuns(sessions.PreparedTools, cancellations))
             {
-                StopLatestRun(session.SessionId, inFlight);
+                var initialGates = await EnterGatesAsync(sessionIds, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    fence = deletionFence.Enter(sessionIds, workspaceId);
+                    inFlight = activeRuns.ListInFlight(sessionIds);
+                    foreach (var session in targetSessions)
+                        StopLatestRun(session.SessionId, inFlight, stopped);
+                    // Include older, still unwinding segments only after the whole
+                    // tree is stopped. A partial failure signals committed runs.
+                    foreach (var run in inFlight) cancellations.Add(run);
+                }
+                finally { DisposeGates(initialGates); }
             }
-        }
-        catch
-        {
-            fence?.Dispose();
-            throw;
-        }
-        finally
-        {
-            DisposeGates(initialGates);
-        }
 
-        try
-        {
-            foreach (var run in inFlight)
-            {
-                await TryCancelAsync(run.CancellationTokenSource).ConfigureAwait(false);
-            }
+            cancellations.ThrowIfFailed();
             if (inFlight.Count > 0)
             {
                 await Task.WhenAll(inFlight.Select(run => run.Completion))
@@ -85,7 +79,7 @@ internal sealed class AgentSessionDeletionService(
             }
 
             var refreshedIds = workspaceId is null
-                ? ResolveSessionTree(targetSessions[0].SessionId)
+                ? sessions.Store.ListSessionTree(targetSessions[0].SessionId)
                     .Select(session => session.SessionId)
                     .ToHashSet()
                 : sessions.ListSessionsForWorkspace(workspaceId)
@@ -119,7 +113,8 @@ internal sealed class AgentSessionDeletionService(
 
     private void StopLatestRun(
         Guid sessionId,
-        IReadOnlyList<AgentActiveRunHandle> inFlight)
+        IReadOnlyList<AgentActiveRunHandle> inFlight,
+        AgentPreparedTools.StoppedRuns stopped)
     {
         var run = sessions.GetLatestRun(sessionId);
         if (run?.FinishedAtUtc is not null || run is null)
@@ -133,38 +128,7 @@ internal sealed class AgentSessionDeletionService(
         var lease = active?.DurableLease is { } activeLease && activeLease.Key == run.Key
             ? activeLease
             : new AgentDurableRunLease(run);
-        sessions.TryStopRun(lease, "Run stopped because its session is being deleted.");
-    }
-
-    private IReadOnlyList<AgentSessionRecord> ResolveSessionTree(Guid sessionId)
-    {
-        var root = sessions.GetSession(sessionId);
-        if (root is null)
-        {
-            return [];
-        }
-
-        var allSessions = sessions.ListSessions();
-        var byParent = allSessions
-            .Where(session => session.ParentSessionId is not null)
-            .GroupBy(session => session.ParentSessionId!.Value)
-            .ToDictionary(group => group.Key, group => group.ToArray());
-        var result = new List<AgentSessionRecord> { root };
-        var pending = new Queue<Guid>();
-        pending.Enqueue(root.SessionId);
-        while (pending.TryDequeue(out var parentId))
-        {
-            if (!byParent.TryGetValue(parentId, out var children))
-            {
-                continue;
-            }
-            foreach (var child in children)
-            {
-                result.Add(child);
-                pending.Enqueue(child.SessionId);
-            }
-        }
-        return result;
+        sessions.TryStopRun(lease, "Run stopped because its session is being deleted.", stopped: stopped);
     }
 
     private async Task<List<IDisposable>> EnterGatesAsync(
@@ -195,14 +159,4 @@ internal sealed class AgentSessionDeletionService(
         }
     }
 
-    private static async Task TryCancelAsync(CancellationTokenSource cancellation)
-    {
-        try
-        {
-            await cancellation.CancelAsync().ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
 }

@@ -62,9 +62,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
         foreach (var failure in new Exception[] { new IOException("private provider failure"), new SunderRpcException(new(SunderRpcErrorKind.PermissionDenied, "test.query-denied", "Denied")) })
         {
             domain.Failure = failure;
-            Assert.Empty(await discover(default));
+            var error = await Assert.ThrowsAsync<SunderRpcException>(() => discover(default));
+            Assert.True(error.IsHandlerFailure);
+            Assert.DoesNotContain(failure.Message, error.Message, StringComparison.Ordinal);
         }
         domain.Failure = null;
+        Assert.Equal(workspace.WorkspaceId, Assert.Single(await discover(default)).WorkspaceId);
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel(); var scopes = rpc.Scopes.Count;

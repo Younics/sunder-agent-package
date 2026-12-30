@@ -1,7 +1,8 @@
 # Agent package releases
 
 **The unit of release is one package.** Each of the 16 projects in
-`packages.json` owns its literal `<Version>`. A protected `main` push starts
+`packages.json` owns its literal `<Version>`. A protected `main` push changing
+the package inventory or a package project starts
 [Release](../.github/workflows/sunder-package-release.yml). It checks only
 versions increased by the merge against published releases in their own major.
 Manual dispatch checks every project and can resume earlier drafts. Stable versions use `latest`; prereleases
@@ -77,12 +78,18 @@ MCP tests its projected native library; OpenAI tests its auth flow; Memory
 tests SQLite; Shell tests process fault isolation; Agent tests its App snapshot,
 RPC stream and uninstall with Agent Chat active. Maker uses its own template toolset and also creates, builds
 and activates a package with Agent **absent**. Those belong to their respective
-packages. [Validate](../.github/workflows/sunder-package-smoke.yml) selects changed
-packages and affected integration cases for PRs and merge queues. Its selection
+packages. [Validate](../.github/workflows/sunder-package-smoke.yml) compares
+project versions against the PR or merge queue base. An increase selects changed
+packages and affected integration cases. Its selection
 summary explains package ownership and lists the cases and native job count.
 Private package changes can stay within their owners; shared build inputs and
-unclassified executable changes still select the full family. Dispatch Validate
-manually for stress coverage; the default `all` selects the full family.
+unclassified executable changes in a versioned PR still select the full family.
+Source-only PRs and main pushes normally start no workflow. A matching project
+edit without a version increase stops after selection. Use local tests or
+dispatch Validate with explicit package IDs at any version; `all` selects the
+full family. GitHub evaluates path filters against at most 300 files. Keep
+version changes in a small diff for large migrations and verify that the
+expected run started before promotion.
 
 On the default branch, the validation retry workflow can request up to two
 additional attempts for a same-repository PR if GitHub reports that a hosted

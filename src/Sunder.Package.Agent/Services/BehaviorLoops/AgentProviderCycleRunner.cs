@@ -89,11 +89,13 @@ internal sealed class AgentProviderCycleRunner(AgentStreamingTurnWriter streamin
                 }
             }
         }
-        catch (AgentChatProviderException ex)
-            when (ex.FailureKind == AgentChatProviderFailureKind.ContextWindowExceeded)
+        catch (AgentChatProviderException ex) when (ex.FailureKind == AgentChatProviderFailureKind.ContextWindowExceeded)
         {
+            var normalized = AgentProviderFailureClassifier.Normalize(ex);
+            if (normalized.FailureKind != AgentChatProviderFailureKind.ContextWindowExceeded
+                || AgentProviderFailureClassifier.IsRecoveryBlocked(normalized.ErrorCode)) throw;
             throw new AgentProviderContextWindowException(
-                ex,
+                normalized,
                 streamState.HasContentBearingOutput,
                 Math.Max(1, estimatedInputTokens));
         }

@@ -130,8 +130,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
             handler.FailMethod = "get-sections";
             var failed = await Read(); var failure = failed.GetType().GetProperty("Failure")!.GetValue(failed)!;
             Assert.Equal("Runtime", failure.GetType().GetProperty("Kind")!.GetValue(failure)!.ToString());
+            Assert.Equal("rpc.provider.handler-fault", failure.GetType().GetProperty("Code")!.GetValue(failure));
             Assert.DoesNotContain("private-surface-failure", failure.GetType().GetProperty("Message")!.GetValue(failure)!.ToString()!, StringComparison.Ordinal);
             handler.FailMethod = null;
+            Assert.True((bool)successful.GetType().GetProperty("Success")!.GetValue(await Read())!);
             peer.Sections = [peer.Sections[0], peer.Sections[0]];
             failed = await Read(); failure = failed.GetType().GetProperty("Failure")!.GetValue(failed)!;
             Assert.Equal("OwnerFaulted", failure.GetType().GetProperty("Kind")!.GetValue(failure)!.ToString());

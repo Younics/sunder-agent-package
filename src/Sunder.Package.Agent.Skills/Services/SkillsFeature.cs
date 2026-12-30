@@ -408,7 +408,7 @@ public sealed partial class SkillsFeature(SkillStore store, IServiceProviders<IR
             await selectedTarget.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
             return result;
         }
-        catch (Exception error) when (Unavailable(error, selectedTarget.RetirementToken, cancellationToken)) { return []; }
+        catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, selectedTarget.RetirementToken, cancellationToken)) { return []; }
     }
 
     private async ValueTask<AgentProfileRecord?> GetProfileAsync(string? profileId, CancellationToken token)
@@ -427,12 +427,8 @@ public sealed partial class SkillsFeature(SkillStore store, IServiceProviders<IR
             await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
             return profile;
         }
-        catch (Exception error) when (Unavailable(error, provider.RetirementToken, token)) { return null; }
+        catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, provider.RetirementToken, token)) { return null; }
     }
-
-    private static bool Unavailable(Exception error, CancellationToken retirement, CancellationToken caller)
-        => !caller.IsCancellationRequested && (error is SunderRpcException { Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable }
-            || retirement.IsCancellationRequested && error is OperationCanceledException or SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled });
 
     public async IAsyncEnumerable<AgentCapabilityCatalogChange> WatchAsync([EnumeratorCancellation] CancellationToken token = default)
     {

@@ -715,7 +715,7 @@ public sealed partial class AnthropicProviderTests
         var handler = new CapturingHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)
         {
             Content = new StringContent(
-                "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"boom\"}}",
+                "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"private upstream failure\"}}",
                 Encoding.UTF8,
                 "application/json"),
         });
@@ -730,12 +730,17 @@ public sealed partial class AnthropicProviderTests
         Assert.Equal(AgentChatProviderFailureKind.Transient, exception.FailureKind);
         Assert.Equal(500, exception.StatusCode);
         Assert.Contains("provider.stream.failed", logger.EventNames);
+        Assert.DoesNotContain("private upstream failure", logger.TelemetryText);
+        Assert.DoesNotContain("private upstream failure", exception.Content);
+        Assert.DoesNotContain("private upstream failure", exception.ToString());
     }
 
-    [Fact]
-    public async Task HttpContextWindowFailure_IsNormalized()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, AgentChatProviderFailureKind.ContextWindowExceeded)]
+    [InlineData(HttpStatusCode.Forbidden, AgentChatProviderFailureKind.Authentication)]
+    public async Task HttpContextWindowFailure_IsNormalized(HttpStatusCode status, AgentChatProviderFailureKind kind)
     {
-        var handler = new CapturingHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        var handler = new CapturingHandler(_ => new HttpResponseMessage(status)
         {
             Content = new StringContent(
                 "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 200001 tokens > 200000 maximum\"}}",
@@ -748,17 +753,19 @@ public sealed partial class AnthropicProviderTests
             client,
             [new ChatMessage(ChatRole.User, "Fail.")]));
 
-        Assert.Equal(AgentChatProviderFailureKind.ContextWindowExceeded, exception.FailureKind);
+        Assert.Equal(kind, exception.FailureKind);
+        Assert.Equal((int)status, exception.StatusCode);
     }
 
     [Fact]
     public void ExceptionMapper_SatisfiesCommonFailureConformance()
         => ProviderConformanceHarness.VerifyFailureClassification(new ProviderFailureConformanceAdapter(
             "Anthropic",
-            exception => AnthropicExceptionMapper.Map(exception).FailureKind
-                == AgentChatProviderFailureKind.ContextWindowExceeded
-                    ? ProviderFailureClassification.ContextWindowExceeded
-                    : ProviderFailureClassification.Unknown));
+            exception =>
+            {
+                var error = AnthropicExceptionMapper.Map(exception);
+                return (error.FailureKind == AgentChatProviderFailureKind.ContextWindowExceeded, error.ErrorCode, error.Content + error);
+            }));
 
     [Theory]
     [InlineData("Anthropic returned HTTP 400: bad request")]

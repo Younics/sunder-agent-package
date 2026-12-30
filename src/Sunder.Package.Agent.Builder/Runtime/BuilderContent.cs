@@ -1,8 +1,6 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
@@ -71,43 +69,13 @@ internal static class BuilderContent
     internal static async ValueTask<T> ReadAsync<T>(ValueTask<SunderContent> result, CancellationToken token) where T : class
     {
         await using var content = await result.ConfigureAwait(false);
-        if (content.Length is not { } length || length is < 0 or >= MaximumResponseBytes - ResponseSafetyBytes
-            || !string.Equals(content.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
+        if (!string.Equals(content.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
             || content.Sha256 is not { Length: 64 } digest
             || digest.Any(character => character is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
             || content.ExpiresAtUtc is { } expires && expires <= DateTimeOffset.UtcNow)
             throw new InvalidDataException("The Sunder Package Maker result has invalid content metadata.");
-        var bytes = await ReadVerifiedBytesAsync(content, checked((int)length),
-            "The Sunder Package Maker result digest or length is invalid.", token).ConfigureAwait(false);
+        var bytes = await content.ReadAllBytesAsync(MaximumResponseBytes - ResponseSafetyBytes - 1,
+            requireSha256: true, cancellationToken: token).ConfigureAwait(false);
         return JsonSerializer.Deserialize<T>(bytes, Json) ?? throw new InvalidDataException("Sunder Package Maker returned an empty result.");
-    }
-
-    // The caller validates the media type and its specific size limit before allocation.
-    internal static async ValueTask<byte[]> ReadVerifiedBytesAsync(SunderContent content, int length,
-        string invalidMessage, CancellationToken token)
-    {
-        Stream? stream = null;
-        try
-        {
-            stream = await content.OpenReadAsync(token).ConfigureAwait(false);
-            var bytes = new byte[length];
-            await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-            if (await stream.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0
-                || !string.Equals(content.Sha256, Convert.ToHexStringLower(SHA256.HashData(bytes)), StringComparison.Ordinal))
-                throw new InvalidDataException(invalidMessage);
-            return bytes;
-        }
-        catch (OperationCanceledException error) when (token.IsCancellationRequested
-            && error.CancellationToken != token && error.CancellationToken.IsCancellationRequested
-            && !PresentationExceptionPolicy.IsFatal(error))
-        {
-            // SunderContent links the caller to its own lifetime for open and read.
-            // Restore caller identity only here; RPC and release failures stay observable.
-            throw new OperationCanceledException(error.Message, error, token);
-        }
-        finally
-        {
-            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
-        }
     }
 }

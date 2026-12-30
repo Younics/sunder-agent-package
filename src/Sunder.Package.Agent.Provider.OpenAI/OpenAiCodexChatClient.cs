@@ -82,11 +82,7 @@ internal sealed class OpenAiCodexChatClient(
                         await telemetry.CanceledAsync();
                         throw;
                     case ProviderStreamFailureKind.ProviderCancellation:
-                        var timeout = new AgentChatProviderException(
-                            "The OpenAI Codex request timed out.",
-                            "### OpenAI Codex request timed out\n\nThe provider canceled the request before the caller requested cancellation.",
-                            "codex-timeout",
-                            ex);
+                        var timeout = OpenAiExceptionMapper.TransportFailure(ex, cancellationToken, "codex-timeout");
                         await telemetry.FailedAsync(timeout);
                         throw timeout;
                     default:

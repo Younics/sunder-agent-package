@@ -1,4 +1,3 @@
-using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 using Sunder.Sdk.Rpc;
 using Sunder.Package.Agent.Shared.PackageViews;
 

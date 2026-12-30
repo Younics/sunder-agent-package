@@ -131,7 +131,7 @@ public sealed class SemanticModelRuntimeResolver : IDisposable, IAsyncDisposable
             if (provider.RetirementToken.IsCancellationRequested) continue;
             using var invocation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, provider.RetirementToken);
             try { await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false); }
-            catch (SunderRpcException error) when (error.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable) { continue; }
+            catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, provider.RetirementToken, lifetime.Token)) { continue; }
             var result = await callback(provider.Service, invocation.Token).ConfigureAwait(false);
             await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
             return result;
@@ -187,7 +187,7 @@ public sealed class SemanticModelRuntimeResolver : IDisposable, IAsyncDisposable
                 lock (_gate) _configurationCache[profileId] = new(fingerprint, revision, DateTimeOffset.UtcNow, resolved);
                 return resolved;
             }
-            catch (Exception error) when (Retired(error, retirement, cancellationToken)) { }
+            catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, retirement, cancellationToken)) { }
         }
         return null;
     }
@@ -218,9 +218,6 @@ public sealed class SemanticModelRuntimeResolver : IDisposable, IAsyncDisposable
     }
 
     private void OnCatalogChanged() { Interlocked.Increment(ref _catalogRevision); lock (_gate) _configurationCache.Clear(); }
-    internal static bool Retired(Exception error, CancellationToken retirement, CancellationToken caller)
-        => !caller.IsCancellationRequested && (error is SunderRpcException { Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable }
-            || retirement.IsCancellationRequested && error is OperationCanceledException or SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled });
     internal static string NormalizeProviderId(string providerId) => providerId.Trim().ToLowerInvariant();
     private static Task<bool> CanInvokeProviderAsync(Func<CancellationToken, Task<bool>>? callback, CancellationToken token) => callback?.Invoke(token) ?? Task.FromResult(true);
 
@@ -339,7 +336,7 @@ public sealed class ResolvedEmbeddingProvider
             await _provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
             return result;
         }
-        catch (Exception error) when (SemanticModelRuntimeResolver.Retired(error, _provider.RetirementToken, caller))
+        catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, _provider.RetirementToken, caller))
         { throw new EmbeddingProviderRetiredException(ProviderId, error); }
     }
 }

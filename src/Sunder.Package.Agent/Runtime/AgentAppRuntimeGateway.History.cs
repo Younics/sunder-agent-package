@@ -1,5 +1,6 @@
 using Sunder.Package.Agent.HistorySearch;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Runtime;
 
@@ -113,7 +114,8 @@ internal sealed partial class AgentAppRuntimeGateway :
             {
                 return;
             }
-            catch
+            catch (SunderRpcException error) when (error.IsAppStopping) { return; }
+            catch (Exception error) when (!Shared.Presentation.PresentationExceptionPolicy.IsFatal(error))
             {
                 // Reconnect below after the same backoff used for a clean stream end.
             }

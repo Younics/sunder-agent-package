@@ -193,6 +193,39 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task ChildAdmission_RejectionsDoNotStartAnInlineRunOrFaultTheExecutor()
+    {
+        var provider = new ScriptedProvider((_, _) => Array.Empty<AgentProviderStreamEvent>());
+        using var runtime = AgentTestRuntime.CreateWithChildExecutor(provider);
+        var parent = await runtime.CreateSessionAsync("Delegation");
+        var request = new AgentChildRunRequest(parent, Guid.NewGuid(), 1, "delegate", runtime.CurrentWorkspaceId, null,
+            runtime.CurrentProfile with { ProfileId = "rejected-child", ModelBindings = null }, "Check", "Child");
+        foreach (var caller in new[] { "example.other", AgentDelegationProtocol.SubagentsPackage })
+        {
+            var receiver = runtime.ExtensionCatalog.Receiver(caller);
+            var providerEntry = Assert.Single((await receiver.Providers<IChildRunExecutorService>().ListAsync()).Providers);
+            foreach (var attempt in new[]
+            {
+                request with { AgentKind = AgentDelegationProtocol.ChildSteering },
+                request with { AgentKind = AgentDelegationProtocol.AdmissionKind(0) },
+                request with { AgentKind = AgentDelegationProtocol.AdmissionKind(0, background: true) },
+                request with { ParentSessionId = Guid.NewGuid() },
+                request with { WorkspaceId = "another-workspace" },
+            })
+            {
+                var denial = await receiver.InvokeChildRunAsync(providerEntry.Service, attempt, default);
+                Assert.Equal(AgentRunStatus.Failed, denial.Status);
+                Assert.Equal(Guid.Empty, denial.SessionId);
+                Assert.False(string.IsNullOrWhiteSpace(denial.Summary));
+            }
+        }
+        Assert.Empty(provider.Requests);
+        Assert.Null(runtime.ProfileService.GetProfile(request.ChildProfile.ProfileId));
+        Assert.DoesNotContain(runtime.SessionService.ListSessions(), session => session.ParentSessionId == parent);
+        Assert.Empty(runtime.Store.ListPreparingAdmissions(10));
+    }
+
+    [Fact]
     public async Task DurableQuestion_CallerOwnedChildCannotTransferWorkToTheDispatcher()
     {
         var provider = new ScriptedProvider((request, _) =>
@@ -399,7 +432,9 @@ public sealed partial class AgentRunCoordinatorTests
     [InlineData("task", 1, true)]
     [InlineData("task", 0, false)]
     [InlineData("delegate_tasks", 1, false)]
-    public async Task ChildRun_LostDelegationReply_RequiresAllReceiptsBeforeDispatch(string toolId, int receiptCount, bool canResume)
+    [InlineData("task", 1, false, true)]
+    public async Task ChildRun_LostDelegationReply_RequiresAllReceiptsBeforeDispatch(string toolId, int receiptCount,
+        bool canResume, bool damagedWorkspace = false)
     {
         var arguments = toolId == "task" ? "{}" : """{"tasks":[{},{}]}""";
         var provider = new ScriptedProvider((_, index) => index switch
@@ -420,9 +455,11 @@ public sealed partial class AgentRunCoordinatorTests
             };
             for (var slot = 0; slot < receiptCount; slot++)
             {
-                runtime.Store.StageChildAdmission(new(context.SessionId!.Value, context.RunId!.Value,
+                var staged = runtime.Store.StageChildAdmission(new(context.SessionId!.Value, context.RunId!.Value,
                     context.RunRevision!.Value, context.ToolCallId!, runtime.CurrentWorkspaceId, null,
                     childProfile, "Inspect the saved work.", "QA"), slot);
+                if (damagedWorkspace)
+                    runtime.Store.UpdateSession(staged.Session with { WorkspaceId = runtime.WorkspaceService.CreateWorkspace("Other").WorkspaceId });
             }
             throw new SunderRpcException(new(SunderRpcErrorKind.DeadlineExceeded, "rpc.provider.deadline-exceeded",
                 "The delegation reply was lost.", SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
@@ -433,7 +470,9 @@ public sealed partial class AgentRunCoordinatorTests
         var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(parentId, runtime.CurrentProfileId,
             "Ask QA to inspect the existing work.", runtime.CurrentWorkspaceId);
         var delegation = Assert.Single(runtime.Store.ListToolExecutions(parentId));
-        Assert.Equal(receiptCount, runtime.Store.ListRecordedChildRuns(delegation.ExecutionId).Count);
+        var history = runtime.Store.ReadRecordedDelegation(delegation.ExecutionId);
+        Assert.Equal(damagedWorkspace ? 0 : receiptCount, history.Children.Count);
+        if (damagedWorkspace) Assert.Empty(history.Description);
         Assert.Equal(1, tool.ExecutionCount);
         Assert.Single(provider.Requests);
         if (!canResume)
@@ -442,7 +481,7 @@ public sealed partial class AgentRunCoordinatorTests
             Assert.Contains("Delegation timed out", checkpoint.Summary);
             Assert.Equal(AgentToolExecutionStatus.Ambiguous, delegation.Status);
             Assert.Empty(runtime.Store.ListPreparingAdmissions(64));
-            Assert.All(runtime.Store.ListRecordedChildRuns(delegation.ExecutionId),
+            Assert.All(history.Children,
                 child => Assert.Equal(AgentRunStatus.Interrupted, child.Status));
         }
         else
@@ -550,6 +589,17 @@ public sealed partial class AgentRunCoordinatorTests
             runtime.SessionService.GetSession(parentSessionId)! with { ProfileId = "mutable-session-profile" });
         runtime.SessionService.AppendTextTurn(childSession.SessionId, AgentMessageRole.Assistant, "Child task result.");
         var childCheckpoint = runtime.SessionService.SaveCheckpoint(childSession.SessionId, 1, AgentRunStatus.Completed, "Child completed.");
+
+        // An approval callback can outlive the link and checkpoint it captured.
+        var storedChild = runtime.SessionService.GetSession(childSession.SessionId)!;
+        runtime.Store.UpdateSession(storedChild with { ParentToolCallId = "later-call" });
+        Assert.Null(await runtime.ParentRunContinuationService.TryResumeAfterChildCompletionAsync(
+            childSession, childCheckpoint, runtime.CurrentWorkspaceId, CancellationToken.None));
+        runtime.Store.UpdateSession(storedChild);
+        Assert.Null(await runtime.ParentRunContinuationService.TryResumeAfterChildCompletionAsync(
+            childSession, childCheckpoint with { CheckpointId = Guid.NewGuid() }, runtime.CurrentWorkspaceId, CancellationToken.None));
+        Assert.Equal(AgentDurableRunStatus.WaitingForApproval, runtime.Store.GetRun(parentRunId)!.Status);
+        Assert.Single(provider.Requests);
 
         if (providerUnavailable) provider.DescriptorFailure = SunderRpcErrorKind.StaleEndpoint;
         var resumedCheckpoint = await runtime.ParentRunContinuationService.TryResumeAfterChildCompletionAsync(
@@ -811,16 +861,10 @@ public sealed partial class AgentRunCoordinatorTests
                 [new AgentChildJoinTask(child.SessionId, "task-call", child.Title)],
                 []),
             "Waiting for child."));
+        var checkpoint = runtime.Store.SaveCheckpoint(child.SessionId, 1, AgentRunStatus.Completed, "Child result.");
         var ready = runtime.Store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            new AgentChildJoinTaskResult(
-                child.SessionId,
-                "task-call",
-                AgentRunStatus.Completed,
-                "Child completed.",
-                "Child result.",
-                child.Title));
+            run.Key, runtime.Store.GetRun(run.Key.RunId)!.Epoch, suspended.ContinuationToken,
+            new(child.SessionId, "task-call"), (runtime.CurrentWorkspaceId, checkpoint));
         Assert.True(ready.IsReady);
         _ = runtime.SessionService.ReserveRun(
             parentSessionId,
@@ -2083,11 +2127,113 @@ public sealed partial class AgentRunCoordinatorTests
         );
         Assert.Equal(first.SessionId, childSession.SessionId);
         Assert.Equal(runtime.CurrentWorkspaceId, childSession.WorkspaceId);
+        var other = runtime.WorkspaceService.CreateWorkspace("Other");
+        runtime.Store.UpdateSession(childSession with { WorkspaceId = other.WorkspaceId });
+        var denied = await runtime.RunCoordinator.RunChildAsync(new AgentChildRunRequest(
+            parentSessionId, Guid.NewGuid(), 3, "task-call-3", runtime.CurrentWorkspaceId, "task-123",
+            childProfile with { DisplayName = "Changed" }, "Must not run.", "Task 123"));
+        Assert.Equal(AgentRunStatus.Failed, denied.Status);
+        Assert.Equal(Guid.Empty, denied.SessionId);
+        Assert.Equal(other.WorkspaceId, runtime.SessionService.GetSession(childSession.SessionId)?.WorkspaceId);
+        Assert.Equal(childProfile.DisplayName, runtime.ProfileService.GetProfile(childProfile.ProfileId)?.DisplayName);
         Assert.Equal(2, provider.Requests.Count);
     }
 
-    [Fact]
-    public async Task StopAsync_StopsParentSessionTree()
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("replace")]
+    [InlineData("rollback")]
+    [InlineData("rollback-reused")]
+    public async Task JoinedChildren_CommittedParentTransitionCancelsEveryRunEvenWhenCallbacksFail(string operation)
+    {
+        var provider = new ScriptedProvider((_, _) => ToolRequest("delegation", "delegate_tasks", """{"tasks":[{},{}]}"""));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var children = new List<AgentDurableRunKey>();
+        runtime.ExtensionCatalog.AddTool(new TestTool("delegate_tasks", isReadOnly: false, execute: context =>
+        {
+            var key = new AgentDurableRunKey(context.RunId!.Value, context.SessionId!.Value, context.RunRevision!.Value);
+            var profile = runtime.CurrentProfile with { ProfileId = "reviewer", ModelBindings = null, SelectableCapabilityAssignments = [] };
+            for (var slot = 0; slot < 2; slot++)
+            {
+                var child = runtime.Store.StageChildAdmission(new(key.SessionId, key.RunId, key.RunRevision, context.ToolCallId!,
+                    runtime.CurrentWorkspaceId, null, profile, "Review the change.", "Reviewer"), slot);
+                children.Add(child.Admission.Run.Key);
+            }
+            return runtime.Store.ReadChildAdmissionReceipts(key, context.ToolCallId!)!;
+        }), AgentDelegationProtocol.SubagentsPackage);
+        var parent = await runtime.CreateSessionAsync("delegate_tasks");
+        runtime.PermissionService.SetSessionUnrestrictedMode(parent, true);
+        await runtime.RunCoordinator.QueueUserMessageAsync(parent, runtime.CurrentProfileId, "Delegate.", runtime.CurrentWorkspaceId);
+        var waiting = runtime.Store.GetLatestRun(parent)!;
+        Assert.Equal(AgentDurableRunStatus.WaitingForChildren, waiting.Status);
+        Assert.Equal(2, children.Count);
+        using var first = new CancellationTokenSource();
+        using var second = new CancellationTokenSource();
+        using var owner = new CancellationTokenSource();
+        var callbackFailure = new InvalidOperationException("Failed child cancellation.");
+        using var replacement = new CancellationTokenSource();
+        var later = children[1] with { RunId = Guid.NewGuid(), RunRevision = children[1].RunRevision + 1 };
+        var parentGateAvailable = false;
+        using var callback = first.Token.Register(() =>
+        {
+            // A token callback may re-enter the parent. It must observe the
+            // committed transition without waiting on the Stop operation.
+            using var attempt = new CancellationTokenSource();
+            var entry = AgentSessionTransitionGate.Shared.EnterAsync(parent, attempt.Token);
+            parentGateAvailable = entry.IsCompletedSuccessfully;
+            if (!parentGateAvailable) attempt.Cancel();
+            try { entry.GetAwaiter().GetResult().Dispose(); }
+            catch (OperationCanceledException) when (attempt.IsCancellationRequested) { }
+            throw callbackFailure;
+        });
+        var handles = new[] { (children[0], first), (children[1], second), (waiting.Key, owner) };
+        foreach (var (key, lifetime) in handles)
+            Assert.True(runtime.ActiveRunRegistry.Activate(key.SessionId, new(key.RunId, key.RunRevision,
+                DateTimeOffset.UtcNow, runtime.CurrentProfileId, "Unwinding.", lifetime)).IsAccepted);
+        try
+        {
+            if (operation == "stop")
+            {
+                var error = await Assert.ThrowsAsync<AggregateException>(() => runtime.RunCoordinator.StopAsync(parent));
+                Assert.Same(callbackFailure, Assert.Single(error.InnerExceptions));
+            }
+            else
+            {
+                var failure = new InvalidOperationException("Failed after commit.");
+                runtime.Store.AfterUserTurnAdmissionCommit = () =>
+                {
+                    if (operation == "rollback-reused")
+                        Assert.True(runtime.ActiveRunRegistry.Activate(later.SessionId, new(later.RunId, later.RunRevision,
+                            DateTimeOffset.UtcNow, runtime.CurrentProfileId, "Later.", replacement)).IsAccepted);
+                    throw failure;
+                };
+                Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => operation is "rollback" or "rollback-reused"
+                    ? runtime.RunCoordinator.RollbackAndQueueUserMessageAsync(parent, waiting.UserTurnId!.Value,
+                        runtime.CurrentProfileId, "Replace the delegation.", runtime.CurrentWorkspaceId, [])
+                    : runtime.RunCoordinator.QueueUserMessageAsync(parent, runtime.CurrentProfileId,
+                        "New request.", runtime.CurrentWorkspaceId)));
+            }
+            Assert.True(first.IsCancellationRequested);
+            Assert.True(second.IsCancellationRequested);
+            Assert.True(owner.IsCancellationRequested);
+            Assert.True(parentGateAvailable);
+            Assert.False(replacement.IsCancellationRequested);
+            if (operation == "rollback-reused")
+                Assert.True(runtime.ActiveRunRegistry.IsCurrent(later.SessionId, later.RunId, later.RunRevision));
+            Assert.Single(provider.Requests);
+        }
+        finally
+        {
+            foreach (var (key, _) in handles)
+                runtime.ActiveRunRegistry.Complete(key.SessionId, key.RunId, key.RunRevision);
+            runtime.ActiveRunRegistry.Complete(later.SessionId, later.RunId, later.RunRevision);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopAsync_StopsParentSessionTree(bool damagedCommandJournal)
     {
         using var runtime = AgentTestRuntime.Create(
             new ScriptedProvider((_, _) => Complete("done"))
@@ -2140,7 +2286,19 @@ public sealed partial class AgentRunCoordinatorTests
             "Completed child."
         );
 
-        var checkpoint = await runtime.RunCoordinator.StopAsync(parentSessionId);
+        if (damagedCommandJournal)
+        {
+            var context = new TestPackageContext(runtime.RootPath);
+            var key = $"run.shell-command.v1.{parentSessionId:N}.{Guid.NewGuid():N}";
+            await context.Storage.State.SetValueAsync(key, "{");
+            var commands = new AgentRunShellCommands(context, runtime.SessionService, runtime.ActiveRunRegistry,
+                null!, AgentSessionTransitionGate.Shared);
+            var coordinator = new AgentRunStopCoordinator(runtime.SessionService, runtime.PermissionService,
+                runtime.MemoryCoordinator, runtime.ActiveRunRegistry, runtime.ProfileService, shellCommands: commands);
+            await Assert.ThrowsAnyAsync<JsonException>(() => coordinator.StopAsync(parentSessionId));
+        }
+        var checkpoint = damagedCommandJournal ? runtime.SessionService.GetLatestCheckpoint(parentSessionId)
+            : await runtime.RunCoordinator.StopAsync(parentSessionId);
 
         Assert.NotNull(checkpoint);
         Assert.Equal(AgentRunStatus.Stopped, checkpoint!.Status);

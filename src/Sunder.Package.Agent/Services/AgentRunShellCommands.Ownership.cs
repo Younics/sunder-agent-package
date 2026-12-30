@@ -5,7 +5,6 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -14,6 +13,7 @@ public sealed partial class AgentRunShellCommands
     private const string Prefix = "run.shell-command.v1.";
     private readonly Channel<bool> _admissions = Channel.CreateBounded<bool>(1);
     private readonly HashSet<Guid> _canceling = [];
+    private readonly ShellCommandRecords _records = new(package);
     // The numeric values are part of the persisted v1 owner record.
     internal enum Phase { Foreground = 0, Detached = 1, Stopping = 2, StoppingDetached = 3 }
 
@@ -32,7 +32,9 @@ public sealed partial class AgentRunShellCommands
     {
         var json = await package.Storage.State.GetValueAsync(key, token).ConfigureAwait(false);
         if (json is null) return null;
-        return JsonSerializer.Deserialize<Ownership>(json) is { } row && Key(row.Command) == key
+        return JsonSerializer.Deserialize<Ownership>(json, ShellCommandRecords.ReadOptions) is { Command: { } command } row
+            && Key(command) == key && Enum.IsDefined(row.State) && !string.IsNullOrWhiteSpace(row.ToolId)
+            && IsValidReservation(command)
             ? row : throw new InvalidDataException("Stored shell command ownership is invalid.");
     }
     private Task SaveAsync(Ownership row, CancellationToken token)
@@ -46,6 +48,7 @@ public sealed partial class AgentRunShellCommands
     internal sealed class StopBatch(AgentRunShellCommands owner) : IDisposable
     {
         private readonly List<Ownership> _rows = [];
+        internal bool HasTickets => _rows.Count != 0;
 
         internal Task MarkStoppingAsync(Guid sessionId) => owner.MarkStoppingAsync(sessionId, this);
 
@@ -70,13 +73,22 @@ public sealed partial class AgentRunShellCommands
     private async Task MarkStoppingAsync(Guid sessionId, StopBatch batch)
     {
         var keys = await package.Storage.State.ListKeysAsync($"{Prefix}{sessionId:N}.").ConfigureAwait(false);
+        ExceptionDispatchInfo? failure = null;
         foreach (var key in keys)
         {
-            if (await ReadOwnershipAsync(key, default).ConfigureAwait(false) is not { } row) continue;
-            var stopping = row.Stop();
-            if (!row.IsStopping) await SaveAsync(stopping, default).ConfigureAwait(false);
-            batch.Claim(stopping);
+            try
+            {
+                if (await ReadOwnershipAsync(key, default).ConfigureAwait(false) is not { } row) continue;
+                var stopping = row.Stop();
+                if (!row.IsStopping) await SaveAsync(stopping, default).ConfigureAwait(false);
+                batch.Claim(stopping);
+            }
+            catch (Exception error) when (!AgentServiceExceptionPolicy.IsFatal(error))
+            {
+                failure ??= ExceptionDispatchInfo.Capture(error);
+            }
         }
+        failure?.Throw();
     }
 
     private async Task CancelAsync(IReadOnlyList<Ownership> commands, CancellationToken token,
@@ -111,7 +123,10 @@ public sealed partial class AgentRunShellCommands
         foreach (var group in classified.GroupBy(item => item.Order).OrderBy(group => group.Key))
         {
             try { await Task.WhenAll(group.Select(item => ResolveAsync(item.Row, catalog, token))).ConfigureAwait(false); }
-            catch (SunderRpcException error) { failure ??= ExceptionDispatchInfo.Capture(error); }
+            catch (Exception error) when (!token.IsCancellationRequested && !AgentServiceExceptionPolicy.IsFatal(error))
+            {
+                failure ??= ExceptionDispatchInfo.Capture(error);
+            }
         }
         failure?.Throw();
     }
@@ -133,6 +148,10 @@ public sealed partial class AgentRunShellCommands
             await batch.CancelAsync(budget.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is OperationCanceledException or SunderRpcException) { /* Reconciliation retries the durable stop. */ }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            await _records.ReportDamageAsync().ConfigureAwait(false);
+        }
     }
 
     internal async Task<bool> ReconcileUntilStoppedAsync(CancellationToken token)
@@ -153,25 +172,48 @@ public sealed partial class AgentRunShellCommands
         var keys = await package.Storage.State.ListKeysAsync(Prefix, token).ConfigureAwait(false);
         if (keys.Count == 0) return false;
         sessions.Store.EnsureRuntimeGenerationCurrent();
-        var catalog = await providers.ListAsync(token).ConfigureAwait(false);
         using var stopping = new StopBatch(this);
+        var hasCommands = false;
+        var detached = new List<Ownership>();
         foreach (var key in keys)
         {
             try
             {
-                if (await ReconcileOwnershipAsync(key, stopping, token).ConfigureAwait(false) is { IsDetached: true } row)
-                    await ResolveAsync(row, catalog, token).ConfigureAwait(false);
+                var row = await ReconcileOwnershipAsync(key, stopping, token).ConfigureAwait(false);
+                if (row is null) continue;
+                hasCommands = true;
+                if (row.IsDetached && !row.IsStopping) detached.Add(row);
             }
-            catch (SunderRpcException) { /* One unreachable issuer must not prevent other tickets from stopping. */ }
+            catch (SunderRpcException) { hasCommands = true; }
+            catch (Exception error) when (error is JsonException or InvalidDataException)
+            {
+                await _records.ReportDamageAsync().ConfigureAwait(false);
+            }
         }
-        try { await stopping.CancelAsync(token, catalog).ConfigureAwait(false); }
-        catch (SunderRpcException) { /* Retry unresolved tickets on the next pass. */ }
+        // Preserve damaged records for diagnosis. They cannot justify polling
+        // storage or the provider catalog once the remaining tickets settle.
+        if (!stopping.HasTickets && detached.Count == 0) return hasCommands;
+        var catalog = await providers.ListAsync(token).ConfigureAwait(false);
+        await ReconcileTicketAsync(stopping.CancelAsync(token, catalog)).ConfigureAwait(false);
+        foreach (var row in detached)
+            await ReconcileTicketAsync(ResolveAsync(row, catalog, token)).ConfigureAwait(false);
         return true;
+
+        async Task ReconcileTicketAsync(Task operation)
+        {
+            try { await operation.ConfigureAwait(false); }
+            catch (SunderRpcException) { /* Retry unresolved tickets on the next pass. */ }
+            catch (Exception error) when (error is JsonException or InvalidDataException)
+            {
+                await _records.ReportDamageAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task<Ownership?> ReconcileOwnershipAsync(string key, StopBatch stopping, CancellationToken token)
     {
-        var sessionId = Guid.ParseExact(key.AsSpan(Prefix.Length, 32), "N");
+        if (key.Length != Prefix.Length + 65 || !Guid.TryParseExact(key.AsSpan(Prefix.Length, 32), "N", out var sessionId))
+            throw new InvalidDataException("Stored shell command ownership key is invalid.");
         using var gate = await transitions.EnterAsync(sessionId, token).ConfigureAwait(false);
         var row = await ReadOwnershipAsync(key, token).ConfigureAwait(false);
         // Check the owner under the detach gate. Completed turns can still own commands.
@@ -182,7 +224,7 @@ public sealed partial class AgentRunShellCommands
             await SaveAsync(row, token).ConfigureAwait(false);
         }
         stopping.Claim(row);
-        return null;
+        return row;
     }
 
     private bool HasOwner(Ownership row)

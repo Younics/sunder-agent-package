@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 using Sunder.Sdk.Worker;
@@ -60,37 +61,13 @@ internal sealed class GeneratedServiceTestScope : IServiceProvider, IAsyncDispos
             throw new ArgumentException("A received SDK service reference is required.", nameof(reference));
         return (ValueTask<object>)typeof(GeneratedServiceTestScope)
             .GetMethod(nameof(RebindReferenceCoreAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
-            .MakeGenericMethod(targetService).Invoke(this, [reference, cancellationToken])!;
+            .MakeGenericMethod(type.GenericTypeArguments[0], targetService).Invoke(this, [reference, cancellationToken])!;
     }
 
-    private async ValueTask<object> RebindReferenceCoreAsync<TService>(object reference,
-        CancellationToken cancellationToken) where TService : class
-    {
-        var type = reference.GetType();
-        var binding = type.GetProperty("Binding", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reference)
-            ?? throw new InvalidOperationException("An unbound service reference cannot cross a fixture boundary.");
-        var owner = binding.GetType().GetProperty("Owner", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(binding);
-        var lifetime = _services.GetRequiredService<SunderRpcServiceBindingLifetime>();
-        if (!ReferenceEquals(owner, lifetime))
-            throw new InvalidOperationException("The reference must already belong to this generated receiver scope.");
-        await ((ValueTask)type.GetMethod(nameof(ServiceReference<TService>.EnsureCurrentAsync))!
-            .Invoke(reference, [cancellationToken])!).ConfigureAwait(false);
-        // The target's generated catalog enforces its selected descriptor/service
-        // identity. Matching the SDK binding object cannot follow a replacement,
-        // even if it has the same package/provider ID or endpoint spelling.
-        var snapshot = await Providers<TService>().ListAsync(cancellationToken).ConfigureAwait(false);
-        var entry = snapshot.Providers.SingleOrDefault(provider => ReferenceEquals(binding,
-            provider.Reference.GetType().GetProperty("Binding", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(provider.Reference)));
-        if (entry is null)
-        {
-            await ((ValueTask)type.GetMethod(nameof(ServiceReference<TService>.EnsureCurrentAsync))!
-                .Invoke(reference, [cancellationToken])!).ConfigureAwait(false);
-            throw new InvalidOperationException("The exact received reference is not visible through the requested generated service catalog.");
-        }
-        await entry.EnsureCurrentAsync(cancellationToken).ConfigureAwait(false);
-        return entry.Reference;
-    }
+    private ValueTask<object> RebindReferenceCoreAsync<TSource, TTarget>(ServiceReference<TSource> reference,
+        CancellationToken cancellationToken) where TSource : class where TTarget : class
+        => TestRpcInvocation.RebindAsync(reference, _services.GetRequiredService<SunderRpcServiceBindingLifetime>(),
+            Providers<TTarget>(), cancellationToken);
 
     private object ReferenceFactory(Type factoryType)
     {

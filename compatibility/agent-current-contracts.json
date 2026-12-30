@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "inventorySha256": "bbb0557b238cf06a2a330c5a759db399ecb986a449c9816e08fc3598cd20e5e7",
+  "inventorySha256": "382178b8748082fb554227d1ce1c68010e4143a46dbcf6c61c161f8ebfcbdbb6",
   "contracts": [
     {
       "packageId": "younics.ai.agent",

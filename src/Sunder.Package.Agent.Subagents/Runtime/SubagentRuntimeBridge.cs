@@ -37,6 +37,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
     ISubsessionTranscriptPageReader,
     ISubsessionChangeNotifications,
     ISubagentPresentationInitialization,
+    Sunder.Sdk.Abstractions.IPackageAppActivationService,
     IOwnerStreamAvailability,
     IDisposable,
     IAsyncDisposable
@@ -46,8 +47,6 @@ internal sealed partial class SubagentAppRuntimeGateway :
     private readonly object _runtimeSnapshotLock = new();
     private Task<SubagentProjection>? _runtimeSnapshot;
     private Task<SubagentProjection>? _abandonedRuntimeSnapshot;
-    private Task? _observationStartup;
-    private Task? _ownerObservationTask;
     private readonly ILogger<SubagentAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
     private long _changeRevision;
@@ -67,23 +66,11 @@ internal sealed partial class SubagentAppRuntimeGateway :
         _observer = new OwnerStreamObserver(LogObservationRetry);
     }
 
-    public Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_runtimeSnapshotLock)
-        {
-            ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
-            return _observationStartup ??= _lifetime.RunAsync(StartObservingChangesAsync);
-        }
-    }
+    public void Start(CancellationToken activationCancellationToken)
+        => _lifetime.StopOnActivationEnd(activationCancellationToken);
 
-    private async Task StartObservingChangesAsync(CancellationToken _)
-    {
-        // Register startup before yielding. Quit must be able to drain both
-        // startup and the subscription after the UI dispatcher has stopped.
-        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        _ownerObservationTask = _lifetime.Track(token => _observer.RunAsync(ObserveChangesOnceAsync, token));
-    }
+    public Task InitializeAsync(CancellationToken cancellationToken = default)
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, cancellationToken, reportUnhandledFailure: true);
 
     public event Action? SubagentsChanged;
     public event Action? CatalogChanged;
@@ -98,7 +85,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
         remove => _observer.AvailabilityChanged -= value;
     }
 
-    internal Task? OwnerObservationTask => _ownerObservationTask;
+    internal Task OwnerObservationTask => _observer.Completion;
 
     public Task<SubagentProjection> LoadEditorAsync(CancellationToken token)
         => InvokeAsync(_client.EditorAsync(token), token);

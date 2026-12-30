@@ -1,6 +1,7 @@
 using Sunder.Agent.Execution.Common;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
+using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Tools.Files;
@@ -37,7 +38,7 @@ internal static class FilePermissionPlanner
     ];
 
     public static async ValueTask<AgentPermissionRequest?> BuildAsync(
-        FileExecutionTarget? target,
+        PlannedResourceAuthority? authority,
         AgentToolExecutionContext context,
         AgentToolRequest request,
         CancellationToken cancellationToken)
@@ -54,7 +55,7 @@ internal static class FilePermissionPlanner
         if (string.Equals(request.ToolId, "apply_patch", StringComparison.OrdinalIgnoreCase))
         {
             scope = await ResolvePatchScopeAsync(
-                target,
+                authority,
                 context,
                 actionId,
                 request.ArgumentsJson,
@@ -67,7 +68,7 @@ internal static class FilePermissionPlanner
         else
         {
             scope = await ResolvePathScopeAsync(
-                target,
+                authority,
                 context,
                 actionId,
                 path!,
@@ -89,31 +90,31 @@ internal static class FilePermissionPlanner
     }
 
     private static async ValueTask<FilePermissionScope> ResolvePathScopeAsync(
-        FileExecutionTarget? target,
+        PlannedResourceAuthority? authority,
         AgentToolExecutionContext context,
         string actionId,
         string path,
         int authorityUseCount,
         CancellationToken cancellationToken)
     {
-        if (!CanResolve(target, context, path))
+        if (authority is null || context.Workspace is null || context.ExecutionBinding is null || string.IsNullOrWhiteSpace(path))
         {
             return FilePermissionScope.Unknown(path);
         }
 
-        var resource = await target!.ResolveFileAsync(
+        var resource = await authority.ResolveAsync(
             CreateTargetContext(context, actionId, resourceIndex: 0, authorityUseCount), path, cancellationToken);
         return FilePermissionScope.FromResource(path, resource);
     }
 
     private static async ValueTask<FilePermissionScope> ResolvePatchScopeAsync(
-        FileExecutionTarget? target,
+        PlannedResourceAuthority? authority,
         AgentToolExecutionContext context,
         string actionId,
         string argumentsJson,
         CancellationToken cancellationToken)
     {
-        if (target is null || context.Workspace is null || context.ExecutionBinding is null
+        if (authority is null || context.Workspace is null || context.ExecutionBinding is null
             || !FileToolArguments.TryParsePatch(argumentsJson, out var args, out _))
         {
             return FilePermissionScope.Unknown();
@@ -126,7 +127,7 @@ internal static class FilePermissionPlanner
             operations = FilePatchParser.Parse(args.PatchText);
             affected = FilePatchPaths.Affected(operations);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !AgentServiceExceptionPolicy.IsFatal(ex))
         {
             return FilePermissionScope.Unknown();
         }
@@ -150,16 +151,13 @@ internal static class FilePermissionPlanner
         var resourceReferences = new List<string>();
         var resourceClaims = new List<AgentResourceClaim>();
         var classificationBases = new HashSet<AgentPermissionScopeClassificationBasis>();
-        await using var plannedAuthority = new PlannedResourceAuthority(target, MaximumResourceCapabilities);
         for (var resourceIndex = 0; resourceIndex < paths.Length; resourceIndex++)
         {
             var path = paths[resourceIndex];
             try
             {
-                var resource = await target.ResolveFileAsync(
+                var resource = await authority.ResolveAsync(
                     CreateTargetContext(context, actionId, resourceIndex, PatchAuthorityUsesPerPath), path, cancellationToken);
-                plannedAuthority.Add(
-                    resource.DeleteAuthorityReferences.Concat(resource.AuthorityReferences));
                 classificationBases.Add(resource.ScopeClassificationBasis);
                 singleResource = paths.Length == 1 ? resource : null;
                 var isDelete = affected
@@ -198,7 +196,8 @@ internal static class FilePermissionPlanner
                     hasUnknown = true;
                 }
             }
-            catch (Exception ex) when (ex is not (OperationCanceledException or SunderRpcException or FilePathResolutionException))
+            catch (Exception ex) when (ex is not (OperationCanceledException or SunderRpcException or FilePathResolutionException)
+                && !AgentServiceExceptionPolicy.IsFatal(ex))
             {
                 return FilePermissionScope.Unknown();
             }
@@ -218,17 +217,11 @@ internal static class FilePermissionPlanner
                 .DistinctBy(static claim => (claim.NamespaceId, claim.ResourceIndex, claim.LogicalPath))
                 .OrderBy(static claim => claim.ResourceIndex)
                 .ToArray(),
-            plannedAuthority.Detach(),
+            authority.Capabilities,
             classificationBases.Count == 1
                 ? classificationBases.Single()
                 : AgentPermissionScopeClassificationBasis.Mixed);
     }
-
-    private static bool CanResolve(FileExecutionTarget? target, AgentToolExecutionContext context, string? path)
-        => target is not null
-           && context.Workspace is not null
-           && context.ExecutionBinding is not null
-           && !string.IsNullOrWhiteSpace(path);
 
     private static AgentExecutionTargetContext CreateTargetContext(
         AgentToolExecutionContext context,
@@ -256,43 +249,43 @@ internal static class FilePermissionPlanner
     private static int AuthorityUseCount(string toolId)
         => toolId.Equals("edit", StringComparison.OrdinalIgnoreCase) || toolId.Equals("write", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
 
-    private sealed class PlannedResourceAuthority(
+    internal sealed class PlannedResourceAuthority(
         FileExecutionTarget target,
-        int maximumCapabilities) : IAsyncDisposable
+        IPackageEventLogger events) : IAsyncDisposable
     {
         private readonly HashSet<string> _capabilities = new(StringComparer.Ordinal);
-        private bool _detached;
+        internal IReadOnlyList<string> Capabilities => _capabilities.ToArray();
 
-        public void Add(IEnumerable<string> capabilities)
+        internal async ValueTask<AgentResolvedResource> ResolveAsync(
+            AgentExecutionTargetContext context, string path, CancellationToken cancellationToken)
         {
+            // Register the response before validating it: an invalid result can
+            // still carry handles which the issuing target must relinquish.
+            var resource = await AgentResourceAuthority.AcquireAsync(
+                context.ResourceOperation is { CanIssueOutsideAuthority: true }
+                    && FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.ResourceAuthority),
+                cancellationToken,
+                token => target.Service.ResolveFileAsync(new() { Context = context, Path = path }, token)).ConfigureAwait(false);
+            var capabilities = resource.AuthorityReferences.Concat(resource.DeleteAuthorityReferences);
             foreach (var capability in capabilities.Where(static value => !string.IsNullOrWhiteSpace(value)))
             {
                 _capabilities.Add(capability);
             }
-            if (_capabilities.Count > maximumCapabilities)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_capabilities.Count > MaximumResourceCapabilities)
             {
                 throw new InvalidOperationException(
-                    $"Patch planning supports at most {maximumCapabilities} resource capabilities.");
+                    $"File planning supports at most {MaximumResourceCapabilities} resource capabilities.");
             }
+            return FileTargetResolution.RequireResolved(resource);
         }
 
-        public IReadOnlyList<string> Detach()
-        {
-            _detached = true;
-            return _capabilities.ToArray();
-        }
+        internal void Transfer(IReadOnlyList<string> transferred) => _capabilities.ExceptWith(transferred);
 
-        public async ValueTask DisposeAsync()
-        {
-            if (_detached || _capabilities.Count == 0)
-            {
-                return;
-            }
-            if (FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.ResourceAuthority))
-            {
-                await target.Service.ReleaseResourceAuthorityAsync(_capabilities.ToArray(), CancellationToken.None).ConfigureAwait(false);
-            }
-        }
+        public ValueTask DisposeAsync()
+            => _capabilities.Count != 0 && FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.ResourceAuthority)
+                ? AgentResourceAuthority.ReleaseAsync(target.Reference, Capabilities, events)
+                : ValueTask.CompletedTask;
     }
 
     private static bool TryResolveValidatedPath(

@@ -7,19 +7,20 @@ for the current authoring boundary and compatibility policy.
 
 ## 1. Create One Package Project
 
-Use the .NET 11 SDK and Sunder's `1.3.0` templates. For a local install,
-use App `1.3.0` or later and the .NET 11 Agent (`2.4.0` or later in 2.x).
+Use the .NET 11 SDK and Sunder's `1.4.0` templates. For a local install,
+use App and CLI `1.4.0` or later and the .NET 11 Agent (`2.4.0` or later in 2.x).
 
 ```sh
-dotnet new install Sunder.Package.Templates@1.3.0
+dotnet new install Sunder.Package.Templates@1.4.0
 dotnet new sunder-package --name Acme.SessionNotes --packageId com.acme.sessionnotes --packageName "Acme Session Notes" --output Acme.SessionNotes
 rm Acme.SessionNotes/Services/SampleService.cs
 dotnet restore Acme.SessionNotes/Acme.SessionNotes.csproj
 ```
 
-The template creates one authored Library project with `SunderPackageProject=true`.
-Keep its authored SDK dependency constraints and package metadata. Sunder generates the
-Worker and any App role from this source. New owned services are private by default.
+The template creates one library project. Its `Sunder.Package.Build` SDK
+selects the Worker dependency and platforms. Keep the SDK pin, package metadata
+and NuGet lock. Sunder generates the Worker and any App role from this source.
+New owned services are private by default.
 
 ## 2. Select The Extension Contract
 
@@ -56,18 +57,19 @@ dotnet restore Acme.SessionNotes/Acme.SessionNotes.csproj \
 
 ## 3. Implement The Business Operation
 
-Add `Services/SessionNotesCleaner.cs`:
+Add `Services/SessionNotesCleaner.cs`. Copy the `ICleanerProviderService`
+alias printed by the selection command into this file:
 
 ```csharp
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
-using ISessionCleanerService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Session_Cleaner.ISessionCleanerService;
+using ICleanerProviderService = global::Sunder.Generated.Packages.Younics_Ai_Agent_Services.ICleanerProviderService;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Services;
 
 namespace Acme.SessionNotes;
 
-[SunderServiceProvider(typeof(ISessionCleanerService), ProviderId = "acme.session.notes.cleaner")]
-public sealed partial class SessionNotesCleaner(IPackageContext context) : ISessionCleanerService
+[SunderServiceProvider(typeof(ICleanerProviderService), ProviderId = "acme.session.notes.cleaner")]
+public sealed partial class SessionNotesCleaner(IPackageContext context) : ICleanerProviderService
 {
     public ValueTask<AgentServiceIdentity> DescribeAsync(CancellationToken token = default)
     {
@@ -91,11 +93,9 @@ idempotent, so a replay can safely repeat it. Core generates provider registrati
 dispatch and composition from the attribute and imported interface. The example's
 `AgentServiceIdentity` is a generated model, initialized through its properties.
 
-The imported service namespace derives from the ultimate authority package
-`younics.ai.agent` and contract `younics.ai.agent.session.cleaner`. The file-local
-alias keeps implementation signatures natural. Provider-key aliases remain stable.
-Agent authors its business records once; extensions import Models rather than
-copying records, writing serializers or maintaining transport wrappers.
+If two services have the same short name, choose distinct aliases for the
+printed interfaces. Their contract identities stay fixed. Import the generated
+models for the service's arguments and results.
 
 One implementation may provide several contracts: repeat `SunderServiceProvider`
 with distinct provider IDs and implement each generated interface. Use explicit
@@ -117,10 +117,22 @@ explicit review; implementing a selected Agent API does not take ownership of it
 
 ## 5. Consume Services And Resources
 
-`AddSunderPackageApi` selects the complete public API for ordinary consumption.
-Imported package APIs are contract-scoped; for example, inject
-`Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IPackageApi`
-for the selected runtime-catalog contract. For multiple implementations, inject
+The cleaner needs no consumer grants. If your Worker also needs to discover
+execution targets, preview just that permission:
+
+```sh
+dotnet msbuild Acme.SessionNotes/Acme.SessionNotes.csproj -t:AddSunderPackageApi \
+  -p:SunderPackageId=younics.ai.agent -p:SunderPackageVersionRange=">=2.0.0 <3.0.0" \
+  -p:SunderPackageCandidatePath="$AGENT_ARCHIVE" -p:SunderPlatformCatalogPath="$CORE_CATALOG" \
+  -p:SunderPackageApiConsumerRoles=runtime \
+  -p:SunderPackageApiServices=younics.ai.agent.execution.target:discover \
+  -p:SunderPackageApiPreview=true
+```
+
+Review the role, actions and owner before removing the preview option to
+commit a change. Omitting the services option on **Add** selects the complete
+public package API. **Update** retains the existing selection by default.
+For multiple implementations, inject
 `IServiceProviders<TService>`, select an authorized entry and call `provider.Service`.
 Pass `provider.Reference` when a business value needs a typed exact-provider reference.
 Entries are borrowed; generated DI owns transport observation and cleanup.

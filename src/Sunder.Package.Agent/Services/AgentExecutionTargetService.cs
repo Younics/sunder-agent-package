@@ -2,7 +2,6 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -56,8 +55,7 @@ public sealed class AgentExecutionTargetService(
                 var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
                 targets.Add((provider, descriptor with { Facets = descriptor.Facets.ToArray() }));
             }
-            catch (SunderRpcException exception) when (omitUnavailable && !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (omitUnavailable && AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 // Catalog presentation omits targets withdrawn during discovery.
             }

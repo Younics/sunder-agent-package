@@ -124,8 +124,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var node = JsonNode.Parse(value.GetRawText())!; node["actions"]![0]!["boundaries"]![0]!["defaultDecision"] = "permit";
             return JsonSerializer.SerializeToElement(node);
         };
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => current.DescribeAsync().AsTask())).Error.Kind);
-        filesHandler.Transform = null; filesHandler.BlockMethod = "describe"; filesHandler.Gate = new();
+        var invalid = await Assert.ThrowsAsync<SunderRpcException>(() => current.DescribeAsync().AsTask());
+        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, invalid.Error.Kind);
+        Assert.Equal("rpc.provider.invalid-output", invalid.Error.Code);
+        filesHandler = AddSurfaceProvider(state, filesContext.PackageId, filesRegistration);
+        current = await FilesPermissionServiceAsync(observedCatalog);
+        filesHandler.BlockMethod = "describe"; filesHandler.Gate = new();
         var pending = current.DescribeAsync().AsTask();
         await filesHandler.Gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var stopped = observedScope.DisposeAsync().AsTask(); Assert.Same(stopped, observedScope.DisposeAsync().AsTask());

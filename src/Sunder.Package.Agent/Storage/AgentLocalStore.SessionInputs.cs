@@ -9,6 +9,29 @@ namespace Sunder.Package.Agent.Storage;
 public sealed partial class AgentLocalStore
 {
     internal const string HumanCaller = "";
+    private const int MaxPendingInputs = 32;
+
+    private const string InputColumns = """
+        TurnId, Caller, RequestId, SessionId, Mode, State, DeliveredRunId, ProfileId, WorkspaceId, ExpectedRunRevision, Fingerprint, Body, Sequence
+        """;
+
+    // Delivery clears the body. The saved fingerprint still identifies the
+    // original message when a reply is lost and the caller checks its receipt.
+    private sealed record StoredSessionInput(Guid TurnId, string Caller, AgentInputReceipt Receipt, string ProfileId,
+        string WorkspaceId, long ExpectedRevision, string Fingerprint, string? Body, long Sequence)
+    {
+        internal bool HasValidIdentity => TurnId != Guid.Empty && Receipt.RequestId != Guid.Empty && Receipt.SessionId != Guid.Empty
+            && (Caller != HumanCaller || TurnId == Receipt.RequestId)
+            && (Receipt.State != AgentInputState.Delivered || Receipt.RunId.HasValue);
+
+        internal bool Matches(Guid sessionId, string profileId, string workspaceId, AgentInputMode mode,
+            long expectedRevision, string message)
+            => HasValidIdentity && Receipt.SessionId == sessionId && ProfileId == profileId && WorkspaceId == workspaceId
+                && Receipt.Mode == mode && ExpectedRevision == expectedRevision
+                && (Receipt.State != AgentInputState.Pending || Body == message)
+                && Fingerprint == AgentUserTurnRequestFingerprint.Compute(sessionId, profileId, workspaceId,
+                    message, AgentRunAdmissionKind.Normal, null, []);
+    }
 
     internal AgentInputReceipt SubmitSessionInput(string caller, Guid requestId, Guid sessionId, string profileId,
         string workspaceId, AgentInputMode mode, long expectedRevision, string message)
@@ -34,26 +57,16 @@ public sealed partial class AgentLocalStore
             throw new AgentUserTurnAdmissionException("A session input needs a request ID and 1–65,536 characters of text.");
         if (expectedRevision < 0 || sessionId == Guid.Empty || string.IsNullOrWhiteSpace(profileId) || string.IsNullOrWhiteSpace(workspaceId))
             throw new AgentUserTurnAdmissionException("A session, workspace, profile, and valid run revision are required.");
-        var fingerprint = AgentUserTurnRequestFingerprint.Compute(sessionId, profileId, workspaceId, message,
-            AgentRunAdmissionKind.Normal, null, []);
+        if (ReadSessionInput(connection, transaction, caller, requestId) is { } existing)
+        {
+            if (!existing.Matches(sessionId, profileId, workspaceId, mode, expectedRevision, message))
+                throw new AgentUserTurnConflictException(requestId);
+            return existing.Receipt;
+        }
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.Parameters.AddWithValue("$caller", caller);
         command.Parameters.AddWithValue("$id", requestId.ToString());
-        command.CommandText = """
-            SELECT SessionId, Mode, ExpectedRunRevision, Fingerprint, State, DeliveredRunId
-            FROM AgentSessionInputs WHERE Caller = $caller AND RequestId = $id;
-            """;
-        using (var reader = command.ExecuteReader())
-        {
-            if (reader.Read())
-            {
-                if (reader.GetString(3) != fingerprint || reader.GetString(1) != mode.ToString() || reader.GetInt64(2) != expectedRevision)
-                    throw new AgentUserTurnConflictException(requestId);
-                return new(requestId, sessionId, mode, Enum.Parse<AgentInputState>(reader.GetString(4)),
-                    reader.IsDBNull(5) ? null : Guid.Parse(reader.GetString(5)));
-            }
-        }
         if (caller != HumanCaller && caller != ChildSteerCaller)
             RequireSubmissionGrant(connection, transaction, sessionId, profileId, workspaceId, caller, mode);
         else if (!EnabledForInput(transaction, profileId, workspaceId))
@@ -63,8 +76,8 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$session", sessionId.ToString());
         command.Parameters.AddWithValue("$profile", profileId);
         command.CommandText = "SELECT COUNT(*) FROM AgentSessionInputs WHERE SessionId = $session AND State = 'Pending';";
-        if ((long)command.ExecuteScalar()! >= 32)
-            throw new AgentUserTurnAdmissionException("This session already has 32 pending inputs.");
+        if ((long)command.ExecuteScalar()! >= MaxPendingInputs)
+            throw new AgentUserTurnAdmissionException($"This session already has {MaxPendingInputs} pending inputs.");
         command.CommandText = """
             SELECT RunRevision, ProfileId, ClosedToSteering, FinishedAtUtc, Status FROM AgentRuns
             WHERE SessionId = $session ORDER BY RunRevision DESC LIMIT 1;
@@ -95,7 +108,8 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$workspace", workspaceId);
         command.Parameters.AddWithValue("$revision", expectedRevision);
         command.Parameters.AddWithValue("$mode", mode.ToString());
-        command.Parameters.AddWithValue("$fingerprint", fingerprint);
+        command.Parameters.AddWithValue("$fingerprint", AgentUserTurnRequestFingerprint.Compute(sessionId, profileId,
+            workspaceId, message, AgentRunAdmissionKind.Normal, null, []));
         command.Parameters.AddWithValue("$body", message);
         command.ExecuteNonQuery();
         return new(requestId, sessionId, mode, AgentInputState.Pending, null);
@@ -105,21 +119,31 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
-        return GetInputReceipt(connection, null, caller, requestId);
+        return ReadSessionInput(connection, null, caller, requestId)?.Receipt;
     }
 
-    private static AgentInputReceipt? GetInputReceipt(SqliteConnection connection, SqliteTransaction? transaction, string caller, Guid requestId)
+    private static StoredSessionInput? ReadSessionInput(SqliteConnection connection, SqliteTransaction? transaction, string caller, Guid requestId)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            SELECT SessionId, Mode, State, DeliveredRunId FROM AgentSessionInputs WHERE Caller = $caller AND RequestId = $id;
-            """;
+        command.CommandText = $"SELECT {InputColumns} FROM AgentSessionInputs WHERE Caller = $caller AND RequestId = $id;";
         command.Parameters.AddWithValue("$caller", caller);
         command.Parameters.AddWithValue("$id", requestId.ToString());
         using var reader = command.ExecuteReader();
-        return !reader.Read() ? null : new(requestId, Guid.Parse(reader.GetString(0)), Enum.Parse<AgentInputMode>(reader.GetString(1)),
-            Enum.Parse<AgentInputState>(reader.GetString(2)), reader.IsDBNull(3) ? null : Guid.Parse(reader.GetString(3)));
+        return reader.Read() ? ReadSessionInput(reader) : null;
+    }
+
+    private static Guid? ReadInputId(SqliteDataReader reader, int column)
+        => !reader.IsDBNull(column) && Guid.TryParseExact(reader.GetString(column), "D", out var id) && id != Guid.Empty
+            ? id : null;
+
+    private static StoredSessionInput ReadSessionInput(SqliteDataReader reader)
+    {
+        var receipt = new AgentInputReceipt(ReadInputId(reader, 2) ?? Guid.Empty, ReadInputId(reader, 3) ?? Guid.Empty,
+            Enum.Parse<AgentInputMode>(reader.GetString(4)), Enum.Parse<AgentInputState>(reader.GetString(5)),
+            ReadInputId(reader, 6));
+        return new(ReadInputId(reader, 0) ?? Guid.Empty, reader.GetString(1), receipt, reader.GetString(7), reader.GetString(8),
+            reader.GetInt64(9), reader.GetString(10), reader.IsDBNull(11) ? null : reader.GetString(11), reader.GetInt64(12));
     }
 
     internal AgentRunCommandStatus GetHumanCommandStatus(Guid sessionId, Guid userTurnId)
@@ -183,8 +207,8 @@ public sealed partial class AgentLocalStore
             if (reader.IsDBNull(1)) break;
             var mode = Enum.Parse<AgentInputMode>(reader.GetString(1));
             if (mode == AgentInputMode.Steer) steers++; else queued++;
-            if (!reader.IsDBNull(3))
-                messages.Add(new(Guid.Parse(reader.GetString(2)), mode, reader.GetString(3)));
+            if (!reader.IsDBNull(3) && ReadInputId(reader, 2) is { } id)
+                messages.Add(new(id, mode, reader.GetString(3)));
         } while (reader.Read());
         // Bound the private snapshot even for 32 simultaneous maximum-size
         // submissions. The durable body and eventual transcript stay complete.
@@ -207,7 +231,7 @@ public sealed partial class AgentLocalStore
     private AgentUserTurnAdmissionResult? AdmitNextQueuedInput(SqliteConnection connection)
     {
         const string query = $"""
-            SELECT TurnId, SessionId, ProfileId, WorkspaceId, Body, Fingerprint, Caller, RequestId FROM AgentSessionInputs i
+            SELECT {InputColumns} FROM AgentSessionInputs i
             WHERE State = 'Pending' AND Mode = 'Queue'
               AND {ReadyInputPredicate}
               AND NOT EXISTS (SELECT 1 FROM AgentRuns r WHERE r.SessionId = i.SessionId AND r.FinishedAtUtc IS NULL)
@@ -221,26 +245,35 @@ public sealed partial class AgentLocalStore
         using var transaction = connection.BeginTransaction(deferred: false);
         EnsureRuntimeGenerationCurrent(connection, transaction);
         command.Transaction = transaction;
-        AgentUserTurnAdmissionRequest request;
-        Guid requestId;
-        using (var reader = command.ExecuteReader())
+        // Skip invalid reservations in sequence without waiting for another
+        // dispatcher wake. Bound the writer to one inbox worth of work per scan.
+        AgentUserTurnAdmissionResult? admission = null;
+        for (var i = 0; i < MaxPendingInputs; i++)
         {
-            if (!reader.Read()) return null;
-            request = new(Guid.Parse(reader.GetString(0)), Guid.Parse(reader.GetString(1)), reader.GetString(2),
-                reader.GetString(3), reader.GetString(4), AgentRunAdmissionKind.Normal, null, reader.GetString(5), [])
-            { CallerPackageId = reader.GetString(6) is { Length: > 0 } caller ? caller : null };
-            requestId = Guid.Parse(reader.GetString(7));
+            StoredSessionInput input;
+            using (var reader = command.ExecuteReader())
+            {
+                if (!reader.Read()) break;
+                input = ReadSessionInput(reader);
+            }
+            if (IsSubmissionPackageId(input.Caller) && !EnabledForInput(transaction, input.ProfileId, input.WorkspaceId))
+            {
+                RevokeWorkspaceGrants(transaction, input.ProfileId);
+                continue;
+            }
+            var text = RenderInput(connection, transaction, input);
+            if (text is null)
+            {
+                FinishInput(connection, transaction, input, deliveredTo: null);
+                continue;
+            }
+            var request = new AgentUserTurnAdmissionRequest(input.TurnId, input.Receipt.SessionId, input.ProfileId,
+                input.WorkspaceId, text, AgentRunAdmissionKind.Normal, null, input.Fingerprint, [])
+            { CallerPackageId = input.Caller == HumanCaller ? null : input.Caller };
+            admission = AdmitUserTurn(connection, transaction, request, [], AgentDurableRunStatus.Preparing);
+            FinishInput(connection, transaction, input, admission.Run.Key.RunId);
+            break;
         }
-        if (IsSubmissionPackageId(request.CallerPackageId) && !EnabledForInput(transaction, request.ProfileId, request.WorkspaceId))
-        {
-            RevokeWorkspaceGrants(transaction, request.ProfileId);
-            transaction.Commit();
-            return null;
-        }
-        if (request.CallerPackageId is { } package)
-            request = request with { UserMessage = RenderInput(connection, transaction, package, requestId, request.UserMessage) };
-        var admission = AdmitUserTurn(connection, transaction, request, [], AgentDurableRunStatus.Preparing);
-        MarkDelivered(connection, transaction, request.UserTurnId, admission.Run.Key.RunId);
         transaction.Commit();
         return admission;
     }
@@ -250,14 +283,18 @@ public sealed partial class AgentLocalStore
         using var connection = CreateConnection();
         connection.Open();
         using var command = connection.CreateCommand();
+        // A parent-task input names a single run in the recorded tool call.
+        // Include mismatched revisions so they can be cancelled at this boundary.
         command.CommandText = $"""
-            SELECT TurnId, Body, Caller, RequestId FROM AgentSessionInputs i WHERE SessionId = $session
-                AND (Mode = 'Steer' OR Caller = $background) AND {ReadyInputPredicate}
-                AND ExpectedRunRevision = $revision AND State = 'Pending' ORDER BY Sequence;
+            SELECT {InputColumns} FROM AgentSessionInputs i WHERE SessionId = $session
+                AND State = 'Pending' AND {ReadyInputPredicate}
+                AND (Caller = $task OR (ExpectedRunRevision = $revision AND (Mode = 'Steer' OR Caller = $background)))
+                ORDER BY Sequence;
             """;
         command.Parameters.AddWithValue("$session", key.SessionId.ToString());
         command.Parameters.AddWithValue("$revision", key.RunRevision);
         command.Parameters.AddWithValue("$background", BackgroundResultCaller);
+        command.Parameters.AddWithValue("$task", ChildSteerCaller);
         if (!completing && command.ExecuteScalar() is null) return [];
         using var transaction = connection.BeginTransaction(deferred: false);
         command.Transaction = transaction;
@@ -266,10 +303,10 @@ public sealed partial class AgentLocalStore
         if (run?.Key != key || run.Epoch != epoch || run.Status != AgentDurableRunStatus.Running ||
             HasNewerRun(connection, transaction, key.SessionId, key.RunRevision) || HasOpenToolExecutions(connection, transaction, key))
             throw new AgentRunTranscriptWriteRejectedException();
-        var inputs = new List<(Guid Id, string Body, string Caller, Guid RequestId)>();
+        var inputs = new List<StoredSessionInput>();
         using (var reader = command.ExecuteReader())
         {
-            while (reader.Read()) inputs.Add((Guid.Parse(reader.GetString(0)), reader.GetString(1), reader.GetString(2), Guid.Parse(reader.GetString(3))));
+            while (reader.Read()) inputs.Add(ReadSessionInput(reader));
         }
         if (inputs.Count != 0 && WorkspaceProfileId.IsChild(run.ProfileId)
             && !EnabledForInput(transaction, run.ProfileId, run.WorkspaceId))
@@ -280,18 +317,25 @@ public sealed partial class AgentLocalStore
             inputs.RemoveAll(i => IsSubmissionPackageId(i.Caller));
         }
         var turns = new List<AgentTurnRecord>(inputs.Count);
-        foreach (var (id, message, caller, requestId) in inputs)
+        foreach (var input in inputs)
         {
+            var id = input.TurnId;
+            var text = RenderInput(connection, transaction, input, run);
+            if (text is null)
+            {
+                FinishInput(connection, transaction, input, deliveredTo: null);
+                continue;
+            }
             var now = DateTimeOffset.UtcNow;
             var turn = InsertTurn(connection, transaction, CreateTextTurn(id, key.SessionId, AgentMessageRole.User,
-                AgentTurnKind.Message, RenderInput(connection, transaction, caller, requestId, message), now, now), runKey: key);
-            if (caller == HumanCaller)
+                AgentTurnKind.Message, text, now, now), runKey: key);
+            if (input.Caller == HumanCaller)
                 EnqueueRunLifecycleEvent(connection, transaction, AgentLifecycleEventKind.UserTurnAdded,
                     $"user-turn:{id:N}", key, triggerTurn: turn);
-            MarkDelivered(connection, transaction, id, key.RunId);
+            FinishInput(connection, transaction, input, key.RunId);
             turns.Add(turn);
         }
-        if (completing && inputs.Count == 0)
+        if (completing && turns.Count == 0)
         {
             command.CommandText = "UPDATE AgentRuns SET ClosedToSteering = 1 WHERE RunId = $run;";
             command.Parameters.AddWithValue("$run", key.RunId.ToString());
@@ -301,14 +345,21 @@ public sealed partial class AgentLocalStore
         return turns;
     }
 
-    private static void MarkDelivered(SqliteConnection connection, SqliteTransaction transaction, Guid turnId, Guid runId)
+    // Use the row selected in this transaction, even if a damaged turn ID
+    // cannot be parsed. It must not block later inputs or select another row.
+    private static void FinishInput(SqliteConnection connection, SqliteTransaction transaction,
+        StoredSessionInput input, Guid? deliveredTo)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "UPDATE AgentSessionInputs SET State = 'Delivered', Body = NULL, DeliveredRunId = $run WHERE TurnId = $turn;";
-        command.Parameters.AddWithValue("$run", runId.ToString());
-        command.Parameters.AddWithValue("$turn", turnId.ToString());
-        command.ExecuteNonQuery();
+        command.CommandText = """
+            UPDATE AgentSessionInputs SET State = $state, Body = NULL, DeliveredRunId = $run
+            WHERE Sequence = $sequence AND State = 'Pending';
+            """;
+        command.Parameters.AddWithValue("$state", deliveredTo.HasValue ? "Delivered" : "Cancelled");
+        command.Parameters.AddWithValue("$run", deliveredTo is { } run ? run.ToString() : DBNull.Value);
+        command.Parameters.AddWithValue("$sequence", input.Sequence);
+        if (command.ExecuteNonQuery() != 1) throw new AgentRunTranscriptWriteRejectedException();
     }
 
     internal bool CancelPendingInputs(Guid sessionId)

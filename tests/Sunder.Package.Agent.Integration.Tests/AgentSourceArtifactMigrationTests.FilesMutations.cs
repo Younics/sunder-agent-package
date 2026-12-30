@@ -51,6 +51,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.NotNull(permission);
         Assert.Equal(AgentPermissionBoundaryIds.OutsideConfiguredScope, permission.BoundaryId);
         Assert.NotEmpty(permission.ResourceCapabilities); Assert.NotEmpty(permission.ResourceClaims);
+        var releases = target.Calls.Count(call => call.Method == "release-resource-authority");
         var approved = planning with
         {
             ApprovedResourceCapabilities = permission.ResourceCapabilities,
@@ -63,12 +64,13 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal("outside", await File.ReadAllTextAsync(outsideFile));
         var written = await tool("execute", "write", new { path = outsideFile, content = "approved" }, approved, default);
         Assert.False(written.IsError, written.Content); Assert.Equal("approved", await File.ReadAllTextAsync(outsideFile));
-        Assert.Contains(target.Calls, call => call.Method == "release-resource-authority" && call.Request.GetArrayLength() > 0);
+        Assert.Equal(releases, target.Calls.Count(call => call.Method == "release-resource-authority"));
         Assert.Contains(target.Calls, call => call.Method == "write-file"
             && call.Request.GetProperty("context").GetProperty("approvedResourceCapabilities").GetArrayLength() > 0
             && call.Request.GetProperty("context").GetProperty("resourceOperation").GetProperty("authorityActivationId").GetString() == approved.ResourceOperation!.AuthorityActivationId);
         var denied = await tool("execute", "write", new { path = outsideFile, content = "reused" }, approved, default);
         Assert.True(denied.IsError); Assert.Equal("approved", await File.ReadAllTextAsync(outsideFile));
+        await context.ExecutionTarget!.Service.ReleaseResourceAuthorityAsync(permission.ResourceCapabilities);
         var moveSource = Path.Combine(workspace, "move.txt");
         await File.WriteAllTextAsync(moveSource, "before\r\nlast\n");
         var movePatch = "*** Begin Patch\n*** Update File: move.txt\n*** Move to: moved.txt\n@@\n-before\n+after\n*** End Patch";
@@ -97,6 +99,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.False(outsideMove.IsError, outsideMove.Content);
         Assert.False(File.Exists(outsideFile));
         Assert.Equal("moved", await File.ReadAllTextAsync(outsideDestination));
+        await context.ExecutionTarget!.Service.ReleaseResourceAuthorityAsync(movePermission.ResourceCapabilities);
 
         target.BeforeWrite = request =>
         {
@@ -114,7 +117,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.DoesNotContain(target.Calls, call => call.Method == "delete-file"
             && call.Request.GetProperty("request").GetProperty("path").GetString() == "collision.txt");
         var stale = await Assert.ThrowsAsync<SunderRpcException>(() => tool("execute", "write", new { path = "a.txt", content = "stale" }, context with { ExecutionTargetConfigurationGeneration = "changed-generation" }, default));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, stale.Error.Kind);
+        AssertUnsafeHandlerFailure(stale);
         Assert.Equal("a\n", await File.ReadAllTextAsync(Path.Combine(workspace, "a.txt")));
+        var recovered = await tool("execute", "read", new { path = "a.txt" }, null, default);
+        Assert.False(recovered.IsError, recovered.Content);
+        Assert.Contains("1: a", recovered.Content);
     }
 }

@@ -87,10 +87,9 @@ public sealed partial class BuilderDevelopmentService
         var query = root["query"]!.Deserialize<PackageDevelopmentViewQuery>(ToolsetJson)!;
         var edge = root["detail"]?.GetValue<string>() == "high" ? 2048 : 1280;
         await using var content = await operations.CaptureViewAsync(project, root["viewId"]!.GetValue<string>(), query, edge, token, RequireOwner(root)).ConfigureAwait(false);
-        if (content.MediaType != "image/png" || content.Length is not { } length || length is < 33 or > 2 * 1024 * 1024)
+        if (content.MediaType != "image/png" || content.Length is not >= 33)
             throw new InvalidDataException("Invalid bounded package screenshot.");
-        var bytes = await BuilderContent.ReadVerifiedBytesAsync(content, (int)length,
-            "Package image length/hash mismatch.", token).ConfigureAwait(false);
+        var bytes = await content.ReadAllBytesAsync(2 * 1024 * 1024, requireSha256: true, cancellationToken: token).ConfigureAwait(false);
         return BuilderContent.Create(new { type = "sunder.tool-image.v1", mediaType = "image/png", sha256 = content.Sha256, bytes });
     }
 

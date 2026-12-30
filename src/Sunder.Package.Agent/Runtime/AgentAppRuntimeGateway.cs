@@ -6,7 +6,6 @@ using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Protocol;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 namespace Sunder.Package.Agent.Runtime;
 
 internal enum AgentRuntimeConnectionState
@@ -65,6 +64,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     IAgentGlobalPermissionGateway,
     IAgentRuntimeAvailability,
     IAgentRuntimeFailureClassifier,
+    Sunder.Sdk.Abstractions.IPackageAppActivationService,
     IDisposable,
     IAsyncDisposable
 {
@@ -610,8 +610,9 @@ internal sealed partial class AgentAppRuntimeGateway :
     private static bool IsRuntimeAvailabilityFailure(Exception exception, CancellationToken cancellationToken)
     {
         if (exception is AgentPackageUnavailableException || exception is OperationCanceledException && cancellationToken.IsCancellationRequested) return false;
-        if (exception is SunderRpcException rpcException)
-            return rpcException.Error.Kind is SunderRpcErrorKind.Unavailable or SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.NotFound;
+        if (exception is SunderRpcException rpc)
+            return !rpc.IsHandlerFailure && !rpc.IsAppStopping
+                && (rpc.IsBindingRetired || rpc.Error.Kind is SunderRpcErrorKind.Unavailable or SunderRpcErrorKind.NotFound);
         return exception is HttpRequestException or System.Net.Sockets.SocketException or TimeoutException or OperationCanceledException;
     }
 

@@ -51,7 +51,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             {
                 var malformed = await Assert.ThrowsAsync<SunderRpcException>(() => pending);
                 Assert.Equal(SunderRpcErrorKind.ProviderFaulted, malformed.Error.Kind);
-                Assert.Equal("rpc.provider.handler-fault", malformed.Error.Code);
+                Assert.Equal("rpc.provider.invalid-output", malformed.Error.Code);
+                Assert.Equal(SunderRpcRetrySafety.Unsafe, malformed.Error.RetrySafety);
                 var validation = Assert.IsType<SunderRpcException>(state.LastInvocationFailure);
                 Assert.Equal(SunderRpcErrorKind.Validation, validation.Error.Kind);
                 Assert.Equal("test.rpc.schema-validation", validation.Error.Code);

@@ -2,6 +2,9 @@ name: Validate
 
 on:
   pull_request:
+    paths:
+      - packages.json
+      - src/Sunder.Package.Agent*/Sunder.Package.Agent*.csproj
   merge_group:
   workflow_dispatch:
     inputs:
@@ -46,7 +49,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             python3 -B scripts/ci/version_selection.py --matrix --manual "${PACKAGES:-all}"
           else
-            python3 -B scripts/ci/version_selection.py --matrix --changed-since "$BASE"
+            python3 -B scripts/ci/version_selection.py --matrix --increased-since "$BASE"
           fi
 
   checks:
@@ -290,7 +293,7 @@ jobs:
 
   summary:
     name: Summary
-    if: always()
+    if: always() && (needs.prepare.result != 'success' || needs.prepare.outputs.checks != 'false' || needs.prepare.outputs.behavior_jobs != '0')
     needs: [prepare, checks, dependencies, bootstrap, admit-owner, behavior]
     runs-on: ubuntu-24.04
     steps:

@@ -1,0 +1,22 @@
+<Project>
+  <Import Project="$(MSBuildThisFileDirectory)..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
+
+  <!-- Only sources used by every provider. Each project lists its optional helpers. -->
+  <ItemGroup>
+    <Compile Include="@(SunderAgentProviderSupportSource)" LinkBase="Domain" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderChatResponseAggregator.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderChatStream.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderChatValues.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderContextWindowFailureClassifier.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderCredentialAccessor.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderErrorDiagnosticExtractor.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderJson.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderModelCatalog.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderModelId.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderModelReasoning.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderResponseUpdates.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderStreamTelemetry.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderToolResult.cs" LinkBase="Provider.Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProviderUtilityModelSelection.cs" LinkBase="Provider.Shared" />
+  </ItemGroup>
+</Project>

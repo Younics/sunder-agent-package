@@ -90,9 +90,20 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
                 yield break;
             }
 
-            var responseContent = await OpenAiExceptionMapper.ReadTransportAsync(attempt.Response.Content.ReadAsStringAsync(cancellationToken),
-                cancellationToken, "codex-timeout", attempt.Response.StatusCode);
-            switch (attemptPolicy.Decide(attempt.Request, attempt.Response.StatusCode, responseContent))
+            CodexHttpError error;
+            try
+            {
+                var body = await CodexOAuthClient.ReadTokenPayloadAsync(attempt.Response.Content, cancellationToken);
+                error = CodexHttpError.Parse(body);
+            }
+            catch (Exception failure) when (failure is InvalidDataException or DecoderFallbackException
+                || OpenAiExceptionMapper.IsTransportFailure(failure))
+            {
+                var errorResponse = OpenAiExceptionMapper.TransportFailure(
+                    failure, cancellationToken, "codex-timeout", attempt.Response.StatusCode);
+                throw AgentProviderFailureClassifier.Normalize(errorResponse, ProviderRetryMetadata.Read(attempt.Response));
+            }
+            switch (attemptPolicy.Decide(attempt.Request, attempt.Response.StatusCode, error))
             {
                 case CodexAttemptAction.RetryWithoutContinuation:
                     continuation.Reject();
@@ -138,7 +149,7 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
                         attemptPolicy.BuildFailureTitle(toolAware),
                         attempt.Request,
                         attempt.Response,
-                        responseContent);
+                        error);
             }
         }
     }
@@ -231,13 +242,11 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
             context,
             response.IsSuccessStatusCode ? PackageLogLevel.Debug : PackageLogLevel.Warning,
             toolAware ? "openai.codex.tool_http.headers_received" : "openai.codex.http.headers_received",
-            $"{(int)response.StatusCode} {response.ReasonPhrase}",
+            $"HTTP {(int)response.StatusCode}",
             sendStopwatch.ElapsedMilliseconds,
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["http.status_code"] = (int)response.StatusCode,
-                ["http.reason_phrase"] = response.ReasonPhrase,
-                ["http.response_content_type"] = response.Content.Headers.ContentType?.ToString(),
                 ["network.address_family"] = CodexHttpClientFactory.NetworkAddressFamily,
             },
             cancellationToken: cancellationToken);
@@ -305,57 +314,29 @@ public sealed class CodexConnectedTransport(CodexConnectedAuthStrategy codexConn
         string title,
         CodexResponsesRequest request,
         HttpResponseMessage response,
-        string responseContent)
+        CodexHttpError error)
     {
-        if (IsModelUnavailable(responseContent))
+        var status = (int)response.StatusCode;
+        var diagnostic = error.Diagnostic;
+        var kind = AgentProviderFailureClassifier.ClassifyDiagnostic(diagnostic, status, ProviderContextWindowFailureClassifier.IsOpenAi(diagnostic));
+        if (kind == AgentChatProviderFailureKind.InvalidRequest && status is 400 or 404 or 422 && error.ModelUnavailable)
         {
-            const string modelTitle = "OpenAI model unavailable";
             return new AgentChatProviderException(
                 "openai-model-unavailable",
-                $"### {modelTitle}\n\nOpenAI did not make `{request.Model}` available to this Codex-connected request. Retry after checking the selected model and ChatGPT workspace access.\n\nStatus: {(int)response.StatusCode} {response.ReasonPhrase}\n\n```json\n{responseContent}\n```",
-                "openai-model-unavailable",
-                new HttpRequestException(modelTitle, null, response.StatusCode));
+                $"### OpenAI model unavailable\n\nOpenAI did not make `{request.Model}` available to this Codex-connected request. Retry after checking the selected model and ChatGPT workspace access.\n\nStatus: {status}",
+                "openai-model-unavailable")
+            { FailureKind = kind, StatusCode = status };
         }
 
         return new AgentChatProviderException(
             "codex-http-error",
-            $"### {title}\n\nStatus: {(int)response.StatusCode} {response.ReasonPhrase}\n\n```json\n{responseContent}\n```",
-            "codex-http-error",
-            new HttpRequestException(title, null, response.StatusCode))
+            $"### {title}\n\n{ProviderStreamFailureClassifier.RecoveryHint(kind)}\n\nStatus: {status}",
+            "codex-http-error")
         {
-            FailureKind = ProviderContextWindowFailureClassifier.IsOpenAi(
-                    ProviderErrorDiagnosticExtractor.Extract(responseContent))
-                ? AgentChatProviderFailureKind.ContextWindowExceeded
-                : AgentProviderFailureClassifier.Classify(ProviderErrorDiagnosticExtractor.Extract(responseContent), (int)response.StatusCode),
-            StatusCode = (int)response.StatusCode,
-            RetryAfterMilliseconds = AgentProviderFailureClassifier.RetryAfter(
-                response.Headers.TryGetValues("retry-after-ms", out var ms) ? ms.FirstOrDefault() : null,
-                response.Headers.TryGetValues("retry-after", out var after) ? after.FirstOrDefault() : null,
-                DateTimeOffset.UtcNow),
+            FailureKind = kind,
+            StatusCode = status,
+            RetryAfterMilliseconds = ProviderRetryMetadata.Read(response),
         };
-    }
-
-    private static bool IsModelUnavailable(string responseContent)
-    {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(responseContent);
-            if (!document.RootElement.TryGetProperty("error", out var error)
-                || error.ValueKind != System.Text.Json.JsonValueKind.Object)
-            {
-                return false;
-            }
-
-            var hasModelParameter = error.TryGetProperty("param", out var parameter)
-                                    && string.Equals(parameter.GetString(), "model", StringComparison.OrdinalIgnoreCase);
-            var hasModelMessage = error.TryGetProperty("message", out var message)
-                                  && message.GetString()?.Contains("model not found", StringComparison.OrdinalIgnoreCase) == true;
-            return hasModelParameter || hasModelMessage;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return false;
-        }
     }
 
     private static string GetResponsesLiteSessionId(

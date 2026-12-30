@@ -11,10 +11,8 @@
     <SunderTestLanes>PackageCompatibility</SunderTestLanes>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="WebWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" Role="worker" Aliases="global,AgentWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj" Role="worker" Aliases="WebWorker" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport/Sunder.Package.Agent.TestSupport.csproj" />
     <Compile Include="../Shared/Repository/*.cs;../Shared/Composition/GeneratedPackageCompositionFixture.cs;../Shared/Composition/Tools/*.cs"
              Link="TestSupport/%(Filename)%(Extension)" />
@@ -27,4 +25,5 @@
   </ItemGroup>
   <Import Project="../RegressionTestHarness.props" />
   <Import Project="../PackageContextFixtures.props" />
+  <Import Project="TestReferences.targets" Sdk="Sunder.Package.Build" />
 </Project>

@@ -12,8 +12,7 @@ internal static class AgentChatFailureProjection
     internal static AgentChatErrorEvent CreateErrorEvent(AgentChatProviderException exception)
     {
         var normalized = AgentProviderFailureClassifier.Normalize(exception);
-        var code = AgentProviderFailureClassifier.RpcRecoveryBlock(exception) ?? normalized.ErrorCode ?? "provider-error";
-        return new(code, normalized.Message, normalized.Content, normalized.FailureKind,
+        return new(normalized.ErrorCode ?? "provider-error", normalized.Message, normalized.Content, normalized.FailureKind,
             normalized.StatusCode, normalized.RetryAfterMilliseconds);
     }
 

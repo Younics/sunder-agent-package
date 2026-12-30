@@ -61,6 +61,19 @@ def expected_inventory(root):
         require(sorted(package["providers"]) == actual[package_id]["providerIds"], "Current provider IDs differ")
         require(set(package["providers"].values()) <= contracts.keys() | {STACK}, "Unknown provider contract")
         require(set(package["requiredRuntime"]) <= contracts.keys(), "Unknown required contract")
+        roots = package["selectedContracts"]
+        require(type(roots) is dict and list(roots) == sorted(roots) and all(
+            cid in contracts and contracts[cid]["exposure"] == "public"
+            and grants and grants == [a for a in actions(contracts[cid]) if a in grants]
+            for cid, grants in roots.items()), "Invalid reviewed service actions")
+        require(("package-api.selection.v1" in inventory["capabilities"][package_id]) == bool(roots),
+                "Reviewed service selection capability differs")
+        path = PurePosixPath(package["projectPath"]).with_name("sunder-contracts.lock.json")
+        imports = release.package_imports(release.load(release.source_file(root, path.as_posix())))
+        require(imports == ({AGENT: dict(localName="agent", presence="optional" if package["key"] == "agent-builder" else "required",
+                                        consumerRoles=["runtime"], requiredContracts=package["requiredRuntime"],
+                                        selectedContracts=roots)} if roots else {}),
+                "Reviewed import selection differs: " + package_id)
     for contract in contracts.values():
         require(contract["methods"] == sorted(set(contract["methods"])) and contract["methods"]
                 and set(contract["streams"]) <= set(contract["methods"]), "Invalid method/stream expectation")
@@ -72,6 +85,34 @@ def expected_inventory(root):
 
 def source_files(root):
     return sorted(path for path in (root / "src").rglob("*.cs") if not {"bin", "obj"}.intersection(path.parts))
+
+
+def service_name_map(expected):
+    """Render only Agent's reviewed, simple public identifiers. Core owns name resolution."""
+    rows = ["| Interface / usual local alias | Contract id | Contract symbol |", "| --- | --- | --- |"]
+    for contract in sorted(expected["contracts"], key=lambda item: item["contractId"]):
+        if contract["exposure"] != "public":
+            continue
+        key, service = contract["contractId"], contract["service"]
+        require(re.fullmatch(r"[a-z]+(?:-[a-z]+)*", service) and key == AGENT + "." + service.replace("-", "."),
+                "Review the imported name for " + key)
+        name = "".join(part.capitalize() for part in service.split("-"))
+        symbol = "_".join(part.capitalize() for part in key.split("."))
+        rows.append(f"| `I{name}Service` | `{key}` | `C{symbol}` |")
+    return "\n".join(rows)
+
+
+def check_name_map(root, expected, write):
+    path = release.source_file(root, "docs/service-contracts.md")
+    before = path.read_text(encoding="utf-8")
+    start, end = "<!-- public-services -->", "<!-- /public-services -->"
+    require(before.count(start) == before.count(end) == 1 and before.index(start) < before.index(end),
+            "Missing or ambiguous public service table")
+    after = before.split(start)[0] + start + "\n" + service_name_map(expected) + "\n" + end + before.split(end)[1]
+    if write and before != after:
+        path.write_text(after, encoding="utf-8")
+    else:
+        require(before == after, "Refresh docs/service-contracts.md with --source-only --write-name-map")
 
 
 def verify_source(root, expected):
@@ -153,8 +194,10 @@ def uses(package, expected):
         cid = contract["contractId"]
         if contract["packageId"] == package["packageId"] and contract["app"]:
             result[("app", cid)] = (contract["exposure"] == "package", actions(contract))
-        if contract["exposure"] == "public" and (package["packageApi"] or package["packageId"] == AGENT and contract["runtime"]):
+        if contract["exposure"] == "public" and package["packageId"] == AGENT and contract["runtime"]:
             result[("runtime", cid)] = (cid in package["requiredRuntime"], actions(contract))
+    for cid, grants in package["selectedContracts"].items():
+        result[("runtime", cid)] = (cid in package["requiredRuntime"], grants)
     if package["key"] == "agent-tools-web": result[("runtime", "younics.ai.agent.execution.target")] = (False, ["discover"])
     return result
 
@@ -213,12 +256,16 @@ def verify_manifest(manifest, package, expected, inventory):
                      presence="optional" if package["key"] == "agent-builder" else "required").items()), "Package dependency policy differs")
     public_ids = {cid for cid, contract in contracts.items() if contract["exposure"] == "public"}
     api_imports = manifest.get("packageApiImports", [])
-    if package["packageApi"]:
+    roots = package["selectedContracts"]
+    if roots:
         require(len(api_imports) == 1 and api_imports[0]["packageId"] == AGENT
+                and api_imports[0].get("selection") == "contracts"
                 and api_imports[0]["presence"] == ("optional" if package["key"] == "agent-builder" else "required"), "Package API authority differs")
+        # Every service reference in these eight selections is already an
+        # explicit root. The authenticated owner graph is rechecked in propose.
         for field in ("bundleRefs", "useRefs"):
             refs = api_imports[0][field]
-            require(len(refs) == len(public_ids) and {r["contractId"] for r in refs} == public_ids, "Package API subset differs")
+            require([r["contractId"] for r in refs] == list(roots), "Package API subset differs")
         require(all(r["role"] == "runtime" for r in api_imports[0]["useRefs"]), "Package API grants non-Runtime use")
     else: require(not api_imports, "Unexpected package-wide API import")
     imported_providers = set(package["providers"].values()) & public_ids if package["packageId"] != AGENT else set()
@@ -237,6 +284,8 @@ def verify_manifest(manifest, package, expected, inventory):
     targets = manifest["targets"]
     require(sorted(t["role"] for t in targets) == (["app", "runtime"] if package["hasApp"] else ["runtime"]), "Role topology differs")
     require(all(t["kind"] == ("worker" if t["role"] == "runtime" else "avalonia") for t in targets), "Role kind differs")
+    require(all(("package-api.selection.v1" in t["requiredHostCapabilities"]) == (bool(roots) and t["role"] == "runtime")
+                for t in targets), "Scoped API capability differs from consuming roles")
     actual_caps = {cap for t in targets for cap in t["requiredHostCapabilities"]}
     expected_caps = set(inventory["capabilities"][package["packageId"]])
     require(actual_caps == expected_caps, f"Capability inventory differs ({package['packageId']}): missing={sorted(expected_caps - actual_caps)}, extra={sorted(actual_caps - expected_caps)}")
@@ -385,7 +434,7 @@ def propose(root, evidence_path, expected, inventory):
         require(imports.keys() == locked["packageArtifacts"].keys()
                 and all(imports[key][field] == value for key in imports for field, value in owner.items()),
                 "Archive does not select the exact qualified owner")
-        release.verify_consumer_projection(locked, manifest, role_uses=source_uses["roleUses"])
+        release.verify_consumer_projection(locked, manifest, role_uses=source_uses["roleUses"], projections={AGENT: projection})
         with zipfile.ZipFile(archive_path) as archive:
             qualified_files = index(qualification["files"], "path")
             names = [i.filename for i in archive.infolist() if not i.is_dir()]
@@ -408,15 +457,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--source-only", action="store_true")
+    parser.add_argument("--write-name-map", action="store_true", help="Refresh the public service table during a source audit")
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--propose", action="store_true")
     args = parser.parse_args()
     try:
         require(args.source_only != bool(args.evidence) and (not args.propose or args.evidence), "Select --source-only or --evidence; --propose requires evidence")
+        require(not args.write_name_map or args.source_only, "--write-name-map requires --source-only")
         root = args.root.resolve()
         expected, inventory = expected_inventory(root)
         verify_source(root, expected)
         if args.source_only:
+            check_name_map(root, expected, args.write_name_map)
             print("Current source inventory: 16 packages, 14 App / 16 Worker, 20 public / 15 private.")
             return 0
         proposed = propose(root, args.evidence, expected, inventory)

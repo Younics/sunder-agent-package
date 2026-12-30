@@ -106,7 +106,7 @@ public sealed partial class AgentPublicSourceMigrationTests
 
         loop.Execute = (_, _, _) => throw new IOException("private behavior implementation detail");
         var failure = await Assert.ThrowsAsync<SunderRpcException>(() => bridge.RunAsync(host.Context, host).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
+        Assert.True(failure.IsHandlerFailure);
         Assert.DoesNotContain("private behavior", failure.Message, StringComparison.Ordinal);
         await AssertClosedAsync(fixture.Owner.LastRun!.InvocationId);
 
@@ -129,8 +129,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             var calls = host.Calls;
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.ControlClient.IsCurrentAsync(id).AsTask());
             Assert.Equal(calls, host.Calls);
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
-            Assert.Equal("rpc.provider.handler-fault", error.Error.Code);
+            Assert.True(error.IsHandlerFailure);
             var rejected = Assert.IsType<SunderRpcException>(fixture.State.LastInvocationFailure);
             Assert.Equal(SunderRpcErrorKind.PermissionDenied, rejected.Error.Kind);
             Assert.Equal("agent.run-control.invalid-invocation", rejected.Error.Code);
@@ -201,8 +200,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             else
             {
                 var closed = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.ControlClient.IsCurrentAsync(fixture.Owner.LastRun!.InvocationId).AsTask());
-                Assert.Equal(SunderRpcErrorKind.ProviderFaulted, closed.Error.Kind);
-                Assert.Equal("rpc.provider.handler-fault", closed.Error.Code);
+                Assert.True(closed.IsHandlerFailure);
                 var denied = Assert.IsType<SunderRpcException>(fixture.State.LastInvocationFailure);
                 Assert.Equal(SunderRpcErrorKind.PermissionDenied, denied.Error.Kind);
                 Assert.Equal("agent.run-control.invalid-invocation", denied.Error.Code);

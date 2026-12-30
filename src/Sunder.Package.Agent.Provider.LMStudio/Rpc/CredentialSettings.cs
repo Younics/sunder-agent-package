@@ -1,5 +1,4 @@
 using Sunder.Package.Agent.Provider.Shared;
-using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Provider.LMStudio.Rpc;
@@ -17,18 +16,9 @@ internal sealed partial class CredentialSettingsService(ProviderCredentialAccess
         => await credentials.HasCredentialAsync(cancellationToken).ConfigureAwait(false);
 
     [SunderMethod(Errors = ["provider.credential.required"])]
-    public async ValueTask<bool> SetAsync(string credential, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(credential))
-            throw new SunderRpcException(new(SunderRpcErrorKind.Domain, "provider.credential.required", "A non-empty credential is required."));
-        await credentials.SetCredentialAsync(credential, cancellationToken).ConfigureAwait(false);
-        return await credentials.HasCredentialAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public ValueTask<bool> SetAsync(string credential, CancellationToken cancellationToken = default)
+        => credentials.SetAndReadStatusAsync(credential, cancellationToken);
 
-    public async ValueTask<bool> ClearAsync(CancellationToken cancellationToken = default)
-    {
-        await credentials.DeleteCredentialAsync(cancellationToken).ConfigureAwait(false);
-        return await credentials.HasCredentialAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public ValueTask<bool> ClearAsync(CancellationToken cancellationToken = default)
+        => credentials.ClearAndReadStatusAsync(cancellationToken);
 }

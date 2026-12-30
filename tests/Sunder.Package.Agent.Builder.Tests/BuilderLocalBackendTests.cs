@@ -507,7 +507,7 @@ public sealed partial class BuilderLocalBackendTests
         // Identical sources/index cannot authorize reuse of changed payload bytes. The
         // resulting rebuild must still reject a compiler's foreign-RID output.
         await File.WriteAllTextAsync(Path.Combine(valid.DevelopmentFolder!, "payload", "runtime",
-            BuilderToolchainPlatform.Current.DotnetRid, "bin", "worker.cjs"), "tampered");
+            BuilderToolchainPlatform.Current.DotnetRid, "Worker.dll"), "tampered");
         fixture.Process.InvalidRid = true;
         var invalid = await TerminalAsync(jobs, jobs.Start(Request("build", entry, BuilderProjectKind.Dotnet)));
         Assert.Equal("failed", invalid.State); Assert.Contains("current-RID", invalid.Error);
@@ -528,7 +528,7 @@ public sealed partial class BuilderLocalBackendTests
         var result = await TerminalAsync(jobs, jobs.Start(Request("build", fixture.WriteNode("project"))));
         Assert.True(result.State == (valid ? "succeeded" : "failed"), result.Error);
         if (valid) Assert.NotNull(result.DevelopmentFolder);
-        else { Assert.Null(result.DevelopmentFolder); Assert.Contains(layer == "overlap" ? "ambiguous" : "does not resolve", result.Error); }
+        else { Assert.Null(result.DevelopmentFolder); Assert.Contains(layer == "overlap" ? "invalid payload union" : "does not resolve", result.Error); }
     }
 
     [Fact]
@@ -828,6 +828,8 @@ public sealed partial class BuilderLocalBackendTests
         await using var jobs = fixture.Jobs();
         var result = await TerminalAsync(jobs, jobs.Start(Request("archive", entry, kind)));
         Assert.True(result.State == "succeeded", result.Error); Assert.True(File.Exists(result.ArchivePath));
+        var sha = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(result.ArchivePath)));
+        Assert.Contains("Validated archive SHA-256: " + sha, result.Output);
         if (kind == BuilderProjectKind.Dotnet)
         {
             var command = Assert.Single(fixture.Process.Requests);
@@ -836,6 +838,19 @@ public sealed partial class BuilderLocalBackendTests
             Assert.DoesNotContain(command.Arguments, argument => argument.Contains("AcceptSunder", StringComparison.Ordinal));
         }
         else Assert.Equal(new[] { "contracts:check", "contracts:freeze", "package" }, fixture.Process.Requests.Select(command => command.Arguments[2]));
+    }
+
+    [Fact]
+    public async Task ArchiveRejectsSameLengthTamperingOutsideTheManifestAndEntryPoints()
+    {
+        using var fixture = new Fixture();
+        fixture.Process.TamperArchive = true;
+        await using var jobs = fixture.Jobs();
+        var result = await TerminalAsync(jobs, jobs.Start(Request("archive", fixture.WriteNode("project"))));
+        Assert.Equal("failed", result.State);
+        Assert.Contains("help.txt", result.Error);
+        Assert.Null(result.ArchivePath);
+        Assert.DoesNotContain("Validated archive", result.Output);
     }
 
     [Fact]
@@ -1088,6 +1103,7 @@ public sealed partial class BuilderLocalBackendTests
         internal bool FailTemplateInstall;
         internal const string TemplateFailure = "Unhandled exception. System.ArgumentException: The length of the name exceeds the maximum limit.\n   at Microsoft.TemplateEngine.Edge.Settings.AsyncMutex.WaitLoop(Object state)\n";
         internal bool InvalidRid;
+        internal bool TamperArchive;
         internal string PayloadLayer = "target";
         internal int Scaffolds;
         internal Action? AfterScaffold;
@@ -1166,6 +1182,7 @@ public sealed partial class BuilderLocalBackendTests
                 var archive = npm ? Path.Combine(request.WorkingDirectory, "dist", project.PackageId + ".1.0.0.sunderpkg") : Property(args, "SunderPackageOutputPath");
                 var payload = Path.Combine(request.WorkingDirectory, "obj", "archive-fixture");
                 await WriteOutputAsync(payload, project.PackageId, false, PayloadLayer, framework: npm ? "node24" : EvaluationFramework);
+                if (TamperArchive) await File.WriteAllTextAsync(Path.Combine(payload, "payload/shared/help.txt"), "changed", cancellationToken);
                 Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
                 using var zip = ZipFile.Open(archive, ZipArchiveMode.Create);
                 foreach (var file in Directory.EnumerateFiles(payload, "*", SearchOption.AllDirectories)) zip.CreateEntryFromFile(file, Path.GetRelativePath(payload, file).Replace('\\', '/'));
@@ -1176,32 +1193,7 @@ public sealed partial class BuilderLocalBackendTests
 
         private static string Value(string[] args, string name) => args[Array.IndexOf(args, name) + 1];
         private static string Property(string[] args, string name) => Uri.UnescapeDataString(args.Single(argument => argument.StartsWith("-p:" + name + "=", StringComparison.Ordinal))[(name.Length + 4)..]);
-        private static async Task WriteOutputAsync(string root, string id, bool badRid, string layer, string workerContents = "worker", string framework = "node24")
-        {
-            var rid = badRid ? "wrong-x64" : BuilderToolchainPlatform.Current.DotnetRid;
-            var prefix = layer switch { "shared" => "payload/shared", "role-shared" or "overlap" => "payload/runtime/shared",
-                "foreign" => "payload/runtime/" + (rid == "win-x64" ? "osx-x64" : "win-x64"), _ => "payload/runtime/" + rid };
-            Directory.CreateDirectory(Path.Combine(root, "manifest")); Directory.CreateDirectory(Path.Combine(root, prefix, "bin"));
-            Directory.CreateDirectory(Path.Combine(root, "payload", "app", "shared"));
-            await File.WriteAllTextAsync(Path.Combine(root, prefix, "bin", "worker.cjs"), workerContents);
-            if (layer == "overlap")
-            {
-                Directory.CreateDirectory(Path.Combine(root, "payload", "runtime", rid, "bin"));
-                await File.WriteAllTextAsync(Path.Combine(root, "payload", "runtime", rid, "bin", "worker.cjs"), "worker");
-            }
-            await File.WriteAllTextAsync(Path.Combine(root, "payload", "app", "shared", "index.html"), "app");
-            await File.WriteAllTextAsync(Path.Combine(root, "manifest", "sunder-package.json"), JsonSerializer.Serialize(new
-            {
-                archiveFormatVersion = 1, manifestVersion = 1, id, version = "1.0.0", targets = new[]
-                {
-                    new { role = "runtime", rid, kind = "worker", entryPoint = "bin/worker.cjs", targetFramework = framework },
-                    new { role = "app", rid, kind = "web", entryPoint = "index.html", targetFramework = "web" },
-                },
-            }));
-            var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != "content-index.json")
-                .Select(path => new { path = Path.GetRelativePath(root, path).Replace('\\', '/'), size = new FileInfo(path).Length,
-                    sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray();
-            await File.WriteAllTextAsync(Path.Combine(root, "manifest", "content-index.json"), JsonSerializer.Serialize(new { schemaVersion = 1, files }));
-        }
+        private static Task WriteOutputAsync(string root, string id, bool badRid, string layer, string workerContents = "worker", string framework = "node24")
+            => BuilderTestDevelopmentOutput.WritePackageAsync(root, id, framework, "web", layer, badRid, workerContents);
     }
 }

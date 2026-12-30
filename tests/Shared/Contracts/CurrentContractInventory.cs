@@ -73,10 +73,15 @@ internal static class CurrentContractInventory
     {
         var result = Contracts.Where(value => value.PackageId == package.PackageId && value.App)
             .Select(value => new Use(value.ContractId, "app", value.Exposure == "package", value.Actions)).ToList();
-        foreach (var contract in Contracts.Where(value => value.Exposure == "public" &&
-                     (package.PackageApi && (selectedPublicIds is null || selectedPublicIds.Contains(value.ContractId))
-                      || package.PackageId == AgentId && value.Runtime)))
+        foreach (var contract in Contracts.Where(value => value.Exposure == "public" && package.PackageId == AgentId && value.Runtime))
             result.Add(new(contract.ContractId, "runtime", package.RequiredRuntime.Contains(contract.ContractId, StringComparer.Ordinal), contract.Actions));
+        foreach (var (id, actions) in package.SelectedContracts)
+        {
+            if (selectedPublicIds is not null) Assert.Contains(id, selectedPublicIds);
+            Assert.NotEmpty(actions);
+            Assert.Equal(Find(id).Actions.Where(actions.Contains), actions);
+            result.Add(new(id, "runtime", package.RequiredRuntime.Contains(id, StringComparer.Ordinal), actions));
+        }
         if (package.Key == "agent-tools-web")
             result.Add(new("younics.ai.agent.execution.target", "runtime", false, ["discover"]));
         return result;
@@ -105,7 +110,7 @@ internal static class CurrentContractInventory
     }
 
     internal sealed record Package(string Key, string PackageId, string ProjectPath, bool HasApp,
-        bool PackageApi, string[] RequiredRuntime, Dictionary<string, string> Providers)
+        Dictionary<string, string[]> SelectedContracts, string[] RequiredRuntime, Dictionary<string, string> Providers)
     {
         internal string SourceDirectory => Path.GetDirectoryName(ProjectPath)!.Replace('\\', '/');
         internal string Name => Path.GetFileNameWithoutExtension(ProjectPath);

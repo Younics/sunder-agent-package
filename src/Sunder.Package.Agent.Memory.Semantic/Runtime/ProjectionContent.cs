@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Sunder.Sdk.Rpc;
@@ -45,30 +44,11 @@ internal static class ProjectionContent
     internal static async ValueTask<MemoryProjection> Read(ValueTask<SunderContent> result, CancellationToken token)
     {
         await using var reference = await result.ConfigureAwait(false);
-        Validate(reference);
-        await using var stream = await reference.OpenReadAsync(token).ConfigureAwait(false);
-        using var content = new MemoryStream(checked((int)reference.Length!.Value));
-        var buffer = new byte[64 * 1024];
-        while (true)
-        {
-            var read = await stream.ReadAsync(buffer, token).ConfigureAwait(false);
-            if (read == 0) break;
-            if (content.Length + read > reference.Length || content.Length + read > MaximumBytes)
-                throw new InvalidDataException("The memory projection exceeds its authenticated length.");
-            content.Write(buffer, 0, read);
-        }
-        var bytes = content.ToArray();
-        if (bytes.LongLength != reference.Length || reference.Sha256 != Convert.ToHexStringLower(SHA256.HashData(bytes)))
-            throw new InvalidDataException("The memory projection digest or length is invalid.");
-        return JsonSerializer.Deserialize<MemoryProjection>(bytes, Json)
-            ?? throw new InvalidDataException("The semantic memory projection is empty.");
-    }
-
-    private static void Validate(SunderContent reference)
-    {
-        if (reference.Length is null or < 0 or > MaximumBytes || reference.Sha256 is not { Length: 64 }
-            || !string.Equals(reference.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
+        if (!string.Equals(reference.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
             || reference.ExpiresAtUtc is { } expiry && expiry <= DateTimeOffset.UtcNow)
             throw new InvalidDataException("The semantic memory content reference is invalid.");
+        var bytes = await reference.ReadAllBytesAsync(MaximumBytes, requireSha256: true, cancellationToken: token).ConfigureAwait(false);
+        return JsonSerializer.Deserialize<MemoryProjection>(bytes, Json)
+            ?? throw new InvalidDataException("The semantic memory projection is empty.");
     }
 }

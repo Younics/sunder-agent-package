@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
@@ -9,10 +9,10 @@
     <DefineConstants>$(DefineConstants);SUNDER_SUBAGENTS_MODELS</DefineConstants>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <Compile Include="$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
     <SunderSdkCapability Include="rpc.call-ownership.v1" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Storage\WorkspaceAgentDirectory.cs" Link="Storage\WorkspaceAgentDirectory.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs;$(_AgentSource)Runtime\AgentDelegationProtocol.cs" LinkBase="Runtime" />

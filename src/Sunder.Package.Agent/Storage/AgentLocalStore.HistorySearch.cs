@@ -100,17 +100,9 @@ public sealed partial class AgentLocalStore
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = includeChildSessions
-            ? """
-                WITH RECURSIVE SessionTree(SessionId) AS (
-                    SELECT SessionId FROM AgentSessions WHERE SessionId = $sessionId
-                    UNION
-                    SELECT child.SessionId
-                    FROM AgentSessions AS child
-                    INNER JOIN SessionTree AS parent ON child.ParentSessionId = parent.SessionId
-                )
-                SELECT SessionId FROM SessionTree ORDER BY SessionId COLLATE BINARY;
-                """
+            ? SessionTreeSql + " SELECT SessionId FROM SessionTree ORDER BY SessionId COLLATE BINARY;"
             : "SELECT SessionId FROM AgentSessions WHERE SessionId = $sessionId;";
+        if (includeChildSessions) command.Parameters.AddWithValue("$includeParents", false);
         command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
         using var reader = command.ExecuteReader();
         var sessionIds = new List<Guid>();

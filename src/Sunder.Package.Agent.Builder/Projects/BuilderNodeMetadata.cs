@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
@@ -17,7 +18,7 @@ internal static class BuilderNodeMetadata
         var id = Text(config, "id"); var name = Text(config, "name");
         BuilderProjectSource.ValidateId(id); BuilderProjectSource.ValidateName(name);
         var semver = Text(config, "version");
-        if (semver.Length > 256 || !Regex.IsMatch(semver, @"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$", RegexOptions.CultureInvariant))
+        if (!SemanticVersion.TryParse(semver, out _))
             throw new InvalidDataException("Node package version must be strict full SemVer.");
         string? idReason = null;
         if (config.TryGetProperty("services", out var services))

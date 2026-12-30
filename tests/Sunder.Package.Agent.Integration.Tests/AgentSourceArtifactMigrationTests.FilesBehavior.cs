@@ -123,7 +123,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("edited", await File.ReadAllTextAsync(Path.Combine(workspaceRoot, "created.txt")));
             target.EmptyFacets = true; Assert.Equal("failed", (await Ready()).GetProperty("status").GetString()); target.EmptyFacets = false;
             observer.LookupFailure = SunderRpcErrorKind.PermissionDenied;
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => Ready())).Error.Kind);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => Ready())).IsHandlerFailure);
             observer.LookupFailure = null;
             observer.InvalidateAfterInvoke = true;
             Assert.Equal(AgentToolResultErrorCodes.PackageUnavailable, (await Tool("execute", "read", new { path = "file.txt" })).ErrorCode);
@@ -152,21 +152,34 @@ public sealed partial class AgentSourceArtifactMigrationTests
             target.BlockRead = new FilesCallGate();
             using var shutdownCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var stoppingRead = Tool("execute", "read", new { path = "file.txt" }, null, shutdownCancellation.Token);
+            Task<AgentPermissionRequest?>? stoppingPlan = null;
             Task? providersDrained = null;
             try
             {
                 await target.BlockRead.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                var releases = target.Calls.Count(call => call.Method == "release-resource-authority");
+                // Also stop a real grant in transit. An ordinary read owns no
+                // handles; only the reply awaiting transfer needs revocation.
+                target.BlockResolutionReply = new FilesCallGate();
+                stoppingPlan = toolSource.PermissionAsync(execution,
+                    new("write", JsonSerializer.Serialize(new { path = Path.Combine(outsideRoot, "shutdown.txt"), content = "unused" })),
+                    shutdownCancellation.Token).AsTask();
+                await target.BlockResolutionReply.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var issued = target.Calls.Last(call => call.Method == "resolve-file").Response.GetProperty("authorityReferences");
+                Assert.NotEmpty(issued.EnumerateArray());
                 // Model the host barrier: withdraw inbound providers and drain their
                 // cancelled operations/finally blocks before OnShutdown disposes DI.
                 providersDrained = Task.WhenAll(registrations.Values.Select(provider => state.RetireAsync(provider.Handler)));
                 Assert.DoesNotContain(state.Discover(string.Empty).Providers, provider => provider.PackageId == context.PackageId);
+                target.BlockResolutionReply.Release.TrySetResult();
+                var planningFailure = await Assert.ThrowsAsync<SunderRpcException>(() => stoppingPlan.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.Equal(SunderRpcErrorKind.StaleEndpoint, planningFailure.Error.Kind);
                 var shutdownFailure = await Assert.ThrowsAsync<SunderRpcException>(() => stoppingRead.WaitAsync(TimeSpan.FromSeconds(5)));
                 Assert.Equal(SunderRpcErrorKind.StaleEndpoint, shutdownFailure.Error.Kind);
                 Assert.Equal("test.rpc.stale-endpoint", shutdownFailure.Error.Code);
                 await target.BlockRead.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await providersDrained.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.Equal(releases + 1, target.Calls.Count(call => call.Method == "release-resource-authority"));
+                var released = Assert.Single(target.Calls, call => call.Method == "release-resource-authority").Request;
+                Assert.Equal(issued.EnumerateArray().Select(item => item.GetString()), released.EnumerateArray().Select(item => item.GetString()));
                 Assert.False(targetReference.RetirementToken.IsCancellationRequested);
                 // The recorded release completed while the foreign target and DI were
                 // usable; composition disposal itself is not proof of remote revocation.
@@ -177,6 +190,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             {
                 await shutdownCancellation.CancelAsync();
                 target.BlockRead.Release.TrySetResult();
+                target.BlockResolutionReply?.Release.TrySetResult();
+                if (stoppingPlan is not null) await Record.ExceptionAsync(() => stoppingPlan.WaitAsync(TimeSpan.FromSeconds(5)));
                 await Record.ExceptionAsync(() => stoppingRead.WaitAsync(TimeSpan.FromSeconds(5)));
                 if (providersDrained is not null) await providersDrained.WaitAsync(TimeSpan.FromSeconds(5));
             }

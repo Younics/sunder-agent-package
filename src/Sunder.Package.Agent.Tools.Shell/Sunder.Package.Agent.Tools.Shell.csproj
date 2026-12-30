@@ -1,14 +1,15 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <Compile Include="$(_AgentShared)Execution\BoundExecutionTarget.cs;$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
+    <Compile Include="$(_AgentShared)Threading\AgentServiceExceptionPolicy.cs" LinkBase="Threading" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />
     <AvaloniaResource Include="Assets\commands-icon.png" />

@@ -4,6 +4,7 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Package.Agent.Tools.Web.Backends;
 using Sunder.Package.Agent.Tools.Web.Services;
+using static Sunder.Package.Agent.AgentServiceExceptionPolicy;
 
 namespace Sunder.Package.Agent.Tools.Web;
 
@@ -164,14 +165,6 @@ public sealed class WebSearchTool(WebSearchService webSearchService, WebToolsSet
         arguments = new WebSearchArguments(query!, maxResults);
         return true;
     }
-
-    private static bool IsFatal(Exception exception)
-        => exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or System.Runtime.InteropServices.SEHException
-           || exception is AggregateException aggregate && aggregate.InnerExceptions.Any(IsFatal)
-           || exception.InnerException is { } inner && IsFatal(inner);
 
     private sealed record WebSearchArguments(string Query, int? MaxResults = null);
 }

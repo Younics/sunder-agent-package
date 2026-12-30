@@ -213,7 +213,7 @@ public sealed class CodexResponsesStreamParserTests
             data: {"type":"response.output_text.delta","delta":"Partial"}
 
             event: response.failed
-            data: {"type":"response.failed","response":{"id":"resp-1","status":"failed","error":{"message":"backend failed"}}}
+            data: {"type":"response.failed","response":{"id":"resp-1","status":"failed","error":{"message":"backend failed: private upstream failure","code":"server_error"}}}
 
             """);
         var updates = new List<ChatResponseUpdate>();
@@ -227,7 +227,9 @@ public sealed class CodexResponsesStreamParserTests
         });
 
         Assert.Equal("Partial", Assert.Single(updates).Text);
-        Assert.Contains("backend failed", exception.Content, StringComparison.Ordinal);
+        Assert.Equal("openai-stream-failed", exception.ErrorCode);
+        Assert.Equal(AgentChatProviderFailureKind.Transient, exception.FailureKind);
+        Assert.DoesNotContain("private upstream failure", exception.Content);
         Assert.Contains("7 text characters", exception.Content, StringComparison.Ordinal);
     }
 
@@ -258,6 +260,8 @@ public sealed class CodexResponsesStreamParserTests
         "Your input exceeds the context window of this model.",
         AgentChatProviderFailureKind.ContextWindowExceeded)]
     [InlineData("insufficient_quota", "You exceeded your current quota.", AgentChatProviderFailureKind.QuotaExceeded)]
+    [InlineData("invalid_api_key", "context_length_exceeded", AgentChatProviderFailureKind.Authentication)]
+    [InlineData("invalid_api_key", """{"message":"context_length_exceeded"}""", AgentChatProviderFailureKind.Authentication)]
     [InlineData("invalid_request_error", "Generic bad request.", AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData("invalid_request_error", "max_output_tokens is too large.", AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData("server_error", "Our servers are currently overloaded. Please try again later.", AgentChatProviderFailureKind.Overloaded)]
@@ -281,6 +285,27 @@ public sealed class CodexResponsesStreamParserTests
         var exception = await Assert.ThrowsAsync<AgentChatProviderException>(() => ReadUpdatesAsync(response));
 
         Assert.Equal(expectedKind, exception.FailureKind);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"response.failed","response":{"error":{"code":"invalid_api_key","code":"server_error"}}}""")]
+    [InlineData("""{"type":"\uD800"}""")]
+    [InlineData("""{"type":"response.failed","response":{"id":"\uD800"}}""")]
+    [InlineData("""{"type":"response.output_text.delta","delta":"\uD800"}""")]
+    [InlineData("""{"type":{},"error":{"code":"invalid_api_key"}}""")]
+    [InlineData("[]")]
+    public async Task ParseAsync_FailedResponseClassifiesProviderFailuresWithMalformedEnvelope(string payload)
+    {
+        using var response = CreateSseResponse("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial\"}\n\n"
+            + $"data: {payload}\n\n");
+        var updates = new List<ChatResponseUpdate>();
+        var error = await Assert.ThrowsAsync<AgentChatProviderException>(async () =>
+        {
+            await foreach (var update in ParseAsync(response)) updates.Add(update);
+        });
+        Assert.Equal("Partial", Assert.Single(updates).Text);
+        Assert.Equal("openai-stream-malformed-event", error.ErrorCode);
+        Assert.Equal(AgentChatProviderFailureKind.InvalidRequest, AgentProviderFailureClassifier.Normalize(error).FailureKind);
     }
 
     [Fact]

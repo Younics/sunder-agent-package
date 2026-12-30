@@ -5,7 +5,6 @@ using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -24,7 +23,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
 
     private IReadOnlyDictionary<string, ActiveLifecycleSubscription> _activeSubscriptions =
         new Dictionary<string, ActiveLifecycleSubscription>(StringComparer.Ordinal);
-    private CancellationTokenSource? _lifetime;
+    private AgentRuntimeWorkerCancellation? _lifetime;
     private Task? _worker;
     private bool _startupRecoveryPending;
     private long? _lastMaintenance;
@@ -53,67 +52,28 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
         lock (_syncRoot)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_wakeSignal.IsDraining) throw new InvalidOperationException("The lifecycle dispatcher is stopping.");
             if (_worker is not null)
             {
                 return Task.CompletedTask;
             }
 
-            var lifetime = new CancellationTokenSource();
-            _lifetime = lifetime;
-            try
-            {
-                _startupRecoveryPending = true;
-                _lastMaintenance = null;
-                _worker = RunAsync(lifetime.Token);
-            }
-            catch
-            {
-                _lifetime = null;
-                lifetime.Dispose();
-                throw;
-            }
+            _startupRecoveryPending = true;
+            _lastMaintenance = null;
+            _lifetime = new();
+            _worker = RunAsync(_lifetime.Token);
         }
         Wake();
         return Task.CompletedTask;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        Task? worker;
-        CancellationTokenSource? lifetime;
         lock (_syncRoot)
-        {
-            worker = _worker;
-            lifetime = _lifetime;
-            if (lifetime is null)
-            {
-                return;
-            }
-            _worker = null;
-            _lifetime = null;
-        }
-
-        await lifetime.CancelAsync().ConfigureAwait(false);
-        Wake();
-        try
-        {
-            if (worker is not null)
-            {
-                await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested
-                                                  && !cancellationToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            lifetime.Dispose();
-        }
+            return _wakeSignal.StopAsync(ref _lifetime, ref _worker, cancellationToken);
     }
 
-    internal Task SignalStopAsync()
-        => AgentRuntimeWorkerCancellation.SignalAsync(Volatile.Read(ref _lifetime));
+    internal void SignalStop() => _ = Volatile.Read(ref _lifetime)?.CancelAsync();
 
     internal async Task FlushAsync(CancellationToken cancellationToken = default)
     {
@@ -148,24 +108,23 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        bool release;
         lock (_syncRoot)
         {
-            if (_disposed)
-            {
-                return;
-            }
+            release = !_disposed;
             _disposed = true;
         }
-        _store.LifecycleOutboxChanged -= Wake;
-        _dispatchGate.Dispose();
-        _wakeSignal.Dispose();
-        GC.SuppressFinalize(this);
+        try { await StopAsync().ConfigureAwait(false); }
+        finally
+        {
+            if (release)
+            {
+                _store.LifecycleOutboxChanged -= Wake;
+                _dispatchGate.Dispose();
+                _wakeSignal.Dispose();
+                GC.SuppressFinalize(this);
+            }
+        }
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -328,8 +287,7 @@ public sealed class AgentLifecycleDispatcher : IAsyncDisposable
 
     // Handler faults count as attempts even when reported as Unavailable.
     internal static bool ShouldReleaseDelivery(SunderRpcException exception)
-        => exception.Error is { Kind: SunderRpcErrorKind.StaleEndpoint }
-            or { Kind: SunderRpcErrorKind.Unavailable, Code: not "rpc.provider.handler-fault" };
+        => exception.IsBindingRetired || exception.Error.Kind == SunderRpcErrorKind.Unavailable && !exception.IsHandlerFailure;
 
     // List and Describe are read-only. A canceled/pressure-limited discovery pass
     // supplies no identity or delivery acknowledgement; keep the outbox pending

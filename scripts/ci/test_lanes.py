@@ -280,6 +280,9 @@ def validate(state_path, mode, stress=False, *, rid=None, pack_source=True, focu
             if mode == "source" and not focus:
                 if state.get("selectedPackages") is None:
                     tests(state_path, "artifact")
+                    if rid == "linux-x64":
+                        import extension_quickstart
+                        extension_quickstart.verify_family(source, state["catalog"])
                 if platform == "linux":
                     os.environ.update(SUNDER_DOCKER_INTEGRATION="1", SUNDER_REQUIRE_TEST_PREREQUISITES="1")
                     inventory = json.loads((source / "artifacts/reports/test-inventory.json").read_text())

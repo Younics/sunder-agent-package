@@ -29,7 +29,12 @@ public sealed class McpConfigurationCoordinator(
         lock (_initializationLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            initialization = _initialization ??= InitializeCoreAsync(_lifetime.Token);
+            // A failure can complete synchronously, before the first assignment.
+            // Only cache successful or still-running work. A cancelled waiter
+            // leaves the shared initialization owned by the activation.
+            if (_initialization is null or { IsCanceled: true } or { IsFaulted: true })
+                _initialization = ReloadAsync(_lifetime.Token);
+            initialization = _initialization;
         }
 
         return cancellationToken.CanBeCanceled ? initialization.WaitAsync(cancellationToken) : initialization;
@@ -39,28 +44,6 @@ public sealed class McpConfigurationCoordinator(
         => syncService?.SyncAsync(cancellationToken) ?? Task.FromResult(new McpConfigurationImportResult(0, 0, []));
 
     internal McpEcosystemConfigurationImporter Imports => importer;
-
-    private async Task<McpConfigurationImportResult> InitializeCoreAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return syncService is null
-                ? new McpConfigurationImportResult(0, 0, [])
-                : await syncService.SyncAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            lock (_initializationLock)
-            {
-                if (!_disposed)
-                {
-                    _initialization = null;
-                }
-            }
-
-            throw;
-        }
-    }
 
     private async Task ObserveInitializationAsync()
     {
@@ -73,7 +56,7 @@ public sealed class McpConfigurationCoordinator(
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AgentServiceExceptionPolicy.IsFatal(ex))
         {
             _logger?.LogWarning(ex, "Initial Sunder MCP configuration synchronization failed.");
         }

@@ -13,12 +13,6 @@
           "MicroCom.Runtime": "0.11.7"
         }
       },
-      "Sunder.Package.Build": {
-        "type": "Direct",
-        "requested": "[1.4.0, )",
-        "resolved": "1.4.0",
-        "contentHash": "pP9fgJm+dWL+eIXquDpMPxBFDoRMEXznVsXxzuTFYX3tt4L73+bUEoHgJcTAXmYYXF8qcikuqNkMWdeJNoiVtQ=="
-      },
       "Sunder.Sdk": {
         "type": "Direct",
         "requested": "[1.4.0, )",

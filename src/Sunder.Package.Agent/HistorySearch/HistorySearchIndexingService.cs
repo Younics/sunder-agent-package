@@ -36,7 +36,7 @@ internal sealed partial class HistorySearchIndexingService :
     private readonly Dictionary<Guid, DateTimeOffset> _pendingSessions = [];
     private readonly Dictionary<Guid, HistorySourceSession> _knownSessions = [];
     private Channel<bool> _signal = CreateSignalChannel();
-    private CancellationTokenSource _lifetime = new();
+    private AgentRuntimeWorkerCancellation _lifetime = new();
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly SemaphoreSlim _semanticChangeGate = new(1, 1);
     private Task? _worker;

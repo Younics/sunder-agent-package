@@ -12,17 +12,14 @@ namespace Sunder.Package.Agent.Memory.Semantic;
 internal sealed partial class MemoryAppRuntimeGateway :
     IMemoryInspectorGateway,
     IOwnerStreamAvailability,
+    Sunder.Sdk.Abstractions.IPackageAppActivationService,
     IDisposable,
     IAsyncDisposable
 {
     private readonly IMemoryInspectorService _service;
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly ILogger<MemoryAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
-    private Task? _observationTask;
-    private int _observationStarted;
-    private int _disposed;
-    private int _lifetimeDisposed;
 
     public event Action<Guid>? SessionChanged;
     public event Action? SemanticWorkerStatusChanged;
@@ -46,18 +43,13 @@ internal sealed partial class MemoryAppRuntimeGateway :
         _observer = new OwnerStreamObserver(LogObservationRetry);
     }
 
-    internal Task? ObservationTask => _observationTask;
+    internal Task ObservationTask => _observer.Completion;
+
+    public void Start(CancellationToken activationCancellationToken)
+        => _lifetime.StopOnActivationEnd(activationCancellationToken);
 
     public Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (Interlocked.Exchange(ref _observationStarted, 1) == 0)
-        {
-            _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
-        }
-        return Task.CompletedTask;
-    }
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, cancellationToken);
 
     public async Task<IReadOnlyList<AgentSessionRecord>> ListSessionsAsync(CancellationToken cancellationToken = default)
         => (await InvokeAsync(token => _service.SessionsAsync(token), cancellationToken).ConfigureAwait(false)).Sessions ?? [];
@@ -116,43 +108,9 @@ internal sealed partial class MemoryAppRuntimeGateway :
     public async Task<SemanticMemoryMetricsSnapshot> GetMetricsSnapshotAsync(CancellationToken cancellationToken = default)
         => (await InvokeAsync(token => _service.MetricsAsync(token), cancellationToken).ConfigureAwait(false)).Metrics!;
 
-    public void Dispose()
-    {
-        StopObservation();
-        DisposeLifetime();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
-    public async ValueTask DisposeAsync()
-    {
-        StopObservation();
-        try
-        {
-            if (_observationTask is { } observationTask)
-            {
-                await observationTask.ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            DisposeLifetime();
-        }
-    }
-
-    private void StopObservation()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _lifetime.Cancel();
-        }
-    }
-
-    private void DisposeLifetime()
-    {
-        if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
-        {
-            _lifetime.Dispose();
-        }
-    }
+    public ValueTask DisposeAsync() => _observer.DrainAsync(_lifetime);
 
     private Task<MemoryProjection> DetailsAsync(Guid memoryId, CancellationToken cancellationToken)
         => InvokeAsync(token => _service.DetailsAsync(memoryId, token), cancellationToken);
@@ -161,7 +119,8 @@ internal sealed partial class MemoryAppRuntimeGateway :
         Func<CancellationToken, ValueTask<SunderContent>> invoke,
         CancellationToken cancellationToken)
     {
-        using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.CancellationToken);
+        invocation.Token.ThrowIfCancellationRequested();
         try { return await ProjectionContent.Read(invoke(invocation.Token), invocation.Token).ConfigureAwait(false); }
         catch (SunderRpcException error) when (IsMissingProvider(error)) { throw Unavailable(); }
     }

@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Sunder.Package.Format;
+using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
@@ -121,13 +123,14 @@ internal sealed class BuilderProjectSource
 
     internal static void ValidateName(string value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 256 || value.Trim() != value || value.Any(char.IsControl) || value.Any(char.IsSurrogate) && !ValidUnicode(value))
-            throw new ArgumentException("Display name must be trimmed, nonempty, control-free Unicode of at most 256 characters.", nameof(value));
+        if (string.IsNullOrWhiteSpace(value) || value.Length > SunderPackageNames.MaximumDisplayNameLength
+            || value.Trim() != value || value.Any(char.IsControl) || value.Any(char.IsSurrogate) && !ValidUnicode(value))
+            throw new ArgumentException($"Display name must be trimmed, nonempty, control-free Unicode of at most {SunderPackageNames.MaximumDisplayNameLength} characters.", nameof(value));
     }
     private static bool ValidUnicode(string value) { try { _ = Utf8.GetBytes(value); return true; } catch (EncoderFallbackException) { return false; } }
     internal static void ValidateId(string value)
     {
-        if (string.IsNullOrEmpty(value) || value.Length > 128 || value.Split('.').Any(segment => segment.Length == 0 || segment.Any(character => character is not (>= 'a' and <= 'z' or >= '0' and <= '9'))))
-            throw new ArgumentException("Package and derived IDs must be lowercase dot-separated ASCII letters/digits of at most 128 characters.", nameof(value));
+        if (!PackageId.TryParse(value, out _))
+            throw new ArgumentException($"Package and derived IDs must be lowercase dot-separated ASCII letters/digits of at most {PackageId.MaximumLength} characters.", nameof(value));
     }
 }

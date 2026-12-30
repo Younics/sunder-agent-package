@@ -31,10 +31,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var error = await Assert.ThrowsAsync<SunderRpcException>(() => pending);
                 // The process was already running. Retirement must drain it,
                 // but cannot turn that dispatched command into safe no-Start.
-                Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
-                Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, error.Error.DispatchState);
-                Assert.Equal(SunderRpcRetrySafety.Unsafe, error.Error.RetrySafety);
-                Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(error));
+                AssertUnsafeHandlerFailure(error);
                 await retirement.WaitAsync(TimeSpan.FromSeconds(10));
             }
             else

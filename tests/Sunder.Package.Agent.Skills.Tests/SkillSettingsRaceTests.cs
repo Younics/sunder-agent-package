@@ -124,8 +124,10 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
         public Task DeleteAsync(string skillId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
-    [Fact]
-    public async Task RuntimeRefresh_StaleInitializationSnapshotCannotOverwriteLatestRows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RuntimeRefresh_StaleInitializationSnapshotCannotOverwriteLatestRows(bool failRefresh)
     {
         var gateway = new BlockingSkillGateway();
         using var viewModel = new SkillSettingsViewModel(gateway);
@@ -139,19 +141,31 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
 
         gateway.RaiseSkillsChanged();
         await gateway.Second.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        gateway.Second.Response.TrySetResult([Skill("fresh", "Fresh skill")]);
-        await WaitForRuntimeRefreshIdleAsync(viewModel);
+        if (failRefresh)
+        {
+            gateway.First.Response.SetResult([Skill("stale", "Stale skill")]);
+            gateway.Second.Response.SetException(new InvalidDataException("Unreadable skill index."));
+            await firstInitialization.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Empty(viewModel.Skills);
+            Assert.Equal(SkillStatusKind.Error, viewModel.StatusKind);
+            Assert.Equal("Unreadable skill index.", viewModel.StatusText);
+        }
+        else
+        {
+            gateway.Second.Response.TrySetResult([Skill("fresh", "Fresh skill")]);
+            await WaitForRuntimeRefreshIdleAsync(viewModel);
 
-        gateway.First.Response.TrySetResult([Skill("stale", "Stale skill")]);
-        await viewModel.InitializeAsync();
+            gateway.First.Response.TrySetResult([Skill("stale", "Stale skill")]);
+            await viewModel.InitializeAsync();
 
-        var skill = Assert.Single(viewModel.Skills);
-        Assert.Equal("fresh", skill.SkillId);
-        Assert.Equal("Fresh skill", skill.DisplayName);
-        AdaptiveEditorLifecycleContract.CurrentSelectionWins(
-            Adapt(viewModel),
-            "fresh",
-            "Stale skill");
+            var skill = Assert.Single(viewModel.Skills);
+            Assert.Equal("fresh", skill.SkillId);
+            Assert.Equal("Fresh skill", skill.DisplayName);
+            AdaptiveEditorLifecycleContract.CurrentSelectionWins(
+                Adapt(viewModel),
+                "fresh",
+                "Stale skill");
+        }
     }
 
     [Fact]

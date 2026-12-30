@@ -126,8 +126,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             observed.LookupFailure = null;
         }
         handler.FailMethod = "get-profile";
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted,
-            (await Assert.ThrowsAsync<SunderRpcException>(() => GetProfileAsync(profile.ProfileId))).Error.Kind);
+        Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => GetProfileAsync(profile.ProfileId))).IsHandlerFailure);
         calls = handler.Calls.Count;
         Assert.Null(await Permission(profile.ProfileId));
         Assert.Equal(calls, handler.Calls.Count);

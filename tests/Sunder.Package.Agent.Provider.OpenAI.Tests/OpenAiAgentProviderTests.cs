@@ -13,6 +13,7 @@ using Sunder.Package.Agent.Provider.OpenAI.Transport;
 using Sunder.Package.Agent.Provider.Shared;
 using Sunder.Package.Agent.Provider.TestSupport;
 using Sunder.Sdk.Abstractions;
+using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Storage;
 using Xunit;
 using Wire = Sunder.Generated.Packages.Younics_Ai_Agent_Models;
@@ -33,13 +34,18 @@ public sealed partial class OpenAiAgentProviderTests
         Assert.Equal(AgentChatProviderFailureKind.Unknown, exception.FailureKind);
     }
 
-    [Fact]
-    public async Task ApiKeyOverload_UsesOneSdkAttemptAndPreservesRetryHeaders()
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "server_error", AgentChatProviderFailureKind.Overloaded)]
+    [InlineData(HttpStatusCode.Unauthorized, "context_length_exceeded", AgentChatProviderFailureKind.Authentication)]
+    public async Task ApiKeyFailure_UsesOneSdkAttemptAndPreservesStatusAndRetryHeaders(
+        HttpStatusCode status, string type, AgentChatProviderFailureKind kind)
     {
         var handler = new CapturingHttpMessageHandler(_ =>
         {
-            var response = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-            { Content = new StringContent("""{"error":{"type":"server_error","message":"Our servers are currently overloaded."}}""") };
+            var response = new HttpResponseMessage(status)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { error = new { type, message = "Our servers are currently overloaded. Private echo." } })),
+            };
             response.Headers.TryAddWithoutValidation("retry-after-ms", "12000");
             response.Headers.TryAddWithoutValidation("retry-after", "30");
             return response;
@@ -52,15 +58,31 @@ public sealed partial class OpenAiAgentProviderTests
         var error = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(client.GetStreamingResponseAsync(
             [new ChatMessage(ChatRole.User, "Test overload")])));
         Assert.Single(handler.Requests);
-        Assert.Equal(AgentChatProviderFailureKind.Overloaded, error.FailureKind);
-        Assert.Equal(503, error.StatusCode);
+        Assert.Equal(kind, error.FailureKind);
+        Assert.Equal((int)status, error.StatusCode);
         Assert.Equal(12_000, error.RetryAfterMilliseconds);
+        Assert.DoesNotContain("Private echo", error.Content);
+        Assert.DoesNotContain("Private echo", error.ToString());
     }
 
-    [Fact]
-    public async Task ApiKeyDisconnect_UsesOneSdkAttemptAndReportsARetryableFailure()
+    [Theory]
+    [InlineData("disconnect", "openai-connection-interrupted", AgentChatProviderFailureKind.Transient, null)]
+    [InlineData("private-context", "openai-connection-interrupted", AgentChatProviderFailureKind.Transient, null)]
+    [InlineData("handler", "rpc.worker.unsafe-dispatch", AgentChatProviderFailureKind.Transient, null)]
+    [InlineData("rejection", "openai-request-rejected", AgentChatProviderFailureKind.Authentication, 401)]
+    public async Task ApiKeyDisconnect_UsesOneSdkAttemptAndPreservesDispatchUncertainty(
+        string cause, string code, AgentChatProviderFailureKind kind, int? status)
     {
-        var handler = new CapturingHttpMessageHandler(_ => throw new HttpRequestException(HttpRequestError.ConnectionError, "private upstream address"));
+        Exception? nested = cause switch
+        {
+            "handler" => new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault",
+                "private failure", SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe)),
+            "rejection" => new HttpRequestException("private failure", null, HttpStatusCode.Unauthorized),
+            _ => null,
+        };
+        var address = cause == "private-context" ? "private upstream address/context_length_exceeded" : "private upstream address";
+        var handler = new CapturingHttpMessageHandler(_ => throw new HttpRequestException(
+            HttpRequestError.ConnectionError, address, nested));
         using var http = new HttpClient(handler);
         var options = OpenAiAgentProvider.CreateChatClientOptions();
         options.Transport = new HttpClientPipelineTransport(http);
@@ -70,9 +92,32 @@ public sealed partial class OpenAiAgentProviderTests
             [new ChatMessage(ChatRole.User, "Test disconnect")])));
 
         Assert.Single(handler.Requests);
-        Assert.Equal("openai-connection-interrupted", error.ErrorCode);
-        Assert.Equal(AgentChatProviderFailureKind.Transient, error.FailureKind);
+        Assert.Equal(code, error.ErrorCode);
+        Assert.Equal(kind, error.FailureKind);
+        Assert.Equal(status, error.StatusCode);
         Assert.DoesNotContain("private", error.Content);
+        Assert.DoesNotContain("private upstream address", error.ToString());
+        Assert.DoesNotContain("private failure", error.ToString());
+        Assert.Null(error.InnerException);
+    }
+
+    [Fact]
+    public async Task CodexOversizedErrorBodyCannotTriggerCompaction()
+    {
+        var body = """{"error":{"code":"context_length_exceeded"}}""" + new string(' ', CodexOAuthClient.MaximumTokenResponseBytes);
+        var error = await SendCodexFailureAsync(body);
+        Assert.Equal(400, error.StatusCode);
+        Assert.Equal(AgentChatProviderFailureKind.InvalidRequest, error.FailureKind);
+    }
+
+    [Fact]
+    public async Task CodexUnreadableRateLimit_PreservesMinimumRetryTiming()
+    {
+        var body = new string('x', CodexOAuthClient.MaximumTokenResponseBytes + 1);
+        var error = await SendCodexFailureAsync(body, HttpStatusCode.TooManyRequests, "12");
+        Assert.Equal(AgentChatProviderFailureKind.RateLimited, error.FailureKind);
+        Assert.Equal(429, error.StatusCode);
+        Assert.Equal(12_000, error.RetryAfterMilliseconds);
     }
 
     [Fact]
@@ -83,6 +128,68 @@ public sealed partial class OpenAiAgentProviderTests
         Assert.Equal(AgentChatProviderFailureKind.Overloaded, error.FailureKind);
         Assert.Equal(503, error.StatusCode);
         Assert.Equal(12_000, error.RetryAfterMilliseconds);
+    }
+
+    [Theory]
+    [InlineData(400, """{"error":{"param":"previous_response_id","message":"Invalid reference"}}""", 2)]
+    [InlineData(404, """{"error":{"code":"previous_response_not_found"}}""", 2)]
+    [InlineData(409, """{"error":{"code":"previous_response_not_found"}}""", 2)]
+    [InlineData(409, """{"error":{"message":"Conflicting request"},"output":"previous_response_id"}""", 1)]
+    [InlineData(400, """{"error":{"message":"Invalid tool"},"output":"previous_response_id"}""", 1)]
+    [InlineData(400, """{"error":{"param":{},"message":[]},"output":"previous_response_id"}""", 1)]
+    [InlineData(400, """{"error":{"param":"previous_response_id","type":"authentication_error"}}""", 1)]
+    [InlineData(400, """{"error":{"param":"previous_response_id","type":[]}}""", 1)]
+    [InlineData(400, """{"error":{"param":"model","code":"previous_response_not_found"}}""", 1)]
+    [InlineData(400, """{"error":{"code":"invalid_api_key","code":"previous_response_not_found"}}""", 1)]
+    [InlineData(403, """{"error":{"code":"token_expired"}}""", 2)]
+    [InlineData(403, """{"error":{"type":"authentication_error","code":"insufficient_quota"}}""", 1)]
+    [InlineData(403, """{"error":{"type":"authentication_error","code":{}}}""", 1)]
+    [InlineData(403, """{"error":{"message":"Token count exceeded for this plan."}}""", 1)]
+    [InlineData(403, """{"error":{"message":"Access denied"},"output":"token_expired"}""", 1)]
+    public async Task CodexFallback_RequiresEvidenceFromTheRejectedRequest(int status, string body, int attempts)
+    {
+        var current = new OpenAiCodexSession("new-access", "refresh", DateTimeOffset.UtcNow.AddHours(1), "account");
+        using var auth = new CodexConnectedAuthStrategy(new TestPackageContext(
+            new Dictionary<string, string> { ["auth.mode"] = OpenAiAuthMode.CodexConnected },
+            new Dictionary<string, string> { ["auth.codex.session"] = JsonSerializer.Serialize(new CodexSessionDocument(
+                CodexSessionStore.DocumentSchemaId, CodexSessionStore.DocumentSchemaVersion, current)) }));
+        var handler = new CapturingHttpMessageHandler(_ => new HttpResponseMessage((HttpStatusCode)status)
+            { Content = new StringContent(body) });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://chatgpt.com/backend-api/") };
+        using var transport = new CodexConnectedTransport(auth, http);
+        var context = new AgentChatClientContext("openai", "openai/gpt-5.5");
+        var options = new ChatOptions { ConversationId = "conversation" };
+        var first = new ChatMessage(ChatRole.User, "First.");
+        var previous = CodexResponsesRequestBuilder.Build(context, [first], options, toolAware: false);
+        var store = new CodexResponseContinuationStore();
+        store.Save(new("conversation", previous.ShapeFingerprint, "previous", previous.ConversationItemFingerprints));
+
+        var failure = await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(transport.StreamResponseAsync(
+            current with { AccessToken = "old-access" }, context, [first, new(ChatRole.User, "Second.")],
+            options, store, "response-id", "message-id")));
+
+        Assert.DoesNotContain(body, failure.Content);
+        Assert.DoesNotContain(body, failure.ToString());
+        Assert.Contains("previous_response_id", handler.Requests[0].Body);
+        Assert.Equal(attempts, handler.Requests.Count);
+        if (status == 409) Assert.Equal(AgentChatProviderFailureKind.InvalidRequest, failure.FailureKind);
+        if (attempts == 2 && status == 403)
+            Assert.Equal("Bearer new-access", handler.Requests[1].Headers["Authorization"]);
+        Assert.Equal(attempts == 1 || status == 403, store.Get("conversation") is not null);
+        if (attempts == 2 && status != 403)
+            Assert.DoesNotContain("previous_response_id", handler.Requests[1].Body);
+    }
+
+    [Fact]
+    public async Task CodexReadFailure_RetainsRejectionWhenResponseHeadersSuggestRetry()
+    {
+        var read = Task.FromException<string>(new HttpRequestException("private failure", null, HttpStatusCode.Unauthorized));
+        var error = await Assert.ThrowsAsync<AgentChatProviderException>(() =>
+            OpenAiExceptionMapper.ReadTransportAsync(read, default, "codex-timeout", HttpStatusCode.ServiceUnavailable));
+        Assert.Equal(AgentChatProviderFailureKind.Authentication, error.FailureKind);
+        Assert.Equal(503, error.StatusCode);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain("private failure", error.ToString());
     }
 
     [Theory]
@@ -108,9 +215,11 @@ public sealed partial class OpenAiAgentProviderTests
     public void ExceptionMapper_SatisfiesCommonFailureConformance()
         => ProviderConformanceHarness.VerifyFailureClassification(new ProviderFailureConformanceAdapter(
             "OpenAI",
-            exception => OpenAiExceptionMapper.TryMapContextWindowExceeded(exception, out _)
-                ? ProviderFailureClassification.ContextWindowExceeded
-                : ProviderFailureClassification.Unknown));
+            exception =>
+            {
+                var error = OpenAiExceptionMapper.MapRequest(exception);
+                return (error.FailureKind == AgentChatProviderFailureKind.ContextWindowExceeded, error.ErrorCode, error.Content + error);
+            }));
 
     [Fact]
     public async Task Readiness_SatisfiesCommonLifecycleConformance()
@@ -166,6 +275,26 @@ public sealed partial class OpenAiAgentProviderTests
 
         Assert.Equal(AgentChatProviderFailureKind.ContextWindowExceeded, exception.FailureKind);
         Assert.Equal("openai-context-window-exceeded", exception.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenAiModelOptionsChatClient_KeepsRejectionCodeBesideStructuredMessage(bool streaming)
+    {
+        var error = new ErrorContent("""{"message":"context_length_exceeded","output":"private echo"}""")
+            { ErrorCode = "invalid_api_key" };
+        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, [error]));
+        var update = new ChatResponseUpdate { Contents = [error] };
+        using var client = new OpenAiModelOptionsChatClient(new ReturningChatClient(response, update));
+        var failure = streaming
+            ? await Assert.ThrowsAsync<AgentChatProviderException>(() => DrainAsync(
+                client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Continue.")])))
+            : await Assert.ThrowsAsync<AgentChatProviderException>(() => client.GetResponseAsync(
+                [new ChatMessage(ChatRole.User, "Continue.")]));
+        Assert.Equal(AgentChatProviderFailureKind.Authentication, failure.FailureKind);
+        Assert.DoesNotContain("private echo", failure.Content);
+        Assert.DoesNotContain("private echo", failure.ToString());
     }
 
     [Theory]
@@ -233,9 +362,8 @@ public sealed partial class OpenAiAgentProviderTests
     [InlineData("\"{\\\"error\\\":{\\\"message\\\":\\\"backend failed\\\"},\\\"output\\\":\\\"context_length_exceeded was mentioned by the user\\\"}\"")]
     public void OpenAiExceptionMapper_DoesNotClassifyAmbiguousFailures(string message)
     {
-        Assert.False(OpenAiExceptionMapper.TryMapContextWindowExceeded(
-            new InvalidOperationException(message),
-            out _));
+        Assert.NotEqual(AgentChatProviderFailureKind.ContextWindowExceeded,
+            OpenAiExceptionMapper.MapRequest(new InvalidOperationException(message)).FailureKind);
     }
 
     [Fact]
@@ -246,9 +374,8 @@ public sealed partial class OpenAiAgentProviderTests
             JsonSerializer.Serialize(
                 JsonSerializer.Serialize(payload)));
 
-        Assert.False(OpenAiExceptionMapper.TryMapContextWindowExceeded(
-            new InvalidOperationException(wrapped),
-            out _));
+        Assert.NotEqual(AgentChatProviderFailureKind.ContextWindowExceeded,
+            OpenAiExceptionMapper.MapRequest(new InvalidOperationException(wrapped)).FailureKind);
     }
 
     [Fact]
@@ -442,11 +569,11 @@ public sealed partial class OpenAiAgentProviderTests
             .Any(update => update.ContentItems?.Any(item => item.Text == "Hello") == true));
     }
 
-    private sealed class DisconnectingStream() : MemoryStream(
+    private sealed class DisconnectingStream(Exception? cause = null) : MemoryStream(
         Encoding.UTF8.GetBytes("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n"))
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
-            => Position == Length ? ValueTask.FromException<int>(new IOException("private socket detail")) : base.ReadAsync(buffer, token);
+            => Position == Length ? ValueTask.FromException<int>(new IOException("private socket detail", cause)) : base.ReadAsync(buffer, token);
     }
 
     [Fact]
@@ -530,7 +657,8 @@ public sealed partial class OpenAiAgentProviderTests
         Assert.Equal("openai-model-unavailable", exception.ErrorCode);
         Assert.Contains("### OpenAI model unavailable", exception.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("tool request failed", exception.Content, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(AgentChatProviderFailureKind.Unknown, exception.FailureKind);
+        Assert.Equal(AgentChatProviderFailureKind.InvalidRequest, exception.FailureKind);
+        Assert.Equal(404, exception.StatusCode);
     }
 
     [Theory]
@@ -543,6 +671,7 @@ public sealed partial class OpenAiAgentProviderTests
     [InlineData("{\"error\":{\"message\":\"bad request\"}}", AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData("{\"error\":{\"message\":\"max_output_tokens is too large\"}}", AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData("{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"quota exceeded\"}}", AgentChatProviderFailureKind.QuotaExceeded)]
+    [InlineData("""{"error":{"code":"insufficient_quota","param":"model"}}""", AgentChatProviderFailureKind.QuotaExceeded)]
     [InlineData("{\"error\":{\"message\":\"request too large\"}}", AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData(
         "{\"error\":{\"message\":\"backend failed\"},\"output\":\"context_length_exceeded was mentioned by the user\"}",

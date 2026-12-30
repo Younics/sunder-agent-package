@@ -113,7 +113,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             probe.Block = false;
             probe.Failure = new IOException("private prompt backend detail");
             var failure = await Assert.ThrowsAsync<SunderRpcException>(() => call(default));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
+            Assert.True(failure.IsHandlerFailure);
             Assert.DoesNotContain("private prompt", failure.Message, StringComparison.Ordinal);
             probe.Failure = null;
         }

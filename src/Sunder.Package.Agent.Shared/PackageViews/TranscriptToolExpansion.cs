@@ -2,25 +2,52 @@ using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
-using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Package.Agent.Shared.Presentation;
 
-namespace Sunder.Package.Agent.PackageViews;
+namespace Sunder.Package.Agent.Shared.PackageViews;
 
-public partial class AgentChatView
+internal interface ITranscriptToolRow : ITranscriptToolExpansionOwner, ITranscriptAnchorItem
 {
-    private readonly HashSet<Control> _pendingToolRefreshHeaders = [];
-    private bool _drainingToolRefreshes;
+    TranscriptToolDetailState DetailState { get; }
+    bool TryMaterializeDetails(TranscriptToolExpansionRequest request, TranscriptToolDetailData? data,
+        out TranscriptToolDetailViewModel? details);
+}
 
-    private void OnToolDetailRefreshRequested(object? sender, RoutedEventArgs e)
+internal sealed class TranscriptToolExpansion(
+    TranscriptViewBehavior behavior,
+    TranscriptToolPreparationPortal portal,
+    Func<IDataTemplate?> template,
+    Action<ITranscriptToolRow, bool> setExpanded,
+    Func<PresentationOperationObserver> operations,
+    string operationPrefix) : IDisposable
+{
+    private readonly Dictionary<Control, ITranscriptToolRow> _pendingToolRefreshHeaders = [];
+    private CancellationTokenSource? _toolExpansionCancellation;
+    private bool _drainingToolRefreshes;
+    private bool _disposed;
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Reset();
+    }
+
+    internal void Reset()
+    {
+        _pendingToolRefreshHeaders.Clear();
+        CancelPendingToolExpansion();
+    }
+
+    internal void Refresh(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (sender is not Control source) return;
+        if (_disposed || sender is not Control { DataContext: ITranscriptToolRow row } source) return;
         var scope = source.GetVisualAncestors().OfType<TranscriptRowPresenter>().FirstOrDefault();
         var header = scope?.GetVisualDescendants().OfType<Button>().FirstOrDefault(button =>
             button.Classes.Contains("tool-step-header") && ReferenceEquals(button.DataContext, source.DataContext));
         if (header is null) return;
-        _pendingToolRefreshHeaders.Add(header);
+        // Virtualized headers can be reused for a different row before the queue drains.
+        _pendingToolRefreshHeaders[header] = row;
         QueueToolDetailRefreshes();
     }
 
@@ -28,46 +55,42 @@ public partial class AgentChatView
     {
         if (_disposed || _drainingToolRefreshes || _toolExpansionCancellation is not null || _pendingToolRefreshHeaders.Count == 0) return;
         _drainingToolRefreshes = true;
-        _operations.Submit(new PresentationOperation("agent-chat.refresh-tool-details", "The tool details could not be refreshed."), async _ =>
+        operations().Submit(new PresentationOperation(operationPrefix + ".refresh-tool-details", "The tool details could not be refreshed."), async _ =>
         {
             try
             {
                 while (!_disposed && _toolExpansionCancellation is null && _pendingToolRefreshHeaders.Count > 0)
                 {
-                    var header = _pendingToolRefreshHeaders.First();
+                    var (header, row) = _pendingToolRefreshHeaders.First();
                     _pendingToolRefreshHeaders.Remove(header);
-                    if (header.IsAttachedToVisualTree() && header.DataContext is AgentToolInvocationRowViewModel row
-                        && (row.IsExpanded || row.IsDetailLoadFailed)) await OnToolStepHeaderClickAsync(header, refreshing: true);
+                    if (header.IsAttachedToVisualTree() && ReferenceEquals(header.DataContext, row)
+                        && (row.DetailState.IsExpanded || row.DetailState.FailureText.Length != 0))
+                        await ExpandAsync(header, refreshing: true);
                 }
             }
-            finally { _drainingToolRefreshes = false; }
+            finally
+            {
+                _drainingToolRefreshes = false;
+                QueueToolDetailRefreshes();
+            }
         });
     }
 
-    private void OnActivityGroupHeaderClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is not Control { DataContext: AgentActivityGroupRowViewModel group } header) return;
-        e.Handled = true;
-        header.Focus();
-        var scope = header.GetVisualAncestors().OfType<TranscriptRowPresenter>().FirstOrDefault();
-        _transcriptBehavior.MutateViewport(() => group.IsExpanded = !group.IsExpanded,
-            TranscriptViewportMutationKind.ToolExpansion, group.AnchorKey, scope, isExpanding: !group.IsExpanded);
-    }
-
-    private void OnToolStepHeaderClick(object? sender, RoutedEventArgs e)
+    internal void Toggle(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        _operations.Submit(
+        if (_disposed) return;
+        operations().Submit(
             new PresentationOperation(
-                "agent-chat.expand-tool-details",
+                operationPrefix + ".expand-tool-details",
                 "The tool details could not be opened."),
-            _ => OnToolStepHeaderClickAsync(sender));
+            _ => ExpandAsync(sender));
     }
 
-    private async Task OnToolStepHeaderClickAsync(object? sender, bool refreshing = false)
+    private async Task ExpandAsync(object? sender, bool refreshing = false)
     {
-        if (sender is not Control header
-            || header.DataContext is not AgentToolInvocationRowViewModel toolRow)
+        if (_disposed || sender is not Control header
+            || header.DataContext is not ITranscriptToolRow toolRow)
         {
             return;
         }
@@ -83,7 +106,8 @@ public partial class AgentChatView
             return;
         }
 
-        if (toolRow.IsExpanded && !refreshing)
+        var state = toolRow.DetailState;
+        if (state.IsExpanded && !refreshing)
         {
             CancelPendingToolExpansion();
             header.Focus();
@@ -93,19 +117,19 @@ public partial class AgentChatView
                 scope,
                 detailHost,
                 toolRow.AnchorKey,
-                () => !_disposed && toolRow.IsExpanded))
+                () => !_disposed && state.IsExpanded))
             {
                 return;
             }
-            _transcriptBehavior.MutateViewport(
+            behavior.MutateViewport(
                 () =>
                 {
                     detailHost.BeginCollapseCompensation();
                     detailHost.Clear(
                         notifyOwner: false,
                         preserveCollapseCompensator: true);
-                    toolRow.CollapseDetails();
-                    ViewModel?.SetTranscriptRowExpanded(toolRow, false);
+                    state.Collapse();
+                    setExpanded(toolRow, false);
                 },
                 TranscriptViewportMutationKind.ToolExpansion,
                 toolRow.AnchorKey,
@@ -114,10 +138,10 @@ public partial class AgentChatView
             return;
         }
 
-        if (toolRow.IsPreparing && !refreshing)
+        if (state.IsPreparing && !refreshing)
         {
             CancelPendingToolExpansion();
-            toolRow.CollapseDetails();
+            state.Collapse();
             return;
         }
 
@@ -125,13 +149,13 @@ public partial class AgentChatView
         var operationCancellation = new CancellationTokenSource();
         var operationToken = operationCancellation.Token;
         _toolExpansionCancellation = operationCancellation;
-        var request = toolRow.BeginExpansion();
+        var request = state.BeginExpansion();
         if (request is null)
         {
             ReleaseToolExpansionOperation(operationCancellation);
             return;
         }
-        var viewportMutationGeneration = _transcriptBehavior.BeginViewportMutationPreparation(
+        var viewportMutationGeneration = behavior.BeginViewportMutationPreparation(
             TranscriptViewportMutationKind.ToolExpansion,
             toolRow.AnchorKey,
             scope,
@@ -146,10 +170,10 @@ public partial class AgentChatView
 
         try
         {
-            var detail = await toolRow.LoadDetailsAsync(request, operationToken);
-            if (!IsCurrentToolExpansion(header, toolRow, scope, detailHost, request))
+            var detail = await state.LoadAsync(request, operationToken);
+            if (!IsCurrent())
             {
-                if (toolRow.IsCurrentExpansion(request))
+                if (state.IsCurrent(request))
                 {
                     AbandonExpansion();
                 }
@@ -158,22 +182,19 @@ public partial class AgentChatView
             if (!toolRow.TryMaterializeDetails(request, detail, out var details)
                 || details is null)
             {
-                toolRow.FailExpansion(request, new InvalidOperationException("Tool details are no longer available."));
+                state.Fail(request, new InvalidOperationException("Tool details are no longer available."));
                 return;
             }
 
-            var template = Resources["AgentToolDetailsTemplate"] as IDataTemplate
-                           ?? throw new InvalidOperationException("The Agent tool detail template is unavailable.");
-            var prepared = await ToolDetailPreparationPortal.PrepareAsync(
+            var prepared = await portal.PrepareAsync(
                 details,
-                template,
+                template() ?? throw new InvalidOperationException("The tool detail template is unavailable."),
                 ResolveDetailWidth(detailHost, header),
                 operationToken,
                 currentWidth: () => ResolveDetailWidth(detailHost, header));
-            if (!IsCurrentToolExpansion(header, toolRow, scope, detailHost, request)
-                || !ReferenceEquals(prepared.Content, details))
+            if (!IsCurrent() || !ReferenceEquals(prepared.Content, details))
             {
-                if (toolRow.IsCurrentExpansion(request))
+                if (state.IsCurrent(request))
                 {
                     AbandonExpansion();
                 }
@@ -184,25 +205,25 @@ public partial class AgentChatView
             {
                 // Loading retained details can span live rows or manual scrolling.
                 // Publish against the current viewport, never the pre-read anchor.
-                _transcriptBehavior.CancelViewportMutationPreparation(viewportMutationGeneration);
-                viewportMutationGeneration = _transcriptBehavior.BeginViewportMutationPreparation(
+                behavior.CancelViewportMutationPreparation(viewportMutationGeneration);
+                viewportMutationGeneration = behavior.BeginViewportMutationPreparation(
                     TranscriptViewportMutationKind.ToolExpansion, toolRow.AnchorKey, scope, isExpanding: true);
             }
-            viewportMutationCommitted = _transcriptBehavior.CommitViewportMutationPreparation(
+            viewportMutationCommitted = behavior.CommitViewportMutationPreparation(
                 viewportMutationGeneration,
                 () =>
                 {
-                    if (!IsCurrentToolExpansion(header, toolRow, scope, detailHost, request)
-                        || !ToolDetailPreparationPortal.Commit(prepared, detailHost, toolRow)
-                        || !toolRow.CommitExpansion(request))
+                    if (!IsCurrent()) return;
+                    if (!portal.Commit(prepared, detailHost, toolRow)
+                        || !state.CommitExpanded(request))
                     {
                         detailHost.Clear(notifyOwner: false);
-                        toolRow.CollapseDetails();
+                        state.Collapse();
                         return;
                     }
-                    ViewModel?.SetTranscriptRowExpanded(toolRow, true);
+                    setExpanded(toolRow, true);
                 });
-            if (!viewportMutationCommitted && toolRow.IsCurrentExpansion(request))
+            if (state.IsCurrent(request))
             {
                 AbandonExpansion();
             }
@@ -210,8 +231,7 @@ public partial class AgentChatView
         catch (OperationCanceledException) when (operationToken.IsCancellationRequested
                                                   || request.CancellationToken.IsCancellationRequested)
         {
-            _transcriptBehavior.CancelViewportMutationPreparation(viewportMutationGeneration);
-            if (toolRow.IsCurrentExpansion(request))
+            if (state.IsCurrent(request))
             {
                 AbandonExpansion();
             }
@@ -219,12 +239,11 @@ public partial class AgentChatView
         catch (Exception exception) when (
             PresentationExceptionPolicy.IsExpectedOperationFailure(exception))
         {
-            _transcriptBehavior.CancelViewportMutationPreparation(viewportMutationGeneration);
-            if (IsCurrentToolExpansion(header, toolRow, scope, detailHost, request))
+            if (IsCurrent())
             {
-                toolRow.FailExpansion(request, exception);
+                state.Fail(request, exception);
             }
-            else if (toolRow.IsCurrentExpansion(request))
+            else if (state.IsCurrent(request))
             {
                 AbandonExpansion();
             }
@@ -234,34 +253,21 @@ public partial class AgentChatView
         {
             if (!viewportMutationCommitted)
             {
-                _transcriptBehavior.CancelViewportMutationPreparation(viewportMutationGeneration);
+                behavior.CancelViewportMutationPreparation(viewportMutationGeneration);
             }
             ReleaseToolExpansionOperation(operationCancellation);
         }
 
+        bool IsCurrent() => TranscriptToolExpansionPreparation.IsCurrent(
+            header, toolRow, scope, detailHost, request.AnchorKey,
+            () => !_disposed && !operationToken.IsCancellationRequested && state.IsCurrent(request));
+
         void AbandonExpansion()
         {
-            if (refreshing) toolRow.FailExpansion(request, new InvalidOperationException("Refresh was interrupted; retry details."));
-            else toolRow.CollapseDetails();
+            if (refreshing) state.Fail(request, new InvalidOperationException("Refresh was interrupted; retry details."));
+            else state.Collapse();
         }
     }
-
-    private bool IsCurrentToolExpansion(
-        Control header,
-        AgentToolInvocationRowViewModel row,
-        TranscriptRowPresenter scope,
-        TranscriptToolDetailHost detailHost,
-        TranscriptToolExpansionRequest request)
-        => TranscriptToolExpansionPreparation.IsCurrent(
-            header,
-            row,
-            scope,
-            detailHost,
-            request.AnchorKey,
-            () => !_disposed
-                  && row.SessionId == request.SessionId
-                  && row.DetailRevision == request.Revision
-                  && row.IsCurrentExpansion(request));
 
     private static double ResolveDetailWidth(Control detailHost, Control header)
     {
@@ -278,7 +284,7 @@ public partial class AgentChatView
         var cancellation = Interlocked.Exchange(ref _toolExpansionCancellation, null);
         cancellation?.Cancel();
         cancellation?.Dispose();
-        ToolDetailPreparationPortal.CancelPreparation();
+        portal.CancelPreparation();
     }
 
     private void ReleaseToolExpansionOperation(CancellationTokenSource operation)
@@ -288,7 +294,7 @@ public partial class AgentChatView
                 null,
                 operation), operation))
         {
-            ToolDetailPreparationPortal.CancelPreparation();
+            portal.CancelPreparation();
             operation.Dispose();
             QueueToolDetailRefreshes();
         }

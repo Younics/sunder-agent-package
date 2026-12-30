@@ -53,6 +53,49 @@ public sealed class AgentBackgroundWorkServiceTests
     }
 
     [Fact]
+    public async Task SignalledStop_CancelledWaiterCannotReleaseCallbacksOrRestartTheQueue()
+    {
+        await using var service = new AgentBackgroundWorkService();
+        await service.StartAsync();
+        var timeout = TimeSpan.FromSeconds(10);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var waiter = new CancellationTokenSource();
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(service.TryQueue(token =>
+        {
+            started.SetResult(token);
+            return Task.CompletedTask;
+        }));
+        var token = await started.Task.WaitAsync(timeout);
+        using var registration = token.Register(() =>
+        {
+            entered.SetResult();
+            if (!release.Wait(timeout)) throw new TimeoutException("Cancellation callback was never released.");
+        });
+        try
+        {
+            service.SignalStop();
+            await entered.Task.WaitAsync(timeout);
+            Assert.False(service.TryQueue(_ => Task.CompletedTask));
+            var first = service.StopAsync(waiter.Token);
+            waiter.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(timeout));
+            var drain = service.StopAsync();
+            Assert.False(drain.IsCompleted);
+            Assert.Same(drain, service.StopAsync());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync());
+            release.Set();
+            await drain.WaitAsync(timeout);
+        }
+        finally { release.Set(); }
+
+        await service.StartAsync();
+        Assert.True(service.IsRunning);
+        Assert.True(await service.RunOwnedAsync(current => Task.FromResult(!current.IsCancellationRequested && current != token)));
+    }
+
+    [Fact]
     public async Task StopAsync_CancelsOwnedWorkAndWaitsForItsCleanup()
     {
         await using var service = new AgentBackgroundWorkService();

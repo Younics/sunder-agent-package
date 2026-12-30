@@ -15,6 +15,8 @@ internal sealed class OwnerStreamObserver
     private readonly Action<Exception, TimeSpan>? _retrying;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitter;
+    private readonly object _startupLock = new();
+    private Task? _startup;
     private int _isAvailable;
 
     internal OwnerStreamObserver(Action<Exception, TimeSpan>? retrying = null)
@@ -38,6 +40,33 @@ internal sealed class OwnerStreamObserver
     internal bool IsAvailable => Volatile.Read(ref _isAvailable) != 0;
 
     internal event Action<bool>? AvailabilityChanged;
+
+    internal Task Completion { get; private set; } = Task.CompletedTask;
+
+    // Register startup before yielding. Neither subscription nor shutdown may
+    // depend on a UI dispatcher that has already stopped processing callbacks.
+    internal Task InitializeAsync(PresentationTaskScope lifetime,
+        Func<Action, CancellationToken, Task> observeOnceAsync, CancellationToken cancellationToken,
+        bool reportUnhandledFailure = false)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_startupLock)
+        {
+            ObjectDisposedException.ThrowIf(lifetime.CancellationToken.IsCancellationRequested, this);
+            return _startup ??= lifetime.RunAsync(async _ =>
+            {
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                Task Observe(CancellationToken token) => RunAsync(observeOnceAsync, token);
+                Completion = reportUnhandledFailure ? lifetime.Track(Observe) : lifetime.RunAsync(Observe);
+            });
+        }
+    }
+
+    internal async ValueTask DrainAsync(PresentationTaskScope lifetime)
+    {
+        await lifetime.DisposeAsync().ConfigureAwait(false);
+        await Completion.ConfigureAwait(false);
+    }
 
     internal async Task RunAsync(
         Func<Action, CancellationToken, Task> observeOnceAsync,
@@ -65,16 +94,7 @@ internal sealed class OwnerStreamObserver
 
                 // Quit can close App admission well before this gateway is disposed.
                 // A replacement Runtime session cannot reopen this App activation.
-                if (failure is SunderRpcException
-                    {
-                        Error.Kind: SunderRpcErrorKind.Unavailable,
-                        Error.Code: "rpc.app.stopping",
-                        Error.DispatchState: SunderRpcDispatchState.NotDispatched,
-                        Error.RetrySafety: SunderRpcRetrySafety.Unsafe
-                    })
-                {
-                    return;
-                }
+                if (failure is SunderRpcException { IsAppStopping: true }) return;
 
                 var retryDelay = CalculateRetryDelay(consecutiveFailures++, _nextJitter());
                 try

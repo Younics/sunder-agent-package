@@ -4,6 +4,7 @@ using System.Text.Json;
 using Sunder.Package.Agent.Shared.Importing;
 using Sunder.Package.Agent.Skills.Runtime;
 using Sunder.Sdk.Abstractions;
+using static Sunder.Package.Agent.AgentServiceExceptionPolicy;
 
 namespace Sunder.Package.Agent.Skills.Services;
 
@@ -570,11 +571,4 @@ internal static class SkillImportFileSystem
         }
     }
 
-    private static bool IsFatal(Exception exception)
-        => exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or System.Runtime.InteropServices.SEHException
-           || exception is AggregateException aggregate && aggregate.InnerExceptions.Any(IsFatal)
-           || exception.InnerException is { } inner && IsFatal(inner);
 }
