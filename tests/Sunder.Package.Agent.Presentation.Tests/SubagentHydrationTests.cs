@@ -94,12 +94,8 @@ public sealed class SubagentHydrationTests
                 model.CreateWorkspaceSubagentCommand, model.CreateSubagentCommand, canCreateHere: true);
             window.Width = 486;
             await Layout();
-            model.ToggleWorkspaceCommand.Execute(null);
-            Assert.False(localList.IsVisible);
-            model.ToggleWorkspaceCommand.Execute(null);
-            model.ToggleGlobalCommand.Execute(null);
-            Assert.False(globalList.IsVisible);
-            model.ToggleGlobalCommand.Execute(null);
+            RenderedWorkspaceFixture.CheckGroupToggle(window, "Workspace", model.ToggleWorkspaceCommand, localList, globalList);
+            RenderedWorkspaceFixture.CheckGroupToggle(window, "Global", model.ToggleGlobalCommand, globalList, localList);
             model.ActivateSubagent(initial);
             await Ready();
             Assert.False(model.IsDirty);

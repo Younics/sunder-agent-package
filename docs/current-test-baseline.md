@@ -308,6 +308,11 @@ The private `subagents.owner` service adds `editor` and `change-workspace`.
 creation scope or an exact record identity and expected digest for saving,
 deletion or the legacy approval operation. Both operations declare
 `subagents.owner.operation-failed`. The public delegation contracts stay unchanged.
+The first `changes` subscription for a new presentation uses `9007199254740991`,
+the largest RPC-safe integer, to start at the current revision. The Worker registers the live reader and
+captures that revision together. The editor and Subsessions then read their
+full snapshots. A late connection invalidates any data read during the timeout.
+Reconnects request replay from the last processed revision, including zero.
 
 The private Agent workspace command now carries a nullable `selectedProfileId`.
 Creating a workspace binds its first session to that profile only if it is still

@@ -19,8 +19,8 @@ public sealed partial class AgentProfilesViewModel
     public bool ShowWorkspaceWarning => WorkspaceWarning is not null;
     public bool ShowWorkspaceAgents => HasWorkspaceAgents && _workspaceOpen;
     public bool ShowGlobalAgents => !HasWorkspaceAgents || _globalOpen;
-    public string WorkspaceHeading => $"{(_workspaceOpen ? "▾" : "▸")}   Workspace   {WorkspaceAgents.Count}";
-    public string GlobalHeading => $"{(_globalOpen ? "▾" : "▸")}   Global   {GlobalAgents.Count}";
+    public string WorkspaceHeading => $"Workspace ({WorkspaceAgents.Count})";
+    public string GlobalHeading => $"Global ({GlobalAgents.Count})";
     public bool IsWorkspaceAgent => WorkspaceProfileId.IsScoped(SelectedProfile?.ProfileId);
     public bool HasFileConflict => SelectedProfile is { } profile && IsWorkspaceAgent
         && _drafts.TryGetValue(profile.ProfileId, out var draft)
@@ -63,7 +63,6 @@ public sealed partial class AgentProfilesViewModel
     private void ToggleWorkspace()
     {
         _workspaceOpen = !_workspaceOpen;
-        OnPropertyChanged(nameof(WorkspaceHeading));
         OnPropertyChanged(nameof(ShowWorkspaceAgents));
     }
 
@@ -71,7 +70,6 @@ public sealed partial class AgentProfilesViewModel
     private void ToggleGlobal()
     {
         _globalOpen = !_globalOpen;
-        OnPropertyChanged(nameof(GlobalHeading));
         OnPropertyChanged(nameof(ShowGlobalAgents));
     }
 

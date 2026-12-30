@@ -108,6 +108,15 @@ public sealed class SubagentsManagementSourceMigrationTests
         for (var index = 0; index < 300; index++) domain.NotifySubagentsImported();
         await using (var expired = client.ChangesAsync(0).GetAsyncEnumerator())
             Assert.Equal(management.Changes.Revision, (await Next(expired, AppSubagentChangeKind.ResnapshotRequired)).Revision);
+        await using (var fresh = client.ChangesAsync(AppSubagentChanged.StartAtCurrentRevision).GetAsyncEnumerator())
+        {
+            var connected = await Next(fresh, AppSubagentChangeKind.Connected, maximum: 1);
+            Assert.Equal(management.Changes.Revision, connected.Revision);
+            domain.NotifySubagentsImported();
+            var live = await Next(fresh, AppSubagentChangeKind.Subagents, maximum: 1);
+            Assert.Equal(connected.Revision + 1, live.Revision);
+            Assert.Equal(connected.RuntimeInstanceId, live.RuntimeInstanceId);
+        }
         await using (var overflow = client.ChangesAsync(management.Changes.Revision).GetAsyncEnumerator())
         {
             _ = await Next(overflow, AppSubagentChangeKind.Connected);

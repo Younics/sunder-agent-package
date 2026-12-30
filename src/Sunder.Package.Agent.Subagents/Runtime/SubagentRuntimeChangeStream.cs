@@ -66,7 +66,10 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
             var revision = Revision;
             subscribedRevision = revision;
             var oldest = _replay.Count == 0 ? revision + 1 : _replay.Peek().Revision;
-            if (afterRevision > revision || afterRevision < oldest - 1) { replay = []; reset = CreateResnapshot(revision); }
+            // Register the live reader under the same lock as the revision in
+            // Connected. The first snapshot covers everything up to this point.
+            if (afterRevision == SubagentChanged.StartAtCurrentRevision) replay = [];
+            else if (afterRevision > revision || afterRevision < oldest - 1) { replay = []; reset = CreateResnapshot(revision); }
             else replay = _replay.Where(change => change.Revision > afterRevision).ToArray();
             _subscribers[id] = subscriber;
         }

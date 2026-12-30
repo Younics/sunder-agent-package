@@ -19,8 +19,8 @@ public sealed partial class SubagentsViewModel
     public bool ShowWorkspaceWarning => WorkspaceWarning is not null;
     public bool ShowWorkspaceSubagents => HasWorkspaceSubagents && _workspaceOpen;
     public bool ShowGlobalSubagents => !HasWorkspaceSubagents || _globalOpen;
-    public string WorkspaceHeading => $"{(_workspaceOpen ? "▾" : "▸")}   Workspace   {WorkspaceSubagents.Count}";
-    public string GlobalHeading => $"{(_globalOpen ? "▾" : "▸")}   Global   {GlobalSubagents.Count}";
+    public string WorkspaceHeading => $"Workspace ({WorkspaceSubagents.Count})";
+    public string GlobalHeading => $"Global ({GlobalSubagents.Count})";
     public bool IsWorkspaceSubagent => SelectedSubagent?.WorkspaceDigest is not null;
     public bool HasFileConflict => SelectedSubagent is { WorkspaceDigest: { } digest } subagent
         && _drafts.TryGetValue(subagent.SubagentId, out var draft) && draft.SourceRevision != digest;
@@ -62,7 +62,6 @@ public sealed partial class SubagentsViewModel
     private void ToggleWorkspace()
     {
         _workspaceOpen = !_workspaceOpen;
-        OnPropertyChanged(nameof(WorkspaceHeading));
         OnPropertyChanged(nameof(ShowWorkspaceSubagents));
     }
 
@@ -70,7 +69,6 @@ public sealed partial class SubagentsViewModel
     private void ToggleGlobal()
     {
         _globalOpen = !_globalOpen;
-        OnPropertyChanged(nameof(GlobalHeading));
         OnPropertyChanged(nameof(ShowGlobalSubagents));
     }
 

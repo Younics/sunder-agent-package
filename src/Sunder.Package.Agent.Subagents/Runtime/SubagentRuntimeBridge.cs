@@ -322,9 +322,11 @@ internal sealed partial class SubagentAppRuntimeGateway :
         CancellationToken cancellationToken)
     {
         var connected = false;
-        await foreach (var content in _client.ChangesAsync(
-                           Interlocked.Read(ref _changeRevision),
-                           cancellationToken))
+        // Only a new presentation still waiting for its initial reads can
+        // start at the current revision. Retries always use the last cursor.
+        var fresh = !_observer.InitialObservationCompleted;
+        var cursor = fresh ? SubagentChanged.StartAtCurrentRevision : Interlocked.Read(ref _changeRevision);
+        await foreach (var content in _client.ChangesAsync(cursor, cancellationToken))
         {
             var change = await SubagentProjectionContent.ReadAsync<SubagentChanged>(ValueTask.FromResult(content), cancellationToken).ConfigureAwait(false);
             if (!connected)
@@ -339,6 +341,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 Interlocked.Exchange(ref _changeRevision, change.Revision);
                 var replaced = previousInstanceId is not null
                     && !string.Equals(previousInstanceId, change.RuntimeInstanceId, StringComparison.Ordinal);
+                if (fresh && !_observer.InitialObservationCompleted) InvalidateRuntimeSnapshot();
                 // If the first read already ran after a timeout or a failed connection,
                 // even an empty replay must reconcile it with the newly observed Runtime.
                 var late = !_initialReplayComplete && !_observer.TryCompleteInitialObservation();
@@ -346,6 +349,9 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 if (replaced || late)
                 {
                     RequireResnapshot();
+                    // A timed-out editor may already have loaded providers
+                    // before this live subscription was installed.
+                    if (fresh) Dispatch(CatalogChanged);
                 }
                 continue;
             }

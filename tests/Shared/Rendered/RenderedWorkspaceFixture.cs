@@ -15,6 +15,23 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 internal static class RenderedWorkspaceFixture
 {
+    internal static void CheckGroupToggle(Window window, string label, ICommand toggle, ListBox list, ListBox other)
+    {
+        var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => b.Command == toggle);
+        Assert.Equal($"{label} ({list.ItemCount})", Assert.Single(button.GetVisualDescendants().OfType<TextBlock>()).Text);
+        var chevron = Assert.Single(button.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>());
+        Assert.True(chevron.IsEffectivelyVisible && chevron.Stroke is not null);
+        var expanded = Assert.IsAssignableFrom<Avalonia.Media.Geometry>(chevron.Data);
+        toggle.Execute(null);
+        Assert.False(list.IsVisible);
+        Assert.True(other.IsVisible);
+        Assert.NotNull(chevron.Data);
+        Assert.NotSame(expanded, chevron.Data);
+        toggle.Execute(null);
+        Assert.True(list.IsVisible);
+        Assert.Same(expanded, chevron.Data);
+    }
+
     internal static async Task CheckCreationMenuAsync(Window window, string kind, Button refresh,
         ICommand workspace, ICommand global, bool canCreateHere, bool createHere = false)
     {

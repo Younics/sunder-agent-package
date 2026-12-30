@@ -149,16 +149,6 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
     </Style>
 
-    <Style Selector="Button.subagent-group">
-      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
-      <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Left" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="3,6,0,9" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-
     <Style Selector="Border.subagent-card">
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Popover}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
@@ -264,12 +254,12 @@
               <StackPanel>
                 <TextBlock Classes="subagent-status-message" Text="{Binding WorkspaceWarning}"
                            IsVisible="{Binding ShowWorkspaceWarning}" Margin="0,0,0,8" />
-                <Button Classes="subagent-group" Content="{Binding WorkspaceHeading}"
+                <Button Classes="agent-group" Classes.expanded="{Binding ShowWorkspaceSubagents}" Content="{Binding WorkspaceHeading}"
                         Command="{Binding ToggleWorkspaceCommand}" IsVisible="{Binding HasWorkspaceSubagents}" />
                 <ListBox x:Name="WorkspaceSubagentList" Classes="subagent-list" IsEnabled="{Binding CanNavigateSubagents}"
                          ItemsSource="{Binding WorkspaceSubagents}" IsVisible="{Binding ShowWorkspaceSubagents}"
                          SelectedItem="{Binding SelectedLocal, Mode=TwoWay}" ItemTemplate="{StaticResource SubagentListItem}" />
-                <Button Classes="subagent-group" Content="{Binding GlobalHeading}"
+                <Button Classes="agent-group" Classes.expanded="{Binding ShowGlobalSubagents}" Content="{Binding GlobalHeading}"
                         Command="{Binding ToggleGlobalCommand}" IsVisible="{Binding HasWorkspaceSubagents}" />
                 <ListBox x:Name="GlobalSubagentList" Classes="subagent-list" IsEnabled="{Binding CanNavigateSubagents}"
                          ItemsSource="{Binding GlobalSubagents}" IsVisible="{Binding ShowGlobalSubagents}"

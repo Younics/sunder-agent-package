@@ -162,4 +162,9 @@ internal sealed record SubagentChanged(
     string? ProfileId = null,
     string? RuntimeInstanceId = null,
     AgentRunActivityUpdate? Activity = null,
-    AgentTranscriptActivityGroup? ActivityGroup = null);
+    AgentTranscriptActivityGroup? ActivityGroup = null)
+{
+    // Reserve the largest RPC-safe integer for a view taking its first
+    // snapshot after Connected. Zero is a real cursor, including on reconnect.
+    internal const long StartAtCurrentRevision = 9_007_199_254_740_991;
+}

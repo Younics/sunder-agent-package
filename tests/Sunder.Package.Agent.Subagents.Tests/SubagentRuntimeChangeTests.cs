@@ -110,6 +110,20 @@ public sealed class SubagentRuntimeChangeTests
 
         state.ResetCatalogReplay();
         await WaitUntilAsync(() => stream.Revision >= 3);
+        // A new view takes a full snapshot after the subscription is registered.
+        // A returning view still needs the backlog, including revision zero.
+        await using var fresh = stream.SubscribeAsync(SubagentChanged.StartAtCurrentRevision, stop.Token).GetAsyncEnumerator();
+        Assert.True(await fresh.MoveNextAsync());
+        var connected = fresh.Current;
+        Assert.Equal(SubagentChangeKind.Connected, connected.Kind);
+        Assert.InRange(connected.Revision, 3, stream.Revision);
+        service.NotifySubagentsImported();
+        var live = await ReadUntilAsync(fresh, item => item.Kind == SubagentChangeKind.Subagents);
+        Assert.True(live.Revision > connected.Revision);
+        Assert.Equal(connected.RuntimeInstanceId, live.RuntimeInstanceId);
+        await using var fromZero = stream.SubscribeAsync(0, stop.Token).GetAsyncEnumerator();
+        Assert.True(await fromZero.MoveNextAsync());
+        Assert.Equal((SubagentChangeKind.Catalog, 1L), (fromZero.Current.Kind, fromZero.Current.Revision));
         await using var resumed = stream.SubscribeAsync(1, stop.Token).GetAsyncEnumerator();
         foreach (var revision in new[] { 2L, 3L })
         {
@@ -310,7 +324,9 @@ public sealed class SubagentRuntimeChangeTests
         var client = new InitialResetClient(replay, empty: !replay);
         await using var gateway = new SubagentAppRuntimeGateway(client);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var providersChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         gateway.ResnapshotRequired += () => changed.TrySetResult();
+        gateway.CatalogChanged += () => providersChanged.TrySetResult();
 
         await gateway.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(gateway.IsOwnerStreamAvailable);
@@ -324,6 +340,7 @@ public sealed class SubagentRuntimeChangeTests
             client.Connect.TrySetResult();
         }
         await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await providersChanged.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.True(gateway.IsOwnerStreamAvailable);
         await gateway.ListSessionsAsync();
         Assert.Equal(2, client.SessionReads);
@@ -344,7 +361,7 @@ public sealed class SubagentRuntimeChangeTests
         await client.SecondSubscriptionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await resnapshot.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
-        Assert.Equal([0, 6], client.AfterRevisions.ToArray());
+        Assert.Equal([SubagentChanged.StartAtCurrentRevision, 6], client.AfterRevisions.ToArray());
     }
 
     [Fact]
@@ -361,7 +378,7 @@ public sealed class SubagentRuntimeChangeTests
         await resnapshot.Task.WaitAsync(TimeSpan.FromSeconds(3));
         await turnChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal([0, 65], client.AfterRevisions.ToArray());
+        Assert.Equal([SubagentChanged.StartAtCurrentRevision, 65], client.AfterRevisions.ToArray());
     }
 
     [Fact]
@@ -377,7 +394,7 @@ public sealed class SubagentRuntimeChangeTests
         await gateway.InitializeAsync();
         await catalogChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal([0, 1], client.AfterRevisions.ToArray());
+        Assert.Equal([SubagentChanged.StartAtCurrentRevision, 1], client.AfterRevisions.ToArray());
         Assert.Equal("provider.replayed", Assert.Single(
             await gateway.ListChatProvidersAsync()).ProviderId);
     }
@@ -396,7 +413,7 @@ public sealed class SubagentRuntimeChangeTests
         await client.SecondSubscriptionStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
         await WaitUntilAsync(() => viewModel.IsRuntimeAvailable);
 
-        Assert.Equal([0, 0], client.AfterRevisions.ToArray());
+        Assert.Equal([SubagentChanged.StartAtCurrentRevision, 0], client.AfterRevisions.ToArray());
         Assert.True(gateway.IsOwnerStreamAvailable);
     }
 

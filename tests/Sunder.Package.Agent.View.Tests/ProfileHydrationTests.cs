@@ -86,12 +86,9 @@ public sealed class ProfileHydrationTests
                 model.CreateWorkspaceProfileCommand, model.CreateProfileCommand, canCreateHere: true);
             window.Width = 486;
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
-            model.ToggleWorkspaceCommand.Execute(null);
-            Assert.False(local.IsVisible);
-            Assert.True(global.IsVisible);
-            model.ToggleWorkspaceCommand.Execute(null);
+            RenderedWorkspaceFixture.CheckGroupToggle(window, "Workspace", model.ToggleWorkspaceCommand, local, global);
+            RenderedWorkspaceFixture.CheckGroupToggle(window, "Global", model.ToggleGlobalCommand, global, local);
             model.ToggleGlobalCommand.Execute(null);
-            Assert.False(global.IsVisible);
             model.ActivateProfile(model.WorkspaceAgents.Single(p => p.DisplayName == "Reviewer"));
             await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);

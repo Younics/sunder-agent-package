@@ -141,15 +141,6 @@
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
     </Style>
-    <Style Selector="Button.profile-group">
-      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
-      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
-      <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Left" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="3,6,0,9" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
 
     <Style Selector="ListBox.profile-list ListBoxItem">
       <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Base}" />
@@ -286,12 +277,12 @@
               <StackPanel>
                 <TextBlock Classes="profile-status-message" Text="{Binding WorkspaceWarning}"
                            IsVisible="{Binding ShowWorkspaceWarning}" Margin="0,0,0,8" />
-                <Button Classes="profile-group" Content="{Binding WorkspaceHeading}"
+                <Button Classes="agent-group" Classes.expanded="{Binding ShowWorkspaceAgents}" Content="{Binding WorkspaceHeading}"
                         Command="{Binding ToggleWorkspaceCommand}" IsVisible="{Binding HasWorkspaceAgents}" />
                 <ListBox x:Name="WorkspaceAgentList" Classes="profile-list" IsEnabled="{Binding CanNavigateProfiles}"
                          ItemsSource="{Binding WorkspaceAgents}" IsVisible="{Binding ShowWorkspaceAgents}"
                          SelectedItem="{Binding SelectedLocal, Mode=TwoWay}" ItemTemplate="{StaticResource AgentListItem}" />
-                <Button Classes="profile-group" Content="{Binding GlobalHeading}"
+                <Button Classes="agent-group" Classes.expanded="{Binding ShowGlobalAgents}" Content="{Binding GlobalHeading}"
                         Command="{Binding ToggleGlobalCommand}" IsVisible="{Binding HasWorkspaceAgents}" />
                 <ListBox x:Name="GlobalAgentList" Classes="profile-list" IsEnabled="{Binding CanNavigateProfiles}"
                          ItemsSource="{Binding GlobalAgents}" IsVisible="{Binding ShowGlobalAgents}"
