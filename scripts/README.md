@@ -194,10 +194,11 @@ dependencies and artifacts remain prohibited; no remote absence audit is used.
 
 After updating the public Sunder package versions in `Directory.Packages.props`,
 keep the `Sunder.Package.Build` pin in `global.json` in sync. From the repository
-root, run `bash scripts/dev/refresh-release-locks.sh` to restore the Release
-solution and standalone native qualification project from NuGet.org using
-`NuGet.Config`. The refresh leaves RPC contract selections alone. Review the
-NuGet locks before release qualification.
+root, run `bash scripts/dev/refresh-release-locks.sh` with the pinned SDK and
+`wasm-tools`. It refreshes the Release solution, native qualification project
+and Browser dependency locks from NuGet.org using `NuGet.Config`. The refresh
+leaves RPC contract selections alone. Review the NuGet locks before release
+qualification.
 
 ### Current contract records
 
