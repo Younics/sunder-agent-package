@@ -13,7 +13,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Null(assembly.GetType("Sunder.Package.Agent.Contracts.Models.AgentRuntimeTool"));
         Assert.Null(assembly.GetType("Sunder.Package.Agent.Contracts.Contracts.IAgentObservedToolExecution"));
         Assert.Same(assembly, assembly.GetType(ImportedServices + "CYounics_Ai_Agent_Tool_Execution_Observed.IToolExecutionObservedService", true)!.Assembly);
-        if (app) AssertImportedRoleModel(assembly, "AgentModelDescriptor");
+        Assert.Null(assembly.GetType(ImportedModels + "AgentModelDescriptor"));
+        if (app) AssertImportedRoleModel(assembly, "AgentWorkspaceRecord");
         if (!app)
         {
             AssertImportedRoleModel(assembly, "AgentProfileRecord");

@@ -22,7 +22,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="BehaviorLoopId">The behavior-loop selection captured for the session, if one was assigned.</param>
 /// <param name="AgentKind">An optional extension-defined discriminator such as <c>agent</c> or <c>subagent</c>.</param>
 /// <param name="WorkspaceId">The assigned workspace identifier, or <see langword="null"/> only for legacy or incomplete records.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentSessionRecord(
     Guid SessionId,
     string Title,

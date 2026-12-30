@@ -39,7 +39,7 @@ public sealed class BuilderDevelopmentServiceTests : IDisposable
         var failure = failRelease ? new IOException("Unable to release stream.") : null;
         var source = new CancelDuringRead(caller, failure);
         await using var content = SunderContent.FromStream(source, length: 1);
-        var read = BuilderContent.ReadVerifiedBytesAsync(content, 1, "Invalid content.", caller.Token).AsTask();
+        var read = content.ReadAllBytesAsync(1, cancellationToken: caller.Token).AsTask();
         if (failure is null)
         {
             var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);

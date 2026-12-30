@@ -8,6 +8,50 @@ internal sealed class AgentDispatcherSignal : IDisposable
     private readonly SemaphoreSlim _pending = new(0, 1);
     private readonly TimeProvider _clock;
     private long _lastActivity;
+    private Task _drain = Task.CompletedTask;
+
+    // Called under the owning dispatcher's gate. A cancelled stop waiter must
+    // leave a drain that disposal and a second stop can still join.
+    internal bool IsDraining => !_drain.IsCompleted;
+
+    internal Task StopAsync(ref AgentRuntimeWorkerCancellation? lifetime, ref Task? worker,
+        CancellationToken cancellationToken, Func<Task>? drainActive = null)
+    {
+        if (lifetime is not null)
+        {
+            _drain = DrainAsync(lifetime, worker!, drainActive);
+            lifetime = null;
+            worker = null;
+        }
+        return _drain.WaitAsync(cancellationToken);
+    }
+
+    private async Task DrainAsync(AgentRuntimeWorkerCancellation lifetime, Task worker, Func<Task>? drainActive)
+    {
+        using (lifetime)
+        {
+            var cancellation = lifetime.CancelAsync();
+            Wake();
+            // Leave the gate before waiting for callbacks or enumerating runs.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            try
+            {
+                await Task.WhenAll(cancellation, worker).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (worker.IsCanceled && !cancellation.IsFaulted)
+            {
+            }
+            finally
+            {
+                if (drainActive is not null)
+                {
+                    var active = drainActive();
+                    try { await active.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (active.IsCanceled) { }
+                }
+            }
+        }
+    }
 
     internal AgentDispatcherSignal(TimeProvider? clock = null)
     {

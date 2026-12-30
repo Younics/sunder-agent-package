@@ -60,6 +60,33 @@ public sealed partial class AgentMcpSettingsViewModel
         return bytes[..length];
     }
 
+    private void RefreshSelectedDocument(McpServerRow selected)
+    {
+        var sameServer = string.Equals(LoadedDocument?.Server.ServerId, selected.ServerId, StringComparison.OrdinalIgnoreCase);
+        if (!sameServer && !_suppressDocumentLoad)
+        {
+            IsConfigurationExpanded = false;
+            ApplyEditorDocument(selected.Server.Name, string.Empty, null);
+        }
+        if (!SameCatalogVersion(LoadedDocument?.Server, selected.Server)) RefreshConnectionStatus(null);
+        UpdateSelectedStatus();
+        if (IsRuntimeAvailable) RefreshConnectionStatus(selected.Server);
+        if (_suppressDocumentLoad)
+        {
+            var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
+            _listDetail.TrySetDetailReady(ticket);
+            _currentDocumentLoad = Task.CompletedTask;
+        }
+        else if (IsHostManaged || !sameServer || !HasUnsavedChanges)
+        {
+            _currentDocumentLoad = LoadSelectedServerAsync(selected.Server, _lifetimeCancellation.Token);
+        }
+        else if (IsPaired && !SameCatalogVersion(LoadedDocument?.Server, selected.Server) && PendingSubmission is null)
+        {
+            PresentNotice("This draft changed on another device. Copy your edits and reopen the server.", McpStatusKind.Warning);
+        }
+    }
+
     private Task LoadSelectedServerAsync(
         ConfiguredMcpServerRecord server,
         CancellationToken cancellationToken)

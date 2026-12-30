@@ -6,7 +6,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ProviderId">The stable, case-insensitive identifier persisted in model bindings.</param>
 /// <param name="DisplayName">The provider name shown to users.</param>
 /// <param name="SupportedAuthModes">The authentication flows the provider can use; this list contains no credential material.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentEmbeddingProviderDescriptor(
     string ProviderId,
     string DisplayName,

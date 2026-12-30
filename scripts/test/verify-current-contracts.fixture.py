@@ -98,8 +98,8 @@ class CurrentContractsTests(unittest.TestCase):
         self.assertEqual({("runtime", "younics.ai.agent.execution.target"): (False, ["discover"])}, verifier.uses(web, self.expected))
         maker = next(p for p in self.expected["packages"] if p["key"] == "agent-builder")
         maker_policies = verifier.uses(maker, self.expected)
-        self.assertEqual(20, sum(role == "runtime" for role, _ in maker_policies))
-        self.assertFalse(any(required for (role, _), (required, _) in maker_policies.items() if role == "runtime"))
+        self.assertEqual({("runtime", "younics.ai.agent.execution.target"): (False, ["discover", "invoke"])},
+                         {key: policy for key, policy in maker_policies.items() if key[0] == "runtime"})
         self.assertEqual({("app", "younics.sunder.package.maker.runtime"): (True, ["discover", "invoke"])},
                          {key: policy for key, policy in maker_policies.items() if key[0] == "app"})
 
@@ -154,16 +154,16 @@ class CurrentContractsTests(unittest.TestCase):
                                             contractVersion=verifier.contract_version(contracts[cid], self.expected), abiSha256="b" * 64)
                                        for (role, cid), (required, actions) in policies.items()],
                         dependsOn=[dict(packageId=verifier.AGENT, versionRange=">=2.0.0 <3.0.0", presence="optional")],
-                        packageApiImports=[dict(packageId=verifier.AGENT, presence="optional",
-                                                bundleRefs=[dict(contractId=cid) for cid in sorted(ids) if contracts[cid]["exposure"] == "public"],
-                                                useRefs=[dict(role="runtime", contractId=cid) for cid in sorted(ids) if contracts[cid]["exposure"] == "public"])],
+                        packageApiImports=[dict(packageId=verifier.AGENT, presence="optional", selection="contracts",
+                                                bundleRefs=[dict(contractId=cid) for cid in package["selectedContracts"]],
+                                                useRefs=[dict(role="runtime", contractId=cid) for cid in package["selectedContracts"]])],
                         providerImports=[dict(packageId=verifier.AGENT, contractId=cid, presence="optional") for cid in package["providers"].values() if contracts[cid]["exposure"] == "public"],
                         manifestVersion=2, targets=[
-                            dict(role="app", rid="osx-arm64", kind="avalonia", sdkVersion="1.3.0",
+                            dict(role="app", rid="osx-arm64", kind="avalonia", sdkVersion="1.4.0",
                                  requiredHostCapabilities=["rpc.v1", "rpc.consumer-requirements.v1"]),
                             dict(role="runtime", rid="osx-arm64", kind="worker",
                                  requiredHostCapabilities=self.inventory["capabilities"][package["packageId"]]),
-                            dict(role="app", rid="browser-wasm", kind="browser", sdkVersion="1.3.0", entryPoint="index.html",
+                            dict(role="app", rid="browser-wasm", kind="browser", sdkVersion="1.4.0", entryPoint="index.html",
                                  views=[dict(viewId=package["packageId"] + ".projects", displayName="Projects",
                                              route="/" + package["packageId"] + ".projects", defaultPlacement="middle", showInHotbar=True)],
                                  browserAccess=dict(rpcMethods=[], settings=[]),
@@ -174,7 +174,10 @@ class CurrentContractsTests(unittest.TestCase):
                        lambda m: m["targets"][-1].update(targetFramework="net11.0"),
                        lambda m: m["targets"][-1]["requiredHostCapabilities"].append("worker-protocol.v2"),
                        lambda m: m["targets"][0]["requiredHostCapabilities"].remove("rpc.consumer-requirements.v1"),
-                       lambda m: m["targets"][1].update(browserAccess={})):
+                       lambda m: m["targets"][1].update(browserAccess={}),
+                       lambda m: m["targets"][0]["requiredHostCapabilities"].append("package-api.selection.v1"),
+                       lambda m: m["packageApiImports"][0].pop("selection"),
+                       lambda m: m["packageApiImports"][0]["useRefs"].append(dict(role="runtime", contractId="younics.ai.agent.tool.source"))):
             bad = copy.deepcopy(manifest)
             change(bad)
             with self.assertRaises(ValueError): verifier.verify_manifest(bad, package, self.expected, self.inventory)

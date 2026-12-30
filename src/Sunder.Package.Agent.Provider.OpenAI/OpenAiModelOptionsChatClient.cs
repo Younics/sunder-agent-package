@@ -186,25 +186,7 @@ internal sealed class OpenAiModelOptionsChatClient(IChatClient inner, AgentChatC
     }
 
     private static void ThrowTerminalFailure(params string?[] details)
-    {
-        var diagnostic = string.Join(": ", details.Where(detail => !string.IsNullOrWhiteSpace(detail)));
-        if (OpenAiExceptionMapper.TryMapContextWindowExceeded(
-                new InvalidOperationException(diagnostic),
-                out var providerException))
-        {
-            throw providerException;
-        }
-
-        throw new AgentChatProviderException(
-            string.IsNullOrWhiteSpace(diagnostic)
-                ? "OpenAI returned a terminal error response."
-                : $"OpenAI returned a terminal error response: {diagnostic}",
-            $"### OpenAI request failed\n\n{diagnostic}",
-            "openai-response-failed")
-        {
-            FailureKind = AgentProviderFailureClassifier.Classify(diagnostic),
-        };
-    }
+        => throw OpenAiExceptionMapper.MapResponse(details);
 
     private ChatOptions? PrepareOptions(ChatOptions? options)
     {

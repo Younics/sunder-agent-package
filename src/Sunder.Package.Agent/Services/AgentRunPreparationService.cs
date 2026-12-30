@@ -70,7 +70,19 @@ internal sealed class AgentRunPreparationService(
         }
 
         session = SynchronizeSessionProfile(session, profile);
-        var providerSelection = await _providerResolver.ResolveChatProviderAsync(profile, cancellationToken).ConfigureAwait(false);
+        AgentRunProviderSelection providerSelection;
+        try
+        {
+            providerSelection = await _providerResolver.ResolveChatProviderAsync(profile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SunderRpcException error) when (error.IsHandlerFailure)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var message = $"Could not check the chat provider for {profile.DisplayName}. Try again in a moment.";
+            _runEventLogger.LogRunEvent(PackageLogLevel.Error, session.SessionId, reservedRun.Key.RunId,
+                reservedRun.Key.RunRevision, "provider.discovery.failed", message, ElapsedMilliseconds(reservedRun), exception: error);
+            return Failed(message);
+        }
         if (reservedRun.Status != AgentDurableRunStatus.AnswerReady)
             LogRunStarted(reservedRun, profile, workspace, providerSelection.ChatBinding);
         if (!providerSelection.IsAvailable

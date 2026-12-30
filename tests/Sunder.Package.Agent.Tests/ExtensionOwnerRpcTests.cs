@@ -120,9 +120,8 @@ public sealed class ExtensionOwnerRpcTests
         var connected = await MoveToSubagentChangeAsync(subscription, AppSubagentChangeKind.Connected);
         Assert.Equal(startup.Revision, connected.Revision);
         Assert.Equal(startup.RuntimeInstanceId, connected.RuntimeInstanceId);
-        var authorityFailure = new SunderRpcException(
-            new SunderRpcError(errorKind, errorCode, "Authenticated Host retirement."),
-            hostAuthenticated: true);
+        var authorityFailure = TestSupport.TestRpcInvocation.HostError(
+            new SunderRpcError(errorKind, errorCode, "Authenticated Host retirement."));
         boundary.State.FailNextResponseContentRegistration(authorityFailure);
 
         boundary.Service.NotifySubagentsImported();
@@ -144,12 +143,11 @@ public sealed class ExtensionOwnerRpcTests
         {
             boundary.Service.NotifySubagentsImported();
         }
-        var authorityFailure = new SunderRpcException(
+        var authorityFailure = TestSupport.TestRpcInvocation.HostError(
             new SunderRpcError(
                 SunderRpcErrorKind.Unavailable,
                 "rpc.content.authority-revoked",
-                "The invocation content authority retired."),
-            hostAuthenticated: true);
+                "The invocation content authority retired."));
         boundary.State.FailNextResponseContentRegistration(authorityFailure);
 
         await using (var stale = boundary.Client.ChangesAsync(0).GetAsyncEnumerator())
@@ -165,7 +163,7 @@ public sealed class ExtensionOwnerRpcTests
     }
 
     [Fact]
-    public async Task SubagentsOwnerRpc_OtherContentRegistrationFailuresStillProviderFault()
+    public async Task SubagentsOwnerRpc_OtherContentRegistrationFailuresEndOnlyTheStream()
     {
         const string canary = "subagents-content-registration-secret-canary";
         using var boundary = new SubagentOwnerBoundary();
@@ -176,8 +174,10 @@ public sealed class ExtensionOwnerRpcTests
         var exception = await Assert.ThrowsAsync<SunderRpcException>(async () =>
             _ = await subscription.MoveNextAsync());
 
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, exception.Error.Kind);
-        Assert.Equal("rpc.provider.handler-fault", exception.Error.Code);
+        Assert.True(exception.IsHandlerFailure);
+        Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, exception.Error.DispatchState);
+        Assert.Equal(SunderRpcRetrySafety.Unsafe, exception.Error.RetrySafety);
+        Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(exception));
         Assert.DoesNotContain(canary, exception.Error.Message, StringComparison.Ordinal);
         Assert.Empty((await ReadSubagentProjectionAsync(boundary.Client.ManagementAsync())).Subagents ?? []);
     }

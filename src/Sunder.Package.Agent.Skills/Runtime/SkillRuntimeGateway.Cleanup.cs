@@ -5,7 +5,6 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
 
-#if SUNDER_SKILLS_WORKER
 internal sealed partial class SkillRuntimeHandler
 {
     private const int MaximumOrphanedTransferCleanups = 64;
@@ -33,7 +32,7 @@ internal sealed partial class SkillRuntimeHandler
                 .Take(MaximumOrphanedTransferCleanups + 1)
                 .ToArray();
         }
-        catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+        catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
         {
             logger.LogWarning(
                 "Skill transfer staging orphan discovery failed ({ExceptionType}).",
@@ -84,7 +83,7 @@ internal sealed partial class SkillRuntimeHandler
                 }
                 return;
             }
-            catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+            catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
             {
                 if (attempt == 3)
                 {
@@ -143,7 +142,7 @@ internal sealed partial class SkillRuntimeHandler
                 await context.Storage.Files.DeleteAsync(path, CancellationToken.None).ConfigureAwait(false);
                 return;
             }
-            catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+            catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
             {
                 if (attempt == 3)
                 {
@@ -178,7 +177,7 @@ internal sealed partial class SkillRuntimeHandler
                 }
                 return;
             }
-            catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+            catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
             {
                 if (attempt == 3)
                 {
@@ -193,4 +192,3 @@ internal sealed partial class SkillRuntimeHandler
         }
     }
 }
-#endif

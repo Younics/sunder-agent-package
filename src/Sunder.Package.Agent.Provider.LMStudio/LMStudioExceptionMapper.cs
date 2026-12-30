@@ -10,25 +10,13 @@ internal static class LMStudioExceptionMapper
     {
         if (exception is AgentChatProviderException providerException)
         {
-            return providerException;
+            return AgentProviderFailureClassifier.Normalize(providerException);
         }
 
-        var detail = exception is ClientResultException { Status: > 0 } resultException
-            ? $"LM Studio returned HTTP {resultException.Status}: {exception.Message}"
-            : exception.Message;
-        return new AgentChatProviderException(
-            detail,
-            $"### LM Studio request failed\n\n{detail}",
-            "lmstudio-sdk-error",
-            exception)
-        {
-            FailureKind = IsContextWindowExceeded(exception)
-                ? AgentChatProviderFailureKind.ContextWindowExceeded
-                : AgentProviderFailureClassifier.Classify(ProviderErrorDiagnosticExtractor.Extract(detail),
-                    exception is ClientResultException { Status: > 0 } status ? status.Status : null),
-            StatusCode = exception is ClientResultException { Status: > 0 } http ? http.Status : null,
-            RetryAfterMilliseconds = ReadRetryAfter(exception),
-        };
+        int? status = exception is ClientResultException { Status: > 0 } result ? result.Status : null;
+        var kind = AgentProviderFailureClassifier.Classify(exception.Message, status, IsContextWindowExceeded(exception));
+        return ProviderStreamFailureClassifier.RequestFailure("LM Studio", "lmstudio-sdk-error",
+            kind, exception, status, ReadRetryAfter(exception));
     }
 
     private static long? ReadRetryAfter(Exception exception)
@@ -64,30 +52,14 @@ internal static class LMStudioExceptionMapper
             "lmstudio-incomplete-response");
 
     public static AgentChatProviderException ProviderTimeout(Exception exception)
-        => new(
-            "The LM Studio request timed out.",
-            "### LM Studio request timed out\n\nThe provider canceled the request before the caller requested cancellation.",
-            "lmstudio-timeout",
-            exception);
+        => ProviderStreamFailureClassifier.RequestFailure("LM Studio", "lmstudio-timeout",
+            AgentChatProviderFailureKind.Timeout, exception);
 
     private static bool IsContextWindowExceeded(Exception exception)
     {
-        for (var current = exception; current is not null; current = current.InnerException)
+        if (ProviderContextWindowFailureClassifier.IsLmStudio(exception)) return true;
+        foreach (var resultException in AgentProviderFailureClassifier.Causes(exception).OfType<ClientResultException>())
         {
-            if (ProviderContextWindowFailureClassifier.IsLmStudio(
-                    ProviderErrorDiagnosticExtractor.Extract(current.Message)))
-            {
-                return true;
-            }
-        }
-
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is not ClientResultException resultException)
-            {
-                continue;
-            }
-
             try
             {
                 if (ProviderContextWindowFailureClassifier.IsLmStudio(
@@ -105,5 +77,4 @@ internal static class LMStudioExceptionMapper
 
         return false;
     }
-
 }

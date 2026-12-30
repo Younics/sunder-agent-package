@@ -41,7 +41,7 @@ internal sealed class AgentToolBatchCoordinator(AgentBehaviorLoopHost host)
         }
         finally
         {
-            _host.ReleaseToolBatchState(toolCalls);
+            await _host.ReleaseToolBatchStateAsync(toolCalls).ConfigureAwait(false);
         }
     }
 

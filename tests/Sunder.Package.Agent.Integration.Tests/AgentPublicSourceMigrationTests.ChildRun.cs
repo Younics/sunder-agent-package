@@ -108,7 +108,9 @@ public sealed partial class AgentPublicSourceMigrationTests
         {
             probe.Failure = failure;
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.Run(request));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+            Assert.True(error.IsHandlerFailure);
+            Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, error.Error.DispatchState);
+            Assert.Equal(SunderRpcRetrySafety.Unsafe, error.Error.RetrySafety);
             Assert.DoesNotContain("private child", error.Message, StringComparison.Ordinal);
         }
         probe.Failure = null;

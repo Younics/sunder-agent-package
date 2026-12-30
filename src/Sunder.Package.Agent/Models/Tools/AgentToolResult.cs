@@ -20,7 +20,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ErrorCode">An optional stable machine-readable failure or runtime-control code.</param>
 /// <param name="BackendId">An optional non-secret identity for the concrete server or execution target used.</param>
 /// <param name="PresentationPayloadJson">Optional valid JSON reserved for UI presentation and not used as provider result content.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolResult(
     string ToolId,
     string Summary,

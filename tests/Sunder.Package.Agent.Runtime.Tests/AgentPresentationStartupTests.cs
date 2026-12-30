@@ -97,6 +97,33 @@ public sealed class AgentPresentationStartupTests
     }
 
     [Fact]
+    public async Task LateSettingsConnectionRefreshesTheReplacementOnce()
+    {
+        var client = new StartupClient { DelaySubscription = true };
+        var selection = new AgentChatSelectionStateService(client);
+        await using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
+        using var view = new AgentPermissionsViewModel(gateway, new InlineDispatcher(), selection: selection);
+        var navigation = view.PrepareNavigationAsync(new("settings:younics.ai.agent", new Dictionary<string, string?>()));
+        Assert.True(await navigation.AsTask().WaitAsync(TimeSpan.FromSeconds(6)));
+        Assert.True(view.CanEdit, view.StatusText);
+        Assert.True(view.IsUnrestrictedModeEnabled);
+        Assert.Equal(1, client.PreferenceReads);
+        Assert.Equal(1, client.PermissionReads);
+        view.IsSendOnEnterEnabled = true;
+
+        client.FinishReplay.SetResult();
+        await client.ChangeDelivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("new", gateway.ObservedRuntimeFor(selection));
+        Assert.Equal("replacement", selection.CurrentSelection?.WorkspaceId);
+        Assert.True(view.IsSendOnEnterEnabled);
+        Assert.False(view.IsUnrestrictedModeEnabled);
+        Assert.Equal(2, client.PreferenceReads);
+        Assert.Equal(2, client.PermissionReads);
+        Assert.Equal(0, client.DashboardReads);
+    }
+
+    [Fact]
     public async Task QueuedPreferenceReadRechecksTheSubscriptionAfterAnEarlierRead()
     {
         var client = new StartupClient { PauseFirstPreferenceRead = true };
@@ -191,14 +218,15 @@ public sealed class AgentPresentationStartupTests
         var selection = new AgentChatSelectionStateService(client);
         await using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
         using var view = new AgentPermissionsViewModel(gateway, new InlineDispatcher(), selection: selection);
+        Assert.Equal(0, client.Subscriptions);
+        var navigation = view.PrepareNavigationAsync(new("settings:younics.ai.agent", new Dictionary<string, string?>())).AsTask();
         await client.Replaying.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (resetRevision is null or 1)
         {
             Assert.Equal(0, client.PermissionReads);
             client.FinishReplay.SetResult();
         }
-        await view.PrepareNavigationAsync(new("settings:younics.ai.agent", new Dictionary<string, string?>()))
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(resetRevision == 50 ? 1 : 5));
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(resetRevision == 50 ? 1 : 5)));
         Assert.True(view.CanEdit, view.StatusText);
         Assert.False(view.IsSendOnEnterEnabled);
         Assert.Equal(0, client.DashboardReads);
@@ -219,13 +247,14 @@ public sealed class AgentPresentationStartupTests
             if (args.PropertyName == nameof(view.CanEdit) && view.CanEdit) editable.TrySetResult();
         };
         client.FinishReplay.SetResult();
+        Assert.Equal(0, client.Subscriptions);
+        var navigation = view.PrepareNavigationAsync(new("settings:younics.ai.agent", new Dictionary<string, string?>())).AsTask();
         await client.PermissionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await editable.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(view.IsUnrestrictedModeEnabled);
 
         client.ReleasePermission.SetResult();
-        await view.PrepareNavigationAsync(new("settings:younics.ai.agent", new Dictionary<string, string?>()))
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.False(view.IsUnrestrictedModeEnabled);
         Assert.Equal(0, client.DashboardReads);
         Assert.Equal(1, client.Subscriptions);
@@ -295,7 +324,8 @@ public sealed class AgentPresentationStartupTests
                         PermissionStarted.SetResult();
                         await ReleasePermission.Task.WaitAsync(cancellationToken);
                     }
-                    result = new AgentPermissionProjection(Math.Max(ResetRevision ?? 0, initial ? 3 : 4),
+                    var revision = DelaySubscription && !initial ? 0 : Math.Max(ResetRevision ?? 0, initial ? 3 : 4);
+                    result = new AgentPermissionProjection(revision,
                         new(Guid.Empty, initial), [], [], []);
                     break;
                 case AgentCatalogRequest:
@@ -317,6 +347,7 @@ public sealed class AgentPresentationStartupTests
                 await FinishReplay.Task.WaitAsync(cancellationToken);
                 _preferences = new("new", 0, new(null, "replacement", null), false);
                 yield return (TEvent)(object)new AgentRuntimeChange(0, AgentRuntimeChangeKind.Connected, RuntimeInstanceId: "new");
+                ChangeDelivered.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 yield break;
             }

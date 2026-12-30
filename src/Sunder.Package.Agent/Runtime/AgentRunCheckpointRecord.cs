@@ -13,7 +13,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Status">The lifecycle state persisted by this transition.</param>
 /// <param name="Summary">Optional human-readable progress or failure detail. Consumers must not parse it as a stable error code.</param>
 /// <param name="CreatedAtUtc">The UTC time at which the transition committed.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentRunCheckpointRecord(
     Guid CheckpointId,
     Guid SessionId,

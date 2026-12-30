@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
@@ -17,7 +18,7 @@ internal static class BuilderNodeMetadata
         var id = Text(config, "id"); var name = Text(config, "name");
         BuilderProjectSource.ValidateId(id); BuilderProjectSource.ValidateName(name);
         var semver = Text(config, "version");
-        if (semver.Length > 256 || !Regex.IsMatch(semver, @"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$", RegexOptions.CultureInvariant))
+        if (!SemanticVersion.TryParse(semver, out _))
             throw new InvalidDataException("Node package version must be strict full SemVer.");
         string? idReason = null;
         if (config.TryGetProperty("services", out var services))
@@ -37,7 +38,6 @@ internal static class BuilderNodeMetadata
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in capabilities.EnumerateArray()) if (item.ValueKind != JsonValueKind.String || !known.Contains(item.GetString()!) || !seen.Add(item.GetString()!)) throw new InvalidDataException("Unsupported or duplicate worker capability.");
         }
-        else throw new InvalidDataException("workerCapabilities must be an explicit array.");
         if (config.TryGetProperty("outputDirectory", out var output)) RelativePath(output.GetString()!, source: false);
         if (config.TryGetProperty("maximumPackageBytes", out var maximum) && (!maximum.TryGetInt64(out var limit) || limit is < 1 or > 536870912)) throw new InvalidDataException("maximumPackageBytes must be a positive integer at most 536870912.");
         if (config.TryGetProperty("summary", out var summary) && (summary.ValueKind != JsonValueKind.String || summary.GetString()!.Length is < 1 or > 2048)) throw new InvalidDataException("summary must be a nonempty string of at most 2048 characters.");

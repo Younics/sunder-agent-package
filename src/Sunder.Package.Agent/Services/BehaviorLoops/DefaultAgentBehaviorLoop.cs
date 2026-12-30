@@ -6,7 +6,6 @@ using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services.BehaviorLoops;
 

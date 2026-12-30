@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
+using static Sunder.Package.Agent.Tests.DurableRunTestScope;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Contracts.Contracts;
@@ -54,6 +55,51 @@ public sealed class AgentRuntimeStartupServiceTests
         Assert.False(blocked.IsCompleted);
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledStopWaiter_LeavesWorkerAndActiveRunsOwnedUntilBothDrain(bool failCallback)
+    {
+        using var signal = new AgentDispatcherSignal();
+        var workerExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drainingRuns = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        AgentRuntimeWorkerCancellation? lifetime = new();
+        var token = lifetime.Token;
+        var callbackFailure = new InvalidOperationException("Cancellation callback failed.");
+        using var registration = token.Register(() =>
+        {
+            if (failCallback) throw callbackFailure;
+        });
+        var callbacks = lifetime.CancelAsync();
+        Assert.Same(callbacks, lifetime.CancelAsync());
+        Task? worker = workerExited.Task;
+        using var waiter = new CancellationTokenSource();
+        var stopped = signal.StopAsync(ref lifetime, ref worker, waiter.Token, () =>
+        {
+            drainingRuns.SetResult();
+            return runs.Task;
+        });
+        Assert.True(token.IsCancellationRequested);
+        waiter.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
+        var disposal = signal.StopAsync(ref lifetime, ref worker, CancellationToken.None);
+        Assert.False(disposal.IsCompleted);
+        Assert.True(signal.IsDraining);
+        Assert.False(drainingRuns.Task.IsCompleted);
+        workerExited.SetCanceled(token);
+        await drainingRuns.Task.WaitAsync(TestTimeout);
+        Assert.False(disposal.IsCompleted);
+        runs.SetResult();
+        if (failCallback)
+        {
+            var failure = await Assert.ThrowsAsync<AggregateException>(() => disposal.WaitAsync(TestTimeout));
+            Assert.Same(callbackFailure, Assert.Single(failure.InnerExceptions));
+        }
+        else await disposal.WaitAsync(TestTimeout);
+        Assert.False(signal.IsDraining);
     }
 
     [Fact]
@@ -158,7 +204,7 @@ public sealed class AgentRuntimeStartupServiceTests
         logging.BeforeFailureEmission = () => workers.All(worker =>
             // Completed drains may already have cleared their lifetime fields.
             worker.GetType().GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(worker)
-                is not CancellationTokenSource { IsCancellationRequested: false });
+                is not AgentRuntimeWorkerCancellation { IsCancellationRequested: false });
         // The last dispatcher fails after history, cleanup and lifecycle services have started.
         await provider.GetRequiredService<AgentRunDispatcher>().DisposeAsync();
         var lifecycle = new AgentWorkerLifecycle(provider);
@@ -250,10 +296,7 @@ public sealed class AgentRuntimeStartupServiceTests
             },
             CancellationToken.None);
         var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SetPrivateField(
-            provider.GetRequiredService<HistorySearchIndexingService>(),
-            "_worker",
-            releaseCleanup.Task);
+        IncludeHistoryWork(provider, releaseCleanup.Task);
         var startup = provider.GetRequiredService<AgentRuntimeStartupService>();
         var original = new InvalidOperationException("generation ownership failed");
 
@@ -288,10 +331,7 @@ public sealed class AgentRuntimeStartupServiceTests
                 },
                 CancellationToken.None);
             var cleanupFailure = new IOException("cleanup failed");
-            SetPrivateField(
-                provider.GetRequiredService<HistorySearchIndexingService>(),
-                "_worker",
-                Task.FromException(cleanupFailure));
+            IncludeHistoryWork(provider, Task.FromException(cleanupFailure));
             var startup = provider.GetRequiredService<AgentRuntimeStartupService>();
             var original = new InvalidOperationException("generation ownership failed");
 
@@ -301,10 +341,9 @@ public sealed class AgentRuntimeStartupServiceTests
             var observed = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => lifecycle.Completion.WaitAsync(TestTimeout));
             Assert.Same(original, observed);
-            var failedWorker = GetPrivateField<Task>(
-                provider.GetRequiredService<HistorySearchIndexingService>(),
-                "_worker");
-            Assert.Same(cleanupFailure, Assert.Single(failedWorker.Exception!.InnerExceptions));
+            var history = provider.GetRequiredService<HistorySearchIndexingService>();
+            Assert.Same(cleanupFailure, await Assert.ThrowsAsync<IOException>(() => history.StopAsync().WaitAsync(TestTimeout)));
+            Assert.Same(cleanupFailure, await Assert.ThrowsAsync<IOException>(() => history.StartAsync().WaitAsync(TestTimeout)));
         }
         finally
         {
@@ -338,7 +377,7 @@ public sealed class AgentRuntimeStartupServiceTests
         var abandonedGeneration = projection.BeginTextGeneration();
         var startup = provider.GetRequiredService<AgentRuntimeStartupService>();
         var store = provider.GetRequiredService<AgentLocalStore>();
-        using (var connection = Open(projection.DatabasePath))
+        using (var connection = OpenDatabase(projection.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = """
@@ -370,7 +409,7 @@ public sealed class AgentRuntimeStartupServiceTests
             $"SELECT COUNT(*) FROM HistoryProjectionGenerations WHERE GenerationId = {abandonedGeneration};"));
 
         await startup.StopAsync();
-        using (var connection = Open(projection.DatabasePath))
+        using (var connection = OpenDatabase(projection.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "DROP TRIGGER RejectStartupHistoryConfiguration;";
@@ -647,7 +686,7 @@ public sealed class AgentRuntimeStartupServiceTests
         var generation = new PackageRuntimeGeneration(Guid.NewGuid(), 1);
         await startup.StartAsync();
         await startup.CommitGenerationAsync(generation);
-        using (var connection = Open(store.DatabasePath))
+        using (var connection = OpenDatabase(store.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $$"""
@@ -703,7 +742,7 @@ public sealed class AgentRuntimeStartupServiceTests
         await startup.CommitGenerationAsync(generation);
         var initialExpiration = Assert.IsType<AgentRuntimeGenerationOwnership>(
             store.GetCurrentRuntimeGeneration()).LeaseExpiresAtUtc;
-        using (var connection = Open(store.DatabasePath))
+        using (var connection = OpenDatabase(store.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $$"""
@@ -721,7 +760,7 @@ public sealed class AgentRuntimeStartupServiceTests
         clock.Advance(heartbeat.Delay);
         heartbeat.Release();
         var retry = await delays.NextAsync().WaitAsync(TestTimeout);
-        using (var connection = Open(store.DatabasePath))
+        using (var connection = OpenDatabase(store.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "DROP TRIGGER RejectGenerationHeartbeat;";
@@ -772,7 +811,7 @@ public sealed class AgentRuntimeStartupServiceTests
         var workerLifetimes = CaptureWorkerLifetimes(provider);
         PendingDelay replacementPoll;
 
-        using (var lockConnection = Open(store.DatabasePath))
+        using (var lockConnection = OpenDatabase(store.DatabasePath))
         using (var writeLock = lockConnection.BeginTransaction(deferred: false))
         {
             var heartbeat = await heartbeatDelays.NextAsync().WaitAsync(TestTimeout);
@@ -837,10 +876,7 @@ public sealed class AgentRuntimeStartupServiceTests
         await startup.CommitGenerationAsync(generation);
         var workerLifetimes = CaptureWorkerLifetimes(provider);
         var releaseHistoryDrain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        SetPrivateField(
-            provider.GetRequiredService<HistorySearchIndexingService>(),
-            "_worker",
-            releaseHistoryDrain.Task);
+        IncludeHistoryWork(provider, releaseHistoryDrain.Task);
 
         var stop = startup.StopAsync();
 
@@ -990,20 +1026,9 @@ public sealed class AgentRuntimeStartupServiceTests
         await originalStartup.StopAsync();
     }
 
-    private static SqliteConnection Open(string databasePath)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Pooling = false,
-        }.ToString());
-        connection.Open();
-        return connection;
-    }
-
     private static long ExecuteInt64(string databasePath, string sql)
     {
-        using var connection = Open(databasePath);
+        using var connection = OpenDatabase(databasePath);
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         return Convert.ToInt64(command.ExecuteScalar());
@@ -1011,7 +1036,7 @@ public sealed class AgentRuntimeStartupServiceTests
 
     private static string ExecuteString(string databasePath, string sql)
     {
-        using var connection = Open(databasePath);
+        using var connection = OpenDatabase(databasePath);
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         return Convert.ToString(command.ExecuteScalar())!;
@@ -1084,7 +1109,7 @@ public sealed class AgentRuntimeStartupServiceTests
         Guid replacementEpoch,
         DateTimeOffset now)
     {
-        using var connection = Open(databasePath);
+        using var connection = OpenDatabase(databasePath);
         using var transaction = connection.BeginTransaction(deferred: false);
         using (var expire = connection.CreateCommand())
         {
@@ -1140,22 +1165,22 @@ public sealed class AgentRuntimeStartupServiceTests
         }
     }
 
-    private static CancellationTokenSource[] CaptureWorkerLifetimes(IServiceProvider provider)
+    private static AgentRuntimeWorkerCancellation[] CaptureWorkerLifetimes(IServiceProvider provider)
         =>
         [
-            GetPrivateField<CancellationTokenSource>(
+            GetPrivateField<AgentRuntimeWorkerCancellation>(
                 provider.GetRequiredService<HistorySearchIndexingService>(),
                 "_lifetime"),
-            GetPrivateField<CancellationTokenSource>(
+            GetPrivateField<AgentRuntimeWorkerCancellation>(
                 provider.GetRequiredService<AgentRunDispatcher>(),
                 "_lifetime"),
-            GetPrivateField<CancellationTokenSource>(
+            GetPrivateField<AgentRuntimeWorkerCancellation>(
                 provider.GetRequiredService<AgentLifecycleDispatcher>(),
                 "_lifetime"),
-            GetPrivateField<CancellationTokenSource>(
+            GetPrivateField<AgentRuntimeWorkerCancellation>(
                 provider.GetRequiredService<AgentSessionCleanupDispatcher>(),
                 "_lifetime"),
-            GetPrivateField<CancellationTokenSource>(
+            GetPrivateField<AgentRuntimeWorkerCancellation>(
                 provider.GetRequiredService<AgentBackgroundWorkService>(),
                 "_lifetime"),
         ];
@@ -1164,11 +1189,12 @@ public sealed class AgentRuntimeStartupServiceTests
         => (T)(instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(instance)
                ?? throw new InvalidOperationException($"Field '{name}' was not found on '{instance.GetType().Name}'."));
 
-    private static void SetPrivateField<T>(object instance, string name, T value)
+    private static void IncludeHistoryWork(IServiceProvider provider, Task cleanup)
     {
-        var field = instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException($"Field '{name}' was not found on '{instance.GetType().Name}'.");
-        field.SetValue(instance, value);
+        var history = provider.GetRequiredService<HistorySearchIndexingService>();
+        var worker = GetPrivateField<Task>(history, "_worker");
+        typeof(HistorySearchIndexingService).GetField("_worker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(history, Task.WhenAll(worker, cleanup));
     }
 
     private static void FaultGenerationCompletion(

@@ -6,9 +6,7 @@ using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Package.Agent.Subagents.Models;
 using Sunder.Package.Agent.Subagents.Services;
 using Sunder.Sdk.Services;
-#if SUNDER_SUBAGENTS_APP
 using Sunder.Generated.Packages.Younics_Ai_Agent_Subagents_Services;
-#endif
 
 namespace Sunder.Package.Agent.Subagents.Runtime;
 
@@ -32,7 +30,6 @@ internal interface ISubagentManagementGateway
     Task<IReadOnlyList<AgentProfileSelectableCapabilityDescriptor>> ListPackageCapabilitiesAsync(CancellationToken cancellationToken = default);
 }
 
-#if SUNDER_SUBAGENTS_APP
 internal sealed partial class SubagentAppRuntimeGateway :
     ISubagentManagementGateway,
     ISubsessionSessionReader,
@@ -40,6 +37,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
     ISubsessionTranscriptPageReader,
     ISubsessionChangeNotifications,
     ISubagentPresentationInitialization,
+    Sunder.Sdk.Abstractions.IPackageAppActivationService,
     IOwnerStreamAvailability,
     IDisposable,
     IAsyncDisposable
@@ -49,8 +47,6 @@ internal sealed partial class SubagentAppRuntimeGateway :
     private readonly object _runtimeSnapshotLock = new();
     private Task<SubagentProjection>? _runtimeSnapshot;
     private Task<SubagentProjection>? _abandonedRuntimeSnapshot;
-    private Task? _observationStartup;
-    private Task? _ownerObservationTask;
     private readonly ILogger<SubagentAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
     private long _changeRevision;
@@ -71,25 +67,11 @@ internal sealed partial class SubagentAppRuntimeGateway :
         _observer = new OwnerStreamObserver(LogObservationRetry);
     }
 
-    public Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_runtimeSnapshotLock)
-        {
-            ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
-            _observationStartup ??= _lifetime.RunAsync(StartObservingChangesAsync);
-            return _observationStartup.WaitAsync(cancellationToken);
-        }
-    }
+    public void Start(CancellationToken activationCancellationToken)
+        => _lifetime.StopOnActivationEnd(activationCancellationToken);
 
-    private async Task StartObservingChangesAsync(CancellationToken cancellationToken)
-    {
-        // Register startup before yielding. Quit must be able to drain both
-        // startup and the subscription after the UI dispatcher has stopped.
-        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        _ownerObservationTask = _lifetime.Track(token => _observer.RunAsync(ObserveChangesOnceAsync, token));
-        await _observer.WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public Task InitializeAsync(CancellationToken cancellationToken = default)
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, cancellationToken, reportUnhandledFailure: true);
 
     public event Action? SubagentsChanged;
     public event Action? CatalogChanged;
@@ -104,7 +86,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
         remove => _observer.AvailabilityChanged -= value;
     }
 
-    internal Task? OwnerObservationTask => _ownerObservationTask;
+    internal Task OwnerObservationTask => _observer.Completion;
 
     public Task<SubagentProjection> LoadEditorAsync(CancellationToken token)
         => InvokeAsync(_client.EditorAsync(token), token);
@@ -422,7 +404,12 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 Dispatch(SubagentsChanged);
                 break;
             case SubagentChangeKind.Catalog:
-                _ = await ListChatProvidersAsync(cancellationToken).ConfigureAwait(false);
+                // Before initial reads are released, no editor selection needs a
+                // provider refresh. A timeout or failed subscription also releases
+                // those reads, so late replay must use the normal recovery path.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_observer.InitialObservationCompleted)
+                    _ = await ListChatProvidersAsync(cancellationToken).ConfigureAwait(false);
                 Dispatch(CatalogChanged);
                 break;
             case SubagentChangeKind.Session when change.SessionId is { } sessionId:
@@ -532,4 +519,3 @@ internal sealed partial class SubagentAppRuntimeGateway :
 
     public ValueTask DisposeAsync() => _lifetime.DisposeAsync();
 }
-#endif

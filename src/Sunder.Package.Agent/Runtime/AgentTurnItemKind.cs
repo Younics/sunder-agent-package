@@ -5,7 +5,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <summary>
 /// Identifies the payload shape of a persisted turn item.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentTurnItemKind
 {
     /// <summary>Natural-language or plain-text content in <see cref="AgentTurnItemRecord.TextContent"/>.</summary>

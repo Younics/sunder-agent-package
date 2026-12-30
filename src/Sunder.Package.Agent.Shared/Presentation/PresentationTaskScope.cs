@@ -10,6 +10,8 @@ internal sealed class PresentationTaskScope : IDisposable, IAsyncDisposable
     private readonly HashSet<OperationRegistration> _operations = [];
     private readonly Func<Exception, CancellationToken, Task> _failureHandler;
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private CancellationTokenRegistration _activationStop;
+    private bool _activationStarted;
     private bool _disposed;
     private bool _cancellationCompleted;
     private bool _lifetimeFinalizationClaimed;
@@ -42,11 +44,31 @@ internal sealed class PresentationTaskScope : IDisposable, IAsyncDisposable
 
     public CancellationToken CancellationToken => _cancellationToken;
 
-    public void Run(Func<CancellationToken, Task> operation)
+    // The App supplies the activation token after constructing the service.
+    // Registration can synchronously invoke Dispose, even before Register returns.
+    internal void StopOnActivationEnd(CancellationToken activation)
     {
-        ArgumentNullException.ThrowIfNull(operation);
-        Start(operation, reportUnhandledFailure: true, SynchronizationContext.Current);
+        activation.ThrowIfCancellationRequested();
+        lock (_syncRoot)
+        {
+            if (_disposed || _activationStarted) return;
+            _activationStarted = true;
+        }
+        var registration = activation.Register(Dispose);
+        lock (_syncRoot)
+        {
+            if (!_disposed)
+            {
+                _activationStop = registration;
+                return;
+            }
+        }
+        registration.Unregister();
     }
+
+    // Run and Track both report failures to the presentation context. RunAsync
+    // is for callers that take responsibility for awaiting the failure.
+    public void Run(Func<CancellationToken, Task> operation) => _ = Track(operation);
 
     public Task Track(Func<CancellationToken, Task> operation)
     {
@@ -249,6 +271,7 @@ internal sealed class PresentationTaskScope : IDisposable, IAsyncDisposable
 
     private void FinalizeLifetime()
     {
+        _activationStop.Unregister();
         _lifetime.Dispose();
         _drained.TrySetResult();
     }

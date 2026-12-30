@@ -4,7 +4,6 @@ using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.AI;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
-using Sunder.Sdk.Rpc;
 using AgentChatClientContext = Sunder.Package.Agent.Contracts.Models.AgentChatClientContext;
 using AgentChatProviderException = Sunder.Package.Agent.Contracts.Models.AgentChatProviderException;
 using AgentProviderFailureClassifier = Sunder.Package.Agent.Contracts.Models.AgentProviderFailureClassifier;
@@ -17,8 +16,6 @@ internal static class ProviderChatStream
 {
     private const int MaxCoalescedSourceEvents = 16;
     private const int MaxCoalescedContentBytes = 64 * 1024;
-    private const string StreamQueueLimitErrorCode = "rpc.worker.stream-queue-limit";
-    private const string UnsafeRpcFailureErrorCode = "rpc.worker.unsafe-dispatch";
 
     internal static async IAsyncEnumerable<AgentChatStreamEvent> ReadAsync(
         Func<AgentChatClientContext, CancellationToken, ValueTask<IChatClient>> createClient,
@@ -128,7 +125,7 @@ internal static class ProviderChatStream
             {
                 await writer.WriteAsync(new AgentChatErrorEvent
                 {
-                    ErrorCode = ProjectRpcFailure(error) ?? normalized.ErrorCode ?? "provider-error",
+                    ErrorCode = normalized.ErrorCode ?? "provider-error",
                     ErrorMessage = normalized.Message,
                     ErrorContent = normalized.Content,
                     ErrorFailureKind = Enum.Parse<AgentChatProviderFailureKind>(normalized.FailureKind.ToString()),
@@ -150,24 +147,4 @@ internal static class ProviderChatStream
         if (!published && failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
-    private static string? ProjectRpcFailure(Exception exception)
-    {
-        var pending = new Stack<Exception>();
-        var unsafeFailure = false;
-        pending.Push(exception);
-        while (pending.TryPop(out var current))
-        {
-            if (current is SunderRpcException rpc)
-            {
-                if (rpc.Error.Code == StreamQueueLimitErrorCode) return StreamQueueLimitErrorCode;
-                unsafeFailure |= rpc.Error.DispatchState != SunderRpcDispatchState.NotDispatched
-                    || rpc.Error.RetrySafety != SunderRpcRetrySafety.Safe
-                    || rpc.Error.Kind is not (SunderRpcErrorKind.Unavailable or SunderRpcErrorKind.DeadlineExceeded);
-            }
-            if (current is AggregateException aggregate)
-                for (var index = aggregate.InnerExceptions.Count - 1; index >= 0; index--) pending.Push(aggregate.InnerExceptions[index]);
-            else if (current.InnerException is not null) pending.Push(current.InnerException);
-        }
-        return unsafeFailure ? UnsafeRpcFailureErrorCode : null;
-    }
 }

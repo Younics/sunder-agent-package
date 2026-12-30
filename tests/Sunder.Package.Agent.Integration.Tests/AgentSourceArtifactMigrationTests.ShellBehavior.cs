@@ -200,6 +200,19 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var unary = ShellRunContext(execution, "unary-call", context.PackageId);
                 Assert.False((await Execute("shell", new { command = echo }, unary)).IsError);
                 var callCount = target.Calls.Count(call => call.Method == "execute-shell");
+                // A v1 foreground receipt has no ticket and stores both issuer
+                // counters as zero. A retry reads that result without dispatch.
+                var id = AgentShellCommandReservation.IdFor(sessionId, runId, 1, "unary-call");
+                var key = $"shell.command.v1.{id:N}";
+                var json = await context.Storage.State.GetValueAsync(key);
+                using var receipt = JsonDocument.Parse(json!);
+                Assert.Equal(JsonValueKind.Null, receipt.RootElement.GetProperty("TicketId").ValueKind);
+                Assert.Equal(0, receipt.RootElement.GetProperty("TargetEpoch").GetInt64());
+                Assert.Equal(0, receipt.RootElement.GetProperty("TargetGeneration").GetInt64());
+                var originalV1 = receipt.RootElement.EnumerateObject().Where(item => item.Name != "HasCommandFile")
+                    .ToDictionary(item => item.Name, item => item.Value);
+                await context.Storage.State.SetValueAsync(key, JsonSerializer.Serialize(originalV1));
+                Assert.Equal("artifact", (await Execute("shell", new { command = echo }, unary)).Content!.Trim());
                 Assert.Equal("shell-live-unavailable", (await Execute("shell", new { command = echo, foregroundWaitSeconds = 0 },
                     ShellRunContext(execution, "live-not-selected", context.PackageId))).ErrorCode);
                 Assert.Equal("shell-live-unavailable", (await Execute("shell", new { command = "sunder:serve 8765", workingDirectory = "." },
@@ -239,16 +252,17 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var marker = Path.Combine(workspaceRoot, "must-not-run");
             var mark = OperatingSystem.IsWindows() ? $"echo unexpected > \"{marker}\"" : $"printf unexpected > '{marker}'";
             var stale = await Assert.ThrowsAsync<SunderRpcException>(() => Execute("shell", new { command = mark }, execution with { ExecutionTargetConfigurationGeneration = "changed-generation" }));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, stale.Error.Kind); Assert.False(File.Exists(marker));
+            AssertUnsafeHandlerFailure(stale); Assert.False(File.Exists(marker));
             var wrong = await Execute("shell", new { command = mark }, execution with { ExecutionBinding = binding with { ContributionId = "different-target" } });
             Assert.Equal("shell-target-required", wrong.ErrorCode); Assert.False(File.Exists(marker));
             var pwd = OperatingSystem.IsWindows() ? "cd" : "pwd";
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => Execute("shell", new { command = pwd, workingDirectory = outsideRoot }))).Error.Kind);
+            AssertUnsafeHandlerFailure(await Assert.ThrowsAsync<SunderRpcException>(() => Execute("shell", new { command = pwd, workingDirectory = outsideRoot })));
             var outside = await Execute("shell", new { command = pwd, workingDirectory = outsideRoot }, execution with { AllowOutsideConfiguredScope = true });
             Assert.False(outside.IsError, outside.Content); Assert.Contains(outsideRoot, outside.Content!, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(marker));
             target.DisableShell = true; Assert.Equal("failed", (await Ready()).GetProperty("status").GetString()); target.DisableShell = false;
             observer.LookupFailure = SunderRpcErrorKind.PermissionDenied;
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => Ready())).Error.Kind); observer.LookupFailure = null;
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => Ready())).IsHandlerFailure); observer.LookupFailure = null;
             observer.InvalidateAfterInvoke = true;
             var onceMarker = Path.Combine(workspaceRoot, "post-dispatch-once");
             var once = OperatingSystem.IsWindows() ? $"echo x>>\"{onceMarker}\"" : $"printf x >> '{onceMarker}'";
@@ -257,10 +271,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             // The nested command completed, but its generated post-Invoke identity
             // check failed. Preserve ambiguity across the process-provider boundary;
             // it is not a safe PackageUnavailable result and cannot justify replay.
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, uncertain.Error.Kind);
-            Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, uncertain.Error.DispatchState);
-            Assert.Equal(SunderRpcRetrySafety.Unsafe, uncertain.Error.RetrySafety);
-            Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(uncertain));
+            AssertUnsafeHandlerFailure(uncertain);
             Assert.Equal(beforeAmbiguous + 1, target.Calls.Count(call => call.Method == "execute-shell"));
             var dispatched = target.Calls.Last(call => call.Method == "execute-shell").Response;
             Assert.True(dispatched.GetProperty("exitCode").GetInt32() == 0, dispatched.GetProperty("output").GetString());

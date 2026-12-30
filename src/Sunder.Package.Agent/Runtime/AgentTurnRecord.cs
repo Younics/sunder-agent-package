@@ -15,7 +15,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Items">The persisted content-item snapshots. The supplied collection is retained and must not be mutated.</param>
 /// <param name="CreatedAtUtc">The UTC time at which the turn was first persisted.</param>
 /// <param name="UpdatedAtUtc">The UTC time of the content revision represented by this snapshot.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentTurnRecord(
     Guid TurnId,
     Guid SessionId,

@@ -7,7 +7,6 @@ using Sunder.Package.Agent.Protocol;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -336,8 +335,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         {
             catalog = await _capabilityConsumers.ListAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind == SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException exception) when (AgentProviderAvailability.IsCatalogUnavailable(exception, cancellationToken))
         {
             return false;
         }
@@ -351,7 +349,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
                 if (descriptor.Capabilities.Any(capability => string.Equals(capability.CapabilityKind, capabilityKind, StringComparison.OrdinalIgnoreCase)))
                     return true;
             }
-            catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { }
+            catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, cancellationToken)) { }
         }
 
         return false;
@@ -372,7 +370,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             {
                 capabilities.AddRange(await provider.Provider.Service.ListAsync(profile, cancellationToken).ConfigureAwait(false));
             }
-            catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { }
+            catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, cancellationToken)) { }
         }
 
         return capabilities
@@ -451,7 +449,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
                 .OrderNewestFirst()
                 .ToArray();
         }
-        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { return []; }
+        catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, cancellationToken)) { return []; }
     }
 
     public async Task<IReadOnlyList<AgentEmbeddingModelDescriptor>> ListEmbeddingModelsAsync(string? providerId, CancellationToken cancellationToken = default)
@@ -471,7 +469,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
                 .OrderBy(model => model.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
-        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken)) { return []; }
+        catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, cancellationToken)) { return []; }
     }
 
     public async Task<AgentProviderReadiness?> GetChatProviderReadinessAsync(string? providerId, CancellationToken cancellationToken = default)
@@ -487,7 +485,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
     {
         if (provider is null) return null;
         try { return await provider.Service.GetReadinessAsync(cancellationToken).ConfigureAwait(false); }
-        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken))
+        catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, cancellationToken))
         {
             return new(providerId!, AgentProviderReadinessStatus.Failed, ProviderUnavailableMessage);
         }
@@ -506,7 +504,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
     {
         if (provider is null) return null;
         try { return await provider.Service.GetReadinessAsync(cancellationToken).ConfigureAwait(false); }
-        catch (SunderRpcException error) when (IsUnavailable(error, cancellationToken))
+        catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error, cancellationToken))
         {
             return new(providerId!, AgentProviderReadinessStatus.Failed, ProviderUnavailableMessage);
         }
@@ -545,9 +543,6 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         => DescribeProvidersAsync(_embeddingProviders, static (service, token) => service.DescribeAsync(token),
             cancellationToken, omitUnavailable, optionalCatalog: true);
 
-    internal static bool IsUnavailable(SunderRpcException error, CancellationToken token = default)
-        => !token.IsCancellationRequested && error.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable;
-
     // Optional catalogs can be absent entirely. Omission of an individual
     // contributor is a separate choice made only by read-only projections.
     private static async Task<IReadOnlyList<(ServiceProvider<T> Provider, TDescriptor Descriptor)>> DescribeProvidersAsync<T, TDescriptor>(
@@ -556,8 +551,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
     {
         ServiceProviderCatalog<T> catalog;
         try { catalog = await providers.ListAsync(token).ConfigureAwait(false); }
-        catch (SunderRpcException error) when (optionalCatalog && !token.IsCancellationRequested
-            && error.Error.Kind == SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException error) when (optionalCatalog && AgentProviderAvailability.IsCatalogUnavailable(error, token))
         {
             return [];
         }
@@ -568,7 +562,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             token.ThrowIfCancellationRequested();
             if (provider.State != ServiceProviderState.Active) continue;
             try { result.Add((provider, await describe(provider.Service, token).ConfigureAwait(false))); }
-            catch (SunderRpcException error) when (omitUnavailable && IsUnavailable(error, token)) { }
+            catch (SunderRpcException error) when (omitUnavailable && AgentProviderAvailability.IsUnavailable(error, token)) { }
         }
         return result;
     }

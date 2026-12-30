@@ -75,7 +75,6 @@ public sealed record AgentProfileSelectableCapabilityRequest(
 /// The ascending presentation order for the group; lower values are displayed first and equal values are ordered
 /// by group title. The value has no execution or trust semantics.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentProfileSelectableCapabilityDescriptor(
     string Kind,
     string CapabilityId,

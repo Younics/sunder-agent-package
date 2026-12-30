@@ -4,7 +4,6 @@ using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Shared.Storage;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Packaging;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 

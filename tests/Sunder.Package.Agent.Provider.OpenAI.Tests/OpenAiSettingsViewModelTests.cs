@@ -2,6 +2,7 @@ extern alias OpenAiApp;
 
 using OpenAiSettingsViewModel = OpenAiApp::Sunder.Package.Agent.Provider.OpenAI.OpenAiSettingsViewModel;
 using Sunder.Package.Agent.Provider.TestSupport;
+using Sunder.Package.Agent.TestSupport;
 using OpenAiApp::Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Callbacks;
 using Xunit;

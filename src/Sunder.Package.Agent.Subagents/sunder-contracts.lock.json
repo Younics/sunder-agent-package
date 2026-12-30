@@ -278,7 +278,43 @@
       ],
       "consumerRoles": [
         "runtime"
-      ]
+      ],
+      "selectedContracts": {
+        "younics.ai.agent.behavior.loop": [
+          "discover",
+          "invoke"
+        ],
+        "younics.ai.agent.chat.provider": [
+          "discover",
+          "invoke"
+        ],
+        "younics.ai.agent.child.run.executor": [
+          "discover",
+          "invoke"
+        ],
+        "younics.ai.agent.execution.target": [
+          "discover",
+          "invoke"
+        ],
+        "younics.ai.agent.run.control": [
+          "discover",
+          "invoke"
+        ],
+        "younics.ai.agent.runtime.catalog": [
+          "discover",
+          "invoke",
+          "subscribe"
+        ],
+        "younics.ai.agent.selectable.capability.provider": [
+          "discover",
+          "invoke",
+          "subscribe"
+        ],
+        "younics.ai.agent.tool.source": [
+          "discover",
+          "invoke"
+        ]
+      }
     }
   },
   "providerImports": {

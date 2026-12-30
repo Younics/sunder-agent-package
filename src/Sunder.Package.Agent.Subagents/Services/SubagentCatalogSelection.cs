@@ -1,6 +1,5 @@
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 
 namespace Sunder.Package.Agent.Subagents.Services;
 
@@ -72,13 +71,10 @@ internal static class SubagentCatalogSelection
             // directly visible while restoring the business caller's identity.
             throw new OperationCanceledException(error.Message, error.InnerException, token);
         }
-        catch (Exception error) when (IsUnavailable(error, retirement, token)) { return new(false, default!); }
+        catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, retirement, token)) { return new(false, default!); }
         catch (SunderRpcException error) when (error.Error.Kind == SunderRpcErrorKind.Cancelled) { throw Cancelled(error, token); }
     }
 
-    internal static bool IsUnavailable(Exception error, CancellationToken retirement, CancellationToken caller)
-        => !caller.IsCancellationRequested && (error is SunderRpcException { Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable }
-            || retirement.IsCancellationRequested && error is OperationCanceledException or SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled });
     internal static OperationCanceledException Cancelled(SunderRpcException error, CancellationToken caller)
         => new(error.Message, error, caller.IsCancellationRequested ? caller : CancellationToken.None);
 }

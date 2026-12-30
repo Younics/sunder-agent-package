@@ -1,7 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <SunderPackageFamilyId>younics.ai.agent</SunderPackageFamilyId>
-    <SunderPackageRole>test</SunderPackageRole>
     <OutputType>Exe</OutputType>
     <SunderTestOwner>younics.ai.agent</SunderTestOwner>
     <SunderTestCategory>Unit</SunderTestCategory>
@@ -13,8 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Sunder.Package.Agent\Sunder.Package.Agent.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=app" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" Role="app" />
     <ProjectReference Include="..\Sunder.Package.Agent.TestSupport\Sunder.Package.Agent.TestSupport.csproj" />
   </ItemGroup>
 
@@ -26,4 +23,5 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
+  <Import Project="TestReferences.targets" Sdk="Sunder.Package.Build" />
 </Project>

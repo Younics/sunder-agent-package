@@ -24,7 +24,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ErrorCode">An optional stable, producer-defined code for programmatic error handling.</param>
 /// <param name="BackendId">An optional identifier for the backend that produced the result, useful for diagnostics and provenance.</param>
 /// <param name="PresentationPayloadJson">Optional UI-specific JSON that supplements, but does not replace, the provider-facing result fields.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentTurnItemRecord(
     Guid ItemId,
     Guid TurnId,

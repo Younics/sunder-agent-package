@@ -83,7 +83,7 @@ public sealed partial class AgentPublicSourceMigrationTests
         Assert.Equal(terminal.CheckpointId, (await control.SaveCheckpointAsync(invocationId, AgentRunStatus.Completed, "Repeated")).CheckpointId);
         var turnsBefore = RunJson(sessions.ListTurns(session.SessionId));
         var error = await Assert.ThrowsAsync<SunderRpcException>(() => control.UpsertAssistantTurnAsync(invocationId, null, "Rejected after terminal").AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+        Assert.True(error.IsHandlerFailure);
         Assert.True(JsonElement.DeepEquals(turnsBefore, RunJson(sessions.ListTurns(session.SessionId))));
         activeRuns.Complete(session.SessionId, run.Key.RunId, run.Key.RunRevision);
         Assert.False(await control.IsCurrentAsync(invocationId));

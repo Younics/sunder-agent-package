@@ -4,7 +4,6 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Contracts.Models;
 
 /// <summary>Identifies how an execution target established a resource's permission scope.</summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentPermissionScopeClassificationBasis
 {
     /// <summary>The target did not provide structured scope provenance.</summary>
@@ -41,7 +40,6 @@ public enum AgentPermissionScopeClassificationBasis
 /// <param name="CanonicalReference">A stable target-defined reference used to correlate the durable resource claim.</param>
 /// <param name="PermissionBoundaryId">The permission boundary assigned by the execution target.</param>
 /// <param name="Exists">Whether the resource existed at resolution time; this does not guarantee its state at execution.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentResolvedResource(
     string ResourceKind,
     string DisplayName,

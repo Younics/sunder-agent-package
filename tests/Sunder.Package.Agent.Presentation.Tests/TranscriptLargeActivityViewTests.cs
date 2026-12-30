@@ -97,8 +97,9 @@ public sealed class TranscriptLargeActivityViewTests
                     : ((SubsessionsViewModel)view.DataContext!).TranscriptItems[count / 2].AnchorKey;
                 // Navigate through the repeater's normal realization protocol;
                 // a raw estimated pixel jump can leave its made-anchor pending.
-                Assert.NotNull(view.GetType().GetMethod("RealizeTranscriptAnchor", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(view, [middleAnchor]));
+                Assert.NotNull(view is AgentChatView main
+                    ? main.RealizeTranscriptAnchor(middleAnchor)
+                    : ((SubsessionsView)view).RealizeTranscriptAnchor(middleAnchor));
                 await RenderLargeActivityFrameAsync(window);
                 Assert.InRange(CaptureLargeActivityPosition(repeater, viewer), count / 2d - 30, count / 2d + 30);
                 var inputSamples = new List<double>();

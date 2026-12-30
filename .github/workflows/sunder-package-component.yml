@@ -66,6 +66,7 @@ jobs:
         shell: pwsh
         env:
           BOOTSTRAP: ${{ inputs.bootstrap }}
+          INPUTS_SHA256: ${{ inputs.inputs_sha256 }}
         run: |
           $arguments = @{
             Rid = $env:RID; Version = $env:PACKAGE_VERSION; Package = $env:PACKAGE

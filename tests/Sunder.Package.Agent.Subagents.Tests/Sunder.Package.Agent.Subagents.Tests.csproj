@@ -14,15 +14,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=app" Aliases="AgentApp" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Subagents/Sunder.Package.Agent.Subagents.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=app" Aliases="SubagentsPackage,SubagentsApp" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" Role="worker" Aliases="global,AgentWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" Role="app" Aliases="AgentApp" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Subagents/Sunder.Package.Agent.Subagents.csproj" Role="app" Aliases="SubagentsPackage,SubagentsApp" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport.Avalonia/Sunder.Package.Agent.TestSupport.Avalonia.csproj" />
-    <ProjectReference Include="..\..\src\Sunder.Package.Agent.Subagents\Sunder.Package.Agent.Subagents.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="SubagentsWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Subagents/Sunder.Package.Agent.Subagents.csproj" Role="worker" Aliases="SubagentsWorker" />
     <ProjectReference Include="..\Sunder.Package.Agent.TestSupport\Sunder.Package.Agent.TestSupport.csproj" />
   </ItemGroup>
 
@@ -43,4 +39,5 @@
   </ItemGroup>
   <Import Project="../RegressionTestHarness.props" />
   <Import Project="../PackageContextFixtures.props" />
+  <Import Project="TestReferences.targets" Sdk="Sunder.Package.Build" />
 </Project>

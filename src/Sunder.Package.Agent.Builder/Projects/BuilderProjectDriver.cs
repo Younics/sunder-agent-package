@@ -218,8 +218,12 @@ public sealed partial class BuilderProjectDriver : IBuilderJobDriver
                 await RunAsync(selection, ["run", script], project.ProjectFolder, reporter, token, npm: true).ConfigureAwait(false);
             }
         }
-        await BuilderProjectDriverOutputs.ValidateArchiveAsync(archive, project, rid, token).ConfigureAwait(false);
-        reporter.Update(new() { ArchivePath = archive, Project = await discovery.InspectAsync(project.EntryPoint, token).ConfigureAwait(false),
+        var current = await discovery.InspectAsync(project.EntryPoint, token).ConfigureAwait(false);
+        if (current.PackageId != project.PackageId || current.Kind != project.Kind || BuilderProjectDriverOutputs.ArchivePath(current) != archive)
+            throw new BuilderProjectConflictException("Project identity or archive location changed during packaging.");
+        var hash = await BuilderProjectDriverOutputs.ValidateArchiveAsync(archive, project, rid, token).ConfigureAwait(false);
+        reporter.Report($"Validated archive SHA-256: {hash}\n");
+        reporter.Update(new() { ArchivePath = archive, Project = current,
             Message = "Package archive created. It is ready for a separate Registry publication." });
     }
 

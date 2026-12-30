@@ -4,7 +4,6 @@ using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Contracts.Models;
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record WorkspaceProfileList(bool CanCreate, IReadOnlyList<AgentProfileRecord> Profiles, string? Warning = null);
 
 // The checkout cannot supply identity, credentials, grants, target bindings or

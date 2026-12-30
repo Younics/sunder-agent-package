@@ -8,7 +8,6 @@ using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Runtime;
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentTransportProfileRequest(
     int RequestValueBytes,
     int ResponseValueBytes,
@@ -16,7 +15,6 @@ internal sealed record AgentTransportProfileRequest(
     int ContentReferenceBytes,
     bool RuntimeReported);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentTransportProfile(
     int RequestValueBytes,
     int ResponseValueBytes,
@@ -32,31 +30,26 @@ internal sealed record AgentTransportProfile(
         RuntimeReported: false);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatSelection(
     [property: SunderValueConstraints(MaxLength = 4096)] string? ProfileId,
     [property: SunderValueConstraints(MaxLength = 4096)] string? WorkspaceId,
     Guid? SessionId);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatPreferences(
     string RuntimeInstanceId,
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentChatSelection Selection,
     bool SendOnEnter);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatPreferencesRequest(
     [property: SunderValueConstraints(MaxLength = 4096)] string? WorkspaceId = null);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatPreferencesUpdate(
     [property: SunderValueConstraints(MaxLength = 32)] string ExpectedRuntimeInstanceId,
     [property: SunderValueConstraints(Minimum = "0")] long ExpectedRevision,
     AgentChatSelection? Selection = null,
     bool? SendOnEnter = null);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatSnapshotRequest(
     [property: SunderValueConstraints(Minimum = "1", Maximum = "500")] int InitialTranscriptLimit = 60,
     string? PreferredProfileId = null,
@@ -65,12 +58,10 @@ internal sealed record AgentChatSnapshotRequest(
     bool IncludeInitialTranscript = true,
     bool CompactTranscript = false,
     [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatPermissionProjection(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentSessionPermissionState? SessionState,
     IReadOnlyList<AgentPendingPermissionRequestRecord> PendingRequests);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChatSnapshotProjection(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     IReadOnlyList<AgentProfileRecord> Profiles,
@@ -96,9 +87,7 @@ internal interface IAgentChatSnapshotGateway
     void CompleteChatSnapshot(AgentChatSnapshotProjection snapshot, bool applied);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentDashboardRequest;
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentDashboardProjection(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     IReadOnlyList<AgentProfileRecord> Profiles,
@@ -114,11 +103,9 @@ internal interface IAgentDashboardLoader
         CancellationToken cancellationToken = default);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentSessionSnapshot(AgentSessionRecord Session, AgentRunCheckpointRecord? Checkpoint, AgentRunActivityUpdate? Activity = null,
     AgentSessionInputStatus? InputStatus = null, AgentPendingQuestion? PendingQuestion = null);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentPendingQuestion(Guid QuestionId, Guid SessionId, Guid RunId,
     [property: SunderValueConstraints(Minimum = "1")] long RunRevision,
     string Prompt, IReadOnlyList<string> Options);
@@ -130,9 +117,7 @@ internal interface IAgentQuestionGateway
     Task AnswerQuestionAsync(AgentPendingQuestion question, string answer, CancellationToken token);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentTranscriptPageDirection { Recent, Before, After, Turn }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentTranscriptPageRequest(
     Guid SessionId,
     AgentTranscriptPageDirection Direction,
@@ -143,31 +128,25 @@ internal sealed record AgentTranscriptPageRequest(
 
 // Keep presentation limits on the private owner contract. These queries
 // are also used by the public runtime catalog or tool source.
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentOwnerCompactTranscriptRequest(
     AgentCompactTranscriptRequest Query,
     [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentOwnerActivityMembersRequest(
     AgentTranscriptActivityMembersRequest Query,
     [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentOwnerToolDetailRequest(
     AgentTranscriptToolDetailRequest Query,
     [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentOwnerToolPresentationRequest(
     AgentToolPresentationRequest Query,
     [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentTranscriptPage(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     IReadOnlyList<AgentTurnRecord> Turns,
     bool HasMore,
     TranscriptPageCursor? Continuation = null,
     AgentCompactTranscriptPage? Compact = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentTranscriptToolDetailResult(
     bool Found,
     AgentTranscriptToolDetailRecord? Detail);
@@ -255,12 +234,10 @@ internal interface IAgentRunCommandStatusGateway
         CancellationToken cancellationToken = default);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentCatalogRequest(
     AgentProfileRecord? Profile = null,
     string? ChatProviderId = null,
     string? EmbeddingProviderId = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentCatalogProjection(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     IReadOnlyList<AgentProviderDescriptor> ChatProviders,
@@ -282,9 +259,7 @@ internal interface IAgentCatalogLoader
         CancellationToken cancellationToken = default);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentProfileCommandKind { Create, Save, Delete }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentProfileCommand(
     AgentProfileCommandKind Kind,
     string? ProfileId = null,
@@ -300,7 +275,6 @@ internal sealed record AgentProfileCommand(
     string? BehaviorLoopSourceId = null,
     string? BehaviorLoopSettingsJson = null,
     string? ChatModelSettingsJson = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentProfileCommandResult(
     [property: SunderValueConstraints(Minimum = "0")] long Revision, AgentProfileRecord? Profile);
 
@@ -327,9 +301,7 @@ internal interface IAgentProfileCommandGateway
         CancellationToken cancellationToken = default);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentWorkspaceCommandKind { Create, Save, Delete, Warmup }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentWorkspaceCommand(
     AgentWorkspaceCommandKind Kind,
     string? WorkspaceId = null,
@@ -339,7 +311,6 @@ internal sealed record AgentWorkspaceCommand(
     IReadOnlyList<AgentWorkspaceDocumentRecord>? Documents = null,
     string? ExecutionTargetId = null,
     string? SelectedProfileId = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentWorkspaceCommandResult(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentWorkspaceRecord? Workspace,
@@ -365,9 +336,7 @@ internal interface IAgentWorkspaceCommandGateway
         CancellationToken cancellationToken = default);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentSessionCommandKind { Create, Update, Delete }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentSessionCommand(
     AgentSessionCommandKind Kind,
     AgentSessionRecord? Session = null,
@@ -375,39 +344,28 @@ internal sealed record AgentSessionCommand(
     string? ProfileId = null,
     string? BehaviorLoopId = null,
     string? WorkspaceId = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentSessionCommandResult(
     [property: SunderValueConstraints(Minimum = "0")] long Revision, AgentSessionSnapshot? Session);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentRunCommandKind { Start, RollbackAndStart, Stop, ApprovePermission, DenyPermission, Queue, Steer, Replace, AnswerQuestion }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentInputMode { Queue, Steer }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentInputState { Pending, Delivered, Cancelled }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentPendingMessage(Guid UserTurnId, AgentInputMode Mode, string Text);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentSessionInputStatus(
     [property: SunderValueConstraints(Minimum = "0", Maximum = "32")] int PendingSteers,
     [property: SunderValueConstraints(Minimum = "0", Maximum = "32")] int QueuedTurns,
     AgentInputState LastState,
     IReadOnlyList<AgentPendingMessage>? PendingMessages = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentSessionInputGrant(string PackageId, bool AllowSteer);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentPackageAccess { Read, Queue, QueueAndSteer, Revoke }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentPackageAccessRequest(Guid SessionId, string WorkspaceId, string ProfileId,
     AgentPackageAccess Access, string? PackageId = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentPackageAccessSnapshot(Guid SessionId, string WorkspaceId, string ProfileId,
     IReadOnlyList<AgentSessionInputGrant> Grants);
 internal interface IAgentPackageAccessGateway
 {
     Task<AgentPackageAccessSnapshot> ManagePackageAccessAsync(AgentPackageAccessRequest request, CancellationToken cancellationToken);
 }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentInputReceipt(Guid RequestId, Guid SessionId, AgentInputMode Mode, AgentInputState State, Guid? RunId);
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal interface IAgentBusyInputGateway
@@ -415,7 +373,6 @@ internal interface IAgentBusyInputGateway
     Task SubmitBusyInputAsync(AgentRunCommand command, CancellationToken token);
     AgentSessionInputStatus? GetInputStatus(Guid sessionId);
 }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentRunCommand(
     AgentRunCommandKind Kind,
     Guid SessionId,
@@ -430,24 +387,18 @@ internal sealed record AgentRunCommand(
     [property: SunderValueConstraints(Minimum = "0")] long? ExpectedRunRevision = null,
     Guid? QuestionId = null,
     [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentRunCommandResult(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentRunCheckpointRecord? Checkpoint,
     Guid? RunId = null,
     Guid? UserTurnId = null,
     AgentTurnRecord? UserTurn = null, AgentInputReceipt? Input = null, Guid? QuestionId = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentRunCommandStatusRequest(Guid SessionId, Guid UserTurnId);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentRunCommandStatus { Pending, Committed, Absent }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentRunCommandStatusResult(
     [property: SunderValueConstraints(Minimum = "0")] long Revision, AgentRunCommandStatus Status);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentPermissionCommandKind { Read, SetUnrestricted, SaveOverride, DeleteOverride }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentPermissionCommand(
     AgentPermissionCommandKind Kind,
     Guid? SessionId = null,
@@ -455,7 +406,6 @@ internal sealed record AgentPermissionCommand(
     string? ActionId = null,
     string? BoundaryId = null,
     AgentPermissionDecision? Decision = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentPermissionProjection(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentSessionPermissionState? SessionState,
@@ -484,35 +434,25 @@ internal interface IAgentGlobalPermissionGateway
         CancellationToken cancellationToken = default);
 }
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentUploadDescriptor(
     string FileName,
     string? MediaType,
     [property: SunderValueConstraints(Minimum = "1")] int SizeBytes,
     [property: SunderValueConstraints(MinLength = 64, MaxLength = 64)] string Sha256);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentUploadHandle(string TransferId);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentContentUploadRequest(
     AgentAttachmentUploadDescriptor Upload,
     SunderContent Content);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentContentUploadResult(AgentAttachmentUploadHandle Handle);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentContentDownloadRequest(AgentAttachmentMetadata Metadata);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentContentDownloadResult(SunderContent Content);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentContentDiscardRequest(AgentAttachmentUploadHandle Handle);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentAttachmentContentDiscardResult(bool Discarded);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentChangeSubscription(
     [property: SunderValueConstraints(Minimum = "0")] long AfterRevision = 0,
     bool SupportsTurnMutations = false,
     [property: SunderValueConstraints(Minimum = "1")] int? EventValueBytes = null);
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal enum AgentRuntimeChangeKind
 {
     Connected = 0,
@@ -528,7 +468,6 @@ internal enum AgentRuntimeChangeKind
     TurnMutation = 10,
     ChatPreferences = 11,
 }
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record AgentRuntimeChange(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentRuntimeChangeKind Kind,

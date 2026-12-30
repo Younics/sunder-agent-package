@@ -1,6 +1,7 @@
 extern alias OpenAiApp;
 
 using OpenAiApp::Sunder.Package.Agent.Shared.Presentation;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Sdk.Callbacks;
 using Xunit;
 

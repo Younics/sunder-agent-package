@@ -31,7 +31,18 @@ public sealed class SubsessionsRuntimeResetTests
         ports.Text = "Reset anchored content";
         ports.Reset();
         await RefreshIdle(model).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("Reset metadata", Assert.Single(model.Subsessions, s => s.SessionId == ports.SessionId).Title);
+        if (phase == "before")
+        {
+            // The initial catalog read covers replay while the subscription starts.
+            Assert.False(preparation.IsCompleted);
+            Assert.Empty(model.Subsessions);
+            Assert.Equal(0, ports.CatalogReads);
+            Assert.Equal(0, ports.AroundReads);
+        }
+        else
+        {
+            Assert.Equal("Reset metadata", Assert.Single(model.Subsessions, s => s.SessionId == ports.SessionId).Title);
+        }
         Assert.Equal(0, ports.RecentReads);
 
         ports.ReleaseInitialization.TrySetResult();
@@ -39,6 +50,8 @@ public sealed class SubsessionsRuntimeResetTests
         Assert.True(await preparation.WaitAsync(TimeSpan.FromSeconds(5)));
         await RefreshIdle(model).WaitAsync(TimeSpan.FromSeconds(5));
 
+        Assert.Equal("Reset metadata", Assert.Single(model.Subsessions, s => s.SessionId == ports.SessionId).Title);
+        Assert.Equal(phase == "before" ? 1 : 2, ports.CatalogReads);
         Assert.Equal(0, ports.RecentReads);
         Assert.Equal(phase == "before" ? 1 : 2, ports.AroundReads);
         Assert.True(model.IsCurrentNavigationPlacement(ports.SessionId));
@@ -109,6 +122,7 @@ public sealed class SubsessionsRuntimeResetTests
         internal Guid LatestTurnId { get; } = Guid.NewGuid();
         internal string Title { get; set; } = "Child";
         internal string Text { get; set; } = "Initial anchored content";
+        internal int CatalogReads { get; private set; }
         internal int RecentReads { get; private set; }
         internal int AroundReads { get; private set; }
         internal bool BlockInitialization { get; init; }
@@ -134,7 +148,10 @@ public sealed class SubsessionsRuntimeResetTests
         }
 
         public Task<SubsessionSessionCatalog> ListSessionsAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new SubsessionSessionCatalog([Session(SessionId, Title), Session(OtherSessionId, "Other child")], []));
+        {
+            CatalogReads++;
+            return Task.FromResult(new SubsessionSessionCatalog([Session(SessionId, Title), Session(OtherSessionId, "Other child")], []));
+        }
         public Task<IReadOnlyList<SubagentModels.AgentRunCheckpointRecord>> ListLatestCheckpointsAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<SubagentModels.AgentRunCheckpointRecord>>([]);
 

@@ -1,23 +1,17 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Sunder.Sdk.Packaging;
 using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserViewTarget(Guid SessionId, Guid TabId, long Revision);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserViewTab(BrowserViewTarget Target, string Address, bool IsPreview, string? Title);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserTabActivity(BrowserViewTab Tab, Guid? StoppableAction);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserTabSnapshot(bool Connected, IReadOnlyList<BrowserTabActivity> Tabs);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserRequest(Guid RequestId, BrowserViewTarget Target, string Action, bool UserLink,
     string? Url = null, string? Selector = null, string? Text = null,
     [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int? Width = null,
@@ -47,13 +41,9 @@ internal static class BrowserContent
 
     internal static async Task<T> ReadAsync<T>(SunderContent content, CancellationToken token)
     {
-        if (content.MediaType != "application/json" || content.Length is not (> 0 and <= MaxBytes))
+        if (content.MediaType != "application/json" || content.Length is not > 0)
             throw new InvalidDataException("Invalid Browser content.");
-        await using var stream = await content.OpenReadAsync(token);
-        var bytes = new byte[(int)content.Length.Value];
-        await stream.ReadExactlyAsync(bytes, token);
-        if (await stream.ReadAsync(new byte[1], token) != 0 || content.Sha256 != Convert.ToHexStringLower(SHA256.HashData(bytes)))
-            throw new InvalidDataException("Incomplete Browser content.");
+        var bytes = await content.ReadAllBytesAsync(MaxBytes, requireSha256: true, cancellationToken: token);
         return JsonSerializer.Deserialize<T>(bytes) ?? throw new InvalidDataException("Missing Browser content.");
     }
 

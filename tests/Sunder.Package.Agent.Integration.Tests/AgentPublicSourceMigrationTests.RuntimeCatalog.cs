@@ -214,13 +214,12 @@ public sealed partial class AgentPublicSourceMigrationTests
                 EmptyDisposable.Instance, registration.ProviderId).Endpoint;
             var precisionError = await Assert.ThrowsAsync<SunderRpcException>(() => preciseRpc.InvokeAsync(endpoint,
                 "runtime-catalog", "list-turns-before", JsonSerializer.SerializeToElement(imprecise)).AsTask());
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, precisionError.Error.Kind);
-            Assert.Equal("rpc.provider.handler-fault", precisionError.Error.Code);
+            Assert.True(precisionError.IsHandlerFailure);
             Assert.IsType<JsonException>(preciseState.LastInvocationFailure);
         }
         probe.Fail = true;
         var failure = await Assert.ThrowsAsync<SunderRpcException>(() => InvokeCatalogAsync(fixture.Client, "ListSessionsAsync", EmptyRequest()));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
+        Assert.True(failure.IsHandlerFailure);
         Assert.DoesNotContain("private catalog storage detail", failure.Message, StringComparison.Ordinal);
         probe.Fail = false;
         probe.BlockWorkspaces = true;
@@ -291,7 +290,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             // Conversion belongs to stream consumption; invalid output cannot throw on the persistence notification thread.
             probe.RaiseTurn(turn with { Role = (AgentMessageRole)999 });
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => fault.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+            Assert.True(error.IsHandlerFailure);
         }
         Assert.Equal(0, probe.SubscriberCount);
     }

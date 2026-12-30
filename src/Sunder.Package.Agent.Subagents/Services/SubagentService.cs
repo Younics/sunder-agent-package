@@ -1,7 +1,7 @@
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Subagents.Models;
 using Sunder.Package.Agent.Subagents.Runtime;
-using System.Runtime.InteropServices;
+using static Sunder.Package.Agent.AgentServiceExceptionPolicy;
 
 namespace Sunder.Package.Agent.Subagents.Services;
 
@@ -139,25 +139,6 @@ public sealed class SubagentService(SubagentStore store)
                 // A listener cannot invalidate an already persisted Subagent mutation.
             }
         }
-    }
-
-    private static bool IsFatal(Exception exception)
-    {
-        if (exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or SEHException)
-        {
-            return true;
-        }
-
-        if (exception is AggregateException aggregate
-            && aggregate.InnerExceptions.Any(IsFatal))
-        {
-            return true;
-        }
-
-        return exception.InnerException is { } inner && IsFatal(inner);
     }
 
     private static string? Normalize(string? value)

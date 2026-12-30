@@ -40,7 +40,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using (var wrongCaller = registry.Open(host, "different.caller", out var wrongId))
         {
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => client.RunDefaultAsync(wrongId, host.Context).AsTask());
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+            Assert.True(error.IsHandlerFailure);
             Assert.Equal("agent.run-control.invalid-invocation", Assert.IsType<SunderRpcException>(state.LastInvocationFailure).Error.Code);
         }
         var closed = registry.Open(host, "younics.ai.agent.subagents", out var closedId);
@@ -54,7 +54,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         }
         host.Failure = new IOException("private callback failure");
         var fault = await Assert.ThrowsAsync<SunderRpcException>(() => client.RunDefaultAsync(invocationId, host.Context).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+        Assert.True(fault.IsHandlerFailure);
         Assert.DoesNotContain("private callback failure", fault.Message, StringComparison.Ordinal);
         host.Failure = null;
         foreach (var failure in new[] { SunderRpcErrorKind.PermissionDenied, SunderRpcErrorKind.Unavailable })

@@ -90,7 +90,6 @@ internal sealed record SubsessionTranscriptPage(
     bool HasMore,
     TranscriptPageCursor? Continuation = null);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record SubagentSaveRequest(
     string SubagentId,
     string DisplayName,
@@ -101,10 +100,8 @@ internal sealed record SubagentSaveRequest(
     IReadOnlyList<AgentProfileSelectableCapabilityAssignmentRecord>? Assignments,
     string? ChatModelSettingsJson);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum WorkspaceSubagentOperation { Create, Approve, Save, Delete }
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record WorkspaceSubagentChange(WorkspaceSubagentOperation Operation, string ScopeOrId,
     string? ExpectedDigest = null, SubagentSaveRequest? Settings = null);
 

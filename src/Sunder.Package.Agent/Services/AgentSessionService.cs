@@ -5,7 +5,6 @@ using Sunder.Package.Agent.Protocol;
 using Sunder.Package.Agent.Storage;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -19,6 +18,7 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     private readonly IServiceProviders<AgentServices.ISessionCleanerService>? _cleaners = cleaners;
 
     internal AgentLocalStore Store => _store;
+    internal AgentPreparedTools PreparedTools { get; } = new();
 
     internal AgentMemoryConsistencyBarrier? GetMemoryConsistencyBarrier(Guid runId)
         => _store.GetMemoryConsistencyBarrier(runId);
@@ -78,6 +78,7 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
 
     internal async Task CompleteSessionDeletionAsync(IReadOnlyList<Guid> deletedSessionIds)
     {
+        await PreparedTools.ReleaseSuspensionsAsync(item => deletedSessionIds.Contains(item.Run.SessionId)).ConfigureAwait(false);
         foreach (var deletedSessionId in deletedSessionIds)
         {
             NotifySessionChanged(deletedSessionId);
@@ -231,9 +232,10 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
 
     internal AgentUserTurnAdmissionResult AdmitUserTurn(
         AgentUserTurnAdmissionRequest request,
-        IReadOnlyList<AgentSessionDataCleanerIdentity> cleaners)
+        IReadOnlyList<AgentSessionDataCleanerIdentity> cleaners,
+        Action<AgentUserTurnAdmissionResult>? committed = null)
     {
-        var result = _store.AdmitUserTurn(request, cleaners);
+        var result = _store.AdmitUserTurn(request, cleaners, committed);
         if (result.IsExisting)
         {
             return result;
@@ -248,10 +250,17 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
         return result;
     }
 
-    internal Task CompleteAdmissionCleanupAsync(AgentUserTurnAdmissionResult result)
-        => result.Rollback?.DeletedSessionIds.Count > 0
-            ? DispatchPendingSessionCleanupAsync()
-            : Task.CompletedTask;
+    internal async Task CompleteAdmissionCleanupAsync(AgentUserTurnAdmissionResult result)
+    {
+        if (result.IsExisting) return;
+        var admitted = result.Run.Key;
+        await PreparedTools.ReleaseSuspensionsAsync(item =>
+            item.Run.SessionId == admitted.SessionId && item.Run.RunRevision < admitted.RunRevision
+            || result.EndedChildren.Any(child => child.Run.Key == item.Run)
+            || result.Rollback?.DeletedChildRuns.Contains(item.Run) == true).ConfigureAwait(false);
+        if (result.Rollback?.DeletedSessionIds.Count > 0)
+            await DispatchPendingSessionCleanupAsync().ConfigureAwait(false);
+    }
 
     internal void AdmitNextQueuedInput()
     {
@@ -346,11 +355,7 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
 
         if (result.Rollback is not null)
         {
-            foreach (var deletedSessionId in result.Rollback.DeletedSessionIds)
-            {
-                NotifySessionChanged(deletedSessionId);
-            }
-            await DispatchPendingSessionCleanupAsync().ConfigureAwait(false);
+            await CompleteSessionDeletionAsync(result.Rollback.DeletedSessionIds).ConfigureAwait(false);
         }
 
         return result;
@@ -359,7 +364,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     internal AgentRunTransitionResult? TryStopRun(
         AgentDurableRunLease lease,
         string summary,
-        bool cancelSessionInputs = true)
+        bool cancelSessionInputs = true,
+        AgentPreparedTools.StoppedRuns? stopped = null)
     {
         AgentRunStopPersistenceResult? transition;
         lock (lease.SyncRoot)
@@ -374,6 +380,7 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
                 return null;
             }
 
+            stopped?.Record(transition.Transition);
             lease.AdvanceTo(transition.Transition.Run.Epoch);
             EnqueueLeaseNotification(
                 lease,
@@ -439,7 +446,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
     internal AgentChildJoinTransitionResult CompleteChildJoinTask(
         AgentDurableRunLease lease,
         string continuationToken,
-        AgentChildJoinTaskResult completedTask)
+        AgentChildJoinTask task,
+        (string Workspace, AgentRunCheckpointRecord Checkpoint)? approval)
     {
         AgentChildJoinTransitionResult result;
         lock (lease.SyncRoot)
@@ -448,7 +456,8 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
                 lease.Key,
                 lease.Epoch,
                 continuationToken,
-                completedTask);
+                task,
+                approval);
             if (result.Epoch is { } epoch)
             {
                 lease.AdvanceTo(epoch);
@@ -460,12 +469,6 @@ public sealed partial class AgentSessionService(AgentLocalStore store, IServiceP
         DrainLeaseNotifications(lease);
         return result;
     }
-
-    internal AgentChildJoinTransitionResult CompleteChildJoinTask(
-        AgentDurableRunKey key,
-        string continuationToken,
-        AgentChildJoinTaskResult completedTask)
-        => _store.CompleteChildJoinTask(key, continuationToken, completedTask);
 
     internal AgentParentContinuationDispatchResult? TryClaimParentContinuationWork(
         string workId,

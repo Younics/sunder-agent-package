@@ -4,14 +4,13 @@ extern alias SkillsWorker;
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using Avalonia.Headless.XUnit;
 using SkillsWorker::Sunder.Package.Agent.Skills.Services;
-using Sunder.Package.Agent.Contracts.Models;
-using Sunder.Package.Agent.Models;
-using Sunder.Package.Agent.Runtime;
+using AgentApp::Sunder.Package.Agent.Contracts.Models;
+using AgentApp::Sunder.Package.Agent.Models;
+using AgentApp::Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Xunit;
-using AppRuntime = AgentApp::Sunder.Package.Agent.Runtime;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedExtensionFixture;
 
 namespace Sunder.Package.Agent.Presentation.Tests;
@@ -22,21 +21,18 @@ public sealed class ExtensionViewInitializationTests
     public async Task AgentPermissionsViewModel_EmptySuccessfulRetryClearsUnavailableStatus()
     {
         var gateway = new TogglePermissionGateway();
-        using var viewModel = new AgentPermissionsViewModel(AgentRoleBoundary.As<AppRuntime.IAgentPermissionGateway>(gateway));
+        using var viewModel = new AgentPermissionsViewModel(gateway);
         await viewModel.PrepareNavigationAsync(new PackageViewNavigationContext(
             "settings:younics.ai.agent.permissions",
             new Dictionary<string, string?>()));
         Assert.Contains("unavailable", viewModel.StatusText, StringComparison.OrdinalIgnoreCase);
+        Assert.False(viewModel.CanEdit);
+        Assert.Equal(1, gateway.Reads);
 
-        gateway.IsAvailable = true;
-        var reload = Assert.IsAssignableFrom<Task<bool>>(typeof(AgentPermissionsViewModel)
-            .GetMethod(
-                "TryReloadAsync",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(viewModel, [CancellationToken.None]));
-        var reloaded = await reload;
+        gateway.Connect();
+        await RenderedViewWaits.WaitUntilAsync(() => viewModel.CanEdit, () => viewModel.StatusText);
 
-        Assert.True(reloaded);
+        Assert.Equal(2, gateway.Reads);
         Assert.Empty(viewModel.Rows);
         Assert.Equal(string.Empty, viewModel.StatusText);
     }
@@ -57,9 +53,8 @@ public sealed class ExtensionViewInitializationTests
 
         Assert.Equal(SkillStatusKind.Error, viewModel.StatusKind);
         var failure = await runtime.QueryFailureAsync();
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
-        Assert.Equal("rpc.provider.handler-fault", failure.Error.Code);
-        Assert.Equal("The process provider handler failed.", viewModel.StatusText);
+        Assert.True(failure.IsHandlerFailure);
+        Assert.Equal("The provider could not complete this request.", viewModel.StatusText);
         viewModel.Dispose();
     }
 
@@ -96,9 +91,18 @@ public sealed class ExtensionViewInitializationTests
         viewModel.Dispose();
     }
 
-    private sealed class TogglePermissionGateway : IAgentPermissionGateway
+    private sealed class TogglePermissionGateway : IAgentPermissionGateway, IAgentRuntimeAvailability
     {
-        public bool IsAvailable { get; set; }
+        public int Reads { get; private set; }
+        public AgentRuntimeConnectionState ConnectionState { get; private set; } = AgentRuntimeConnectionState.Unavailable;
+        public bool IsRuntimeAvailable => ConnectionState == AgentRuntimeConnectionState.Connected;
+        public event Action<AgentRuntimeConnectionState>? ConnectionStateChanged;
+
+        public void Connect()
+        {
+            ConnectionState = AgentRuntimeConnectionState.Connected;
+            ConnectionStateChanged?.Invoke(ConnectionState);
+        }
 
         public AgentSessionPermissionState GetSessionState(Guid sessionId)
             => new(sessionId, false);
@@ -110,6 +114,7 @@ public sealed class ExtensionViewInitializationTests
         public Task<IReadOnlyList<AgentPermissionActionDescriptor>> ListActionsAsync(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Reads++;
             ThrowIfUnavailable();
             return Task.FromResult<IReadOnlyList<AgentPermissionActionDescriptor>>([]);
         }
@@ -136,7 +141,7 @@ public sealed class ExtensionViewInitializationTests
 
         private void ThrowIfUnavailable()
         {
-            if (!IsAvailable)
+            if (!IsRuntimeAvailable)
             {
                 throw new InvalidOperationException("Runtime unavailable.");
             }

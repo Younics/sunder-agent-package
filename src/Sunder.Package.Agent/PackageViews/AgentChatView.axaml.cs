@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -65,7 +66,7 @@ public partial class AgentChatView : UserControl,
     private readonly object _workspacePathLayoutSyncRoot = new();
     private IPackageNotificationService _notificationService = NullPackageNotificationService.Instance;
     private CancellationTokenSource? _navigationCancellation;
-    private CancellationTokenSource? _toolExpansionCancellation;
+    private readonly TranscriptToolExpansion _toolExpansion;
     private PreparedAgentHistoryNavigation? _preparedHistoryNavigation;
     private int _navigationGeneration;
     private bool _workspacePathLayoutQueued;
@@ -130,13 +131,18 @@ public partial class AgentChatView : UserControl,
             anchor => ViewModel?.SetTranscriptViewportAnchor(anchor),
             () => ViewModel?.TranscriptViewportAnchor,
             exception => ViewModel?.ReportTranscriptPagingFailure(exception),
-            enumerateRealizedAnchors: EnumerateRealizedTranscriptAnchors,
+            enumerateRealizedAnchors: () => TranscriptRepeaterAnchors.Enumerate(TranscriptItemsControl, ViewModel?.TranscriptItems),
             realizeAnchorVisual: RealizeTranscriptAnchor,
-            realizePreservedAnchorVisual: RealizePreservedTranscriptAnchor,
+            realizePreservedAnchorVisual: key => TranscriptRepeaterAnchors.Realize(TranscriptItemsControl, TranscriptAnchorHost,
+                ViewModel?.ResolveVisibleTranscriptAnchor(key) ?? key, ViewModel?.TranscriptItems, bringIntoView: false),
             resolvePreservedAnchorKey: key => ViewModel?.ResolveVisibleTranscriptAnchor(key) ?? key,
-            realizeTailVisual: RealizeTranscriptTailSentinel,
+            realizeTailVisual: () => TranscriptRepeaterAnchors.RealizeTail(TranscriptItemsControl, TranscriptAnchorHost, ViewModel?.TranscriptItems),
             presentationStateChanged: isActive => ViewModel?.SetTranscriptPresentationActive(isActive),
             anchorHost: TranscriptAnchorHost);
+        _toolExpansion = new TranscriptToolExpansion(_transcriptBehavior, ToolDetailPreparationPortal,
+            () => Resources["AgentToolDetailsTemplate"] as IDataTemplate,
+            (row, expanded) => ViewModel?.SetTranscriptRowExpanded((AgentToolInvocationRowViewModel)row, expanded),
+            () => _operations, "agent-chat");
         _renameFocus = new InlineRenameFocusCoordinator<AgentSessionListItemViewModel>(
             this,
             session => session.SessionId,
@@ -257,6 +263,23 @@ public partial class AgentChatView : UserControl,
 
     private AgentChatViewModel? ViewModel => _viewModel ?? DataContext as AgentChatViewModel;
 
+    internal Control? RealizeTranscriptAnchor(object key)
+        => TranscriptRepeaterAnchors.Realize(TranscriptItemsControl, TranscriptAnchorHost,
+            ViewModel?.RevealTranscriptAnchor(key) ?? key, ViewModel?.TranscriptItems, bringIntoView: true);
+
+    private void OnToolDetailRefreshRequested(object? sender, RoutedEventArgs e) => _toolExpansion.Refresh(sender, e);
+    private void OnToolStepHeaderClick(object? sender, RoutedEventArgs e) => _toolExpansion.Toggle(sender, e);
+
+    private void OnActivityGroupHeaderClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: AgentActivityGroupRowViewModel group } header) return;
+        e.Handled = true;
+        header.Focus();
+        var scope = header.GetVisualAncestors().OfType<TranscriptRowPresenter>().FirstOrDefault();
+        _transcriptBehavior.MutateViewport(() => group.IsExpanded = !group.IsExpanded,
+            TranscriptViewportMutationKind.ToolExpansion, group.AnchorKey, scope, isExpanding: !group.IsExpanded);
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -269,7 +292,7 @@ public partial class AgentChatView : UserControl,
         _navigationCancellation?.Cancel();
         _navigationCancellation?.Dispose();
         _navigationCancellation = null;
-        CancelPendingToolExpansion();
+        _toolExpansion.Dispose();
         ToolDetailPreparationPortal.Dispose();
         Loaded -= OnLoaded;
         SizeChanged -= OnSizeChanged;
@@ -313,8 +336,7 @@ public partial class AgentChatView : UserControl,
     {
         if (string.Equals(e.PropertyName, nameof(AgentChatViewModel.DisplayedSession), StringComparison.Ordinal))
         {
-            CancelPendingToolExpansion();
-            _pendingToolRefreshHeaders.Clear();
+            _toolExpansion.Reset();
             _transcriptBehavior.OnTranscriptSelectionChanging(_navigationCancellation?.Token ?? default);
         }
 
@@ -339,12 +361,8 @@ public partial class AgentChatView : UserControl,
 
     private void CopyTranscriptText_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string content } button || string.IsNullOrWhiteSpace(content))
-        {
-            return;
-        }
-
-        _tasks.Run(_ => CopyTranscriptTextAsync(button, content));
+        if (sender is Button { Tag: string content } button && !string.IsNullOrWhiteSpace(content))
+            _tasks.Run(_ => CopyTranscriptTextAsync(button, content));
     }
 
     private async Task CopyTranscriptTextAsync(Button button, string content)
@@ -372,24 +390,13 @@ public partial class AgentChatView : UserControl,
 
     private void JumpToLatestTranscript_OnClick(object? sender, RoutedEventArgs e)
     {
-        var viewModel = ViewModel;
-        if (viewModel is null)
-        {
-            return;
-        }
-
-        if (viewModel.JumpToLatestTranscriptCommand.CanExecute(null))
-        {
-            viewModel.JumpToLatestTranscriptCommand.Execute(null);
-        }
+        var jump = ViewModel?.JumpToLatestTranscriptCommand;
+        if (jump?.CanExecute(null) == true) jump.Execute(null);
     }
 
     private void OnTranscriptTailFollowRequested(Guid sessionId)
     {
-        if (ViewModel?.DisplayedTranscriptSessionId == sessionId)
-        {
-            _transcriptBehavior.FollowLatestFromExplicitIntent();
-        }
+        if (ViewModel?.DisplayedTranscriptSessionId == sessionId) _transcriptBehavior.FollowLatestFromExplicitIntent();
     }
 
     private void TranscriptMarkdown_OnRendered(object? sender, EventArgs e)
@@ -771,11 +778,6 @@ public partial class AgentChatView : UserControl,
 
     private void OnTranscriptChanged() => _transcriptBehavior.OnTranscriptChanged();
 
-    private void OnTranscriptChanging(bool isPageApplication)
-    {
-        // Streaming/Thinking and keyed page updates do not retire this tool.
-        // Exact row/revision currentness, navigation and disposal own cancellation.
-        _transcriptBehavior.OnTranscriptChanging(isPageApplication);
-    }
-
+    // Only row replacement, navigation and disposal retire tool detail work.
+    private void OnTranscriptChanging(bool isPageApplication) => _transcriptBehavior.OnTranscriptChanging(isPageApplication);
 }

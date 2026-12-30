@@ -72,7 +72,11 @@ public sealed class CrossRepositoryCandidatePreparationTests
 
             var initializedViewModel = Assert.IsType<AgentChatViewModel>(view.DataContext);
             Assert.Equal(1, handler.ChatSnapshotRequestCount);
-            Assert.Equal(1, handler.WorkspaceInvalidationCount);
+            // The snapshot dropped a deleted workspace. Persist the correction
+            // once through the owner, which now invalidates the catalog itself.
+            Assert.Equal(new OwnerRuntime.AgentChatPreferencesUpdate(
+                "candidate-runtime", 7, new(null, null, null)), Assert.Single(handler.PreferenceUpdates));
+            Assert.Equal(0, handler.WorkspaceInvalidationCount);
             Assert.Equal("Create an agent before chatting", initializedViewModel.SetupTitle);
             Assert.DoesNotContain("Reconnecting", initializedViewModel.StatusText, StringComparison.OrdinalIgnoreCase);
             Assert.True(availability.IsRuntimeAvailable);
@@ -138,6 +142,9 @@ public sealed class CrossRepositoryCandidatePreparationTests
         private int _retiredRequestCount;
         private int _catalogRevision = 1;
         public ConcurrentQueue<string> RequestPaths { get; } = new();
+        public ConcurrentQueue<OwnerRuntime.AgentChatPreferencesUpdate> PreferenceUpdates { get; } = new();
+        private OwnerRuntime.AgentChatPreferences _preferences = new(
+            "candidate-runtime", 7, new(null, "deleted-workspace", null), true);
 
         public int OwnerDiscoveryRequestCount => Volatile.Read(ref _ownerDiscoveryRequestCount);
 
@@ -282,8 +289,18 @@ public sealed class CrossRepositoryCandidatePreparationTests
             if (invocation.MethodId == "chat-preferences")
             {
                 return Json(new RuntimeRpcAppInvokeResponse(
-                    JsonSerializer.SerializeToElement(new OwnerRuntime.AgentChatPreferences(
-                        "candidate-runtime", 0, new(null, null, null), true), CurrentPrivateRpcDescriptors.OwnerJson),
+                    JsonSerializer.SerializeToElement(_preferences, CurrentPrivateRpcDescriptors.OwnerJson),
+                    Error: null));
+            }
+
+            if (invocation.MethodId == "update-chat-preferences")
+            {
+                var update = invocation.Request.Deserialize<OwnerRuntime.AgentChatPreferencesUpdate>(
+                    CurrentPrivateRpcDescriptors.OwnerJson)!;
+                PreferenceUpdates.Enqueue(update);
+                _preferences = _preferences with { Revision = _preferences.Revision + 1, Selection = update.Selection! };
+                return Json(new RuntimeRpcAppInvokeResponse(
+                    JsonSerializer.SerializeToElement(_preferences, CurrentPrivateRpcDescriptors.OwnerJson),
                     Error: null));
             }
 
@@ -294,7 +311,7 @@ public sealed class CrossRepositoryCandidatePreparationTests
                     JsonSerializer.SerializeToElement(new OwnerRuntime.AgentChatSnapshotProjection(
                         1, [], [], [], null, null, null, [], new(1, [], false), new(1, null, []),
                         RuntimeInstanceId: "candidate-runtime",
-                        Preferences: new("candidate-runtime", 0, new(null, null, null), true)), CurrentPrivateRpcDescriptors.OwnerJson),
+                        Preferences: _preferences), CurrentPrivateRpcDescriptors.OwnerJson),
                     Error: null));
             }
 

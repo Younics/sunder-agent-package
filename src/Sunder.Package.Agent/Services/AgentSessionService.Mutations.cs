@@ -5,6 +5,22 @@ namespace Sunder.Package.Agent.Services;
 
 public sealed partial class AgentSessionService
 {
+    internal async Task CompleteActiveRunAsync(
+        AgentActiveRunRegistry registry, Guid sessionId, AgentActiveRunHandle handle)
+    {
+        // A callback may need to observe completion before it can return. The
+        // execution owner still holds the source until all callbacks finish.
+        var callbacks = handle.Cancellation.Close();
+        registry.Complete(sessionId, handle.RunId, handle.RunRevision);
+        try { await callbacks.ConfigureAwait(false); }
+        catch (AggregateException error) when (!AgentServiceExceptionPolicy.IsFatal(error))
+        {
+            // Explicit Stop reports callback failures after handling its tickets.
+        }
+        if (GetRun(handle.RunId)?.Status == AgentDurableRunStatus.WaitingForApproval)
+            PublishCommittedSessionChanged(sessionId);
+    }
+
     public AgentTurnRecord AppendTextTurn(Guid sessionId, AgentMessageRole role, string content)
     {
         var turn = _store.AppendTextTurn(sessionId, role, content);
@@ -66,6 +82,11 @@ public sealed partial class AgentSessionService
             sessionId,
             anchorTurnId,
             cleaners);
+        // A rollback without replacement can remove a pending permission without
+        // admitting another run. Keep suspensions on earlier turns intact.
+        await PreparedTools.ReleaseSuspensionsAsync(item =>
+            item.Run.SessionId == sessionId && result.DeletedTurnIds.Contains(item.UserTurnId)
+            || result.DeletedChildRuns.Contains(item.Run)).ConfigureAwait(false);
         NotifyTranscriptResetAndSessionChanged(sessionId);
         foreach (var deletedSessionId in result.DeletedSessionIds)
         {

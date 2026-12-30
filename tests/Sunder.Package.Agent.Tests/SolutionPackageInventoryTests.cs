@@ -200,7 +200,7 @@ public sealed class SolutionPackageInventoryTests
     }
 
     [Fact]
-    public void RoleProjects_ExclusivelyUseCentralPackageBuildMode()
+    public void PackageProjects_UseTheCentrallyPinnedSdkWithoutAdditionalRoleProjects()
     {
         var repositoryRoot = AgentPackageRepositoryInventory.RepositoryRoot.FullName;
         var allProjects = Directory.EnumerateFiles(repositoryRoot, "*.csproj", SearchOption.AllDirectories)
@@ -210,104 +210,36 @@ public sealed class SolutionPackageInventoryTests
         foreach (var projectPath in allProjects)
         {
             var project = System.Xml.Linq.XDocument.Load(projectPath);
-            var role = project.Descendants("SunderPackageRole")
-                .Select(static property => property.Value)
-                .SingleOrDefault();
+            Assert.Empty(project.Descendants("SunderPackageRole"));
+            Assert.Empty(project.Descendants("SunderPackageFamilyId"));
             var projectText = File.ReadAllText(projectPath);
-            var packageProject = project.Descendants("SunderPackageProject")
-                .Select(static property => property.Value)
-                .SingleOrDefault();
-            if (project.Descendants("SunderPackageFamilyId").Any() && role is null)
-            {
-                Assert.False(string.Equals(packageProject, "false", StringComparison.OrdinalIgnoreCase));
-            }
-            else
-            {
-                Assert.False(string.Equals(packageProject, "true", StringComparison.OrdinalIgnoreCase));
-            }
-            if (role == "worker")
-            {
-                Assert.Empty(project.Descendants("SunderPackagePrimaryProject"));
-            }
+            var package = CurrentContractInventory.Packages.Any(p => p.ProjectPath == NormalizeRepositoryPath(projectPath));
+            Assert.Equal(package, project.Root!.Attribute("Sdk")?.Value == "Sunder.Package.Build");
+            Assert.Empty(project.Descendants("SunderPackageProject"));
+            Assert.Empty(project.Descendants("SunderPackagePrimaryProject"));
             Assert.Empty(project.Descendants("SunderPackageAggregateProject"));
             Assert.Empty(project.Descendants("SunderPackageWorkerProject"));
             Assert.Empty(project.Descendants("SunderPackageWorkerDirectory"));
             Assert.DoesNotContain("sunder-core", projectText, StringComparison.OrdinalIgnoreCase);
-            // Test tooling may consume the build tasks directly; package projects
-            // must continue to receive their build integration centrally.
             if (Path.GetRelativePath(repositoryRoot, projectPath).Replace('\\', '/').StartsWith("src/", StringComparison.Ordinal))
-                Assert.DoesNotContain("Sunder.Package.Build", projectText, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(project.Descendants("PackageReference"), item =>
+                    item.Attribute("Include")?.Value is "Sunder.Package.Build" or "Sunder.Sdk.Worker");
         }
     }
 
     [Fact]
-    public void WorkerProjects_UseCentralThinModuleDefaults()
+    public void CanonicalProjects_DoNotOverrideRoleAndRuntimeSelection()
     {
-        var repositoryRoot = AgentPackageRepositoryInventory.RepositoryRoot.FullName;
-        const string expectedRids = "win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64";
-        const string workerDefaultsFileName = "Sunder.Agent.Worker.props";
-        var workerDefaults = XDocument.Load(Path.Combine(repositoryRoot, workerDefaultsFileName));
-        var workerPropertyGroup = Assert.Single(workerDefaults.Descendants("PropertyGroup"));
-        var expectedValues = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["SunderPackageProject"] = "true",
-            ["SunderSdkWorkerReference"] = "true",
-            ["CopyLocalLockFileAssemblies"] = "true",
-            ["OutputType"] = "Library",
-            ["RuntimeIdentifiers"] = expectedRids,
-            ["SelfContained"] = "false",
-            ["UseAppHost"] = "false",
-            ["PublishSingleFile"] = "false",
-            ["PublishTrimmed"] = "false",
-        };
-        foreach (var (property, expected) in expectedValues)
-        {
-            Assert.Equal(expected, Assert.Single(workerPropertyGroup.Elements(property)).Value, ignoreCase: true);
-        }
-        Assert.Empty(workerPropertyGroup.Elements("RuntimeIdentifier"));
-        Assert.Empty(workerPropertyGroup.Elements("SunderGeneratedPackageManifest"));
-
-        var centralProperties = expectedValues.Keys
-            .Append("RuntimeIdentifier")
-            .Append("SunderGeneratedPackageManifest")
-            .ToArray();
-        var workers = AgentPackageRepositoryInventory.GetRuntimePackageProjects().Select(package => package.ProjectPath).ToArray();
+        var workers = AgentPackageRepositoryInventory.GetRuntimePackageProjects();
         Assert.Equal(CurrentContractInventory.Packages.Select(package => package.ProjectPath).Order(StringComparer.Ordinal),
-            workers.Select(NormalizeRepositoryPath).Order(StringComparer.Ordinal));
-        Assert.All(workers, projectPath =>
-        {
-            var project = XDocument.Load(projectPath);
-            if (Path.GetFileNameWithoutExtension(projectPath) == "Sunder.Package.Agent")
-            {
-                foreach (var (property, expected) in expectedValues.Where(pair => pair.Key != "OutputType"))
-                    Assert.Equal(expected, Assert.Single(project.Descendants(property)).Value, ignoreCase: true);
-                Assert.DoesNotContain(project.Descendants("OutputType"), item => item.Value == "Exe");
-            }
-            else
-            {
-                Assert.All(centralProperties, property => Assert.Empty(project.Descendants(property)));
-                Assert.Single(project.Descendants("Import"), import =>
-                    import.Attribute("Project")?.Value.EndsWith(workerDefaultsFileName, StringComparison.Ordinal) == true);
-            }
-        });
-    }
-
-    [Fact]
-    public void AppProjects_UseCanonicalSixRidMatrix()
-    {
-        var repositoryRoot = AgentPackageRepositoryInventory.RepositoryRoot.FullName;
-        const string expected = "win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64";
-        var defaults = XDocument.Load(Path.Combine(repositoryRoot, "Sunder.Agent.Worker.props"));
-        Assert.Equal(expected, Assert.Single(defaults.Descendants("RuntimeIdentifiers")).Value);
-        var appProjects = AgentPackageRepositoryInventory.GetRuntimePackageProjects().Where(package => package.HasAppRole).ToArray();
-        Assert.Equal(CurrentContractInventory.Packages.Where(package => package.HasApp).Select(package => package.PackageId).Order(StringComparer.Ordinal),
-            appProjects.Select(package => package.FamilyId).Order(StringComparer.Ordinal));
-        Assert.All(appProjects, package =>
+            workers.Select(worker => NormalizeRepositoryPath(worker.ProjectPath)).Order(StringComparer.Ordinal));
+        Assert.All(workers, package =>
         {
             var project = XDocument.Load(package.ProjectPath);
             Assert.Empty(project.Descendants("SunderPackageAppProject"));
-            var overrides = project.Descendants("RuntimeIdentifiers").ToArray();
-            Assert.All(overrides, value => Assert.Equal(expected, value.Value));
+            Assert.Empty(project.Descendants("RuntimeIdentifier"));
+            Assert.Empty(project.Descendants("CopyLocalLockFileAssemblies"));
+            Assert.Empty(project.Descendants("SunderGeneratedPackageManifest"));
         });
     }
 
@@ -376,12 +308,13 @@ public sealed class SolutionPackageInventoryTests
         {
             Assert.Equal("sunderpkg", row.GetProperty("artifactType").GetString());
             var package = expected[row.GetProperty("key").GetString()!];
-            Assert.Equal(package.FamilyId, row.GetProperty("packageId").GetString());
+            Assert.Equal(CurrentContractInventory.Packages.Single(value => value.ProjectPath == NormalizeRepositoryPath(package.ProjectPath)).PackageId,
+                row.GetProperty("packageId").GetString());
             Assert.Equal(NormalizeRepositoryPath(package.ProjectPath), row.GetProperty("projectPath").GetString());
             Assert.False(row.TryGetProperty("appProjectPath", out _));
             var canonical = XDocument.Load(package.ProjectPath);
             Assert.Empty(canonical.Descendants("SunderPackageRole"));
-            Assert.Equal(package.FamilyId, Assert.Single(canonical.Descendants("SunderPackageFamilyId")).Value);
+            Assert.Empty(canonical.Descendants("SunderPackageFamilyId"));
             Assert.Empty(canonical.Descendants("SunderPackageAppProject"));
         }
     }
@@ -474,11 +407,6 @@ public sealed class SolutionPackageInventoryTests
                 "*.csproj",
                 SearchOption.AllDirectories)
             .Where(AgentPackageRepositoryInventory.IsSourceFile);
-
-    private static string? GetProjectRole(string projectPath)
-        => XDocument.Load(projectPath).Descendants("SunderPackageRole")
-            .Select(static property => property.Value)
-            .SingleOrDefault();
 
     private static IEnumerable<string> GetProjectReferences(string projectPath)
     {

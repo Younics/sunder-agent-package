@@ -1,7 +1,6 @@
 using Sunder.Package.Agent.Storage;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -17,7 +16,7 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
 
     private IReadOnlyDictionary<AgentSessionDataCleanerIdentity, ServiceProvider<AgentServices.ISessionCleanerService>>
         _activeCleaners = new Dictionary<AgentSessionDataCleanerIdentity, ServiceProvider<AgentServices.ISessionCleanerService>>();
-    private CancellationTokenSource? _lifetime;
+    private AgentRuntimeWorkerCancellation? _lifetime;
     private Task? _worker;
     private bool _startupRecoveryPending;
     private bool _disposed;
@@ -45,12 +44,13 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
         lock (_syncRoot)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_wakeSignal.IsDraining) throw new InvalidOperationException("The cleanup dispatcher is stopping.");
             if (_worker is not null)
             {
                 return Task.CompletedTask;
             }
 
-            _lifetime = new CancellationTokenSource();
+            _lifetime = new();
             _startupRecoveryPending = true;
             _worker = RunAsync(_lifetime.Token);
         }
@@ -58,43 +58,13 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    internal async Task StopAsync(CancellationToken cancellationToken = default)
+    internal Task StopAsync(CancellationToken cancellationToken = default)
     {
-        Task? worker;
-        CancellationTokenSource? lifetime;
         lock (_syncRoot)
-        {
-            worker = _worker;
-            lifetime = _lifetime;
-            if (lifetime is null)
-            {
-                return;
-            }
-            _worker = null;
-            _lifetime = null;
-        }
-
-        await lifetime.CancelAsync().ConfigureAwait(false);
-        Wake();
-        try
-        {
-            if (worker is not null)
-            {
-                await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested
-                                                  && !cancellationToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            lifetime.Dispose();
-        }
+            return _wakeSignal.StopAsync(ref _lifetime, ref _worker, cancellationToken);
     }
 
-    internal Task SignalStopAsync()
-        => AgentRuntimeWorkerCancellation.SignalAsync(Volatile.Read(ref _lifetime));
+    internal void SignalStop() => _ = Volatile.Read(ref _lifetime)?.CancelAsync();
 
     internal async Task FlushAsync(CancellationToken cancellationToken = default)
     {
@@ -135,18 +105,22 @@ internal sealed class AgentSessionCleanupDispatcher : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        bool release;
         lock (_syncRoot)
         {
+            release = !_disposed;
             _disposed = true;
         }
-        _store.SessionCleanupJobsChanged -= Wake;
-        _dispatchGate.Dispose();
-        _wakeSignal.Dispose();
+        try { await StopAsync().ConfigureAwait(false); }
+        finally
+        {
+            if (release)
+            {
+                _store.SessionCleanupJobsChanged -= Wake;
+                _dispatchGate.Dispose();
+                _wakeSignal.Dispose();
+            }
+        }
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)

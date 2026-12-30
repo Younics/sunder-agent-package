@@ -33,7 +33,7 @@ internal sealed partial class ScopedInstructionContextService
                 result = await target.Service.DiscoverInstructionsAsync(new()
                 { Context = context, Request = new() { Probes = batch } }, cancellationToken).ConfigureAwait(false);
             }
-            catch (SunderRpcException ex) when (ex.Error is { Kind: SunderRpcErrorKind.Unavailable, Code: "rpc.provider.handler-fault" })
+            catch (SunderRpcException ex) when (ex.IsHandlerFailure)
             {
                 throw new InvalidOperationException("The execution target could not verify the applicable AGENTS.md files. Check their size and accessibility.", ex);
             }

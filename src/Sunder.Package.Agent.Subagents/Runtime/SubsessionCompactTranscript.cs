@@ -26,7 +26,6 @@ internal sealed partial class SubagentManagementService
                 SubsessionAroundTurnPayload.MaximumResponseBytes)), token));
 }
 
-#if SUNDER_SUBAGENTS_APP
 internal sealed partial class SubagentAppRuntimeGateway : ISubsessionCompactTranscriptReader
 {
     public async Task<AgentCompactTranscriptPage> LoadCompactTranscriptAsync(AgentCompactTranscriptRequest request, CancellationToken cancellationToken = default)
@@ -37,4 +36,3 @@ internal sealed partial class SubagentAppRuntimeGateway : ISubsessionCompactTran
         => (await InvokeAsync(_client.ActivityMembersAsync(request, cancellationToken), cancellationToken).ConfigureAwait(false)).ActivityMembers
             ?? throw new InvalidOperationException("Runtime did not return the activity headers.");
 }
-#endif

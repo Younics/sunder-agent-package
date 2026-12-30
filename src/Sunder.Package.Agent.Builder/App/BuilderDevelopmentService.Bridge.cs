@@ -77,6 +77,7 @@ public sealed partial class BuilderDevelopmentService
                     }
                     await worker.Service.CompleteDevelopmentCommandAsync(_appId, command.RequestId, response, error, token).ConfigureAwait(false);
                 }
+                catch (SunderRpcException error) when (error.IsAppStopping) { return; }
                 catch (SunderRpcException error) when (!token.IsCancellationRequested && IsObservationUnavailable(error))
                 {
                     // Reconnect command observation only. A read command was already

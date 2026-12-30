@@ -1,5 +1,6 @@
 <Project>
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)..\Sunder.Package.Agent.Shared\Threading\AgentServiceExceptionPolicy.cs" LinkBase="Threading" />
     <Compile Include="$(MSBuildThisFileDirectory)ApiKeySettingsState.cs;$(MSBuildThisFileDirectory)UtilityModelSettingsState.cs"
              LinkBase="Provider.Shared" />
     <Compile Include="$(MSBuildThisFileDirectory)..\Sunder.Package.Agent.Shared\PackageViews\SunderComboBox.cs"

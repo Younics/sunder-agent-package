@@ -364,7 +364,8 @@ public sealed class OwnerRpcFaultMappingTests
     public async Task AgentOwnerWorkerBoundary_CatalogDependencyFailureDoesNotFaultAgent()
     {
         await using var boundary = new AgentOwnerBoundary(new SunderRpcException(new(
-            SunderRpcErrorKind.ProviderFaulted, "rpc.provider.handler-fault", UnexpectedMessage)));
+            SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault", UnexpectedMessage,
+            SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe)));
         var exception = await AssertOperationFailedAsync(async () =>
             _ = await boundary.Client.GetCatalogAsync(new AgentCatalogRequest(), CancellationToken.None));
         Assert.DoesNotContain(UnexpectedMessage, exception.Error.Message, StringComparison.Ordinal);
@@ -380,9 +381,13 @@ public sealed class OwnerRpcFaultMappingTests
                 new AgentCatalogRequest(),
                 CancellationToken.None));
 
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, exception.Error.Kind);
+        Assert.True(exception.IsHandlerFailure);
+        Assert.Equal(SunderRpcErrorKind.Unavailable, exception.Error.Kind);
         Assert.Equal("rpc.provider.handler-fault", exception.Error.Code);
-        Assert.Equal("The process provider handler failed.", exception.Error.Message);
+        Assert.Equal("The provider could not complete this request.", exception.Error.Message);
+        Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, exception.Error.DispatchState);
+        Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(exception));
+        Assert.Null(exception.Error.Details);
         Assert.DoesNotContain(UnexpectedMessage, exception.Error.Message, StringComparison.Ordinal);
 
         var missingContent = await Assert.ThrowsAsync<SunderRpcException>(async () =>
@@ -398,8 +403,7 @@ public sealed class OwnerRpcFaultMappingTests
                     IsText: false,
                     WasTruncated: false),
                 CancellationToken.None));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, missingContent.Error.Kind);
-        Assert.Equal("rpc.provider.handler-fault", missingContent.Error.Code);
+        Assert.True(missingContent.IsHandlerFailure);
         Assert.DoesNotContain(UnexpectedMessage, missingContent.Error.Message, StringComparison.Ordinal);
 
         var dashboard = await boundary.Client.GetDashboardAsync(

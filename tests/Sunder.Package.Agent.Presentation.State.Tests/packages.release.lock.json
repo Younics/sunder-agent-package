@@ -119,14 +119,14 @@
       "sunder.package.agent.testsupport": {
         "type": "Project",
         "dependencies": {
-          "Sunder.Sdk": "[1.3.0, )"
+          "Sunder.Sdk": "[1.4.0, )"
         }
       },
       "Sunder.Sdk": {
         "type": "CentralTransitive",
-        "requested": "[1.3.0, )",
-        "resolved": "1.3.0",
-        "contentHash": "d6vrKQmZgG4Mt6Xfqj/Z56x3C8zLuqQBZeNvUpqXnib7EhCc//v9DD9EzTdUdQaW1bw6GzcBOaG5bgDY0X2IoQ=="
+        "requested": "[1.4.0, )",
+        "resolved": "1.4.0",
+        "contentHash": "60BGtbv9YpYyoCKD2G6V2Po8fnU4YNsx63n4AA2+XxB+dpGcHwM/D6q5vfwDHqrkvaDkLWtvVeCGrD9xFE69pw=="
       }
     }
   }

@@ -9,6 +9,7 @@ using Sunder.Package.Agent.Services;
 using AppSubagents = SubagentsApp::Sunder.Package.Agent.Subagents.Runtime;
 using System.Collections.Specialized;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
@@ -25,10 +26,9 @@ public sealed class SubagentHydrationTests
     public async Task WorkspaceSubagentsShareTheEditorAndFollowSelectionWithoutLosingGlobalDrafts()
     {
         using var scope = RegressionTestPackageScope.Create();
-        var services = RenderedViewComposition.CreateAgentServices(scope);
-        using var profiles = services.ProfileService;
-        await using var extensions = services.ExtensionCatalog;
-        var workspaces = services.WorkspaceService;
+        await using var extensions = new RegressionTestExtensionCatalog();
+        await using var runtime = RegressionTestRuntime.Create(scope.Context, extensions);
+        var workspaces = runtime.GetRequiredService<AgentWorkspaceService>();
         var project = workspaces.CreateWorkspace("Game");
         var other = workspaces.CreateWorkspace("Other");
         var root = Path.Combine(scope.RootPath, "checkout");
@@ -36,8 +36,8 @@ public sealed class SubagentHydrationTests
         var folder = Directory.CreateDirectory(Path.Combine(root, ".sunder", "subagents")).FullName;
         workspaces.SaveWorkspaceAggregate(project.WorkspaceId, "Game", null,
             [new("checkout", project.WorkspaceId, root, true, 0, default, default)], [], null);
-        var selection = new AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService(scope.Context,
-            AgentRoleBoundary.As<AgentApp::Sunder.Generated.Packages.Younics_Ai_Agent_Services.IAgentProfileService>(profiles));
+        var owner = extensions.AddOwnerRuntimeProvider(runtime.GetRequiredService<Sunder.Package.Agent.Runtime.AgentOwnerRuntimeProvider>());
+        var selection = new AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService(owner);
         await selection.SaveSelectedWorkspaceIdAsync(project.WorkspaceId);
         // A second runtime cannot supply the folder or intercept selection changes.
         using var otherScope = RegressionTestPackageScope.Create();
@@ -46,8 +46,7 @@ public sealed class SubagentHydrationTests
         await using var otherExtensions = otherServices.ExtensionCatalog;
         extensions.AddProvider(RegressionTestBindings.RuntimeCatalog, new AgentRuntimeCatalog(
             otherServices.SessionService, otherProfiles, otherServices.WorkspaceService), "example.other");
-        var catalog = new AgentRuntimeCatalog(services.SessionService, profiles, workspaces);
-        extensions.AddRuntimeCatalog(catalog);
+        extensions.AddRuntimeCatalog(runtime.GetRequiredService<AgentRuntimeCatalog>());
         var service = new SubagentService(new SubagentStore(scope.Context));
         var global = service.CreateSubagent("Reviewer");
         service.SaveSubagent(global.SubagentId, global.DisplayName, "Review code for correctness and maintainability.",

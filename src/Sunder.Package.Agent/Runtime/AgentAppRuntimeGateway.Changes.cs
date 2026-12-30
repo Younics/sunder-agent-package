@@ -161,6 +161,7 @@ internal sealed partial class AgentAppRuntimeGateway
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+            catch (SunderRpcException error) when (error.IsAppStopping) { return; }
             catch (Exception exception) when (IsRuntimeAvailabilityFailure(exception, cancellationToken)
                 || (!cancellationToken.IsCancellationRequested
                     && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }

@@ -1,4 +1,3 @@
-#if SUNDER_SKILLS_APP
 using Microsoft.Extensions.Logging;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
@@ -30,4 +29,3 @@ internal sealed partial class SkillAppRuntimeGateway
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 }
-#endif

@@ -39,8 +39,12 @@ public sealed class AgentChildRunSessionService(
 
     internal AgentChildRunSessionContext PrepareChildSession(AgentChildRunRequest request)
     {
-        var parentSession = _sessionService.GetSession(request.ParentSessionId)
-            ?? throw new InvalidOperationException($"Parent session '{request.ParentSessionId}' was not found.");
+        var parentSession = _sessionService.GetSession(request.ParentSessionId);
+        if (parentSession is null || !string.Equals(parentSession.WorkspaceId, request.WorkspaceId, StringComparison.OrdinalIgnoreCase))
+            throw new AgentUserTurnAdmissionException("The parent session is unavailable for this request.");
+        var reusable = ResolveChildSession(parentSession, request);
+        if (reusable is not null && reusable.WorkspaceId != parentSession.WorkspaceId)
+            throw new AgentUserTurnAdmissionException("The child session does not belong to this workspace.");
         var childProfile = request.ChildProfile with
         {
             IsInternal = true,
@@ -48,7 +52,7 @@ public sealed class AgentChildRunSessionService(
         };
         _profileService.SaveRuntimeProfile(childProfile);
 
-        var childSession = ResolveChildSession(parentSession, request)
+        var childSession = reusable
                            ?? _sessionService.CreateSession(
                                string.IsNullOrWhiteSpace(request.Title) ? childProfile.DisplayName : request.Title.Trim(),
                                parentSessionId: parentSession.SessionId,
@@ -63,8 +67,7 @@ public sealed class AgentChildRunSessionService(
                                 workspaceId: parentSession.WorkspaceId);
         if (childSession.ParentRunId != request.ParentRunId
             || childSession.ParentRunRevision != request.ParentRunRevision
-            || !string.Equals(childSession.ParentToolCallId, request.ParentToolCallId, StringComparison.Ordinal)
-            || !string.Equals(childSession.WorkspaceId, parentSession.WorkspaceId, StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(childSession.ParentToolCallId, request.ParentToolCallId, StringComparison.Ordinal))
         {
             childSession = childSession with
             {
@@ -73,7 +76,6 @@ public sealed class AgentChildRunSessionService(
                 ParentToolCallId = request.ParentToolCallId,
                 ProfileId = childProfile.ProfileId,
                 BehaviorLoopId = childProfile.BehaviorLoopId,
-                WorkspaceId = parentSession.WorkspaceId,
                 UpdatedAtUtc = DateTimeOffset.UtcNow,
             };
             _sessionService.UpdateSession(childSession);
@@ -94,20 +96,9 @@ public sealed class AgentChildRunSessionService(
             childSession.SessionId,
             checkpoint.Status,
             checkpoint.Summary ?? checkpoint.Status.ToString(),
-            RenderLastAssistantText(childSession.SessionId, checkpoint.RunRevision),
+            _sessionService.Store.ReadAssistantText(childSession.SessionId, checkpoint.RunRevision),
             childSession.Title);
     }
-
-    internal string? RenderLastAssistantText(Guid sessionId, long? revision = null)
-        => _sessionService.ListTurns(sessionId)
-            .Where(turn => turn.Role == AgentMessageRole.Assistant && turn.Kind == AgentTurnKind.Message
-                && (revision is null || turn.RunRevision == revision) && !AgentTranscriptNotice.IsNotice(turn))
-            .OrderByDescending(turn => turn.CreatedAtUtc)
-            .ThenByDescending(turn => turn.TurnId)
-            .Select(turn => string.Join("\n\n", turn.Items
-                .Where(item => item.Kind == AgentTurnItemKind.Text && !string.IsNullOrWhiteSpace(item.TextContent))
-                .Select(item => item.TextContent!.Trim())))
-            .FirstOrDefault(text => !string.IsNullOrWhiteSpace(text));
 
     private AgentSessionRecord? ResolveChildSession(AgentSessionRecord parentSession, AgentChildRunRequest request)
     {

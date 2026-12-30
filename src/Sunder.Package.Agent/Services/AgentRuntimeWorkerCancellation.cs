@@ -1,21 +1,34 @@
 namespace Sunder.Package.Agent.Services;
 
-internal static class AgentRuntimeWorkerCancellation
+// Only the first CancelAsync owns the callbacks. Keep its task so execution,
+// Stop and shutdown can drain independently before the source is disposed.
+internal sealed class AgentRuntimeWorkerCancellation(CancellationTokenSource? source = null) : IDisposable
 {
-    internal static Task SignalAsync(CancellationTokenSource? lifetime)
-    {
-        if (lifetime is null)
-        {
-            return Task.CompletedTask;
-        }
+    private readonly CancellationTokenSource _source = source ?? new();
+    private Task? _callbacks;
 
-        try
-        {
-            return lifetime.CancelAsync();
-        }
-        catch (ObjectDisposedException)
-        {
-            return Task.CompletedTask;
-        }
+    internal CancellationToken Token => _source.Token;
+    internal bool IsCancellationRequested => _source.IsCancellationRequested;
+
+    internal CancellationTokenRegistration Link(CancellationToken parent)
+        => parent.Register(static state => _ = ((AgentRuntimeWorkerCancellation)state!).CancelAsync(), this);
+
+    internal Task CancelAsync()
+    {
+        lock (_source)
+            return _callbacks ??= _source.CancelAsync();
+    }
+
+    // Once execution is complete, a late Stop must not start new callbacks.
+    internal Task Close()
+    {
+        lock (_source)
+            return _callbacks ??= Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        Close();
+        _source.Dispose();
     }
 }

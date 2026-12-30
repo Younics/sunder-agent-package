@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
-using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 using Sunder.Package.Agent.Subagents.Services;
 using Sunder.Package.Agent.Shared.Execution;
 using Sunder.Sdk.Rpc;
@@ -59,10 +58,11 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
         SubagentChanged[] replay;
         SubagentChanged? reset = null;
         long subscribedRevision;
-        var id = Interlocked.Increment(ref _subscriberId);
+        long id;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            id = ++_subscriberId;
             var revision = Revision;
             subscribedRevision = revision;
             var oldest = _replay.Count == 0 ? revision + 1 : _replay.Peek().Revision;
@@ -151,6 +151,11 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
         lock (_gate)
         {
             if (_disposed) return;
+            // Before the first subscription, one invalidation covers all provider
+            // registrations. Once a reader has a cursor, retain every subsequent
+            // change even while disconnected. Never collapse data or reset events.
+            if (_subscriberId == 0 && change.Kind == SubagentChangeKind.Catalog
+                && _replay.Any(item => item.Kind == SubagentChangeKind.Catalog)) return;
             change = SubsessionAroundTurnPayload.FitChange(change with { Revision = Interlocked.Increment(ref _revision), RuntimeInstanceId = _instanceId });
             _replay.Enqueue(change);
             while (_replay.Count > ReplayCapacity) _replay.Dequeue();

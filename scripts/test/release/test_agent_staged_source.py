@@ -130,6 +130,7 @@ class StagedSourceTests(unittest.TestCase):
                 staged.checkout(current, self.plan)
 
     def test_recovered_install_uses_controller_after_authenticating_the_producer(self):
+        import bash_runtime
         context = self.directory/"context"
         context.mkdir()
         self.plan["registryOrigin"] = "https://registry.example"
@@ -139,6 +140,9 @@ class StagedSourceTests(unittest.TestCase):
         args = SimpleNamespace(action="installed", context=context, package=package, rid="linux-arm64",
                                plan_sha256=r.file_sha(context/"release-plan.json"))
         producer = self.directory/"producer"
+        expected = bash_runtime.command(self.directory / "scripts/release/run-native-runtime-smoke.sh",
+                                        self.directory / "artifacts/release",
+                                        self.directory / "artifacts/installed-metrics/linux-arm64", "published", package)
         with patch.dict(os.environ), patch.object(package_release, "ROOT", self.directory), \
              patch.object(package_release.ci, "head", return_value=self.controller), \
              patch.object(pipeline, "source_guard", return_value=producer) as guard, \
@@ -147,11 +151,31 @@ class StagedSourceTests(unittest.TestCase):
         guard.assert_called_once_with(None, self.plan)
         run.assert_called_once()
         self.assertEqual(self.directory, run.call_args.kwargs["cwd"])
-        self.assertEqual([str(self.directory/"scripts/release/run-native-runtime-smoke.sh"),
-                          str(self.directory/"artifacts/release"), str(self.directory/"artifacts/installed-metrics/linux-arm64"),
-                          "published", package], run.call_args.args[0][-5:])
+        self.assertEqual(expected, run.call_args.args[0])
         self.assertEqual(self.plan["registryOrigin"], run.call_args.kwargs["env"]["SUNDER_AGENT_NATIVE_REGISTRY_ORIGIN"])
         export.assert_called_once()
+
+    def test_native_release_forwards_the_producers_digest_to_both_manifest_readers(self):
+        context = self.directory / "context"
+        deps = context / "inputs"
+        deps.mkdir(parents=True)
+        manifest = deps / package_release.inputs.MANIFEST
+        manifest.write_bytes(b"{}\n")
+        plan = context / staged.selection.PLAN
+        plan.write_bytes(r.canonical(self.plan))
+        args = SimpleNamespace(context=context, package=self.plan["releasePackage"], rid="osx-arm64",
+                               plan_sha256=r.file_sha(plan), inputs_sha256=r.file_sha(manifest))
+        for action, command in (("leaf", "validate"), ("compose", "prepare")):
+            args.action = action
+            with self.subTest(action=action), patch.dict(os.environ, RUNNER_TEMP=str(self.directory), INPUTS_SHA256="0" * 64), \
+                 patch.object(package_release.ci, "head", return_value=self.producer), patch.object(staged.selection, "validate"), \
+                 patch.object(package_release.subprocess, "run", side_effect=InterruptedError) as run:
+                # Stop at the first child process; no archive should be built in this fixture.
+                with self.assertRaises(InterruptedError):
+                    package_release.main(args)
+                self.assertIn(command, run.call_args.args[0])
+                self.assertEqual(args.inputs_sha256, run.call_args.kwargs.get("env", os.environ).get("INPUTS_SHA256"))
+                self.assertEqual("0" * 64, os.environ["INPUTS_SHA256"])
 
     def test_prepared_release_context_contains_retained_producers_contract_records(self):
         source = self.directory / "source"

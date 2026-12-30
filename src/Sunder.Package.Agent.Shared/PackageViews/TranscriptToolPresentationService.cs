@@ -22,7 +22,7 @@ internal sealed class TranscriptToolPresentationService
     ];
 
     internal static AgentToolPresentationRequest CreateRequest(AgentTurnItemRecord item)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new()
         {
             ToolId = item.ToolId ?? string.Empty, ArgumentsJson = item.ArgumentsJson ?? "{}", ResultSummary = item.ResultSummary,
@@ -86,7 +86,7 @@ internal sealed class TranscriptToolPresentationService
     }
 
     private static AgentToolPresentation BuildFallbackPresentation(AgentToolPresentationRequest request)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { HeaderText = BuildHeaderPreview(request.ArgumentsJson), DetailMarkdown = BuildFallbackDetailMarkdown(request), OutputText = request.TextContent?.Trim() };
 #else
         => new(

@@ -13,7 +13,5 @@ internal sealed partial class HistorySearchIndexingService
         _runtimeEpoch = epoch;
     }
 
-    internal Task SignalStopAsync()
-        => global::Sunder.Package.Agent.Services.AgentRuntimeWorkerCancellation.SignalAsync(
-            Volatile.Read(ref _lifetime));
+    internal void SignalStop() => _ = Volatile.Read(ref _lifetime).CancelAsync();
 }

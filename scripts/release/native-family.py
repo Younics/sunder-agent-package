@@ -16,7 +16,7 @@ import native_runtime_evidence as runtime_evidence
 
 from agent_release import (
     FAMILY_PACKAGE_IDS, require_reviewed_family, owned_contracts, has_public_evidence, source_role_use_evidence,
-    validate_role_uses, version as semantic_version,
+    project_sdk, validate_role_uses, version as semantic_version,
 )
 from native_release_inputs import (
     MAX_DOCUMENT, MAX_LEAF, MAX_RUN, RIDS, ROLE_INPUTS, compact, digest, file_record,
@@ -311,13 +311,36 @@ def native_root(repository, project, rid):
     return matches[0].parent
 
 
-def select_native(repository, package_id, rid, version):
+def verify_build_sdk(frame, sdk, payload):
+    """Compare the toolset Core actually used with the locked NuGet extraction."""
+    files = sdk["files"]
+    imports = [("build-sdk:" + Path(path).name, digest) for path, digest in files.items()
+               if path in ("Sdk/Sdk.props", "Sdk/Sdk.targets") or path.startswith("buildTransitive/")]
+    tools = [(Path(path).name, digest) for path, digest in files.items()
+             if path.startswith(("tasks/", "analyzers/")) and path.endswith(".dll")]
+    recorded = [(item["path"], item["sha256"]) for item in frame["externalInputs"] if item["path"].startswith("build-sdk:")]
+    require(sorted(imports) == sorted(recorded) and sorted(tools) == sorted((item["path"], item["sha256"]) for item in frame["toolset"]),
+            "Qualified native imports or task assemblies differ from the locked Build SDK")
+    if frame["packageId"] == runtime_evidence.MAKER_ID:
+        # Maker uses the Build SDK's offline inspector at runtime. Checking
+        # the task directory alone cannot establish what the package ships.
+        expected = files.get("tasks/net11.0/Sunder.Package.Format.dll")
+        references = [item["sha256"] for item in frame["externalInputs"] if item["path"] == "reference:Sunder.Package.Format"]
+        require(expected and references == [expected] and all(
+            projection(payload, role, frame["runtimeIdentifier"]).get("lib/Sunder.Package.Format.dll", {}).get("sha256") == expected
+            for role in ("runtime", "app")), "Maker reference or payload differs from the locked Build SDK inspector")
+
+
+def select_native(repository, package_id, rid, version, build_sdk=None):
     require(rid in RIDS, "Unsupported native RID")
     release_version(version)
     row = next(row for row in inventory(repository) if row["packageId"] == package_id)
     root = native_root(repository, row["projectPath"], rid)
     data = read_bytes(root / ROLE_INPUTS)
     q, files = qualification(data, package_id, row["projectPath"], rid, version)
+    require(build_sdk is not None or not project_sdk(repository, row["projectPath"]), "Missing native Build SDK qualification")
+    if build_sdk is not None:
+        verify_build_sdk(q["inputs"], build_sdk, files)
     require(tree(root / "sunder-dev") == files, "Native leaf changed after Core qualification")
     leaf = qualified_leaf(root, q, files)
     # Check new producers here. Historical V1 App archives remain readable.
@@ -836,8 +859,16 @@ def main():
             expected["schemaVersion"] = document["schemaVersion"]
         verify_document(document, Path(artifacts).resolve(), release_rows(Path(inventory_path).resolve().parent, versions[0]), expected)
         print(f"Verified schema-version-{document['schemaVersion']} native evidence, Core qualifications and {len(document['finalArtifacts'])} exact family archives.")
-    elif command == "select-native" and len(args) == 4:
-        print(select_native(Path(args[0]).resolve(), *args[1:]))
+    elif command == "select-native" and len(args) in (4, 5):
+        repository = Path(args[0]).resolve()
+        sdk = None
+        if len(args) == 5:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+            import agent_ci
+            state, _ = agent_ci.context(args[4])
+            require(Path(state["source"]) == repository and args[1] in state["packages"], "Native selection outside prepared scope")
+            sdk = state["buildSdk"]
+        print(select_native(repository, *args[1:4], sdk))
     elif command == "native-root" and len(args) == 3:
         repository = Path(args[0]).resolve()
         row = next(row for row in inventory(repository) if row["packageId"] == args[1])

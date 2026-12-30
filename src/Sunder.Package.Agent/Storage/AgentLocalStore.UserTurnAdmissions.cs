@@ -16,7 +16,8 @@ public sealed partial class AgentLocalStore
 
     internal AgentUserTurnAdmissionResult AdmitUserTurn(
         AgentUserTurnAdmissionRequest request,
-        IReadOnlyList<AgentSessionDataCleanerIdentity> activeCleaners)
+        IReadOnlyList<AgentSessionDataCleanerIdentity> activeCleaners,
+        Action<AgentUserTurnAdmissionResult>? committed = null)
     {
         ValidateAdmission(request);
         using var connection = CreateConnection();
@@ -55,6 +56,9 @@ public sealed partial class AgentLocalStore
             request.IsCallerOwned ? AgentDurableRunStatus.PreparingInline : AgentDurableRunStatus.Preparing);
         transaction.Commit();
         if (result.IsExisting) return result;
+        // Hand off the exact superseded and deleted runs before any fallible
+        // post-commit work. A later lookup cannot reconstruct deleted children.
+        committed?.Invoke(result);
         AfterUserTurnAdmissionCommit?.Invoke();
         if (result.Rollback?.DeletedTurnIds.Count > 0) ScheduleWriteAheadLogCheckpoint();
         if (result.Rollback?.DeletedSessionIds.Count > 0) SignalSessionCleanupJobsChanged();
@@ -522,7 +526,7 @@ public sealed partial class AgentLocalStore
 
     private static AgentRunCheckpointRecord? GetRunCheckpoint(
         SqliteConnection connection,
-        SqliteTransaction transaction,
+        SqliteTransaction? transaction,
         Guid sessionId,
         long runRevision)
     {
@@ -532,7 +536,7 @@ public sealed partial class AgentLocalStore
             SELECT CheckpointId, SessionId, RunRevision, Status, Summary, CreatedAtUtc
             FROM AgentRunCheckpoints
             WHERE SessionId = $sessionId AND RunRevision = $runRevision
-            ORDER BY CreatedAtUtc DESC, CheckpointId DESC
+            ORDER BY CreatedAtUtc DESC, rowid DESC
             LIMIT 1;
             """;
         command.Parameters.AddWithValue("$sessionId", sessionId.ToString());

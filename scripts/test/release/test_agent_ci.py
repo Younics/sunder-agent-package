@@ -330,6 +330,33 @@ class AgentCiTests(unittest.TestCase):
                     ci.execute(state_path, ["dotnet", "build", "Sunder.AgentPackage.slnx", "--no-restore"])
                 run.assert_not_called()
             path.write_bytes(before)
+        state = ci.inputs.load(state_path)
+        del state["inputHashes"][str(self.archive.resolve())]
+        state_path.write_bytes(ci.inputs.canonical(state))
+        with patch.object(ci, "head", return_value=self.source_sha), self.assertRaisesRegex(ValueError, "inventory"):
+            ci.context(state_path)
+
+    def test_restore_cannot_rebind_a_changed_dependency_in_prepared_state(self):
+        work = self.root / "restore-ci"
+        original = self.archive.read_bytes()
+        args = argparse.Namespace(source=self.source, work=work, inputs=None, candidate=[self.archive],
+                                  catalog=self.catalog_path, mode="package", packages=json.dumps([self.rows[1]["packageId"]]))
+        def run(command, **kwargs):
+            if command[:2] == ["dotnet", "restore"]:
+                self.archive.write_bytes(original + b"changed during restore")
+            return subprocess.CompletedProcess(command, 0, json.dumps(dict(Items=dict(ProjectReference=[]))))
+        with patch.object(ci, "head", return_value=self.source_sha), patch.object(ci.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(ValueError, "bytes changed") as error:
+                ci.prepare(args)
+        self.assertIn(self.archive.name, str(error.exception))
+        self.assertFalse((work / "ci-state.json").exists())
+        self.archive.write_bytes(original)
+        args.work = self.root / "checkout-ci"
+        result = subprocess.CompletedProcess([], 0, json.dumps(dict(Items=dict(ProjectReference=[]))))
+        with patch.object(ci, "head", side_effect=[self.source_sha, "f" * 40]), \
+             patch.object(ci.subprocess, "run", return_value=result), self.assertRaisesRegex(ValueError, "checkout identity"):
+            ci.prepare(args)
+        self.assertFalse((args.work / "ci-state.json").exists())
 
     def test_native_restore_binds_same_sdk_rid_graph_before_build_and_composition(self):
         graph = self.root / "PortableRuntimeIdentifierGraph.json"
@@ -464,11 +491,20 @@ class AgentCiTests(unittest.TestCase):
         shutil.copytree(self.bundle, transported)
         public_manifest(self, transported)
         args = argparse.Namespace(inputs=transported)
+        manifest = transported / ci.inputs.MANIFEST
+        reviewed = manifest.read_bytes()
         with patch.object(ci, "head", return_value=self.source_sha), \
+             patch.dict(os.environ, INPUTS_SHA256=ci.inputs.sha(reviewed)), \
              patch.object(ci, "resolve", side_effect=AssertionError("consumers must reuse shared bytes")):
-            candidates, catalog = ci.selected_files(args, self.source)
+            candidates, catalog, hashes = ci.selected_files(args, self.source)
+            self.assertEqual({str(path): ci.inputs.file_sha(path) for path in [*candidates, catalog]}, hashes)
             self.assertEqual(self.archive.read_bytes(), candidates[0].read_bytes())
             self.assertEqual(self.catalog_path.read_bytes(), catalog.read_bytes())
+            # Equivalent JSON still has to match the bytes approved by the producer.
+            manifest.write_bytes(reviewed + b"\n")
+            with self.assertRaisesRegex(ValueError, "cold-inputs.json"):
+                ci.selected_files(args, self.source)
+            manifest.write_bytes(reviewed)
             candidates[0].write_bytes(candidates[0].read_bytes() + b"changed in transport")
             with self.assertRaises(ValueError): ci.selected_files(args, self.source)
 

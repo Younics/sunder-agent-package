@@ -11,10 +11,13 @@ internal sealed class ProviderRetryMetadata
     internal long? RetryAfterMilliseconds => Volatile.Read(ref _retryAfterMilliseconds) is var value && value >= 0 ? value : null;
 
     internal void Observe(HttpResponseMessage response)
-        => Volatile.Write(ref _retryAfterMilliseconds, AgentProviderFailureClassifier.RetryAfter(
+        => Volatile.Write(ref _retryAfterMilliseconds, Read(response) ?? -1);
+
+    internal static long? Read(HttpResponseMessage response)
+        => AgentProviderFailureClassifier.RetryAfter(
             response.Headers.TryGetValues("retry-after-ms", out var ms) ? ms.FirstOrDefault() : null,
             response.Headers.TryGetValues("retry-after", out var after) ? after.FirstOrDefault() : null,
-            DateTimeOffset.UtcNow) ?? -1);
+            DateTimeOffset.UtcNow);
 }
 
 internal sealed class ProviderRetryMetadataHandler(ProviderRetryMetadata metadata) : DelegatingHandler

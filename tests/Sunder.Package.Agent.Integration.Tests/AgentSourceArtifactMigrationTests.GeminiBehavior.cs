@@ -125,7 +125,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("artifact-secret", await context.Secrets.GetSecretAsync("auth.apiKey"));
             Assert.False(await Credential("ClearAsync", [CancellationToken.None]));
             var denied = await Assert.ThrowsAsync<SunderRpcException>(() => Rpc("gemini.embedding", "generate", new { modelId = "gemini/text-embedding-004", text = "blocked" }));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, denied.Error.Kind);
+            Assert.True(denied.IsHandlerFailure);
             Assert.DoesNotContain("artifact-secret", denied.ToString(), StringComparison.Ordinal);
             await state.RetireAsync(registrations["gemini.credentials"].Handler).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("rpc.provider-not-found", (await Assert.ThrowsAsync<SunderRpcException>(() => Credential("GetStatusAsync", [CancellationToken.None]))).Error.Code);

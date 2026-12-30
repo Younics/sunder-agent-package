@@ -128,6 +128,22 @@ class ReleaseTests(unittest.TestCase):
     def plan(self):
         return release.family_plan(self.source, self.assets, "https://registry.test")
 
+    def test_project_sdk_stays_in_provenance_after_it_leaves_the_worker_dependency_graph(self):
+        row = release.inventory(self.source)["packages"][0]
+        project = self.source / row["projectPath"]
+        project.write_text('<Project Sdk="Sunder.Package.Build"><PropertyGroup><Version>2.0.0</Version></PropertyGroup></Project>')
+        name = "Sunder.Package.Build"
+        write(self.source / "global.json", {"msbuild-sdks": {name: "1.4.0"}})
+        write(project.with_name("packages.release.lock.json"), {"dependencies": {"net11.0": {}}})
+        lock = self.source / "tests/Sunder.Package.Agent.Integration.Tests/packages.release.lock.json"
+        lock.parent.mkdir(parents=True)
+        write(lock, {"dependencies": {"net11.0": {name: dict(type="Direct", resolved="1.4.0", contentHash="reviewed")}}})
+        self.assertEqual([dict(name=name, packageVersion="1.4.0", contentHash="reviewed", source="https://api.nuget.org/v3/index.json")],
+                         release.sdk_materials(self.source, {row["packageId"]}))
+        write(self.source / "global.json", {"msbuild-sdks": {name: "1.4.1"}})
+        with self.assertRaisesRegex(release.Invalid, "Build SDK"):
+            release.sdk_materials(self.source, {row["packageId"]})
+
     def test_owner_first_and_complete_ordinary_dependency_order(self):
         self.manifests[self.ids[1]]["dependsOn"].append({"packageId": self.ids[-1], "versionRange": "=2.0.0"})
         self.repack()
@@ -335,6 +351,62 @@ class ReleaseTests(unittest.TestCase):
         role_uses = [{**use, "descriptorSha256": "b" * 64, "serviceId": "execution-target",
                       "serviceType": "Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService"}]
         return lock, manifest, role_uses
+
+    def test_selected_service_grants_exclude_passive_references_and_require_the_locked_owner_projection(self):
+        lock, manifest, _ = self.typed_discovery()
+        owner = "younics.ai.agent"
+        root, passive = owner + ".tool.source", owner + ".execution.target"
+        artifact = lock["packageArtifacts"][owner]
+        other = owner + ".unrelated"
+        artifact["contracts"][other] = dict(artifact["contracts"][root])
+        entries = [dict(contractId=key, contractVersion="1.0.0", descriptorSha256=value["descriptorSha256"],
+                        abiSha256=value["abiSha256"], modelProjection={"serviceReferences": (
+                            {"target": dict(contractId=passive)} if key == root else {})})
+                   for key, value in sorted(artifact["contracts"].items())]
+        raw = release.canonical(dict(schemaVersion=1, packageId=owner, packageVersion="2.0.0", contracts=entries))
+        artifact.update(modelProjectionBytes=len(raw), modelProjectionSha256=release.sha(raw), selectedPackageVersion="2.0.0")
+        lock["packageImports"][owner] = dict(localName="agent", presence="required", consumerRoles=["runtime"],
+                                             selectedContracts={root: ["discover"]}, requiredContracts=[])
+        manifest["targets"][0]["requiredHostCapabilities"] = ["package-api.selection.v1"]
+        manifest["usesContracts"][0]["contractId"] = root
+        refs = [dict(contractId=key, contractVersion="1.0.0") for key in (passive, root)]
+        manifest["packageApiImports"] = [dict(packageId=owner, selection="contracts", presence="required", bundleRefs=refs,
+                                              useRefs=[dict(role="runtime", **refs[1])])]
+        release.verify_consumer_projection(lock, manifest, projections={owner: raw})
+        for name, mutate in {
+            "root": lambda e, g, m: e.update(selectedContracts={}),
+            "unknown": lambda e, g, m: e.update(selectedContracts={"not.selected": ["discover"]}),
+            "order": lambda e, g, m: e.update(selectedContracts={root: ["invoke", "discover"]}),
+            "readiness": lambda e, g, m: e.update(requiredContracts=[passive]),
+            "marker": lambda e, g, m: g.pop("selection"),
+            "missing": lambda e, g, m: g["bundleRefs"].pop(0),
+            "extra": lambda e, g, m: g["bundleRefs"].append(dict(contractId=other, contractVersion="1.0.0")),
+            "grant": lambda e, g, m: g["useRefs"].insert(0, dict(role="runtime", **refs[0])),
+            "action": lambda e, g, m: m["usesContracts"][0].update(actions=["discover", "invoke"]),
+            "capability": lambda e, g, m: m["targets"][0].pop("requiredHostCapabilities"),
+            "app": lambda e, g, m: m["targets"][1].update(requiredHostCapabilities=["package-api.selection.v1"]),
+        }.items():
+            changed, packed = copy.deepcopy((lock, manifest))
+            mutate(changed["packageImports"][owner], packed["packageApiImports"][0], packed)
+            with self.subTest(case=name), self.assertRaises(release.Invalid):
+                release.verify_consumer_projection(changed, packed, projections={owner: raw})
+        with self.assertRaisesRegex(release.Invalid, "reviewed model projection"):
+            release.verify_consumer_projection(lock, manifest, projections={owner: raw + b" "})
+        # The same contract can arrive through a second owner projection.
+        # Required readiness coalesces; different action sets must fail review.
+        other_owner = "example.reexport"
+        reexport = release.canonical(dict(release.decode(raw), packageId=other_owner))
+        lock["packageArtifacts"][other_owner] = dict(artifact, modelProjectionBytes=len(reexport),
+                                                     modelProjectionSha256=release.sha(reexport))
+        lock["packageImports"][other_owner] = dict(lock["packageImports"][owner], localName="reexport",
+                                                   requiredContracts=[root])
+        manifest["packageApiImports"].append(dict(manifest["packageApiImports"][0], packageId=other_owner))
+        manifest["usesContracts"][0]["required"] = True
+        projections = {owner: raw, other_owner: reexport}
+        release.verify_consumer_projection(lock, manifest, projections=projections)
+        lock["packageImports"][other_owner]["selectedContracts"] = {root: ["discover", "invoke"]}
+        with self.assertRaisesRegex(release.Invalid, "Conflicting reviewed actions"):
+            release.verify_consumer_projection(lock, manifest, projections=projections)
 
     def test_provider_only_optional_typed_discovery_requires_exact_source_intent(self):
         lock, manifest, role_uses = self.typed_discovery()

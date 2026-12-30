@@ -1,4 +1,4 @@
-#if SUNDER_SKILLS_APP && !SUNDER_BROWSER
+#if !SUNDER_BROWSER
 using Microsoft.Extensions.Logging;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
@@ -7,8 +7,9 @@ internal sealed partial class SkillAppRuntimeGateway
 {
     private const string TransferCleanupKeyPrefix = "skills.transfer-cleanup.v1.";
     private const int MaximumPendingTransferCleanups = 64;
+    private readonly Lazy<Task> _pendingTransferCleanupTask;
 
-    internal Task PendingTransferCleanup => _pendingTransferCleanupTask;
+    internal Task PendingTransferCleanup => _pendingTransferCleanupTask.Value;
 
     internal static string TransferCleanupKey(string transferId)
         => TransferCleanupKeyPrefix + transferId;
@@ -19,16 +20,19 @@ internal sealed partial class SkillAppRuntimeGateway
             "pending",
             cancellationToken);
 
-    private async Task CleanupPendingTransfersAsync()
+    private async Task CleanupPendingTransfersAsync(CancellationToken token)
     {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        token.ThrowIfCancellationRequested();
         IReadOnlyList<string> keys;
         try
         {
             keys = await _context.Storage.State.ListKeysAsync(
                 TransferCleanupKeyPrefix,
-                CancellationToken.None).ConfigureAwait(false);
+                token).ConfigureAwait(false);
         }
-        catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+        catch (OperationCanceledException error) when (error.CancellationToken == token && token.IsCancellationRequested) { return; }
+        catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
         {
             _logger.LogWarning(
                 "Skill transfer orphan discovery failed ({ExceptionType}).",
@@ -38,6 +42,9 @@ internal sealed partial class SkillAppRuntimeGateway
 
         foreach (var key in keys.Take(MaximumPendingTransferCleanups))
         {
+            // Finish cleanup for the current transfer. Unvisited durable markers
+            // remain available to the next activation.
+            if (token.IsCancellationRequested) return;
             var transferId = key[TransferCleanupKeyPrefix.Length..];
             if (!IsTransferId(transferId))
             {
@@ -84,7 +91,7 @@ internal sealed partial class SkillAppRuntimeGateway
                 await _context.Storage.Files.DeleteAsync(path, CancellationToken.None).ConfigureAwait(false);
                 return true;
             }
-            catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+            catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
             {
                 if (attempt == 3)
                 {
@@ -109,7 +116,7 @@ internal sealed partial class SkillAppRuntimeGateway
                 File.Delete(path);
                 return true;
             }
-            catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+            catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
             {
                 if (attempt == 3)
                 {
@@ -137,7 +144,7 @@ internal sealed partial class SkillAppRuntimeGateway
                 await _context.Storage.State.DeleteValueAsync(key, CancellationToken.None).ConfigureAwait(false);
                 return;
             }
-            catch (Exception exception) when (!SkillRuntimeExceptionPolicy.IsFatal(exception))
+            catch (Exception exception) when (!AgentServiceExceptionPolicy.IsFatal(exception))
             {
                 if (attempt == 3)
                 {

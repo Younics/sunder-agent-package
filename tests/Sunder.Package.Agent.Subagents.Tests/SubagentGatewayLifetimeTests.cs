@@ -36,16 +36,24 @@ public sealed class SubagentGatewayLifetimeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AppRuntimeGateway_QuitDuringInitializationDoesNotNeedTheDispatcher(bool disposeSynchronously)
+    [InlineData("dispose")]
+    [InlineData("async")]
+    [InlineData("revoke")]
+    public async Task AppRuntimeGateway_QuitDuringInitializationDoesNotNeedTheDispatcher(string stop)
     {
         var gateway = new SubagentAppRuntimeGateway(NullOwnerClient.Instance);
+        using var activation = new CancellationTokenSource();
+        gateway.Start(activation.Token);
         var context = new PausedInitializationContext();
         var startup = context.Start(() => gateway.InitializeAsync());
         Assert.Same(startup, gateway.InitializeAsync());
 
-        if (disposeSynchronously) gateway.Dispose();
+        if (stop == "dispose") gateway.Dispose();
+        if (stop == "revoke")
+        {
+            activation.Cancel();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => gateway.InitializeAsync());
+        }
         var drain = gateway.DisposeAsync().AsTask();
         // Release any work posted by a regressed implementation so its original
         // disposal failure is visible instead of just timing out the test.

@@ -20,7 +20,7 @@ internal sealed record RuntimePackageProject(
         "net11.0", "sunder-analysis", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier,
         "sunder-rpc", "roles", "worker", "worker-entry.g.cs");
 
-    public string? FamilyId => GetProperty("SunderPackageFamilyId");
+    public string FamilyId => AgentPackageRepositoryInventory.GetRuntimePackageId(Name);
     public string Version => GetProperty("Version") ?? throw new InvalidDataException("Canonical package needs its own Version.");
 
     public string? Role => GetProperty("SunderPackageRole");

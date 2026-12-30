@@ -1,15 +1,13 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.execution.docker</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
     <DefineConstants>$(DefineConstants);SUNDER_AGENT_PACKAGE_MODELS</DefineConstants>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>

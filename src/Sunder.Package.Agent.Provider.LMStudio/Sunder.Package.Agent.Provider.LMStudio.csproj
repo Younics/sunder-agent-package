@@ -1,13 +1,11 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.4.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.provider.lmstudio</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
-  <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
+  <Import Project="..\Sunder.Package.Agent.Provider.Shared\ProviderSources.props" />
 
   <ItemGroup>
     <!-- Changing the endpoint would redirect requests made with a stored Host credential. -->
@@ -24,25 +22,11 @@
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
-    <Compile Include="@(SunderAgentProviderSupportSource)" LinkBase="Domain" />
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderChatResponseAggregator.cs" Link="Provider.Shared\ProviderChatResponseAggregator.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderChatStream.cs;..\Sunder.Package.Agent.Provider.Shared\ProviderChatValues.cs" LinkBase="Provider.Shared" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderConfigurationSections.cs" Link="Provider.Shared\ProviderConfigurationSections.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderContextWindowFailureClassifier.cs" Link="Provider.Shared\ProviderContextWindowFailureClassifier.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderCredentialAccessor.cs" Link="Provider.Shared\ProviderCredentialAccessor.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderEmbeddingBatch.cs" Link="Provider.Shared\ProviderEmbeddingBatch.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderErrorDiagnosticExtractor.cs" Link="Provider.Shared\ProviderErrorDiagnosticExtractor.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderJson.cs" Link="Provider.Shared\ProviderJson.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderModelCatalog.cs" Link="Provider.Shared\ProviderModelCatalog.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderModelReasoning.cs" Link="Provider.Shared\ProviderModelReasoning.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderModelId.cs" Link="Provider.Shared\ProviderModelId.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderResponseUpdates.cs" Link="Provider.Shared\ProviderResponseUpdates.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderStreamTelemetry.cs" Link="Provider.Shared\ProviderStreamTelemetry.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderToolResult.cs" Link="Provider.Shared\ProviderToolResult.cs" />
-    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderUtilityModelSelection.cs" Link="Provider.Shared\ProviderUtilityModelSelection.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderConfigurationSections.cs" LinkBase="Provider.Shared" />
+    <Compile Include="..\Sunder.Package.Agent.Provider.Shared\ProviderEmbeddingBatch.cs" LinkBase="Provider.Shared" />
   </ItemGroup>
 
   <Import Project="..\Sunder.Package.Agent.Provider.Shared\ProviderSettingsSources.props" />

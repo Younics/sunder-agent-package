@@ -323,6 +323,10 @@ public sealed class SkillRuntimeTransferTests
                     new SkillImportService(new SkillStore(appContext), new UnusedGitHubClient(), appContext),
                     appContext)),
                 appContext);
+            Assert.True(File.Exists(archive));
+            Assert.Throws<OperationCanceledException>(() => gateway.Start(new CancellationToken(canceled: true)));
+            Assert.True(File.Exists(archive));
+            gateway.Start(CancellationToken.None);
             await gateway.PendingTransferCleanup.WaitAsync(TimeSpan.FromSeconds(3));
 
             Assert.Empty(files.Paths);

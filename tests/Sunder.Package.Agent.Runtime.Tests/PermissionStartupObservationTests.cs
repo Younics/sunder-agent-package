@@ -32,6 +32,7 @@ public sealed class PermissionStartupObservationTests
             // With no Avalonia application, the default dispatcher executes inline.
             // Initialization and Connected can reload concurrently; model the actual
             // serialized UI boundary for both publication and collection assertions.
+            Task? navigation = null;
             await dispatcher.InvokeAsync(() =>
             {
                 viewModel = new AgentPermissionsViewModel(gateway, dispatcher, selection: selection);
@@ -41,9 +42,12 @@ public sealed class PermissionStartupObservationTests
                     if (args.PropertyName == nameof(viewModel.IsSendOnEnterEnabled) && !viewModel.IsSendOnEnterEnabled)
                         changed.TrySetResult(Environment.CurrentManagedThreadId);
                 };
-                ObserveRows();
+                Assert.Equal(0, client.SubscriptionCount);
+                navigation = viewModel.PrepareNavigationAsync(new("settings:younics.ai.agent.permissions",
+                    new Dictionary<string, string?>())).AsTask();
             });
             await WaitUntilAsync(() => client.SubscriptionCount > 0 && gateway.IsRuntimeAvailable);
+            await navigation!.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(dispatcher.ThreadId, await populated.Task.WaitAsync(TimeSpan.FromSeconds(10)));
             await client.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await dispatcher.InvokeAsync(() =>

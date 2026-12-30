@@ -1,3 +1,5 @@
+using Sunder.Package.Agent.Models;
+
 namespace Sunder.Package.Agent.Contracts.Models;
 
 /// <summary>
@@ -21,4 +23,8 @@ public sealed record AgentTranscriptRollbackResult(
 {
     /// <summary>Gets the durable memory-consistency barrier emitted by this rollback, when any turns were removed.</summary>
     public AgentMemoryConsistencyBarrier? MemoryConsistencyBarrier { get; init; }
+
+    // Captured in the delete transaction. A session ID can name a different
+    // run by the time process-local cancellation and cleanup are delivered.
+    internal IReadOnlyList<AgentDurableRunKey> DeletedChildRuns { get; init; } = [];
 }

@@ -85,6 +85,40 @@ public sealed class SubagentRuntimeChangeTests
     }
 
     [Fact]
+    public async Task ChangeStream_CoalescesCatalogStartupButRetainsChangesWhileDisconnected()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var state = new RegressionTestRpcState();
+        using var catalog = new RegressionTestExtensionCatalog(new RegressionTestRpcClient(state, "younics.ai.agent.subagents"));
+        var service = new SubagentService(new SubagentStore(scope.Context));
+        await using var management = await catalog.CreateSubagentRuntimeManagementAsync(service);
+        var stream = management.Changes;
+        var notices = 0;
+        management.Capabilities.Changed += () => Interlocked.Increment(ref notices);
+        // The metadata watchers all invalidate the same editor catalog.
+        state.ResetCatalogReplay();
+        await WaitUntilAsync(() => Volatile.Read(ref notices) >= 3);
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using (var initial = stream.SubscribeAsync(0, stop.Token).GetAsyncEnumerator())
+        {
+            Assert.True(await initial.MoveNextAsync());
+            Assert.Equal((SubagentChangeKind.Catalog, 1L), (initial.Current.Kind, initial.Current.Revision));
+            Assert.True(await initial.MoveNextAsync());
+            Assert.Equal((SubagentChangeKind.Connected, 1L), (initial.Current.Kind, initial.Current.Revision));
+        }
+
+        state.ResetCatalogReplay();
+        await WaitUntilAsync(() => stream.Revision >= 3);
+        await using var resumed = stream.SubscribeAsync(1, stop.Token).GetAsyncEnumerator();
+        foreach (var revision in new[] { 2L, 3L })
+        {
+            Assert.True(await resumed.MoveNextAsync());
+            Assert.Equal((SubagentChangeKind.Catalog, revision), (resumed.Current.Kind, resumed.Current.Revision));
+        }
+    }
+
+    [Fact]
     public async Task ChangeStream_BacklogThatWouldFillWorkerQueueResnapshotsAndContinuesLive()
     {
         using var scope = RegressionTestPackageScope.Create();
@@ -236,6 +270,8 @@ public sealed class SubagentRuntimeChangeTests
     {
         var client = new InitialResetClient(replay);
         await using var gateway = new SubagentAppRuntimeGateway(client);
+        var notices = 0;
+        gateway.CatalogChanged += () => Interlocked.Increment(ref notices);
         using var editor = new SubagentsViewModel(gateway);
         using var sessions = new SubsessionsViewModel(gateway, gateway, gateway, gateway);
         var editorLoad = editor.InitializeAsync();
@@ -251,6 +287,7 @@ public sealed class SubagentRuntimeChangeTests
         if (replay)
         {
             await client.ReplaySent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(3, Volatile.Read(ref notices));
             Assert.False(gateway.InitializeAsync().IsCompleted);
             Assert.Equal((0, 0), (client.EditorReads, client.SessionReads));
             client.Connect.TrySetResult();
@@ -265,10 +302,12 @@ public sealed class SubagentRuntimeChangeTests
         Assert.Equal((2, 2), (client.EditorReads, client.SessionReads));
     }
 
-    [Fact]
-    public async Task AppGateway_LateConnectionAfterTimeoutInvalidatesUnobservedSnapshot()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AppGateway_LateConnectionAfterTimeoutInvalidatesUnobservedSnapshot(bool replay)
     {
-        var client = new InitialResetClient(replay: false, empty: true);
+        var client = new InitialResetClient(replay, empty: !replay);
         await using var gateway = new SubagentAppRuntimeGateway(client);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         gateway.ResnapshotRequired += () => changed.TrySetResult();
@@ -278,6 +317,12 @@ public sealed class SubagentRuntimeChangeTests
         await gateway.ListSessionsAsync();
         Assert.Equal(1, client.SessionReads);
         client.Reset.TrySetResult();
+        if (replay)
+        {
+            await client.ReplaySent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(3, client.EditorReads);
+            client.Connect.TrySetResult();
+        }
         await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.True(gateway.IsOwnerStreamAvailable);
         await gateway.ListSessionsAsync();
@@ -637,11 +682,15 @@ public sealed class SubagentRuntimeChangeTests
         {
             Subscribed.TrySetResult();
             await Reset.Task.WaitAsync(cancellationToken);
-            var revision = empty ? 0 : replay ? 2 : 20;
+            var revision = empty ? 0 : replay ? 5 : 20;
             if (replay)
             {
                 yield return Content(new SubagentChanged(1, SubagentChangeKind.ResnapshotRequired, RuntimeInstanceId: "test"));
                 yield return Content(new SubagentChanged(2, SubagentChangeKind.Session, SessionId: Guid.NewGuid(), RuntimeInstanceId: "test"));
+                // Multiple provider registrations can arrive before Connected. The
+                // first editor load must not wait on a management read per notice.
+                for (var index = 3; index <= revision; index++)
+                    yield return Content(new SubagentChanged(index, SubagentChangeKind.Catalog, RuntimeInstanceId: "test"));
                 ReplaySent.TrySetResult();
                 await Connect.Task.WaitAsync(cancellationToken);
             }

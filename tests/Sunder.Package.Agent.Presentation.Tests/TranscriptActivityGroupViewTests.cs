@@ -1,7 +1,6 @@
 extern alias AgentApp;
 extern alias SubagentsApp;
 
-using System.Reflection;
 using System.Text.Json;
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using AgentApp::Sunder.Package.Agent.Shared.Presentation;
@@ -187,8 +186,7 @@ public sealed class TranscriptActivityGroupViewTests
             var reloaded = model.Messages.OfType<AgentToolInvocationRowViewModel>().Single(call => Equals(call.AnchorKey, exactAnchor));
             Assert.NotSame(calls[1], reloaded);
             Assert.False(reloaded.HasMaterializedDetails);
-            var realized = typeof(AgentChatView).GetMethod("RealizeTranscriptAnchor", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(view, [exactAnchor]);
+            var realized = view.RealizeTranscriptAnchor(exactAnchor);
             Assert.True(group.IsExpanded);
             Assert.Same(reloaded, Assert.IsAssignableFrom<Control>(realized).DataContext);
             model.IsDetailedTranscript = true;
@@ -351,8 +349,7 @@ public sealed class TranscriptActivityGroupViewTests
             Assert.Equal(123, tools.Length);
             Assert.All(tools, tool => Assert.False(tool.HasMaterializedDetails));
             var selected = Assert.Single(tools, tool => Equals(tool.AnchorKey, model.NavigationAnchorKey));
-            var realized = typeof(SubsessionsView).GetMethod("RealizeTranscriptAnchor", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(view, [selected.AnchorKey]);
+            var realized = view.RealizeTranscriptAnchor(selected.AnchorKey);
             Assert.Same(selected, Assert.IsAssignableFrom<Control>(realized).DataContext);
         }
         finally { window.Close(); }

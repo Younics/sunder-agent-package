@@ -11,9 +11,11 @@ the desktop shell, local Host, CLI and package tooling.
 
 ## Install
 
-Use Sunder `1.3.0` or later for these .NET 11 packages. Preview each install
-through your configured Registry, then replace `--dry-run` with `--yes` to
-apply it. Install Agent before its extensions.
+For the `2.6.0` family, update Sunder App, Host and CLI to `1.5.0` or later
+first. Packages with views include a Browser presentation and require a Host
+that understands manifest V2, even when you only use local Desktop.
+Preview each install through your configured Registry, then replace `--dry-run`
+with `--yes` to apply it. Install Agent before its extensions.
 
 ```sh
 sunder package install younics.ai.agent --dry-run
@@ -23,12 +25,28 @@ sunder package install younics.ai.agent.tools.files --dry-run
 ```
 
 Upgrading an existing installation? In **Packages**, use **Update All** for
-packages following `latest`. For pinned packages, update Agent to `2.4.0`
-first, then update each extension (`0.3.0` for Browser, `2.4.0` for the others).
+packages following `latest`. For pinned packages, select Agent `2.6.0`
+first, then `2.6.0` for each installed extension, including Browser.
 Older .NET 10 packages stay installed and inactive until you update them.
 
 For unpublished development, build archives or load the generated `sunder-dev`
 folders. Local API selection uses exact candidates and a Core catalog without a Registry.
+
+## Use the same Host from another device
+
+Local Desktop works offline with remote access off. To connect a paired
+Desktop or the Browser app, open **Devices → Remote access** on the computer
+running Agent and follow the [pairing guide](https://github.com/Younics/sunder-core/blob/main/docs/COMPANION-RELAY.md#pair-and-disconnect).
+Choose the Host on the other device. The Host runs the tools and keeps your
+conversations, workspaces and credentials. Each device prepares the views
+for that Host and can reuse verified files on its next connection.
+
+In **Settings → Packages**, expand **AI Agent** to find **LM Studio** and
+other extensions. To allow installs and updates from a paired device,
+grant **Package permissions** on the Host and reconnect. Stack management
+and access to individual settings have separate permissions. Native Browser
+tabs and [Package Maker build approval](docs/package-maker.md#request-a-build-from-a-paired-device-experimental)
+stay on local Desktop.
 
 ## Documentation
 
@@ -171,7 +189,9 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 ## 2.x Compatibility Policy
 
 Agent and its 2.x extensions move to .NET 11 at `2.4.0`, and Browser at `0.3.0`.
-Use App `1.3.0` or later and update all installed Agent packages together.
+The first .NET 11 packages require App `1.3.0` or later. App and CLI `1.4.0`
+added scoped service permissions. For Agent `2.6.0`, update App, Host and CLI
+to `1.5.0` or later first. Then update all installed Agent packages together.
 Earlier .NET 10 Workers cannot run on the new Host. Keep your existing package
 data when updating.
 
@@ -216,12 +236,15 @@ oracles remain inert history, outside normal test/build/release inputs. See the
 
 ## Build From Source
 
-Agent targets .NET 11 and builds against released SDK and Build packages on NuGet.org. You do not
-need a Core checkout. For unpublished imports, supply the exact Agent archive
+Agent targets .NET 11. The `2.6.0` source uses `Sunder.Package.Build` and
+`Sunder.Sdk.Worker` `1.5.0` with `Sunder.Sdk`, `Sunder.Sdk.Avalonia` and
+`Sunder.Sdk.Stacks` `1.4.0` from NuGet.org. Keep these independent versions.
+You do not need a Core checkout. For unpublished imports, supply the exact Agent archive
 selected by the contract locks and the matching platform catalog from the
 public Sunder Registry.
 
-The 14 projects with an Avalonia App also build a Browser presentation.
+The 14 projects with an Avalonia App include the native UI and Browser
+presentation in one `.sunderpkg`. Files and Web are Worker-only packages.
 Install the WebAssembly workload from the repository root using the pinned
 SDK. The [native release guide](docs/native-release-inputs.md) explains how
 the six platform builds share one presentation.

@@ -7,7 +7,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Summary">A concise, user-facing outcome that may be persisted and returned to the model.</param>
 /// <param name="IsError">Whether the requested mutation did not complete successfully.</param>
 /// <param name="ErrorCode">An optional stable machine-readable failure code.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentFileMutationResult(
     string Path,
     string Summary,

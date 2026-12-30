@@ -20,8 +20,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
     AgentParentRunContinuationService parentRunContinuationService,
     AgentSessionTransitionGate? transitionGate = null,
     AgentSessionDeletionFence? deletionFence = null,
-    AgentBackgroundWorkService? backgroundWork = null,
-    AgentToolService? toolService = null
+    AgentBackgroundWorkService? backgroundWork = null
 )
 {
     private readonly AgentSessionService _sessionService = sessionService;
@@ -41,7 +40,6 @@ public sealed partial class AgentPermissionResumeCoordinator(
     private readonly AgentSessionDeletionFence _deletionFence =
         deletionFence ?? AgentSessionDeletionFence.Shared;
     private readonly AgentBackgroundWorkService? _backgroundWork = backgroundWork;
-    private readonly AgentToolService? _toolService = toolService;
 
     public Task<AgentRunCheckpointRecord?> ApproveAsync(
         Guid sessionId,
@@ -84,11 +82,12 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 requestId,
                 permissionActions,
                 approveForSession);
+            if (claim.IsClaimed && claim.Request?.ToolExecutionId is { } executionId)
+                _sessionService.PreparedTools.Claim(executionId);
         }
         if (policyDenial is not null)
         {
-            admitted?.Invoke();
-            return await CompleteDeniedDecisionAsync(policyDenial, cancellationToken)
+            return await CompleteDeniedDecisionAsync(policyDenial, cancellationToken, admitted)
                 .ConfigureAwait(false);
         }
         if (!claim.IsClaimed || claim.Request is not { } pending)
@@ -99,6 +98,8 @@ public sealed partial class AgentPermissionResumeCoordinator(
                     sessionId,
                     requestId,
                     "The permission request no longer matches the current suspended run.");
+                if (expiration.Changed && claim.Request is { } expired)
+                    await ReleasePreparedAuthorityAsync(expired).ConfigureAwait(false);
                 PublishPermissionFinalization(expiration.Finalization);
             }
 
@@ -156,11 +157,13 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 }
             }
 
-            await ReleasePreparedAuthorityAsync(pending).ConfigureAwait(false);
-
             return checkpoint
                 ?? _sessionService.GetLatestCheckpoint(sessionId, pending.RunRevision)
                 ?? _sessionService.GetLatestCheckpoint(sessionId);
+        }
+        finally
+        {
+            await ReleasePreparedAuthorityAsync(pending).ConfigureAwait(false);
         }
     }
 
@@ -170,13 +173,12 @@ public sealed partial class AgentPermissionResumeCoordinator(
     {
         var sessionId = pending.SessionId;
 
-        async ValueTask CompleteAsync(AgentPendingPermissionStatus status, string summary)
-        {
-            _permissionService.CompleteClaimedRequest(pending, status, summary);
-            await ReleasePreparedAuthorityAsync(pending).ConfigureAwait(false);
-        }
+        // These transitions also run under the session gate. The claim's
+        // outer finally releases any remaining authority after leaving it.
+        void Complete(AgentPendingPermissionStatus status, string summary)
+            => _permissionService.CompleteClaimedRequest(pending, status, summary);
 
-        async ValueTask<AgentRunCheckpointRecord?> FinalizeSuspensionAsync(
+        AgentRunCheckpointRecord? FinalizeSuspension(
             AgentPendingPermissionStatus status,
             AgentRunStatus runStatus,
             string summary)
@@ -186,7 +188,6 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 status,
                 runStatus,
                 summary);
-            await ReleasePreparedAuthorityAsync(pending).ConfigureAwait(false);
             PublishPermissionFinalization(finalization);
             return finalization?.Checkpoint;
         }
@@ -194,10 +195,10 @@ public sealed partial class AgentPermissionResumeCoordinator(
         var session = _sessionService.GetSession(sessionId);
         if (session is null)
         {
-            return await FinalizeSuspensionAsync(
+            return FinalizeSuspension(
                        AgentPendingPermissionStatus.Expired,
                        AgentRunStatus.Failed,
-                       "The session used for this permission request was not found.").ConfigureAwait(false)
+                       "The session used for this permission request was not found.")
                    ?? _sessionService.GetLatestCheckpoint(sessionId);
         }
 
@@ -207,30 +208,30 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 StringComparison.OrdinalIgnoreCase)
             && (pending.ResourceClaimSetVersion != 1 || pending.ResourceClaims.Count == 0))
         {
-            return await FinalizeSuspensionAsync(
+            return FinalizeSuspension(
                        AgentPendingPermissionStatus.Expired,
                        AgentRunStatus.Interrupted,
-                       $"{AgentToolResultErrorCodes.PermissionReapprovalRequired}: Outside resource authority is not restorable; submit the tool call for explicit reapproval.").ConfigureAwait(false)
+                       $"{AgentToolResultErrorCodes.PermissionReapprovalRequired}: Outside resource authority is not restorable; submit the tool call for explicit reapproval.")
                    ?? _sessionService.GetLatestCheckpoint(sessionId);
         }
 
         if (!string.Equals(session.WorkspaceId, pending.WorkspaceId, StringComparison.OrdinalIgnoreCase))
         {
             const string summary = "The session workspace changed after permission was requested.";
-            return await FinalizeSuspensionAsync(
+            return FinalizeSuspension(
                        AgentPendingPermissionStatus.Expired,
                        AgentRunStatus.Failed,
-                       summary).ConfigureAwait(false)
+                       summary)
                    ?? _sessionService.GetLatestCheckpoint(sessionId);
         }
 
         var workspace = ResolveWorkspace(pending.WorkspaceId);
         if (workspace is null)
         {
-            return await FinalizeSuspensionAsync(
+            return FinalizeSuspension(
                        AgentPendingPermissionStatus.Expired,
                        AgentRunStatus.Failed,
-                       "The workspace used for this run was not found.").ConfigureAwait(false)
+                       "The workspace used for this run was not found.")
                    ?? _sessionService.GetLatestCheckpoint(sessionId);
         }
 
@@ -238,10 +239,10 @@ public sealed partial class AgentPermissionResumeCoordinator(
             ? ResolveProfile(pending.ProfileId) : null;
         if (profile is null)
         {
-            return await FinalizeSuspensionAsync(
+            return FinalizeSuspension(
                        AgentPendingPermissionStatus.Expired,
                        AgentRunStatus.Failed,
-                       "The agent used for this run was not found.").ConfigureAwait(false)
+                       "The agent used for this run was not found.")
                    ?? _sessionService.GetLatestCheckpoint(sessionId);
         }
 
@@ -249,14 +250,16 @@ public sealed partial class AgentPermissionResumeCoordinator(
         // recorded result is ready to be returned to the provider loop.
         var providerSelection = new AgentRunProviderSelection(null);
 
-        AgentActiveRunHandle? runHandle = null;
+        using var runCancellation = new CancellationTokenSource();
+        AgentActiveRunHandle runHandle;
+        AgentActiveRunHandle? displacedRun;
         AgentDurableRunLease? runLease = null;
         DateTimeOffset runStartedAtUtc = default;
         using (await _transitionGate.EnterAsync(sessionId, cancellationToken).ConfigureAwait(false))
         {
             if (_deletionFence.IsFenced(session))
             {
-                await CompleteAsync(AgentPendingPermissionStatus.Expired, "The session is being deleted.").ConfigureAwait(false);
+                Complete(AgentPendingPermissionStatus.Expired, "The session is being deleted.");
                 return _sessionService.GetLatestCheckpoint(sessionId);
             }
             var suspendedRun = _sessionService.GetRun(pending.RunId);
@@ -267,12 +270,12 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 || _permissionService.ResumeClaimedRequest(pending, suspendedRun.Epoch) is null)
             {
                 const string summary = "The permission continuation was stale or had already been consumed.";
-                if (await FinalizeSuspensionAsync(
+                if (FinalizeSuspension(
                         AgentPendingPermissionStatus.Expired,
                         AgentRunStatus.Interrupted,
-                        summary).ConfigureAwait(false) is null)
+                        summary) is null)
                 {
-                    await CompleteAsync(AgentPendingPermissionStatus.Expired, summary).ConfigureAwait(false);
+                    Complete(AgentPendingPermissionStatus.Expired, summary);
                 }
 
                 return _sessionService.GetLatestCheckpoint(sessionId);
@@ -288,55 +291,48 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 runStartedAtUtc,
                 profile.ProfileId,
                 pending.UserMessage,
-                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                runCancellation)
             {
                 DurableLease = runLease,
             };
             var activation = _activeRunRegistry.Activate(sessionId, runHandle);
             if (!activation.IsAccepted)
             {
-                await CompleteAsync(AgentPendingPermissionStatus.Expired, "A newer run superseded this permission request.").ConfigureAwait(false);
+                Complete(AgentPendingPermissionStatus.Expired, "A newer run superseded this permission request.");
                 _sessionService.TryTransitionRun(
                     runLease,
                     AgentRunStatus.Interrupted,
                     "A newer run superseded this permission continuation.");
-                runHandle.CancellationTokenSource.Dispose();
                 return _sessionService.GetLatestCheckpoint(sessionId);
             }
 
-            if (activation.DisplacedRun is { } displacedRun)
-            {
-                displacedRun.RequestCancellation();
-                if (displacedRun.DurableLease is { } displacedLease)
-                {
-                    _sessionService.TryTransitionRun(
-                        displacedLease,
-                        AgentRunStatus.Interrupted,
-                        "Interrupted by a newer permission continuation.");
-                }
-            }
+            displacedRun = activation.DisplacedRun;
         }
 
         var runCancellationToken = runHandle.CancellationTokenSource.Token;
 
         var resumeStopwatch = Stopwatch.StartNew();
-        _runEventLogger.LogRunEvent(
-            PackageLogLevel.Information,
-            sessionId,
-            pending.RunId,
-            pending.RunRevision,
-            "permission.approved_resume.start",
-            "Resuming run after permission approval.",
-            attributes: new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["tool.id"] = pending.ToolId,
-                ["permission.action_id"] = pending.ActionId,
-                ["permission.boundary_id"] = pending.BoundaryId,
-                ["permission.request_id"] = pending.RequestId,
-            }
-        );
         try
         {
+            using var caller = runHandle.Cancellation.Link(cancellationToken);
+            if (displacedRun is not null) await displacedRun.CancelDisplacedAsync().ConfigureAwait(false);
+            if (displacedRun?.DurableLease is { } displacedLease)
+                _sessionService.TryTransitionRun(displacedLease, AgentRunStatus.Interrupted,
+                    "Interrupted by a newer permission continuation.");
+            _runEventLogger.LogRunEvent(
+                PackageLogLevel.Information,
+                sessionId,
+                pending.RunId,
+                pending.RunRevision,
+                "permission.approved_resume.start",
+                "Resuming run after permission approval.",
+                attributes: new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["tool.id"] = pending.ToolId,
+                    ["permission.action_id"] = pending.ActionId,
+                    ["permission.boundary_id"] = pending.BoundaryId,
+                    ["permission.request_id"] = pending.RequestId,
+                });
             var host = CreateHost();
             var approvedToolOutcome = await host.HandleApprovedToolCallAsync(
                     pending,
@@ -346,10 +342,10 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 .ConfigureAwait(false);
             if (approvedToolOutcome.Kind == AgentToolCallOutcomeKind.WaitingForApproval)
             {
-                await CompleteAsync(
+                Complete(
                     AgentPendingPermissionStatus.Executed,
                     approvedToolOutcome.Result?.Summary
-                    ?? "Approved tool execution is waiting for a child run.").ConfigureAwait(false);
+                    ?? "Approved tool execution is waiting for a child run.");
                 var waiting = approvedToolOutcome.Checkpoint ?? _sessionService.GetLatestCheckpoint(sessionId, pending.RunRevision);
                 if (waiting is not null)
                 {
@@ -371,9 +367,9 @@ public sealed partial class AgentPermissionResumeCoordinator(
                         StringComparison.OrdinalIgnoreCase)
                     ? AgentPendingPermissionStatus.Expired
                     : AgentPendingPermissionStatus.Failed;
-                await CompleteAsync(
+                Complete(
                     terminalStatus,
-                    approvedToolOutcome.Result?.Summary ?? "Approved tool execution did not complete.").ConfigureAwait(false);
+                    approvedToolOutcome.Result?.Summary ?? "Approved tool execution did not complete.");
                 _runEventLogger.LogRunEvent(
                     PackageLogLevel.Warning,
                     sessionId,
@@ -400,11 +396,11 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 return null;
             }
 
-            await CompleteAsync(
+            Complete(
                 approvedToolOutcome.Result?.IsError == true
                     ? AgentPendingPermissionStatus.Failed
                     : AgentPendingPermissionStatus.Executed,
-                approvedToolOutcome.Result?.Summary ?? "Approved tool executed.").ConfigureAwait(false);
+                approvedToolOutcome.Result?.Summary ?? "Approved tool executed.");
 
             var refreshed = ResolveProfile(pending.ProfileId);
             if (refreshed is null && WorkspaceProfileId.IsBound(pending.ProfileId))
@@ -539,7 +535,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
             var cancellationSummary = providerSelection.IsRetiring
                 ? $"Package '{providerSelection.OwnerPackageId}' became unavailable during approved permission resume."
                 : "Approved permission resume was canceled.";
-            await CompleteAsync(AgentPendingPermissionStatus.Failed, cancellationSummary).ConfigureAwait(false);
+            Complete(AgentPendingPermissionStatus.Failed, cancellationSummary);
             _runEventLogger.LogRunEvent(
                 PackageLogLevel.Warning,
                 sessionId,
@@ -586,7 +582,7 @@ public sealed partial class AgentPermissionResumeCoordinator(
         }
         catch (Exception ex)
         {
-            await CompleteAsync(AgentPendingPermissionStatus.Failed, ex.Message).ConfigureAwait(false);
+            Complete(AgentPendingPermissionStatus.Failed, ex.Message);
             _runEventLogger.LogRunEvent(
                 PackageLogLevel.Error,
                 sessionId,
@@ -608,12 +604,8 @@ public sealed partial class AgentPermissionResumeCoordinator(
         }
         finally
         {
-            _activeRunRegistry.Complete(sessionId, pending.RunId, pending.RunRevision);
-            if (_sessionService.GetRun(pending.RunId)?.Status == AgentDurableRunStatus.WaitingForApproval)
-            {
-                _sessionService.PublishCommittedSessionChanged(sessionId);
-            }
-            runHandle.CancellationTokenSource.Dispose();
+            await _sessionService.CompleteActiveRunAsync(_activeRunRegistry, sessionId, runHandle)
+                .ConfigureAwait(false);
         }
 
         AgentRunCheckpointRecord TransitionOnError(Exception exception) => AgentFailurePresentationPolicy.IsDeadline(exception)
@@ -692,19 +684,28 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 requestId,
                 "Permission request denied.");
         }
-        admitted?.Invoke();
         if (!decision.IsDecided || decision.Request is null)
         {
+            admitted?.Invoke();
             return _sessionService.GetLatestCheckpoint(sessionId);
         }
 
-        return await CompleteDeniedDecisionAsync(decision, cancellationToken).ConfigureAwait(false);
+        return await CompleteDeniedDecisionAsync(decision, cancellationToken, admitted).ConfigureAwait(false);
     }
 
     private async Task<AgentRunCheckpointRecord?> CompleteDeniedDecisionAsync(
         AgentPendingPermissionDecisionResult decision,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? admitted)
     {
+        // Reading the checkpoint for the acknowledgement can fail after denial
+        // committed. The durable decision still ends ownership of the grants.
+        try { admitted?.Invoke(); }
+        finally
+        {
+            if (decision.IsDecided && decision.Request is { } denied)
+                await ReleasePreparedAuthorityAsync(denied).ConfigureAwait(false);
+        }
         if (!decision.IsDecided || decision.Request is null)
         {
             return decision.Request is null
@@ -712,7 +713,6 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 : _sessionService.GetLatestCheckpoint(decision.Request.SessionId);
         }
 
-        await ReleasePreparedAuthorityAsync(decision.Request).ConfigureAwait(false);
         var finalization = decision.Finalization
             ?? throw new InvalidOperationException("The denied permission suspension did not produce a finalization result.");
         var toolResultTurn = decision.ToolResultTurn
@@ -764,11 +764,8 @@ public sealed partial class AgentPermissionResumeCoordinator(
                     )
                 );
 
-    private async ValueTask ReleasePreparedAuthorityAsync(AgentPendingPermissionRequestRecord request)
-    {
-        if (request.ToolExecutionId is { } executionId && _toolService is not null)
-        {
-            await _toolService.ReleasePreparedInvocationAsync(executionId).ConfigureAwait(false);
-        }
-    }
+    private ValueTask ReleasePreparedAuthorityAsync(AgentPendingPermissionRequestRecord request)
+        => request.ToolExecutionId is { } executionId
+            ? _sessionService.PreparedTools.ReleaseAsync(executionId)
+            : ValueTask.CompletedTask;
 }

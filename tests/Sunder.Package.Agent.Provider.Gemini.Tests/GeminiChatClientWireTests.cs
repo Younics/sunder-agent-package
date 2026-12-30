@@ -234,28 +234,37 @@ public sealed class GeminiChatClientWireTests
         Assert.Contains(logger.Events, entry => entry.EventName == "provider.stream.failed");
     }
 
-    [Fact]
-    public async Task StreamingRequest_ContextWindowFailureIsNormalized()
+    [Theory]
+    [InlineData(400, AgentChatProviderFailureKind.ContextWindowExceeded)]
+    [InlineData(401, AgentChatProviderFailureKind.Authentication)]
+    public async Task StreamingRequest_ContextWindowFailureIsNormalized(int status, AgentChatProviderFailureKind kind)
     {
         await using var server = new GeminiWireServer(
-            """{"error":{"code":400,"message":"The input token count (1048577) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}""",
-            statusCode: 400);
+            JsonSerializer.Serialize(new { error = new
+            {
+                code = status,
+                message = "The input token count (1048577) exceeds the maximum number of tokens allowed (1048576).",
+                status = status == 400 ? "INVALID_ARGUMENT" : "UNAUTHENTICATED",
+            } }),
+            statusCode: status);
         using var client = CreateClient(server);
 
         var exception = await Assert.ThrowsAsync<AgentChatProviderException>(
             () => ReadUpdatesAsync(client, [new AIChatMessage(AIChatRole.User, "fail")]));
 
-        Assert.Equal(AgentChatProviderFailureKind.ContextWindowExceeded, exception.FailureKind);
+        Assert.Equal(kind, exception.FailureKind);
+        Assert.Equal(status, exception.StatusCode);
     }
 
     [Fact]
     public void ExceptionMapper_SatisfiesCommonFailureConformance()
         => ProviderConformanceHarness.VerifyFailureClassification(new ProviderFailureConformanceAdapter(
             "Gemini",
-            exception => GeminiExceptionMapper.Request(exception).FailureKind
-                == AgentChatProviderFailureKind.ContextWindowExceeded
-                    ? ProviderFailureClassification.ContextWindowExceeded
-                    : ProviderFailureClassification.Unknown));
+            exception =>
+            {
+                var error = GeminiExceptionMapper.Request(exception);
+                return (error.FailureKind == AgentChatProviderFailureKind.ContextWindowExceeded, error.ErrorCode, error.Content + error);
+            }));
 
     [Theory]
     [InlineData("Gemini returned HTTP 400: bad request", AgentChatProviderFailureKind.InvalidRequest)]

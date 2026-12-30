@@ -10,7 +10,6 @@ using Sunder.Package.Agent.Protocol;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -75,12 +74,9 @@ public sealed partial class AgentToolService
                     cancellationToken).ConfigureAwait(false);
             return string.Equals(expectedGeneration, current?.Trim(), StringComparison.Ordinal);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (IsConfigurationFailure(ex))
         {
-            throw;
-        }
-        catch
-        {
+            cancellationToken.ThrowIfCancellationRequested();
             return false;
         }
     }
@@ -294,94 +290,21 @@ public sealed partial class AgentToolService
             : _sessionService.Store.GetProfile(profileId);
 
     internal void BindPreparedInvocation(Guid executionId, AgentToolInvocationReference invocation)
-        => _preparedInvocations[executionId] = invocation;
-
-    internal async ValueTask BindPreparedResourceCapabilitiesAsync(
-        Guid executionId,
-        AgentPermissionRequest? permissionRequest,
-        AgentToolInvocationReference invocation)
-    {
-        var capabilities = permissionRequest?.ResourceCapabilities
-            .Where(static value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray() ?? [];
-        if (capabilities.Length == 0)
-        {
-            await ReleasePreparedResourceAuthorityAsync(executionId).ConfigureAwait(false);
-            return;
-        }
-        var authority = new PreparedResourceAuthority(
-            capabilities,
-            invocation.ExecutionTargetProvider,
-            invocation.ExecutionTarget?.SupportsFacet(AgentExecutionFacetIds.ResourceAuthority) == true);
-        if (_preparedResourceCapabilities.TryGetValue(executionId, out var previous))
-        {
-            await ReleaseResourceAuthorityAsync(previous).ConfigureAwait(false);
-        }
-        _preparedResourceCapabilities[executionId] = authority;
-    }
+        => _sessionService.PreparedTools.Bind(executionId, invocation, eventLogger?.EventLogger);
 
     internal IReadOnlyList<string>? GetPreparedResourceCapabilities(Guid executionId)
-        => _preparedResourceCapabilities.GetValueOrDefault(executionId)?.Capabilities;
+        => _sessionService.PreparedTools.Capabilities(executionId);
 
     internal AgentToolInvocationReference? GetPreparedInvocation(Guid executionId)
-        => _preparedInvocations.GetValueOrDefault(executionId);
+        => _sessionService.PreparedTools.Invocation(executionId);
 
     internal static bool IsInvocationAvailable(AgentToolInvocationReference invocation)
         => !invocation.SourceProvider.RetirementToken.IsCancellationRequested
            && invocation.ExecutionTargetProvider?.RetirementToken.IsCancellationRequested != true
            && invocation.ObservedExecutionProvider?.RetirementToken.IsCancellationRequested != true;
 
-    internal async ValueTask ReleasePreparedInvocationAsync(Guid executionId)
-    {
-        _preparedInvocations.TryRemove(executionId, out _);
-        await ReleasePreparedResourceAuthorityAsync(executionId).ConfigureAwait(false);
-    }
-
-    private async ValueTask ReleasePreparedResourceAuthorityAsync(Guid executionId)
-    {
-        if (_preparedResourceCapabilities.TryRemove(executionId, out var authority))
-        {
-            await ReleaseResourceAuthorityAsync(authority).ConfigureAwait(false);
-        }
-    }
-
-    private static async ValueTask ReleaseResourceAuthorityAsync(PreparedResourceAuthority authority)
-    {
-        if (!authority.SupportsResourceAuthority
-            || authority.ExecutionTargetProvider is not { } target
-            || target.RetirementToken.IsCancellationRequested)
-        {
-            return;
-        }
-
-        try
-        {
-            // Cleanup drains even after the initiating tool operation is canceled.
-            await target.Service.ReleaseResourceAuthorityAsync(authority.Capabilities, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (SunderRpcException exception) when (exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-        {
-            // Authority issued by a retired activation is already revoked.
-        }
-    }
-
-    private static async ValueTask ReleasePermissionRequestAuthorityAsync(
-        AgentPermissionRequest? permissionRequest,
-        AgentToolInvocationReference invocation)
-    {
-        var capabilities = permissionRequest?.ResourceCapabilities
-            .Where(static value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray() ?? [];
-        if (capabilities.Length > 0)
-        {
-            await ReleaseResourceAuthorityAsync(new PreparedResourceAuthority(
-                capabilities,
-                invocation.ExecutionTargetProvider,
-                invocation.ExecutionTarget?.SupportsFacet(AgentExecutionFacetIds.ResourceAuthority) == true)).ConfigureAwait(false);
-        }
-    }
+    internal ValueTask ReleasePreparedInvocationAsync(Guid executionId)
+        => _sessionService.PreparedTools.ReleaseAsync(executionId);
 
     private static AgentResourceOperationContext? CreateResourceOperation(
         AgentToolExecutionContext context,
@@ -515,11 +438,6 @@ public sealed partial class AgentToolService
         AgentToolDescriptor Descriptor,
         AgentToolInvocationReference Invocation,
         AgentProfileRecord? Profile);
-
-    private sealed record PreparedResourceAuthority(
-        IReadOnlyList<string> Capabilities,
-        ServiceProvider<AgentServices.IExecutionTargetService>? ExecutionTargetProvider,
-        bool SupportsResourceAuthority);
 
     private sealed record OwnedRuntimeToolCandidate(
         AgentRuntimeTool RuntimeTool,

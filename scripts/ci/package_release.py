@@ -85,8 +85,7 @@ def main(args):
     context = args.context.resolve()
     plan_path = context / selection.PLAN
     commit = ci.head(ROOT)
-    inputs.require(inputs.file_sha(plan_path) == args.plan_sha256, "Package selection digest differs")
-    plan = release.load(plan_path)
+    plan = release.load(plan_path, expected_sha256=release.digest(args.plan_sha256))
     if commit != plan["artifactSourceCommit"]:
         import agent_pipeline
         inputs.require(args.action in ("installed", "live-shell-inputs"), "Earlier drafts permit installed testing only; never build a tagged version")
@@ -129,14 +128,17 @@ def main(args):
         return
     if args.action in ("leaf", "compose"):
         inputs.require(inputs.file_sha(deps / inputs.MANIFEST) == args.inputs_sha256, "Locked input digest differs")
+        # The child that parses the manifest must verify the same producer digest.
+        preparation_env = dict(os.environ, INPUTS_SHA256=args.inputs_sha256)
     if args.action == "leaf":
         options = ["--packages", packages, "--rid", rid, "--inputs", deps, "--release-leaf", "artifacts/leaf"]
-        run([*helper, "validate", *options])
+        run([*helper, "validate", *options], env=preparation_env)
         return
     if args.action == "compose":
         temporary = Path(os.environ["RUNNER_TEMP"]) / "compose"
         candidate = ROOT / "artifacts/candidate"
-        run([*helper, "prepare", "--native", "--packages", packages, "--inputs", deps, "--work", temporary])
+        run([*helper, "prepare", "--native", "--packages", packages, "--inputs", deps, "--work", temporary],
+            env=preparation_env)
         run([*helper, "run", "--state", temporary / "ci-state.json", "--", *native, "compose-component",
              ROOT, "artifacts/leaves", candidate, package, commit])
         for row in plan["packages"]:

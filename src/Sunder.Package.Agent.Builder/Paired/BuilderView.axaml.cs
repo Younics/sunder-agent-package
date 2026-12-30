@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Generated.Packages.Younics_Sunder_Package_Maker_Services;
+using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Packaging;
@@ -99,7 +100,7 @@ public sealed partial class BuilderView : UserControl, IDisposable
                 }
             }
             var active = _catalog?.Projects.Any(p => p.Activity?.State == "running" || p.Request?.State == "pending") == true;
-            await Task.WhenAny(wake.Task, Task.Delay(TimeSpan.FromSeconds(active ? 2 : 8), token));
+            await ViewPolling.WaitAsync(wake, TimeSpan.FromSeconds(active ? 2 : 8), token);
             if (wake == _refresh && wake.Task.IsCompleted) _refresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }

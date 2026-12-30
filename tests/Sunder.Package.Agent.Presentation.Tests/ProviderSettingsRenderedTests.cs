@@ -19,7 +19,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using OpenAiApp::Sunder.Package.Agent.Provider.OpenAI;
 using OpenAiApp::Sunder.Package.Agent.Shared.Presentation;
-using Sunder.Package.Agent.Provider.OpenAI.Tests;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Notifications;

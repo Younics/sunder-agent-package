@@ -104,14 +104,14 @@ public sealed class DockerPresentationSourceMigrationTests
         state.FailNextResponseContentRegistration(new IOException("private docker content failure"));
         var fault = await Assert.ThrowsAsync<SunderRpcException>(() => AgentRoleBoundary.Await(
             AgentRoleBoundary.Call(client, "GetSettingsAsync", CancellationToken.None)!));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+        Assert.True(fault.IsHandlerFailure);
         Assert.DoesNotContain("private docker content failure", fault.Message, StringComparison.Ordinal);
 
         catalogState.Replace(SerializeCatalog(Enumerable.Range(0, 20000).Select(index => new DockerImageDefinition(
             $"example.com/source/oversized:{index}", DockerImageStatus.Ready, null, new string((char)120, 512)))));
         var oversized = await Assert.ThrowsAsync<SunderRpcException>(() => AgentRoleBoundary.Await(
             AgentRoleBoundary.Call(client, "GetSettingsAsync", CancellationToken.None)!));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, oversized.Error.Kind);
+        Assert.True(oversized.IsHandlerFailure);
 
         await state.RetireAsync(contentService);
         await Assert.ThrowsAsync<SunderRpcException>(() => AgentRoleBoundary.Await(

@@ -87,7 +87,7 @@ public sealed partial class AgentPublicSourceMigrationTests
         Assert.Equal("agent.execution.facet-unavailable", facet.Error.Code);
         var forged = await Assert.ThrowsAsync<SunderRpcException>(() => client.ReadFileAsync(targetContext,
             read.GetProperty("request").Deserialize<AgentFileReadRequest>(ExecutionJson)!).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, forged.Error.Kind);
+        Assert.True(forged.IsHandlerFailure);
         probe.FacetFailure = false;
 
         using var cancellation = new CancellationTokenSource();

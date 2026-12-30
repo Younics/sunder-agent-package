@@ -88,14 +88,25 @@ public sealed partial class MemoryInspectorService
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["memory.semantic.operation-failed"])]
     public async IAsyncEnumerable<MemoryChanged> ChangesAsync([EnumeratorCancellation] CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var changes = new MemoryChangeQueue();
         void Session(Guid id) => changes.PublishSession(id);
         void Worker() => changes.PublishWorker();
         void Reset() => changes.PublishReset();
         changes.PublishReset();
-        SessionChanged += Session; SemanticWorkerStatusChanged += Worker; ResetRequired += Reset;
         try
         {
+            ResetRequired += Reset;
+            SessionChanged += Session;
+            SemanticWorkerStatusChanged += Worker;
+            // Keep the initial reset queued until the shared catalog watch has
+            // delivered its own reset. Both are covered by the same first read.
+            // A stalled watch must still allow reads and deliver a late reset.
+            Task initial;
+            lock (_sessionChangedSync) initial = _initialCatalogReset;
+            try { await initial.WaitAsync(TimeSpan.FromSeconds(1), token).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+            token.ThrowIfCancellationRequested();
             await foreach (var change in changes.ReadAllAsync(token).ConfigureAwait(false)) yield return change;
         }
         finally { SessionChanged -= Session; SemanticWorkerStatusChanged -= Worker; ResetRequired -= Reset; changes.Complete(); }

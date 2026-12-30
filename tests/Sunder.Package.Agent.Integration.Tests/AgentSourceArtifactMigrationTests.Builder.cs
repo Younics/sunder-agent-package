@@ -41,7 +41,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         using var manifest = JsonDocument.Parse(manifestStream);
         var value = manifest.RootElement;
         Assert.Equal("younics.sunder.package.maker", value.GetProperty("id").GetString());
-        Assert.Equal(21, value.GetProperty("contractBundles").GetArrayLength());
+        Assert.Equal(4, value.GetProperty("contractBundles").GetArrayLength());
         Assert.Equal(new[] { "builder.runtime", "maker.permissions", "maker.tools" },
             value.GetProperty("provides").EnumerateArray().Select(provider => provider.GetProperty("providerId").GetString()).Order(StringComparer.Ordinal));
         var uses = value.GetProperty("usesContracts").EnumerateArray().ToArray();
@@ -49,10 +49,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
         Assert.Equal("app", use.GetProperty("role").GetString()); Assert.True(use.GetProperty("required").GetBoolean());
         Assert.Equal("younics.sunder.package.maker.runtime", use.GetProperty("contractId").GetString());
         var runtimeUses = uses.Where(entry => entry.GetProperty("role").GetString() == "runtime").ToArray();
-        Assert.Equal(21, uses.Length);
-        Assert.Equal(CurrentPublicRpcDescriptors.ContractIds.Order(StringComparer.Ordinal),
-            runtimeUses.Select(entry => entry.GetProperty("contractId").GetString()).Order(StringComparer.Ordinal));
-        Assert.All(runtimeUses, entry => Assert.False(entry.GetProperty("required").GetBoolean()));
+        Assert.Equal(2, uses.Length);
+        var target = Assert.Single(runtimeUses);
+        Assert.Equal("younics.ai.agent.execution.target", target.GetProperty("contractId").GetString());
+        Assert.False(target.GetProperty("required").GetBoolean());
         var agentDependency = Assert.Single(value.GetProperty("dependsOn").EnumerateArray());
         Assert.Equal("younics.ai.agent", agentDependency.GetProperty("packageId").GetString());
         Assert.Equal(requestedAgentRange, agentDependency.GetProperty("versionRange").GetString());

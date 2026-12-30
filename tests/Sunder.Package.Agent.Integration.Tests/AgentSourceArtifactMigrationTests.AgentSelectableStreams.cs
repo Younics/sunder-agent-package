@@ -41,7 +41,20 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 else
                 {
                     var failure = await Assert.ThrowsAsync<SunderRpcException>(() => next);
-                    Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
+                    Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, failure.Error.DispatchState);
+                    Assert.Equal(SunderRpcRetrySafety.Unsafe, failure.Error.RetrySafety);
+                    if (mode == "invalid")
+                    {
+                        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
+                        Assert.Equal("rpc.provider.invalid-output", failure.Error.Code);
+                        Assert.Empty(state.Discover(RegressionTestBindings.SelectableCapabilityProviders).Providers);
+                    }
+                    else
+                    {
+                        Assert.True(failure.IsHandlerFailure);
+                        Assert.Equal(peer.Values, await List());
+                        Assert.Equal(1, peer.ListCalls);
+                    }
                     Assert.DoesNotContain("private-watch-failure", failure.Message, StringComparison.Ordinal);
                 }
                 Assert.Equal(0, registered.Probe.ActiveStreams);

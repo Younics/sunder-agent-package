@@ -1,13 +1,11 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.memory.semantic</SunderPackageFamilyId>
     <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
@@ -31,6 +29,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Data.Sqlite" SunderPackageAssetRole="worker" />
     <PackageReference Include="Avalonia" />

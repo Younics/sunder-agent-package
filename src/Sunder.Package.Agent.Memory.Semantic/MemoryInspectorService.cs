@@ -24,6 +24,7 @@ public sealed partial class MemoryInspectorService(
     private Action<Guid>? _sessionChanged;
     private Action? _resetRequired;
     private IDisposable? _sessionChangedSubscription;
+    private Task _initialCatalogReset = Task.CompletedTask;
     private bool _disposed;
 
     public event Action<Guid>? SessionChanged
@@ -454,9 +455,18 @@ public sealed partial class MemoryInspectorService(
     }
 
     private void EnsureSessionChangedSubscription()
-        => _sessionChangedSubscription ??= _modelRuntimeResolver.SubscribeToSessionChanges(
+    {
+        if (_sessionChangedSubscription is not null) return;
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sessionChangedSubscription = _modelRuntimeResolver.SubscribeToSessionChanges(
             OnRuntimeSessionChanged,
-            OnRuntimeResetRequired);
+            () =>
+            {
+                OnRuntimeResetRequired();
+                observed.TrySetResult();
+            });
+        _initialCatalogReset = observed.Task;
+    }
 
     Task<SemanticMemorySessionStateRecord> IMemoryInspectorGateway.GetSemanticSessionStateAsync(Guid sessionId, string? profileId, CancellationToken token)
         => GetSemanticSessionStateAsync(sessionId, profileId, token);

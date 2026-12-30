@@ -243,12 +243,16 @@ public sealed class SubsessionTranscriptTailSentinelRowViewModel : SubsessionTra
 }
 
 public sealed class SubsessionToolInvocationRowViewModel : SubsessionTranscriptRowViewModel,
-    ITranscriptToolExpansionOwner,
+    ITranscriptToolRow,
     ITranscriptToolDetailRefreshSource,
     IDisposable
 {
     private readonly Func<AgentTurnRecord, AgentTurnItemRecord, IReadOnlyList<SubsessionChildSessionLinkViewModel>>? _childSessionLinksResolver;
     private readonly TranscriptToolDetailState _detailState;
+    TranscriptToolDetailState ITranscriptToolRow.DetailState => _detailState;
+
+    bool ITranscriptToolRow.TryMaterializeDetails(TranscriptToolExpansionRequest request, TranscriptToolDetailData? data,
+        out TranscriptToolDetailViewModel? details) => TryMaterializeDetails(request, data, out details);
     private AgentTurnRecord _turn;
     private AgentTurnItemRecord _currentItem;
     private TranscriptToolProjection _projection;

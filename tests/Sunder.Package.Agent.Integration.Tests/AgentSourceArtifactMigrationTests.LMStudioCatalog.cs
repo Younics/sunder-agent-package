@@ -84,7 +84,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         {
             handler.EmbeddingMode = mode;
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => rpc("embedding", "generate-batch", request, default));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+            Assert.True(error.IsHandlerFailure);
             Assert.DoesNotContain("artifact-lmstudio-key", error.Message, StringComparison.Ordinal);
         }
         handler.EmbeddingMode = "normal";

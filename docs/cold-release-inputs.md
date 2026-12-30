@@ -42,6 +42,13 @@ archive inspection, not filenames. Missing, extra, conflicting or changed inputs
 fail before hydration. Published downloads verify numeric release/asset identity,
 uploaded state, name, length and SHA-256; only completed releases are discovered.
 
+Hosted consumers check the exact `cold-inputs.json` bytes they parse against
+the producer's `INPUTS_SHA256`. If a dependency differs, the error names the
+file and reports the expected and actual lengths, or both SHA-256 values for
+equal-length files. Compare these with the retained bundle before retrying.
+Preparation checks the selected files and build graph again after restore.
+It writes `ci-state.json` only if the checkout and those inputs still match.
+
 ## Explicit cold preparation and execution
 
 Runners need Python 3.9+, the pinned .NET SDK, Git, `gh` and Bash. Native producers

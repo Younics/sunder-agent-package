@@ -188,8 +188,8 @@ qualification.
 
 The offline package-boundary fixtures check active release coordinates, providers,
 roles and capability owners against `compatibility/agent-current-inventory.json`.
-Project evaluation distinguishes NuGet `PackageId` from runtime
-`SunderPackageFamilyId`, including Package Maker's explicit identity. Protocol
+Project evaluation distinguishes NuGet `PackageId` from the assembly's
+`[SunderPackage]` identity in `PackageMetadata.cs`, including Package Maker. Protocol
 dependencies and artifacts remain prohibited; no remote absence audit is used.
 
 After updating the public Sunder package versions in `Directory.Packages.props`,
@@ -200,6 +200,12 @@ solution and standalone native qualification project from NuGet.org using
 NuGet locks before release qualification.
 
 ### Current contract records
+
+When the reviewed public inventory changes, refresh the interface table in
+`docs/service-contracts.md` with
+`python3 -B scripts/test/verify-current-contracts.py --source-only --write-name-map`.
+Review the table with the inventory. The source check rejects drift without
+modifying either file.
 
 After owning public Accept/Freeze, current selection and all-family qualification,
 check current artifacts against independently authored source expectations:

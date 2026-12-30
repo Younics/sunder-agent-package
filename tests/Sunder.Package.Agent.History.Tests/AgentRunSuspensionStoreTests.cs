@@ -42,18 +42,14 @@ public sealed class AgentRunSuspensionStoreTests
     {
         using var scope = RegressionTestPackageScope.Create();
         var (store, run, userTurnId) = CreateRunningRun(scope, "stale parent");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
-        var completion = CompletedChild(childSessionId, AgentRunStatus.Completed);
+        var (epoch, token, task, approval) = SuspendChildJoin(store, run, userTurnId);
 
         var staleRevision = store.CompleteChildJoinTask(
             run.Key with { RunRevision = run.Key.RunRevision + 1 },
-            suspended.ContinuationToken,
-            completion);
+            epoch, token, task, approval);
         var changedRun = store.CompleteChildJoinTask(
             run.Key with { RunId = Guid.NewGuid() },
-            suspended.ContinuationToken,
-            completion);
+            epoch, token, task, approval);
 
         Assert.Equal(AgentChildJoinTransitionOutcome.Rejected, staleRevision.Outcome);
         Assert.Equal(AgentChildJoinTransitionOutcome.Rejected, changedRun.Outcome);
@@ -65,14 +61,10 @@ public sealed class AgentRunSuspensionStoreTests
     {
         using var scope = RegressionTestPackageScope.Create();
         var (store, run, userTurnId) = CreateRunningRun(scope, "superseded parent");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
+        var (epoch, token, task, approval) = SuspendChildJoin(store, run, userTurnId);
         _ = store.ReserveRun(run.Key.SessionId, "profile", "newer message");
 
-        var transition = store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            CompletedChild(childSessionId, AgentRunStatus.Completed));
+        var transition = store.CompleteChildJoinTask(run.Key, epoch, token, task, approval);
 
         Assert.Equal(AgentChildJoinTransitionOutcome.Rejected, transition.Outcome);
         Assert.Equal(AgentDurableRunStatus.WaitingForApproval, store.GetRun(run.Key.RunId)?.Status);
@@ -85,17 +77,15 @@ public sealed class AgentRunSuspensionStoreTests
     {
         using var scope = RegressionTestPackageScope.Create();
         var (store, run, userTurnId) = CreateRunningRun(scope, childStatus.ToString());
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
+        var (epoch, token, task, approval) = SuspendChildJoin(store, run, userTurnId, childStatus);
 
-        var transition = store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            CompletedChild(childSessionId, childStatus));
+        var transition = store.CompleteChildJoinTask(run.Key, epoch, token, task, approval);
 
         Assert.True(transition.IsReady);
         var result = Assert.Single(transition.Suspension!.CompletedTasks);
         Assert.Equal(childStatus, result.Status);
+        Assert.Equal(approval.Checkpoint.Summary, result.Summary);
+        Assert.Equal(approval.Checkpoint.RunRevision, result.ChildRunRevision);
         Assert.Equal(AgentDurableRunStatus.WaitingForApproval, store.GetRun(run.Key.RunId)?.Status);
         Assert.Equal(AgentParentContinuationWorkStatus.Ready, transition.Work?.Status);
     }
@@ -105,12 +95,8 @@ public sealed class AgentRunSuspensionStoreTests
     {
         using var scope = RegressionTestPackageScope.Create();
         var (store, run, userTurnId) = CreateRunningRun(scope, "recoverable parent");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
-        var ready = store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            CompletedChild(childSessionId, AgentRunStatus.Completed));
+        var (epoch, token, task, approval) = SuspendChildJoin(store, run, userTurnId);
+        var ready = store.CompleteChildJoinTask(run.Key, epoch, token, task, approval);
         Assert.True(ready.IsReady);
 
         var restarted = new AgentLocalStore(scope.Context);
@@ -120,7 +106,7 @@ public sealed class AgentRunSuspensionStoreTests
             work.WorkId,
             run.Key,
             waitingRun.Epoch,
-            suspended.ContinuationToken);
+            token);
 
         Assert.NotNull(dispatch);
         Assert.Equal(AgentParentContinuationWorkStatus.Dispatching, dispatch!.Work.Status);
@@ -133,12 +119,8 @@ public sealed class AgentRunSuspensionStoreTests
     {
         using var scope = RegressionTestPackageScope.Create();
         var (store, run, userTurnId) = CreateRunningRun(scope, "stale dispatch");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
-        var ready = store.CompleteChildJoinTask(
-            run.Key,
-            suspended.ContinuationToken,
-            CompletedChild(childSessionId, AgentRunStatus.Completed));
+        var (epoch, token, task, approval) = SuspendChildJoin(store, run, userTurnId);
+        var ready = store.CompleteChildJoinTask(run.Key, epoch, token, task, approval);
         var waitingRun = Assert.IsType<AgentDurableRunRecord>(store.GetRun(run.Key.RunId));
         _ = store.ReserveRun(run.Key.SessionId, "profile", "newer message");
 
@@ -146,7 +128,7 @@ public sealed class AgentRunSuspensionStoreTests
             ready.Work!.WorkId,
             run.Key,
             waitingRun.Epoch,
-            suspended.ContinuationToken);
+            token);
 
         Assert.Null(dispatch);
         Assert.Equal(AgentDurableRunStatus.WaitingForApproval, store.GetRun(run.Key.RunId)?.Status);
@@ -239,13 +221,11 @@ public sealed class AgentRunSuspensionStoreTests
         RegressionTestPackageScope scope)
     {
         var (store, run, userTurnId) = CreateRunningRun(scope, "Continue after the child.");
-        var childSessionId = Guid.NewGuid();
-        var suspended = SuspendChildJoin(store, run, userTurnId, childSessionId);
-        var ready = store.CompleteChildJoinTask(run.Key, suspended.ContinuationToken,
-            CompletedChild(childSessionId, AgentRunStatus.Completed));
+        var (epoch, token, task, approval) = SuspendChildJoin(store, run, userTurnId);
+        var ready = store.CompleteChildJoinTask(run.Key, epoch, token, task, approval);
         var waitingRun = Assert.IsType<AgentDurableRunRecord>(store.GetRun(run.Key.RunId));
         var dispatch = Assert.IsType<AgentParentContinuationDispatchResult>(store.TryClaimParentContinuationWork(
-            ready.Work!.WorkId, run.Key, waitingRun.Epoch, suspended.ContinuationToken));
+            ready.Work!.WorkId, run.Key, waitingRun.Epoch, token));
         return (store, dispatch);
     }
 
@@ -271,29 +251,21 @@ public sealed class AgentRunSuspensionStoreTests
         return (store, run, Guid.NewGuid());
     }
 
-    private static AgentRunSuspensionResult SuspendChildJoin(
+    private static (long Epoch, string Token, AgentChildJoinTask Task, (string Workspace, AgentRunCheckpointRecord Checkpoint) Approval) SuspendChildJoin(
         AgentLocalStore store,
         AgentDurableRunRecord run,
         Guid userTurnId,
-        Guid childSessionId)
-        => Assert.IsType<AgentRunSuspensionResult>(store.SuspendRun(
+        AgentRunStatus status = AgentRunStatus.Completed)
+    {
+        var workspace = store.GetSession(run.Key.SessionId)!.WorkspaceId!;
+        var child = store.CreateSession("Child", parentSessionId: run.Key.SessionId, parentRunId: run.Key.RunId,
+            parentRunRevision: run.Key.RunRevision, parentToolCallId: "call-1", workspaceId: workspace);
+        var task = new AgentChildJoinTask(child.SessionId, "call-1", child.Title);
+        var suspended = Assert.IsType<AgentRunSuspensionResult>(store.SuspendRun(
             run.Key,
-            new AgentChildJoinRunSuspension(
-                userTurnId,
-                "task",
-                "{}",
-                [new AgentChildJoinTask(childSessionId, "call-1", "Child")],
-                []),
+            new AgentChildJoinRunSuspension(userTurnId, "task", "{}", [task], []),
             "Waiting for child."));
-
-    private static AgentChildJoinTaskResult CompletedChild(
-        Guid childSessionId,
-        AgentRunStatus status)
-        => new(
-            childSessionId,
-            "call-1",
-            status,
-            status.ToString(),
-            $"Child {status}.",
-            "Child");
+        var checkpoint = store.SaveCheckpoint(child.SessionId, 1, status, $"Child {status}.");
+        return (store.GetRun(run.Key.RunId)!.Epoch, suspended.ContinuationToken, task, (workspace, checkpoint));
+    }
 }

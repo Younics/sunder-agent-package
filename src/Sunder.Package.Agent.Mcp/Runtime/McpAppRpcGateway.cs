@@ -14,6 +14,7 @@ namespace Sunder.Package.Agent.Mcp.Runtime;
 internal sealed partial class McpAppRuntimeGateway :
     IMcpManagementGateway,
     IOwnerStreamAvailability,
+    IPackageAppActivationService,
     IDisposable,
     IAsyncDisposable
 {
@@ -21,13 +22,10 @@ internal sealed partial class McpAppRuntimeGateway :
 #if !SUNDER_BROWSER
     private readonly PackageCallbackFlowRunner? _callbackFlow;
 #endif
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly ILogger<McpAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
-    private readonly Task _observationTask;
     private IReadOnlyList<McpCatalogDiagnostic> _diagnostics = [];
-    private int _disposed;
-    private int _lifetimeDisposed;
 
 #if !SUNDER_BROWSER
     internal McpAppRuntimeGateway(
@@ -46,7 +44,6 @@ internal sealed partial class McpAppRuntimeGateway :
         _client = client;
         _logger = loggerFactory?.CreateLogger<McpAppRuntimeGateway>();
         _observer = new OwnerStreamObserver(LogObservationRetry);
-        _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
     }
 
     public bool IsPaired { get; } = true;
@@ -60,14 +57,22 @@ internal sealed partial class McpAppRuntimeGateway :
         remove => _observer.AvailabilityChanged -= value;
     }
 
-    internal Task ObservationTask => _observationTask;
+    internal Task ObservationTask => _observer.Completion;
+
+    public void Start(CancellationToken activationCancellationToken)
+        => _lifetime.StopOnActivationEnd(activationCancellationToken);
+
+    internal Task ObserveAsync(CancellationToken token)
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, token, waitForReplay: IsPaired);
 
     public Task WaitForInitialCatalogAsync(CancellationToken cancellationToken)
-        => _observer.WaitForInitialObservationAsync(cancellationToken);
+        => ObserveAsync(cancellationToken);
 
     public async Task<IReadOnlyList<McpServerSummary>> ListAsync(
         CancellationToken cancellationToken = default)
     {
+        await ObserveAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
         var result = await McpManagementContent.ReadResponseAsync<McpProjection>(
             IsPaired ? _client.PairedCatalogAsync(cancellationToken) : _client.CatalogAsync(cancellationToken), cancellationToken);
         _diagnostics = result.Diagnostics ?? [];
@@ -115,7 +120,11 @@ internal sealed partial class McpAppRuntimeGateway :
 
     public async Task<McpConfigurationImportResult> InitializeAsync(
         CancellationToken cancellationToken = default)
-        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.InitializeAsync(cancellationToken), cancellationToken)).ImportResult!;
+    {
+        await ObserveAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
+        return (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.InitializeAsync(cancellationToken), cancellationToken)).ImportResult!;
+    }
 
     public Task<ImportPreview> PreviewCommonAsync(
         CancellationToken cancellationToken = default)
@@ -244,39 +253,7 @@ internal sealed partial class McpAppRuntimeGateway :
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 
-    public void Dispose()
-    {
-        StopObservation();
-        DisposeLifetime();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
-    public async ValueTask DisposeAsync()
-    {
-        StopObservation();
-        try
-        {
-            await _observationTask.ConfigureAwait(false);
-        }
-        finally
-        {
-            DisposeLifetime();
-        }
-    }
-
-    private void StopObservation()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _observer.TryCompleteInitialObservation();
-            _lifetime.Cancel();
-        }
-    }
-
-    private void DisposeLifetime()
-    {
-        if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
-        {
-            _lifetime.Dispose();
-        }
-    }
+    public ValueTask DisposeAsync() => _observer.DrainAsync(_lifetime);
 }

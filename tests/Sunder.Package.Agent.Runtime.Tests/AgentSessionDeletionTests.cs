@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Services;
@@ -68,6 +69,68 @@ public sealed class AgentSessionDeletionTests
         active.CancellationTokenSource.Dispose();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Deletion_DamagedParentLinksStayWithinWorkspaceAndVisitEachSessionOnce(bool deleteWorkspace)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateRuntime(scope);
+        var workspace = runtime.Workspaces.CreateWorkspace("Selected");
+        var other = runtime.Workspaces.CreateWorkspace("Other");
+        var parent = runtime.Sessions.CreateSession("Parent", workspaceId: workspace.WorkspaceId);
+        var child = runtime.Sessions.CreateSession("Child", parentSessionId: parent.SessionId);
+        var unrelated = runtime.Sessions.CreateSession("Unrelated", workspaceId: other.WorkspaceId);
+        // Simulate damaged persistence below the normal child-admission guard.
+        runtime.Sessions.Store.UpdateSession(unrelated with { ParentSessionId = child.SessionId });
+        runtime.Sessions.Store.UpdateSession(parent with { ParentSessionId = child.SessionId });
+        Assert.Equal(new[] { parent.SessionId, child.SessionId },
+            runtime.Sessions.Store.ListSessionTree(parent.SessionId).Select(session => session.SessionId));
+        Assert.Equal(new[] { parent.SessionId, child.SessionId }.Order(),
+            runtime.Sessions.Store.GetHistorySessionScope(parent.SessionId, includeChildSessions: true).SessionIds.Order());
+        if (deleteWorkspace) await runtime.Deletion.DeleteWorkspaceAsync(workspace.WorkspaceId);
+        else await runtime.Deletion.DeleteSessionAsync(parent.SessionId);
+
+        Assert.Null(runtime.Sessions.GetSession(parent.SessionId));
+        Assert.Null(runtime.Sessions.GetSession(child.SessionId));
+        Assert.Equal(other.WorkspaceId, runtime.Sessions.GetSession(unrelated.SessionId)?.WorkspaceId);
+    }
+
+    [Fact]
+    public async Task DeleteSession_LaterStopFailureCancelsOnlyCommittedRunsAndReleasesFence()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = CreateRuntime(scope);
+        var workspace = runtime.Workspaces.CreateWorkspace("Partial deletion");
+        var root = runtime.Sessions.CreateSession("Root", workspaceId: workspace.WorkspaceId);
+        var child = runtime.Sessions.CreateSession("Child", parentSessionId: root.SessionId,
+            rootSessionId: root.SessionId, workspaceId: workspace.WorkspaceId);
+        var first = StartTrackedRun(runtime, root.SessionId);
+        var second = StartTrackedRun(runtime, child.SessionId);
+        using var parentCancellation = first.CancellationTokenSource;
+        using var childCancellation = second.CancellationTokenSource;
+        using var callback = parentCancellation.Token.Register(() => throw new InvalidOperationException("Cleanup failed."));
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = runtime.Sessions.Store.DatabasePath, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $$"""
+            CREATE TRIGGER RejectChildStop BEFORE UPDATE OF Status ON AgentRuns
+            WHEN OLD.RunId = '{{second.RunId}}'
+            BEGIN SELECT RAISE(ABORT, 'child stop rejected'); END;
+            """;
+        command.ExecuteNonQuery();
+        var error = await Assert.ThrowsAsync<SqliteException>(() => runtime.Deletion.DeleteSessionAsync(root.SessionId));
+        Assert.Contains("child stop rejected", error.Message);
+        Assert.Equal(AgentDurableRunStatus.Stopped, runtime.Sessions.GetRun(first.RunId)?.Status);
+        Assert.True(parentCancellation.IsCancellationRequested);
+        Assert.False(childCancellation.IsCancellationRequested);
+        Assert.False(runtime.Fence.IsFenced(root));
+        Assert.False(runtime.Fence.IsFenced(child));
+        runtime.ActiveRuns.Complete(root.SessionId, first.RunId, first.RunRevision);
+        runtime.ActiveRuns.Complete(child.SessionId, second.RunId, second.RunRevision);
+    }
+
     [Fact]
     public async Task DeleteWorkspace_DrainsRunBeforeDeletingWorkspacePersistence()
     {
@@ -130,6 +193,7 @@ public sealed class AgentSessionDeletionTests
             sessions,
             workspaces,
             activeRuns,
+            deletionFence,
             new AgentSessionDeletionService(
                 sessions,
                 workspaces,
@@ -155,5 +219,6 @@ public sealed class AgentSessionDeletionTests
         AgentSessionService Sessions,
         AgentWorkspaceService Workspaces,
         AgentActiveRunRegistry ActiveRuns,
+        AgentSessionDeletionFence Fence,
         AgentSessionDeletionService Deletion);
 }

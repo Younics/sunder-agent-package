@@ -4,102 +4,70 @@ namespace Sunder.Package.Agent.Provider.Shared;
 
 internal static class ProviderErrorDiagnosticExtractor
 {
-    public static string? Extract(string? payload)
+    // A duplicate code could silently replace a rejection with retry advice.
+    internal static readonly JsonDocumentOptions ErrorOptions = new() { AllowDuplicateProperties = false };
+
+    public static string? Extract(string? payload) => Extract(payload, depth: 0);
+
+    private static string? Extract(string? payload, int depth)
     {
         if (string.IsNullOrWhiteSpace(payload))
         {
             return payload;
         }
 
-        if (TryExtractJson(payload, depth: 0, out var diagnostic))
+        // Never fall back to scanning the whole body of a damaged response.
+        // In particular, an echoed prompt may contain plausible retry advice.
+        var first = payload.TrimStart()[0];
+        if (first is not ('{' or '[' or '"'))
         {
-            return diagnostic;
+            var start = payload.IndexOf('{');
+            if (start < 0) return payload;
+            var end = payload.LastIndexOf('}');
+            if (end <= start) return string.Empty;
+            payload = payload[start..(end + 1)];
         }
 
-        var firstBrace = payload.IndexOf('{');
-        var lastBrace = payload.LastIndexOf('}');
-        return firstBrace >= 0
-               && lastBrace > firstBrace
-               && TryExtractJson(payload[firstBrace..(lastBrace + 1)], depth: 0, out diagnostic)
-            ? diagnostic
-            : payload;
-    }
-
-    private static bool TryExtractJson(string payload, int depth, out string diagnostic)
-    {
+        if (depth > 2) return string.Empty;
         try
         {
-            using var document = JsonDocument.Parse(payload);
-            if (document.RootElement.ValueKind == JsonValueKind.String)
-            {
-                var decoded = document.RootElement.GetString() ?? string.Empty;
-                if (depth < 2 && TryExtractJson(decoded, depth + 1, out diagnostic))
-                {
-                    return true;
-                }
-
-                if (depth >= 2 && IsJson(decoded))
-                {
-                    diagnostic = string.Empty;
-                    return true;
-                }
-
-                diagnostic = decoded;
-                return true;
-            }
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                diagnostic = string.Empty;
-                return true;
-            }
-
+            using var document = JsonDocument.Parse(payload, ErrorOptions);
             var root = document.RootElement;
-            diagnostic = string.Join(
-                ": ",
-                new[]
-                {
-                    GetNestedString(root, "response", "error", "code"),
-                    GetNestedString(root, "response", "error", "message"),
-                    GetNestedString(root, "response", "error", "type"),
-                    GetNestedString(root, "response", "incomplete_details", "reason"),
-                    GetNestedString(root, "error", "code"),
-                    GetNestedString(root, "error", "message"),
-                    GetNestedString(root, "error", "type"),
-                    GetNestedString(root, "error", "param"),
-                    GetString(root, "code"),
-                    GetString(root, "message"),
-                    GetString(root, "type"),
-                    GetString(root, "detail"),
-                    GetString(root, "error"),
-                }.Where(value => !string.IsNullOrWhiteSpace(value)));
-            return true;
+            return root.ValueKind switch
+            {
+                JsonValueKind.String => Extract(root.GetString(), depth + 1),
+                JsonValueKind.Object => FromErrorFields(root, depth),
+                _ => string.Empty,
+            };
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
-            diagnostic = string.Empty;
-            return false;
+            // GetString can reject an unpaired surrogate after parsing succeeded.
+            return string.Empty;
         }
     }
 
-    private static string? GetString(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
+    public static string FromErrorFields(JsonElement root) => FromErrorFields(root, 0);
 
-    private static bool IsJson(string value)
-    {
-        try
+    private static string FromErrorFields(JsonElement root, int depth)
+        => string.Join(": ", new[]
         {
-            using var _ = JsonDocument.Parse(value);
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
+            GetNestedString(root, "response", "error", "code"),
+            Extract(GetNestedString(root, "response", "error", "message"), depth + 1),
+            GetNestedString(root, "response", "error", "type"),
+            GetNestedString(root, "response", "incomplete_details", "reason"),
+            GetNestedString(root, "error", "code"),
+            Extract(GetNestedString(root, "error", "message"), depth + 1),
+            GetNestedString(root, "error", "type"),
+            GetNestedString(root, "error", "param"),
+            GetNestedString(root, "code"),
+            Extract(GetNestedString(root, "message"), depth + 1),
+            GetNestedString(root, "type"),
+            Extract(GetNestedString(root, "detail"), depth + 1),
+            Extract(GetNestedString(root, "error"), depth + 1),
+        }.Where(value => !string.IsNullOrWhiteSpace(value)));
 
-    private static string? GetNestedString(JsonElement element, params string[] path)
+    internal static string? GetNestedString(JsonElement element, params string[] path)
     {
         foreach (var segment in path)
         {
@@ -109,6 +77,8 @@ internal static class ProviderErrorDiagnosticExtractor
             }
         }
 
-        return element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+        if (element.ValueKind != JsonValueKind.String) return null;
+        try { return element.GetString(); }
+        catch (InvalidOperationException) { return null; }
     }
 }

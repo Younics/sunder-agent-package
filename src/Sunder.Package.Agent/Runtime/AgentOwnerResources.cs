@@ -3,7 +3,6 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Runtime;
 
@@ -59,13 +58,7 @@ internal sealed class AgentOwnerResources(
             || length > profile.ContentReferenceBytes
             || !string.Equals(content.Sha256, metadata.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Runtime returned attachment content that does not match its bounded metadata.");
-        await using var source = await content.OpenReadAsync(token).ConfigureAwait(false);
-        var bytes = new byte[checked((int)length)];
-        await source.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-        if (await source.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0
-            || !string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), metadata.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Runtime attachment content failed length or digest validation.");
-        return bytes;
+        return await content.ReadAllBytesAsync(checked((int)length), requireSha256: true, cancellationToken: token).ConfigureAwait(false);
     }
 
     private static void RequireTransfer(AgentTransportProfile profile, long bytes)

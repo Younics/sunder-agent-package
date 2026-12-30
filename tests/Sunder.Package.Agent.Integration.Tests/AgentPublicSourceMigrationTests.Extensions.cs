@@ -69,9 +69,15 @@ public sealed partial class AgentPublicSourceMigrationTests
                 """;
             var result = await fixture.Call("DescribeAsync", EmptyRequest());
             Assert.Equal("deny", result.GetProperty("actions")[0].GetProperty("boundaries")[0].GetProperty("defaultDecision").GetString());
+            var valid = fixture.Probe.Replies["DescribeAsync"];
             fixture.Probe.Replies["DescribeAsync"] = "{\"actions\":[],\"displayName\":\"Files\",\"surfaceId\":\"\"}";
             var invalid = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.Call("DescribeAsync", EmptyRequest()));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, invalid.Error.Kind);
+            // The generated handler rejects this value while serializing it.
+            // No invalid success frame reached the broker.
+            Assert.True(invalid.IsHandlerFailure);
+            Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, invalid.Error.DispatchState);
+            fixture.Probe.Replies["DescribeAsync"] = valid;
+            Assert.Equal("files", (await fixture.Call("DescribeAsync", EmptyRequest())).GetProperty("surfaceId").GetString());
         }
 
         await using (var fixture = await CreateExtension(root, loadContext, assembly, "ProfileCapabilityConsumer", descriptors["younics.ai.agent.profile.capability.consumer"]))
@@ -103,7 +109,8 @@ public sealed partial class AgentPublicSourceMigrationTests
             Assert.Equal([0L, 1L], events.Select(value => value.GetProperty("revision").GetInt64()).ToArray());
             fixture.Probe.ForgedCancellation = true;
             var forged = await Assert.ThrowsAsync<SunderRpcException>(() => ReadGeneratedStream(fixture.Client, CancellationToken.None, null));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, forged.Error.Kind);
+            Assert.True(forged.IsHandlerFailure);
+            Assert.Equal(SunderRpcRetrySafety.Unsafe, forged.Error.RetrySafety);
             fixture.Probe.ForgedCancellation = false;
             using var cancellation = new CancellationTokenSource();
             fixture.Probe.WaitAfterEvent = true;
@@ -135,7 +142,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             Assert.False(result[1].TryGetProperty("dimensions", out _));
             fixture.Probe.Replies["GenerateBatchAsync"] = "[{\"modelId\":\"model.one\",\"values\":null}]";
             var invalid = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.Call("GenerateBatchAsync", request));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, invalid.Error.Kind);
+            Assert.True(invalid.IsHandlerFailure);
         }
     }
 

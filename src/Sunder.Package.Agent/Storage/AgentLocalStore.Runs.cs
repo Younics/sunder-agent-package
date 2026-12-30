@@ -98,7 +98,13 @@ public sealed partial class AgentLocalStore
     {
         using var connection = CreateConnection();
         connection.Open();
+        return GetLatestRun(connection, null, sessionId);
+    }
+
+    private static AgentDurableRunRecord? GetLatestRun(SqliteConnection connection, SqliteTransaction? transaction, Guid sessionId)
+    {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = $"""
             SELECT {DurableRunColumns}
             FROM AgentRuns
@@ -417,7 +423,8 @@ public sealed partial class AgentLocalStore
         AgentDurableRunKey key,
         long expectedEpoch,
         string continuationToken,
-        AgentChildJoinTaskResult completedTask)
+        AgentChildJoinTask requested,
+        (string Workspace, AgentRunCheckpointRecord Checkpoint)? approval = null)
     {
         using var connection = CreateConnection();
         connection.Open();
@@ -428,7 +435,7 @@ public sealed partial class AgentLocalStore
         if (run is null
             || run.Key != key
             || run.Epoch != expectedEpoch
-            || run.Status is not (AgentDurableRunStatus.WaitingForApproval or AgentDurableRunStatus.WaitingForChildren)
+            || run.Status != (approval is null ? AgentDurableRunStatus.WaitingForChildren : AgentDurableRunStatus.WaitingForApproval)
             || run.FinishedAtUtc is not null
             || !string.Equals(run.ContinuationToken, continuationToken, StringComparison.Ordinal)
             || run.Suspension is not AgentChildJoinRunSuspension childJoin
@@ -438,11 +445,13 @@ public sealed partial class AgentLocalStore
             return new AgentChildJoinTransitionResult(AgentChildJoinTransitionOutcome.Rejected);
         }
 
+        // The callback identifies a task. Only the store can supply its result,
+        // under the same write transaction that consumes the outstanding slot.
         var outstandingTask = childJoin.OutstandingTasks.FirstOrDefault(task =>
-            task.ChildSessionId == completedTask.ChildSessionId
-            && (task.ChildRunRevision is null || task.ChildRunRevision == completedTask.ChildRunRevision)
-            && string.Equals(task.ToolCallId, completedTask.ToolCallId, StringComparison.Ordinal));
-        if (outstandingTask is null)
+            task.ChildSessionId == requested.ChildSessionId && task.ToolCallId == requested.ToolCallId
+            && task.ChildRunRevision == requested.ChildRunRevision && task.AdmissionSlot == requested.AdmissionSlot);
+        if (outstandingTask is null
+            || ReadChildJoinResult(connection, transaction, run, outstandingTask, approval) is not { } completedTask)
         {
             transaction.Rollback();
             return new AgentChildJoinTransitionResult(AgentChildJoinTransitionOutcome.Rejected);
@@ -453,7 +462,7 @@ public sealed partial class AgentLocalStore
             OutstandingTasks = childJoin.OutstandingTasks
                 .Where(task => task != outstandingTask)
                 .ToArray(),
-            CompletedTasks = childJoin.CompletedTasks.Append(completedTask with { AdmissionSlot = outstandingTask.AdmissionSlot })
+            CompletedTasks = childJoin.CompletedTasks.Append(completedTask)
                 .OrderBy(task => task.AdmissionSlot).ToArray(),
         };
         var now = DateTimeOffset.UtcNow;
@@ -531,17 +540,6 @@ public sealed partial class AgentLocalStore
                 UpdatedAtUtc = now,
             },
             Epoch: expectedEpoch + 1);
-    }
-
-    internal AgentChildJoinTransitionResult CompleteChildJoinTask(
-        AgentDurableRunKey key,
-        string continuationToken,
-        AgentChildJoinTaskResult completedTask)
-    {
-        var run = GetRun(key.RunId);
-        return run?.Key == key
-            ? CompleteChildJoinTask(key, run.Epoch, continuationToken, completedTask)
-            : new AgentChildJoinTransitionResult(AgentChildJoinTransitionOutcome.Rejected);
     }
 
     private static long GetNextRunRevision(

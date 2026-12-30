@@ -28,20 +28,46 @@ public sealed partial class ProviderArchitectureTests
     public void ProviderPackages_LinkTheSharedProviderSources()
     {
         var sourceDirectory = Path.Combine(GetRepositoryRoot(), "src");
-        var providerDirectories = Directory.EnumerateDirectories(sourceDirectory, "Sunder.Package.Agent.Provider.*")
-            .Where(path => !path.EndsWith(".Shared", StringComparison.Ordinal))
-            .ToArray();
-
-        Assert.NotEmpty(providerDirectories);
-        foreach (var providerDirectory in providerDirectories)
+        const string prefix = "Sunder.Package.Agent.Provider.";
+        const string shared = "../Sunder.Package.Agent.Provider.Shared/";
+        string[] common =
+        [
+            "ApiKeySettingsState.cs", "UtilityModelSettingsState.cs",
+            "ProviderChatResponseAggregator.cs", "ProviderChatStream.cs", "ProviderChatValues.cs",
+            "ProviderContextWindowFailureClassifier.cs", "ProviderCredentialAccessor.cs",
+            "ProviderErrorDiagnosticExtractor.cs", "ProviderJson.cs", "ProviderModelCatalog.cs",
+            "ProviderModelId.cs", "ProviderModelReasoning.cs", "ProviderResponseUpdates.cs",
+            "ProviderStreamTelemetry.cs", "ProviderToolResult.cs", "ProviderUtilityModelSelection.cs",
+        ];
+        var extras = new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            var sharedSources = Directory.EnumerateFiles(providerDirectory, "*.csproj", SearchOption.AllDirectories)
-                .SelectMany(projectPath => XDocument.Load(projectPath).Descendants())
-                .Select(element => (string?)element.Attribute("Include"))
-                .Where(include => include?.Contains("Sunder.Package.Agent.Provider.Shared", StringComparison.Ordinal) == true)
-                .ToArray();
-            Assert.NotEmpty(sharedSources);
+            ["Anthropic"] = ["ApiKeyUtilitySettingsState.cs", "ProviderConfigurationSections.cs", "ProviderRetryMetadata.cs"],
+            ["Gemini"] = ["ApiKeyUtilitySettingsState.cs", "ProviderConfigurationSections.cs", "ProviderEmbeddingBatch.cs", "ProviderRetryMetadata.cs"],
+            ["LMStudio"] = ["ProviderConfigurationSections.cs", "ProviderEmbeddingBatch.cs"],
+            ["OpenAI"] = ["ProviderEmbeddingBatch.cs", "ProviderRetryMetadata.cs"],
+        };
+        var providers = Directory.EnumerateDirectories(sourceDirectory, prefix + "*")
+            .Select(path => Path.GetFileName(path)[prefix.Length..])
+            .Where(name => name != "Shared");
+        Assert.Equal(extras.Keys.Order(StringComparer.Ordinal), providers.Order(StringComparer.Ordinal));
+
+        // The plan records the evaluated inputs, including imports and exclusions.
+        foreach (var (provider, optional) in extras)
+        {
+            using var plan = ReadRolePlan(Path.Combine(sourceDirectory, prefix + provider));
+            var actual = plan.RootElement.GetProperty("sourceFiles").EnumerateArray()
+                .Select(source => source.GetProperty("path").GetString()!.Replace('\\', '/'))
+                .Where(path => path.StartsWith(shared, StringComparison.OrdinalIgnoreCase))
+                .Select(path => path[shared.Length..]);
+            Assert.Equal(common.Concat(optional).Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         }
+    }
+
+    private static JsonDocument ReadRolePlan(string projectRoot)
+    {
+        var configuration = typeof(ProviderArchitectureTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        return JsonDocument.Parse(File.ReadAllBytes(Path.Combine(projectRoot, "obj", configuration,
+            "net11.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc/package-role-plan.v1.json")));
     }
 
     [Fact]
@@ -87,9 +113,7 @@ public sealed partial class ProviderArchitectureTests
             Assert.Empty(broadCompileIncludes);
 
             var projectRoot = Path.GetDirectoryName(projectPath)!;
-            var configuration = typeof(ProviderArchitectureTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
-            using var plan = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(projectRoot, "obj", configuration,
-                "net11.0/sunder-analysis", RuntimeInformation.RuntimeIdentifier, "sunder-rpc/package-role-plan.v1.json")));
+            using var plan = ReadRolePlan(projectRoot);
             Assert.True(plan.RootElement.GetProperty("hasApp").GetBoolean());
             var appCompile = plan.RootElement.GetProperty("appCompile").EnumerateArray().Select(item => item.GetProperty("path").GetString()!).ToArray();
             Assert.NotEmpty(appCompile);
@@ -233,7 +257,8 @@ public sealed partial class ProviderArchitectureTests
                 "Sunder.Package.Agent.TestSupport",
                 "Sunder.Package.Agent.TestSupport.Avalonia",
             };
-            var references = XDocument.Load(projectPath).Descendants("ProjectReference").ToArray();
+            var references = XDocument.Load(projectPath).Descendants()
+                .Where(reference => reference.Name.LocalName is "ProjectReference" or "SunderPackageReference").ToArray();
             var actualReferences = references
                 .Select(element => (string)element.Attribute("Include")!)
                 .Select(include => include.Replace('\\', Path.DirectorySeparatorChar))
@@ -246,9 +271,9 @@ public sealed partial class ProviderArchitectureTests
             var roles = references.Where(reference => ((string)reference.Attribute("Include")!)
                 .Replace('\\', '/').EndsWith($"/Sunder.Package.Agent.Provider.{vendor}.csproj", StringComparison.Ordinal)).ToArray();
             Assert.Equal(2, roles.Length);
-            Assert.All(roles, role => Assert.Equal("GetSunderPackageRoleReference", (string?)role.Attribute("Targets")));
-            var worker = Assert.Single(roles, role => (string?)role.Attribute("AdditionalProperties") == "SunderPackageReferenceRole=worker");
-            var app = Assert.Single(roles, role => (string?)role.Attribute("AdditionalProperties") == "SunderPackageReferenceRole=app");
+            Assert.All(roles, role => Assert.Equal("SunderPackageReference", role.Name.LocalName));
+            var worker = Assert.Single(roles, role => (string?)role.Attribute("Role") == "worker");
+            var app = Assert.Single(roles, role => (string?)role.Attribute("Role") == "app");
             Assert.Contains("global", ((string)worker.Attribute("Aliases")!).Split(','));
             Assert.DoesNotContain("global", ((string)app.Attribute("Aliases")!).Split(','));
         }
@@ -334,6 +359,7 @@ public sealed partial class ProviderArchitectureTests
             "Presentation/SectionHeader.cs",
             "Presentation/SectionHelpButton.cs",
             "Presentation/TimedStatusController.cs",
+            "Threading/AgentServiceExceptionPolicy.cs",
         ],
         StringComparer.OrdinalIgnoreCase);
 

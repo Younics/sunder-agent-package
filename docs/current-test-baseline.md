@@ -158,16 +158,19 @@ See [paired build requests](package-maker.md#request-a-build-from-a-paired-devic
 | Private APIs | 15 at the authored package versions: Agent owner + profile; Maker; Docker/Local presentation; MCP; Memory; four provider management/credential APIs; Browser panel; Shell Commands; Skills; Subagents |
 | Providers | 73 Runtime providers; public APIs/Stack use public audience, package-private APIs use owner audience |
 | Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
-| Package-wide API consumers | MCP, Memory, Skills, Subagents, Browser, Files, Shell; Maker optionally; public Runtime uses only, with explicit required-contract lists |
+| Scoped API consumers | MCP, Memory, Skills, Subagents, Browser, Files, Shell; Maker optionally. Twenty public Runtime uses, including discovery of Execution Target by MCP and Memory. |
 | Browser | The App displays native tabs and watches an owner-only stream of authorized requests. The Worker retains the pinned Agent selection, tools, permissions and session cleanup. |
 | Package Maker | Thirteen-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
 | Capabilities | Exact authored sets in `packages.json`, compared to the union of actual target capabilities |
 
-The .NET 11 release uses Agent and 2.x extensions at `2.4.0`, Browser at `0.3.0`
-and the published App and SDK at `1.3.0`. All fifteen consumers select the same
-Agent archive, with App and Worker targets for each of the six RIDs. Each lock records
+The original .NET 11 qualification used Agent and 2.x extensions at `2.4.0`,
+Browser at `0.3.0` and App and SDK `1.3.0`. Scoped consumption requires
+`package-api.selection.v1` on the consuming role. Managed client helpers and
+App startup services require `managed-rpc-client.v1` and
+`app-activation-services.v1` respectively where used. All fifteen extensions
+retain the same Agent archive, with App and Worker targets for each of the six RIDs. Each lock records
 the exact content identity and 21 inventory entries: 20 public Agent contracts
 and `sunder.stack.contributor`. A lock's inventory describes the owner; the
 consumer's explicit imports determine what it can use or provide.
@@ -370,7 +373,7 @@ are ignored by the current typed projection and remain covered by content erasur
 | Unique invariant previously coupled to history | Current owner |
 | --- | --- |
 | Sixteen exact canonical projects; Library authoring; six RID defaults; no authored split roles, bootstrap targets or nested build overrides | `CurrentCompatibilityTests.CurrentTopology_*` |
-| Explicit `GetSunderPackageRoleReference` Worker/App selection; real solution/reference targets; captures excluded from compilation | `CurrentCompatibilityTests`, existing `ArchitectureReferenceTests` |
+| `SunderPackageReference` Worker/App selection and aliases; real solution/reference targets; captures excluded from compilation | `CurrentCompatibilityTests`, `ArchitectureReferenceTests`, `ProviderArchitectureTests` |
 | Full provider/consumer/contract closure, required/action grants, audience, authority, dependencies, package/provider/platform imports and capabilities | `CurrentPackagePolicyAssertions`, used by both current outputs and `AgentSourceArtifactMigrationTests.Policy` |
 | Independent exact descriptor/ABI bytes; public owned baseline and generated receipt agreement | `CurrentContractRecords`, `CanonicalDescriptorInventory`, `RepositoryArchitectureTests`, `PackageFamilyArchiveContractTests` |
 | Strict value profile, reachable definitions, domain errors, finite semantic bounds, envelope-free bindings | `PackageLocalRpcDescriptorProfileTests`, `RepositoryArchitectureTests`, public/owner/catalog functional suites |

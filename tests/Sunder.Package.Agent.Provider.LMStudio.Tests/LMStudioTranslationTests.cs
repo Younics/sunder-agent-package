@@ -355,12 +355,14 @@ public sealed class LMStudioTranslationTests
         ProviderConformanceHarness.VerifyProviderTimeout("LM Studio", exception.ErrorCode);
     }
 
-    [Fact]
-    public async Task ChatClient_ContextWindowFailureIsNormalized()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, AgentChatProviderFailureKind.ContextWindowExceeded)]
+    [InlineData(HttpStatusCode.Unauthorized, AgentChatProviderFailureKind.Authentication)]
+    public async Task ChatClient_ContextWindowFailureIsNormalized(HttpStatusCode status, AgentChatProviderFailureKind kind)
     {
         var handler = new LMStudioTestHttpHandler((_, _, _) => LMStudioTestHttpHandler.Json(
             "{\"error\":{\"message\":\"This model's maximum context length is 4096 tokens. However, your messages resulted in 5000 tokens.\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}",
-            HttpStatusCode.BadRequest));
+            status));
         var context = new ProviderTestPackageContext(
             "younics.ai.agent.provider.lmstudio",
             new Dictionary<string, string>
@@ -379,17 +381,19 @@ public sealed class LMStudioTranslationTests
             }
         });
 
-        Assert.Equal(AgentChatProviderFailureKind.ContextWindowExceeded, exception.FailureKind);
+        Assert.Equal(kind, exception.FailureKind);
+        Assert.Equal((int)status, exception.StatusCode);
     }
 
     [Fact]
     public void ExceptionMapper_SatisfiesCommonFailureConformance()
         => ProviderConformanceHarness.VerifyFailureClassification(new ProviderFailureConformanceAdapter(
             "LM Studio",
-            exception => LMStudioExceptionMapper.Map(exception).FailureKind
-                == AgentChatProviderFailureKind.ContextWindowExceeded
-                    ? ProviderFailureClassification.ContextWindowExceeded
-                    : ProviderFailureClassification.Unknown));
+            exception =>
+            {
+                var error = LMStudioExceptionMapper.Map(exception);
+                return (error.FailureKind == AgentChatProviderFailureKind.ContextWindowExceeded, error.ErrorCode, error.Content + error);
+            }));
 
     [Fact]
     public async Task RealProviderAdapter_SatisfiesUnifiedConformanceContract()

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Contracts.Contracts;
@@ -8,7 +7,6 @@ using Sunder.Package.Agent.Protocol;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -19,7 +17,8 @@ public sealed partial class AgentToolService(
     IServiceProviders<AgentServices.IToolSourceService> sources,
     IServiceProviders<AgentServices.IToolExecutionObservedService> observedExecutions,
     AgentAttachmentService? attachmentStore = null,
-    AgentRunShellCommands? shellCommands = null)
+    AgentRunShellCommands? shellCommands = null,
+    AgentRunEventLogger? eventLogger = null)
 {
     private readonly AgentSessionService _sessionService = sessionService;
     private readonly AgentWorkspaceService _workspaceService = workspaceService;
@@ -27,8 +26,6 @@ public sealed partial class AgentToolService(
     private readonly IServiceProviders<AgentServices.IToolSourceService> _sources = sources;
     private readonly IServiceProviders<AgentServices.IToolExecutionObservedService> _observedExecutions = observedExecutions;
     private readonly AgentAttachmentService? _toolAttachmentStore = attachmentStore;
-    private readonly ConcurrentDictionary<Guid, AgentToolInvocationReference> _preparedInvocations = new();
-    private readonly ConcurrentDictionary<Guid, PreparedResourceAuthority> _preparedResourceCapabilities = new();
 
     internal async Task<AgentToolInvocationReference?> ResolvePreparedInvocationAsync(
         AgentToolDescriptor advertisedDescriptor,
@@ -204,8 +201,7 @@ public sealed partial class AgentToolService(
         {
             return ToolTransportOutcomeAmbiguousResult(toolId, ex.Message);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
             return PackageUnavailableResult(toolId, ex.Message);
         }
@@ -228,12 +224,13 @@ public sealed partial class AgentToolService(
         {
             throw;
         }
-        catch (Exception ex) when (Volatile.Read(ref dispatchObserved) != 0)
+        catch (Exception ex) when (!AgentServiceExceptionPolicy.IsFatal(ex) && Volatile.Read(ref dispatchObserved) != 0)
         {
             return ToolTransportOutcomeAmbiguousResult(toolId, ex.Message);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AgentServiceExceptionPolicy.IsFatal(ex))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return new AgentToolResult(
                 toolId,
                 $"Tool '{toolId}' failed: {ex.Message}",
@@ -246,8 +243,8 @@ public sealed partial class AgentToolService(
     private static AgentToolResult ToolTransportOutcomeAmbiguousResult(string toolId, string message)
         => new(
             toolId,
-            $"Tool '{toolId}' was dispatched, but its worker connection ended before a definitive response was received.",
-            Content: $"### Tool outcome is uncertain\n\nThe tool was dispatched, but its worker connection ended before a definitive response was received. Effects may have occurred. Verify current state before retrying.\n\n{message}",
+            $"Tool '{toolId}' may have been dispatched. Its effects are unknown.",
+            Content: $"### Tool outcome is uncertain\n\nEffects may have occurred. Verify current state before retrying.\n\n{message}",
             IsError: true,
             ErrorCode: AgentToolResultErrorCodes.ToolOutcomeAmbiguous);
 
@@ -312,8 +309,7 @@ public sealed partial class AgentToolService(
                 executionTarget,
                 cancellationToken);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
             return PackageUnavailableResult(toolId, ex.Message);
         }
@@ -331,13 +327,13 @@ public sealed partial class AgentToolService(
                 return PermissionContextChangedResult(toolId);
             }
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
             return PackageUnavailableResult(toolId, ex.Message);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (IsConfigurationFailure(ex))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return PermissionContextChangedResult(toolId);
         }
         AgentToolResult? result;
@@ -361,8 +357,7 @@ public sealed partial class AgentToolService(
                     new AgentToolRequest(toolId, argumentsJson),
                     cancellationToken)).ConfigureAwait(false);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
             return PackageUnavailableResult(toolId, ex.Message);
         }
@@ -431,7 +426,8 @@ public sealed partial class AgentToolService(
         string? advertisedOwnerPackageId = null,
         AgentToolInvocationReference? advertisedInvocation = null,
         CancellationToken cancellationToken = default,
-        bool issueOutsideResourceAuthority = true,
+        Guid? prepareExecutionId = null,
+        IReadOnlyList<string>? retainedCapabilities = null,
         AgentWorkspaceBindingRecord? expectedExecutionBinding = null,
         bool enforceExpectedExecutionContext = false,
         bool requireReadiness = true)
@@ -465,8 +461,7 @@ public sealed partial class AgentToolService(
                 cancellationToken,
                 requireReadiness);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
             if (advertisedDescriptor is null || advertisedInvocation is null)
             {
@@ -489,13 +484,7 @@ public sealed partial class AgentToolService(
                 workspace,
                 enforceExpectedExecutionContext ? expectedExecutionBinding : executionBinding))
         {
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                "The workspace paths or execution binding changed before permission planning began.");
+            return Deny("The workspace paths or execution binding changed before permission planning began.");
         }
 
         string? executionTargetConfigurationGeneration;
@@ -506,26 +495,14 @@ public sealed partial class AgentToolService(
                 resolvedTool.Invocation,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                ex.Message);
+            return Deny(ex.Message);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsConfigurationFailure(ex))
         {
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                $"The execution-target configuration could not be captured safely: {ex.Message}");
+            cancellationToken.ThrowIfCancellationRequested();
+            return Deny($"The execution-target configuration could not be captured safely: {ex.Message}");
         }
 
         context = context with
@@ -535,27 +512,22 @@ public sealed partial class AgentToolService(
                 context,
                 resolvedTool.Invocation,
                 actionId: string.Empty,
-                canIssueOutsideAuthority: issueOutsideResourceAuthority),
+                canIssueOutsideAuthority: prepareExecutionId is not null),
         };
 
         AgentPermissionRequest? permissionRequest;
         try
         {
-            permissionRequest = await resolvedTool.Invocation.SourceProvider.Service.PermissionAsync(
-                context,
-                new AgentToolRequest(toolId, argumentsJson),
-                cancellationToken).ConfigureAwait(false);
+            permissionRequest = await AgentResourceAuthority.AcquireAsync(
+                context.ResourceOperation is { CanIssueOutsideAuthority: true }
+                    && resolvedTool.Invocation.ExecutionTarget?.SupportsFacet(AgentExecutionFacetIds.ResourceAuthority) == true,
+                cancellationToken,
+                token => resolvedTool.Invocation.SourceProvider.Service.PermissionAsync(
+                    context, new AgentToolRequest(toolId, argumentsJson), token)).ConfigureAwait(false);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                ex.Message);
+            return Deny(ex.Message);
         }
 
         string? deniedReason = null;
@@ -602,76 +574,62 @@ public sealed partial class AgentToolService(
             };
         }
 
-        string? currentExecutionTargetConfigurationGeneration;
+        // PermissionAsync can have issued a one-use capability. Until a
+        // validated resolution leaves this method we own its release, even
+        // when the caller cancels during the second configuration read.
+        var issued = permissionRequest?.ResourceCapabilities
+            .Where(static value => !string.IsNullOrWhiteSpace(value))
+            .Except(retainedCapabilities ?? [], StringComparer.Ordinal).ToArray() ?? [];
+        var transferred = false;
         try
         {
-            currentExecutionTargetConfigurationGeneration = await GetExecutionTargetConfigurationGenerationAsync(
-                context,
-                resolvedTool.Invocation,
-                cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            string? currentGeneration;
+            try
+            {
+                currentGeneration = await GetExecutionTargetConfigurationGenerationAsync(
+                    context, resolvedTool.Invocation, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsConfigurationFailure(ex))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Deny(ex is SunderRpcException rpc && AgentProviderAvailability.IsUnavailable(rpc)
+                    ? ex.Message
+                    : $"The execution-target configuration could not be revalidated safely: {ex.Message}");
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!string.Equals(executionTargetConfigurationGeneration, currentGeneration, StringComparison.Ordinal))
+                return Deny("The execution-target configuration changed during permission planning.");
+            if (!IsCurrentWorkspaceExecutionContext(
+                    workspace, enforceExpectedExecutionContext ? expectedExecutionBinding : executionBinding))
+                return Deny("The workspace paths or execution binding changed during permission planning.");
+            if (issued.Length > 0 && prepareExecutionId is null)
+                return Deny("The tool returned new resource authority without permission to issue it.");
+
+            var resolution = new AgentToolPermissionResolution(
+                resolvedTool.Descriptor, permissionRequest, executionBinding, resolvedTool.Invocation.ExecutionTarget,
+                resolvedTool.Invocation.OwnerPackageId, deniedReason)
+            {
+                ExecutionTargetConfigurationGeneration = executionTargetConfigurationGeneration,
+            };
+            if (issued.Length > 0 && prepareExecutionId is { } id)
+                _sessionService.PreparedTools.Retain(id, resolvedTool.Invocation, issued);
+            transferred = true;
+            return resolution;
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        finally
         {
-            await ReleasePermissionRequestAuthorityAsync(permissionRequest, resolvedTool.Invocation).ConfigureAwait(false);
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                ex.Message);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            await ReleasePermissionRequestAuthorityAsync(permissionRequest, resolvedTool.Invocation).ConfigureAwait(false);
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                $"The execution-target configuration could not be revalidated safely: {ex.Message}");
-        }
-        if (!string.Equals(
-                executionTargetConfigurationGeneration,
-                currentExecutionTargetConfigurationGeneration,
-                StringComparison.Ordinal))
-        {
-            await ReleasePermissionRequestAuthorityAsync(permissionRequest, resolvedTool.Invocation).ConfigureAwait(false);
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                "The execution-target configuration changed during permission planning.");
+            if (!transferred && issued.Length > 0)
+                await AgentPreparedTools.ReleaseAuthorityAsync(resolvedTool.Invocation, issued, eventLogger?.EventLogger)
+                    .ConfigureAwait(false);
         }
 
-        if (!IsCurrentWorkspaceExecutionContext(
-                workspace,
-                enforceExpectedExecutionContext ? expectedExecutionBinding : executionBinding))
-        {
-            await ReleasePermissionRequestAuthorityAsync(permissionRequest, resolvedTool.Invocation).ConfigureAwait(false);
-            return new AgentToolPermissionResolution(
-                resolvedTool.Descriptor,
-                PermissionRequest: null,
-                executionBinding,
-                resolvedTool.Invocation.ExecutionTarget,
-                resolvedTool.Invocation.OwnerPackageId,
-                "The workspace paths or execution binding changed during permission planning.");
-        }
-
-        return new AgentToolPermissionResolution(
-            resolvedTool.Descriptor,
-            permissionRequest,
-            executionBinding,
-            resolvedTool.Invocation.ExecutionTarget,
-            resolvedTool.Invocation.OwnerPackageId,
-            deniedReason)
-        {
-            ExecutionTargetConfigurationGeneration = executionTargetConfigurationGeneration,
-        };
+        AgentToolPermissionResolution Deny(string reason) => new(
+            resolvedTool.Descriptor, null, executionBinding, resolvedTool.Invocation.ExecutionTarget,
+            resolvedTool.Invocation.OwnerPackageId, reason);
     }
 
+    private static bool IsConfigurationFailure(Exception error)
+        => error is not (OperationCanceledException or SunderRpcException { IsAppStopping: true } or SunderRpcException { IsHandlerFailure: true })
+           && !AgentServiceExceptionPolicy.IsFatal(error);
 }

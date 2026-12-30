@@ -94,9 +94,8 @@ public sealed class SubagentsManagementSourceMigrationTests
         {
             await using var subscription = client.ChangesAsync(management.Changes.Revision).GetAsyncEnumerator();
             var connected = await Next(subscription, AppSubagentChangeKind.Connected);
-            var authorityFailure = new SunderRpcException(
-                new SunderRpcError(kind, code, "Retired test content authority."),
-                hostAuthenticated: true);
+            var authorityFailure = TestSupport.TestRpcInvocation.HostError(
+                new SunderRpcError(kind, code, "Retired test content authority."));
             state.FailNextResponseContentRegistration(authorityFailure);
             domain.NotifySubagentsImported();
             Assert.False(await subscription.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
@@ -122,7 +121,7 @@ public sealed class SubagentsManagementSourceMigrationTests
         await using (var faulted = client.ChangesAsync(management.Changes.Revision).GetAsyncEnumerator())
         {
             var fault = await Assert.ThrowsAsync<SunderRpcException>(() => faulted.MoveNextAsync().AsTask());
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+            Assert.True(fault.IsHandlerFailure);
             Assert.DoesNotContain("private subagents content failure", fault.Message, StringComparison.Ordinal);
         }
         Assert.Single((await ReadProjectionAsync(client.ManagementAsync())).Subagents!);

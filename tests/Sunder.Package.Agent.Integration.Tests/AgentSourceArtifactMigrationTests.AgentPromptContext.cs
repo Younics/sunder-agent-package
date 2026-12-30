@@ -159,7 +159,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             }
             handler.Gate = null; handler.FailMethod = method;
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => Call(default));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind); Assert.DoesNotContain("private-surface", error.Message, StringComparison.Ordinal);
+            Assert.True(error.IsHandlerFailure); Assert.DoesNotContain("private-surface", error.Message, StringComparison.Ordinal);
             handler.FailMethod = null;
             await cancellationReceiver.DisposeAsync();
         }

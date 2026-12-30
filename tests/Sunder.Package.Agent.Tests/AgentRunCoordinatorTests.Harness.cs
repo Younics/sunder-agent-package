@@ -479,13 +479,13 @@ public sealed partial class AgentRunCoordinatorTests
                 IsError: true,
                 ErrorCode: "invalid-request"));
 
-    private static AgentProviderStreamEvent ContextWindowError() =>
+    private static AgentProviderStreamEvent ContextWindowError(string code = "test-context-window-exceeded") =>
         new(
             AgentProviderStreamEventType.Error,
             Response: new AgentProviderResponse(
                 "The selected model rejected the request because its context window was exceeded.",
                 IsError: true,
-                ErrorCode: "test-context-window-exceeded",
+                ErrorCode: code,
                 FailureKind: AgentChatProviderFailureKind.ContextWindowExceeded));
 
     private static bool RequestContainsUserText(AgentProviderRequest request, string text) =>
@@ -1111,6 +1111,9 @@ public sealed partial class AgentRunCoordinatorTests
         public static AgentTestRuntime CreateWithChildExecutor(object provider)
             => CreateCore(provider, registerChildExecutor: true);
 
+        public static AgentTestRuntime CreateWithLogging(object provider, RecordingPackageEventLogger events)
+            => CreateCore(provider, events: events);
+
         public static AgentTestRuntime CreateWithoutChatProvider(params IAgentTool[] tools) =>
             CreateCore(provider: null, tools: tools);
 
@@ -1118,6 +1121,7 @@ public sealed partial class AgentRunCoordinatorTests
             object? provider,
             bool useContinuityRefinement = false,
             bool registerChildExecutor = false,
+            RecordingPackageEventLogger? events = null,
             params IAgentTool[] tools
         )
         {
@@ -1138,7 +1142,8 @@ public sealed partial class AgentRunCoordinatorTests
                 extensionCatalog.AddTool(tool);
             }
 
-            var packageContext = new TestPackageContext(rootPath);
+            var packageContext = new TestPackageContext(rootPath, events: events);
+            var runEventLogger = new AgentRunEventLogger(packageContext);
             var store = new AgentLocalStore(packageContext);
             var sessionService = new AgentSessionService(store, extensionCatalog.SessionCleaners);
             var workspaceService = new AgentWorkspaceService(store, extensionCatalog.SessionCleaners, sessionService);
@@ -1152,7 +1157,8 @@ public sealed partial class AgentRunCoordinatorTests
                 workspaceService,
                 executionTargetService,
                 extensionCatalog.ToolSources,
-                extensionCatalog.ObservedToolExecutions
+                extensionCatalog.ObservedToolExecutions,
+                eventLogger: runEventLogger
             );
             var profileService = extensionCatalog.CreateProfileService(store, toolService);
             var providerResolver = new AgentRunProviderResolver(profileService, extensionCatalog.ChatProviders);
@@ -1189,7 +1195,6 @@ public sealed partial class AgentRunCoordinatorTests
             extensionCatalog.AddBehaviorLoop(defaultBehaviorLoop, "younics.ai.agent");
             var runAttachmentStore = new AgentRunAttachmentStore(attachmentService);
             var activeRunRegistry = extensionCatalog.ActiveRuns;
-            var runEventLogger = new AgentRunEventLogger(packageContext);
             var backgroundWork = new AgentBackgroundWorkService();
             backgroundWork.StartAsync().GetAwaiter().GetResult();
             var sessionTitleService = new AgentSessionTitleService(
@@ -1256,7 +1261,6 @@ public sealed partial class AgentRunCoordinatorTests
                 activeRunRegistry,
                 behaviorLoopHostFactory,
                 behaviorLoopResolver,
-                childRunSessionService,
                 runEventLogger,
                 backgroundWork: backgroundWork
             );
@@ -1481,8 +1485,9 @@ public sealed partial class AgentRunCoordinatorTests
 
         private readonly AgentProviderDescriptor _descriptor;
         public SunderRpcErrorKind? DescriptorFailure { get; set; }
+        public string DescriptorFailureCode { get; set; } = "test.describe";
         public AgentProviderDescriptor Descriptor => DescriptorFailure is { } error
-            ? throw new SunderRpcException(new SunderRpcError(error, "test.describe", "Provider could not describe itself.",
+            ? throw new SunderRpcException(new SunderRpcError(error, DescriptorFailureCode, "Provider could not describe itself.",
                 SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Safe))
             : _descriptor;
 
@@ -2078,7 +2083,8 @@ public sealed partial class AgentRunCoordinatorTests
     private sealed class TestPackageContext(
         string rootPath,
         IReadOnlyDictionary<string, string>? configurationValues = null,
-        IReadOnlyDictionary<string, string>? secretValues = null
+        IReadOnlyDictionary<string, string>? secretValues = null,
+        RecordingPackageEventLogger? events = null
     ) : IPackageContext
     {
         private readonly TestPackageStorageContext _storage = new(rootPath);
@@ -2099,7 +2105,7 @@ public sealed partial class AgentRunCoordinatorTests
 
 
         public Sunder.Sdk.Logging.IPackageLogging Logging { get; } =
-            Sunder.Sdk.Logging.NullPackageLogging.Instance;
+            events is null ? Sunder.Sdk.Logging.NullPackageLogging.Instance : new RecordingPackageLogging(events);
     }
 
     private sealed class TestPackageStorageContext : IPackageStorageContext

@@ -1,7 +1,6 @@
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -25,7 +24,7 @@ public sealed class AgentRunProviderResolver(
         {
             catalog = await providers.ListAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException error) when (AgentProfileService.IsUnavailable(error))
+        catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error))
         {
             cancellationToken.ThrowIfCancellationRequested();
             return new AgentRunProviderSelection(chatBinding) { DiscoveryIncomplete = true };
@@ -52,7 +51,7 @@ public sealed class AgentRunProviderResolver(
                     return new AgentRunProviderSelection(chatBinding, provider, SnapshotDescriptor(descriptor));
                 incomplete = true;
             }
-            catch (SunderRpcException error) when (AgentProfileService.IsUnavailable(error))
+            catch (SunderRpcException error) when (AgentProviderAvailability.IsUnavailable(error))
             {
                 // Only the descriptor identifies the logical provider saved in the
                 // profile. A later candidate can still match after a failed read.

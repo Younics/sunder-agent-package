@@ -128,7 +128,7 @@ foreach ($entry in $packages) {
     $archivePath = Join-Path $archiveDirectory "$($entry.packageId).$packageVersion.sunderpkg"
     # Retain the whole Core bundle. This command writes only a compact selection;
     # GetSunderPackageRoleInputs is deliberately avoided because it depends on Build.
-    $selectionPath = & python3 -B $nativeHelper select-native $repositoryRoot $entry.packageId $Rid $packageVersion
+    $selectionPath = & python3 -B $nativeHelper select-native $repositoryRoot $entry.packageId $Rid $packageVersion $ciState
     if ($LASTEXITCODE -ne 0) { throw "Native qualification selection failed for '$($entry.packageId)'." }
     # Component leaves are composed exactly once after all six native jobs finish.
     # The final candidate is then smoked on every platform without repacking.

@@ -1,6 +1,5 @@
 namespace Sunder.Package.Agent.Services;
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionTargetWarmupResult(
     AgentExecutionTargetWarmupStatus Status,
     string Message)
@@ -12,7 +11,6 @@ public sealed record AgentExecutionTargetWarmupResult(
     public static AgentExecutionTargetWarmupResult Failed(string message) => new(AgentExecutionTargetWarmupStatus.Failed, message);
 }
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentExecutionTargetWarmupStatus
 {
     Ready = 0,

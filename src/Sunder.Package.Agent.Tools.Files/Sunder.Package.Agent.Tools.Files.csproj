@@ -1,14 +1,14 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.tools.files</SunderPackageFamilyId>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <Compile Include="$(_AgentShared)Execution\BoundExecutionTarget.cs;$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
+    <Compile Include="$(_AgentShared)Execution\AgentResourceAuthority.cs;$(_AgentShared)Threading\AgentServiceExceptionPolicy.cs" LinkBase="Domain" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <Compile Include="$(_AgentShared)Execution\AgentToolMedia.cs" LinkBase="Domain" />
     <Compile Include="$(_AgentModels)Tools\AgentToolArgumentObject.cs;$(_AgentModels)Tools\AgentPayloadLimits.cs;$(_AgentModels)Tools\AgentToolResultErrorCodes.cs;$(_AgentModels)Tools\AgentFileReadErrorCodes.cs;$(_AgentExecution)BoundedValue.cs;$(_AgentExecution)FileOperation.cs;$(_AgentExecution)FileSearchRequestValidation.cs;$(_AgentShared)Execution\AgentExecutionFacetIds.cs" LinkBase="Domain" />

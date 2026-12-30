@@ -459,14 +459,24 @@ public sealed class RuntimeGatewayReplayTests
         Assert.Equal(1, client.InvocationCount);
     }
 
-    [Fact]
-    public async Task Gateway_DisposeCancelsAndDrainsChangeObservation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Gateway_DisposeCancelsAndDrainsChangeObservation(bool revokeFirst)
     {
         var client = new BlockingObservationRuntimeClient();
         var gateway = new AgentAppRuntimeGateway(client);
+        using var activation = new CancellationTokenSource();
+        gateway.Start(activation.Token);
+        gateway.Start(CancellationToken.None);
         await gateway.InitializeAsync();
         await client.ObservationBlocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
+        if (revokeFirst)
+        {
+            activation.Cancel();
+            await client.ObservationEnded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
         await gateway.DisposeAsync();
 
         Assert.True(client.ObservationEnded.Task.IsCompletedSuccessfully);
@@ -495,6 +505,7 @@ public sealed class RuntimeGatewayReplayTests
     [Theory]
     [InlineData(SunderRpcErrorKind.ProviderFaulted)]
     [InlineData(SunderRpcErrorKind.Cancelled)]
+    [InlineData(SunderRpcErrorKind.Unavailable)]
     public async Task Gateway_OperationFailuresDoNotChangeOwnerRuntimeAvailability(SunderRpcErrorKind errorKind)
     {
         var client = new ProviderFaultRuntimeClient(errorKind);

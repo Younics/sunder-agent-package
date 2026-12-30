@@ -1,5 +1,5 @@
 using Sunder.Agent.Execution.Common;
-using IExecutionTargetService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService;
+using static Sunder.Package.Agent.Shared.Execution.BoundExecutionTarget;
 using IPermissionSurfaceService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Permission_Surface.IPermissionSurfaceService;
 using IPromptContextContributorService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Prompt_Context_Contributor.IPromptContextContributorService;
 using ISessionCleanerService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Session_Cleaner.ISessionCleanerService;
@@ -7,6 +7,7 @@ using IToolSourceService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.C
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
 using Sunder.Sdk.Abstractions;
+using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
 using Sunder.Sdk.Worker;
@@ -21,11 +22,13 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
 {
     private const int MaxPostAccessScopePaths = 64;
     private readonly Lazy<ScopedInstructionContextService> _scopedInstructions;
+    private readonly IPackageEventLogger _events;
 
     /// <summary>Creates a Files source with required scoped-instruction persistence and enforcement.</summary>
     public FilesToolSource(IPackageContext packageContext)
     {
         ArgumentNullException.ThrowIfNull(packageContext);
+        _events = packageContext.Logging.Events;
         _scopedInstructions = new Lazy<ScopedInstructionContextService>(
             () => new ScopedInstructionContextService(packageContext),
             LazyThreadSafetyMode.ExecutionAndPublication);
@@ -168,6 +171,8 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
                     AllowOutsideConfiguredScope = context.AllowOutsideConfiguredScope,
                     ApprovedResourceReferences = context.ApprovedResourceReferences,
                     ApprovedResourceClaims = context.ApprovedResourceClaims,
+                    // The Agent owns these grants through preflight and dispatch.
+                    // Files owns only its untransferred plans and rollback receipts.
                     ApprovedResourceCapabilities = context.ApprovedResourceCapabilities,
                     ResourceOperation = context.ResourceOperation,
                     ExpectedConfigurationGeneration = context.ExecutionTargetConfigurationGeneration,
@@ -203,7 +208,7 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
                                 result = await FileWriteHandler.ExecuteEditAsync(target, targetContext, request, invocationToken);
                                 break;
                             case "apply_patch":
-                                result = await FilePatchHandler.ExecuteAsync(target, targetContext, request, invocationToken);
+                                result = await FilePatchHandler.ExecuteAsync(target, targetContext, request, _events, invocationToken);
                                 break;
                             case "grep":
                                 {
@@ -271,7 +276,7 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
                         {
                             throw;
                         }
-                        catch (Exception ex)
+                        catch (Exception ex) when (!AgentServiceExceptionPolicy.IsFatal(ex))
                         {
                             return WithheldAccessResult(
                                 target,
@@ -284,28 +289,10 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
 
                     return result;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException and not SunderRpcException)
+                catch (Exception ex) when (ex is not (OperationCanceledException or SunderRpcException)
+                    && !AgentServiceExceptionPolicy.IsFatal(ex))
                 {
                     return FileToolResult.Error(request.ToolId, ex.Message, "files-execution");
-                }
-                finally
-                {
-                    if (FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.ResourceAuthority)
-                        && !target.Reference.RetirementToken.IsCancellationRequested)
-                    {
-                        try
-                        {
-                            await target.Service.ReleaseResourceAuthorityAsync(targetContext.ApprovedResourceCapabilities, CancellationToken.None).ConfigureAwait(false);
-                        }
-                        catch (SunderRpcException exception) when (exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-                        {
-                            // Retirement revoked authority; cleanup must not replace an unsafe operation failure.
-                        }
-                        catch (OperationCanceledException) when (target.Reference.RetirementToken.IsCancellationRequested)
-                        {
-                            // The exact activation's authority is already revoked.
-                        }
-                    }
                 }
             },
             () => FileToolResult.Error(
@@ -331,11 +318,16 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
             var targetLease = await AcquireTargetAsync(context.ExecutionTarget, context.ExecutionBinding, cancellationToken)
                 .ConfigureAwait(false);
             if (targetLease is null) return Unavailable();
-            return await InvokeTargetAsync(
+            // Commit the transfer only after InvokeTargetAsync has revalidated
+            // the binding and checked cancellation. Otherwise drain every lease.
+            await using var authority = new FilePermissionPlanner.PlannedResourceAuthority(targetLease, _events);
+            var result = await InvokeTargetAsync(
                 targetLease,
                 cancellationToken,
-                (target, invocationToken) => FilePermissionPlanner.BuildAsync(target, context, request, invocationToken),
+                (_, invocationToken) => FilePermissionPlanner.BuildAsync(authority, context, request, invocationToken),
                 Unavailable);
+            if (result is not null) authority.Transfer(result.ResourceCapabilities);
+            return result;
         }
         catch (FilePathResolutionException error)
         {
@@ -478,102 +470,6 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
         => ScopedInstructions.AcknowledgePromptContextAsync(receipt, cancellationToken);
 
     private ScopedInstructionContextService ScopedInstructions => _scopedInstructions.Value;
-
-    private static async ValueTask<FileExecutionTarget?> AcquireTargetAsync(
-        ServiceReference<IExecutionTargetService>? selectedReference,
-        AgentWorkspaceBindingRecord binding,
-        CancellationToken cancellationToken)
-    {
-        if (selectedReference is null)
-        {
-            return null;
-        }
-
-        var retirementToken = selectedReference.RetirementToken;
-        using var invocation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            retirementToken);
-        try
-        {
-            await selectedReference.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-            var descriptor = await selectedReference.Service.DescribeAsync(invocation.Token).ConfigureAwait(false);
-            if (retirementToken.IsCancellationRequested || !IsBindingMatch(descriptor, binding))
-            {
-                return null;
-            }
-
-            return new(selectedReference, descriptor);
-        }
-        catch (Exception exception) when (IsTargetUnavailable(
-            exception,
-            retirementToken,
-            cancellationToken))
-        {
-            return null;
-        }
-    }
-
-    private static bool IsBindingMatch(
-        AgentExecutionTargetDescriptor descriptor,
-        AgentWorkspaceBindingRecord binding)
-        => string.Equals(descriptor.TargetId, binding.ContributionId, StringComparison.OrdinalIgnoreCase)
-           || string.Equals(descriptor.TargetKind, binding.ContributionId, StringComparison.OrdinalIgnoreCase);
-
-    private static async ValueTask<TResult> InvokeTargetAsync<TResult>(
-        FileExecutionTarget target,
-        CancellationToken cancellationToken,
-        Func<FileExecutionTarget, CancellationToken, ValueTask<TResult>> callback,
-        Func<TResult> unavailableResult,
-        bool preserveDispatchFailure = false)
-    {
-            var retirementToken = target.Reference.RetirementToken;
-            using var invocation = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
-                retirementToken);
-            var callbackCompleted = false;
-            try
-            {
-                var result = await callback(target, invocation.Token).ConfigureAwait(false);
-                callbackCompleted = true;
-                cancellationToken.ThrowIfCancellationRequested();
-                await target.Reference.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-                if (retirementToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                {
-                    if (preserveDispatchFailure)
-                    {
-                        retirementToken.ThrowIfCancellationRequested();
-                    }
-                    return unavailableResult();
-                }
-                return result;
-            }
-            catch (Exception exception) when (IsTargetUnavailable(
-                exception,
-                retirementToken,
-                cancellationToken)
-                && (!preserveDispatchFailure || !callbackCompleted && exception is SunderRpcException
-                {
-                    Error.DispatchState: SunderRpcDispatchState.NotDispatched,
-                    Error.RetrySafety: SunderRpcRetrySafety.Safe,
-                }))
-            {
-                // Mutating calls must preserve uncertain dispatch for Agent's ambiguity boundary.
-                return unavailableResult();
-            }
-    }
-
-    private static bool IsTargetUnavailable(
-        Exception exception,
-        CancellationToken retirementToken,
-        CancellationToken callerCancellationToken)
-        => !callerCancellationToken.IsCancellationRequested
-           && (exception is SunderRpcException
-               {
-                   Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable,
-               }
-               || retirementToken.IsCancellationRequested
-               && (exception is OperationCanceledException
-                   || exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled }));
 
     private static bool IsMutation(string toolId)
         => toolId.Equals("write", StringComparison.OrdinalIgnoreCase)

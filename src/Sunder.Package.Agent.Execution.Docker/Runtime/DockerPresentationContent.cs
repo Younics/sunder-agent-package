@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Sunder.Sdk.Services;
@@ -30,22 +29,9 @@ internal static class DockerPresentationContent
 
     internal static async ValueTask<DockerExecutionOperationResponse> ReadAsync(SunderContent content, CancellationToken token)
     {
-        if (content.Length is not { } length || length < 0 || length > MaximumDocumentBytes
-            || !string.Equals(content.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(content.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The Docker catalog document metadata is invalid.");
-        await using var source = await content.OpenReadAsync(token).ConfigureAwait(false);
-        using var buffer = new MemoryStream(checked((int)length));
-        var chunk = new byte[64 * 1024];
-        while (true)
-        {
-            var read = await source.ReadAsync(chunk, token).ConfigureAwait(false);
-            if (read == 0) break;
-            if (buffer.Length + read > length) throw new InvalidDataException("The Docker catalog exceeds its authenticated length.");
-            buffer.Write(chunk, 0, read);
-        }
-        var bytes = buffer.ToArray();
-        if (bytes.LongLength != length || content.Sha256 is { } digest && digest != Convert.ToHexStringLower(SHA256.HashData(bytes)))
-            throw new InvalidDataException("The Docker catalog digest or length is invalid.");
+        var bytes = await content.ReadAllBytesAsync(MaximumDocumentBytes, cancellationToken: token).ConfigureAwait(false);
         var response = JsonSerializer.Deserialize<DockerExecutionOperationResponse>(bytes, Json)
             ?? throw new InvalidDataException("The Docker catalog document is empty.");
         if (response.Images is { } images && JsonSerializer.SerializeToUtf8Bytes(images, Json).Length > MaximumImageBytes)

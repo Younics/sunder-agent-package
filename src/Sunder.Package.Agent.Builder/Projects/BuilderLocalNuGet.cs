@@ -61,6 +61,8 @@ internal static partial class BuilderLocalNuGet
             var stagedFeed = Path.Combine(stage, "feed");
             BuilderToolchainFiles.CreatePrivateDirectory(stagedFeed);
             var packages = new List<PackageBytes>();
+            var needsSdkWorker = false;
+            string? defaultWorker = null;
             long total = 0;
             for (var index = 0; index < selected.Count; index++)
             {
@@ -69,15 +71,23 @@ internal static partial class BuilderLocalNuGet
                 var destination = Path.Combine(stagedFeed, item.Name);
                 var package = await CopyPackageAsync(item.Path, destination, MaximumTotalBytes - total, token, afterCopyChunk).ConfigureAwait(false);
                 if ((total += package.Length) > MaximumTotalBytes) throw new InvalidDataException("The selected local NuGet archives exceed 1 GiB.");
-                var sdkPin = await ValidatePackageAsync(destination, item.Id, item.Version, versions, token).ConfigureAwait(false);
-                if (sdkPin is not null && !versions.ContainsKey("Sunder.Sdk") && isUnpublished is not null &&
-                    await isUnpublished("Sunder.Sdk", sdkPin, token).ConfigureAwait(false))
+                var dependency = await ValidatePackageAsync(destination, item.Id, item.Version, versions, token).ConfigureAwait(false);
+                if (dependency is { } pin)
                 {
-                    versions.Add("Sunder.Sdk", sdkPin);
-                    selected.AddRange(BuilderLocalPackageFeed.Select(source, new Dictionary<string, string> { ["Sunder.Sdk"] = sdkPin }, npm: false));
+                    if (pin.Id == "Sunder.Package.Build") needsSdkWorker = true;
+                    if (pin.Id == "Sunder.Sdk.Worker") defaultWorker = pin.Version;
+                    if (!versions.ContainsKey(pin.Id) && isUnpublished is not null &&
+                        await isUnpublished(pin.Id, pin.Version, token).ConfigureAwait(false))
+                    {
+                        versions.Add(pin.Id, pin.Version);
+                        selected.AddRange(BuilderLocalPackageFeed.Select(source, new Dictionary<string, string> { [pin.Id] = pin.Version }, npm: false));
+                    }
                 }
                 packages.Add(package);
             }
+            if (needsSdkWorker && versions.ContainsKey("Sunder.Package.Build") &&
+                (defaultWorker is null || versions.TryGetValue("Sunder.Sdk.Worker", out var worker) && worker != defaultWorker))
+                throw new InvalidDataException("The selected project SDK must pin the template's exact Worker version.");
             packages.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
             var identity = JsonSerializer.SerializeToUtf8Bytes(new { policy = SourcePolicy, versions, feedPath = source, packages });
             var fingerprint = Convert.ToHexStringLower(SHA256.HashData(identity));

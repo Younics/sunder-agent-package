@@ -22,8 +22,10 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private readonly PresentationOperationObserver _operations;
     private readonly CancellationToken _lifetimeToken;
     private readonly IPresentationDispatcher _uiDispatcher;
-    private readonly Task _initialization;
+    private readonly Lazy<Task> _initialization;
     private volatile bool _awaitingInitialRead = true;
+    private long _permissionGeneration;
+    private long _appliedPermissionGeneration;
     private long _appliedPermissionRevision = -1;
     private long _reloadGeneration;
     private bool _disposed;
@@ -78,7 +80,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
             _globalPermissionGateway.GlobalPermissionsInvalidated += OnGlobalPermissionsInvalidated;
         }
         if (_selection is not null) _selection.SendOnEnterChanged += OnSendOnEnterChanged;
-        _initialization = _tasks.Track(_ => InitializeCoreAsync());
+        _initialization = new(() => _tasks.Track(_ => InitializeCoreAsync()));
     }
 
     public ObservableCollection<PermissionBoundaryRowViewModel> Rows { get; } = [];
@@ -115,7 +117,8 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
     {
-        await _initialization.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await _initialization.Value.WaitAsync(cancellationToken);
         return true;
     }
 
@@ -235,6 +238,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         IAgentPresentationInitialization? observation = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var permissionGeneration = Volatile.Read(ref _permissionGeneration);
         if (_selection is not null)
             await _selection.LoadPreferencesAsync(cancellationToken, observation).ConfigureAwait(false);
         var projection = _globalPermissionGateway is null
@@ -253,11 +257,13 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
             if (_disposed
                 || cancellationToken.IsCancellationRequested
                 || reloadGeneration != Volatile.Read(ref _reloadGeneration)
-                || projection.Revision < _appliedPermissionRevision)
+                || permissionGeneration != Volatile.Read(ref _permissionGeneration)
+                || (permissionGeneration == _appliedPermissionGeneration && projection.Revision < _appliedPermissionRevision))
             {
                 return;
             }
 
+            _appliedPermissionGeneration = permissionGeneration;
             _appliedPermissionRevision = projection.Revision;
             ApplyProjection(projection, automatic && _hasSettings && !IsBusy);
             if (statusText is not null
@@ -420,17 +426,16 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private void OnGlobalPermissionsInvalidated()
     {
         if (_awaitingInitialRead) return;
+        // Fence the old read immediately. A replacement Runtime can start at revision zero.
+        Interlocked.Increment(ref _permissionGeneration);
+        Interlocked.Increment(ref _reloadGeneration);
+        // A late subscription can invalidate the snapshot just before Connected.
+        // Let that notification refresh once, with the new owner preferences available.
+        if (_permissionService is IAgentPresentationInitialization
+            && _runtimeAvailability?.ConnectionState is AgentRuntimeConnectionState.Connecting or AgentRuntimeConnectionState.Reconnecting)
+            return;
         _tasks.Run(async cancellationToken =>
         {
-            Interlocked.Increment(ref _reloadGeneration);
-            await _uiDispatcher.InvokeAsync(() =>
-                {
-                    if (!_disposed)
-                    {
-                        _appliedPermissionRevision = -1;
-                    }
-                })
-                .ConfigureAwait(false);
             _ = await TryReloadAsync(cancellationToken).ConfigureAwait(false);
         });
     }

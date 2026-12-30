@@ -1,21 +1,27 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.tools.shell</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
+  <!-- Required by the generated JavaScript interop for Browser animation frames. -->
+  <PropertyGroup Condition="'$(SunderPackageCompilationRole)' == 'app'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
   <ItemGroup>
+    <Compile Include="..\Sunder.Package.Agent.Shared\PackageViews\ViewPolling.cs" Link="PackageViews\ViewPolling.cs" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:detail" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:list" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:stop" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="$(_AgentShared)Execution\BoundExecutionTarget.cs;$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
+    <Compile Include="$(_AgentShared)Threading\AgentServiceExceptionPolicy.cs" LinkBase="Threading" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />
     <AvaloniaResource Include="Assets\commands-icon.png" />

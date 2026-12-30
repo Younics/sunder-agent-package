@@ -50,6 +50,12 @@ public sealed class AgentToolExecutionLedgerTests
         var snapshot = await reopened.ReadChatSnapshotAsync(1,
             new AgentChatSnapshotRequest(5, PreferredWorkspaceId: workspace.WorkspaceId, PreferredSessionId: root.SessionId));
         Assert.Equal(pending.QuestionId, snapshot.SelectedSession?.PendingQuestion?.QuestionId);
+        var other = new AgentWorkspaceService(reopened).CreateWorkspace("Separate");
+        var unrelated = reopened.CreateSession("Unrelated", workspaceId: other.WorkspaceId);
+        reopened.UpdateSession(child with { RootSessionId = unrelated.SessionId });
+        Assert.Null(reopened.GetPendingQuestion(unrelated.SessionId));
+        Assert.Equal(pending.QuestionId, reopened.GetPendingQuestion(root.SessionId)?.QuestionId);
+        reopened.UpdateSession(child);
         Assert.Throws<AgentOwnerOperationException>(() => reopened.AnswerQuestion(root.SessionId, key.RunRevision, pending.QuestionId, "Teal"));
         Assert.Throws<AgentOwnerOperationException>(() => reopened.AnswerQuestion(child.SessionId, key.RunRevision + 1, pending.QuestionId, "Teal"));
         var waiting = reopened.GetRun(key.RunId)!;
@@ -482,9 +488,10 @@ public sealed class AgentToolExecutionLedgerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ChildAdmissions_ActivateOnlyWithExactCommittedJoinAndRecoverWithoutReplay(bool commitJoin)
+    [InlineData("restart")]
+    [InlineData("commit")]
+    [InlineData("changed-link")]
+    public void ChildAdmissions_ActivateOnlyWithExactCommittedJoinAndRecoverWithoutReplay(string outcome)
     {
         using var scope = DurableRunTestScope.Create();
         var store = new AgentLocalStore(scope.Context);
@@ -503,7 +510,7 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.True(repeat.Admission.IsExisting);
         Assert.Equal(first.Admission.Run.Key, repeat.Admission.Run.Key);
         Assert.Throws<AgentUserTurnConflictException>(() => store.StageChildAdmission(request with { UserMessage = "different" }, 0));
-        Assert.Throws<InvalidOperationException>(() => store.StageChildAdmission(request with { ParentRunRevision = 99 }, 0));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.StageChildAdmission(request with { ParentRunRevision = 99 }, 0));
         var second = store.StageChildAdmission(request, 1);
         var recoveredReceipt = store.ReadChildAdmissionReceipts(run.Key, "delegate");
         Assert.Equal(AgentToolResultErrorCodes.ChildAdmitted, recoveredReceipt!.ErrorCode);
@@ -517,17 +524,28 @@ public sealed class AgentToolExecutionLedgerTests
             join with { OutstandingTasks = [join.OutstandingTasks[0], join.OutstandingTasks[1] with { AdmissionSlot = 0 }] },
             receipt.Summary, execution.ExecutionId, receipt, "child-suspension-durable"));
         Assert.Empty(store.ListPreparingAdmissions(64));
-        if (commitJoin)
+        if (outcome == "commit")
         {
             Assert.NotNull(store.SuspendRunAndCompleteToolExecution(run.Key, running.Run.Epoch, join,
                 receipt.Summary, execution.ExecutionId, receipt, "child-suspension-durable"));
         }
+        else if (outcome == "changed-link")
+        {
+            store.UpdateSession(second.Session with { ParentToolCallId = "another-call" });
+            Assert.Null(store.ReadChildAdmissionReceipts(run.Key, "delegate"));
+            Assert.Throws<AgentUserTurnConflictException>(() => store.StageChildAdmission(request, 1));
+            Assert.NotNull(store.TryCompleteToolExecution(run.Key, running.Run.Epoch, execution.ExecutionId,
+                AgentToolExecutionStatus.Failed, new("delegate_tasks", "Rejected.", IsError: true), "failed"));
+            Assert.Equal(AgentDurableRunStatus.Interrupted, store.GetRun(first.Admission.Run.Key.RunId)!.Status);
+            Assert.Equal(AgentDurableRunStatus.AwaitingParent, store.GetRun(second.Admission.Run.Key.RunId)!.Status);
+        }
         var restarted = new AgentLocalStore(scope.Context);
         restarted.RecoverInterruptedWork();
-        if (!commitJoin)
+        if (outcome != "commit")
         {
             Assert.Empty(restarted.ListPreparingAdmissions(64));
             Assert.Equal(AgentDurableRunStatus.Interrupted, restarted.GetRun(first.Admission.Run.Key.RunId)!.Status);
+            Assert.Equal(AgentDurableRunStatus.Interrupted, restarted.GetRun(second.Admission.Run.Key.RunId)!.Status);
         }
         else
         {
@@ -536,9 +554,13 @@ public sealed class AgentToolExecutionLedgerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void BackgroundScoutReturnsOneResultAtABoundaryOrAfterParentCompletesAndRestarts(bool parentStillRunning)
+    [InlineData(true, "original")]
+    [InlineData(false, "original")]
+    [InlineData(true, "other-workspace")]
+    [InlineData(false, "other-parent")]
+    [InlineData(false, "invalid-turn")]
+    [InlineData(false, "reused")]
+    public void BackgroundScoutReturnsOneResultAtABoundaryOrAfterParentCompletesAndRestarts(bool parentStillRunning, string link)
     {
         using var scope = DurableRunTestScope.Create();
         using var store = new AgentLocalStore(scope.Context);
@@ -555,7 +577,7 @@ public sealed class AgentToolExecutionLedgerTests
         var profile = new AgentProfileRecord("scout", "Scout", null, null, null, null, null, null, now, now);
         var request = new AgentChildRunRequest(session.SessionId, parent.Key.RunId, parent.Key.RunRevision,
             execution.CallId, workspace.WorkspaceId, "map", profile, "Read", "Scout");
-        Assert.Throws<InvalidOperationException>(() => store.StageChildAdmission(request, 0));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.StageChildAdmission(request, 0));
         var child = store.StageChildAdmission(request, 0, background: true);
         Assert.True(store.StageChildAdmission(request, 0, background: true).Admission.IsExisting);
         Assert.Empty(store.ListPreparingAdmissions(64));
@@ -577,22 +599,71 @@ public sealed class AgentToolExecutionLedgerTests
         var scout = reopened.TryBeginAdmittedRunExecution(preparing.Key, preparing.Epoch, "Reading")!.Run;
         Assert.NotNull(reopened.TryAppendTextTurn(scout.Key, scout.Epoch, AgentMessageRole.Assistant, "The map has two routes."));
         Assert.NotNull(reopened.TryTransitionRun(scout.Key, scout.Epoch, AgentRunStatus.Completed, "Finished"));
+        if (link == "other-workspace")
+            reopened.UpdateSession(child.Session with { WorkspaceId = new AgentWorkspaceService(reopened).CreateWorkspace("Other").WorkspaceId });
+        if (link == "other-parent")
+            reopened.UpdateSession(child.Session with { ParentSessionId = reopened.CreateSession("Other", workspaceId: workspace.WorkspaceId).SessionId });
+        if (link == "invalid-turn")
+        {
+            using var db = DurableRunTestScope.OpenDatabase(reopened.DatabasePath);
+            using var damage = db.CreateCommand();
+            damage.CommandText = "UPDATE AgentSessionInputs SET TurnId = 'broken' WHERE RequestId = $id;";
+            damage.Parameters.AddWithValue("$id", scout.Key.RunId.ToString());
+            Assert.Equal(1, damage.ExecuteNonQuery());
+        }
+        if (link == "reused")
+        {
+            reopened.UpdateSession(child.Session with { ParentRunId = Guid.NewGuid(), ParentRunRevision = 2, ParentToolCallId = "later" });
+            var later = reopened.AdmitUserTurn(new(Guid.NewGuid(), child.Session.SessionId, profile.ProfileId, workspace.WorkspaceId,
+                "Later task", AgentRunAdmissionKind.Normal, null, new string('b', 64), []));
+            var next = reopened.TryBeginAdmittedRunExecution(later.Run.Key, later.Run.Epoch, "Reading")!.Run;
+            Assert.NotNull(reopened.TryAppendTextTurn(next.Key, next.Epoch, AgentMessageRole.Assistant, "A later response."));
+            Assert.NotNull(reopened.TryTransitionRun(next.Key, next.Epoch, AgentRunStatus.Completed, "Finished"));
+        }
         using var delivery = new AgentLocalStore(scope.Context);
         if (!parentStillRunning) delivery.RecoverInterruptedWork();
-        var message = parentStillRunning ? Assert.Single(delivery.DeliverSteers(parent.Key, parent.Epoch, completing: true))
-            : delivery.AdmitNextQueuedInput()!.UserTurn!;
-        Assert.Equal(session.SessionId, message.SessionId);
-        Assert.Contains("The map has two routes.", Assert.Single(message.Items).TextContent);
-        Assert.Equal(parentStillRunning, message.RunId == parent.Key.RunId);
-        Assert.Equal(message.RunId, delivery.GetInputReceipt(AgentLocalStore.BackgroundResultCaller, scout.Key.RunId)!.RunId);
-        Assert.Contains("Scout", Assert.Single(message.Items).TextContent);
+        if (link is "other-workspace" or "other-parent" or "invalid-turn")
+        {
+            if (parentStillRunning) Assert.Empty(delivery.DeliverSteers(parent.Key, parent.Epoch, completing: true));
+            else
+            {
+                var next = delivery.SubmitSessionInput(AgentLocalStore.HumanCaller, Guid.NewGuid(), session.SessionId,
+                    parent.ProfileId, workspace.WorkspaceId, AgentInputMode.Queue, parent.Key.RunRevision, "Continue without Scout.");
+                var admitted = Assert.IsType<AgentUserTurnAdmissionResult>(delivery.AdmitNextQueuedInput());
+                Assert.Equal(next.RequestId, admitted.Run.UserTurnId);
+                Assert.Equal("Continue without Scout.", admitted.Run.UserMessage);
+                Assert.Equal(parent.Key.RunRevision + 1, admitted.Run.Key.RunRevision);
+            }
+            Assert.Equal(AgentInputState.Cancelled, delivery.GetInputReceipt(AgentLocalStore.BackgroundResultCaller, scout.Key.RunId)!.State);
+            if (parentStillRunning) Assert.Equal(parent.Key, delivery.GetLatestRun(session.SessionId)!.Key);
+        }
+        else
+        {
+            var message = parentStillRunning ? Assert.Single(delivery.DeliverSteers(parent.Key, parent.Epoch, completing: true))
+                : delivery.AdmitNextQueuedInput()!.UserTurn!;
+            Assert.Equal(session.SessionId, message.SessionId);
+            Assert.Contains("The map has two routes.", Assert.Single(message.Items).TextContent);
+            Assert.Equal(parentStillRunning, message.RunId == parent.Key.RunId);
+            Assert.Equal(message.RunId, delivery.GetInputReceipt(AgentLocalStore.BackgroundResultCaller, scout.Key.RunId)!.RunId);
+            Assert.Contains("Scout", Assert.Single(message.Items).TextContent);
+        }
         if (parentStillRunning) Assert.Empty(delivery.DeliverSteers(parent.Key, parent.Epoch, completing: true));
         Assert.Null(delivery.AdmitNextQueuedInput());
-        Assert.Single(delivery.ListLifecycleOutboxEvents(), e => e.Kind == AgentLifecycleEventKind.UserTurnAdded);
+        Assert.Equal(link is "reused" or "other-parent" or "invalid-turn" ? 2 : 1,
+            delivery.ListLifecycleOutboxEvents().Count(e => e.Kind == AgentLifecycleEventKind.UserTurnAdded));
     }
 
-    [Fact]
-    public void ParentTaskSteersOnlyTheAddressedBusyChildOnce()
+    [Theory]
+    [InlineData("original")]
+    [InlineData("other-workspace")]
+    [InlineData("other-revision")]
+    [InlineData("other-mode")]
+    [InlineData("other-profile")]
+    [InlineData("other-message")]
+    [InlineData("other-delivery")]
+    [InlineData("invalid-delivery")]
+    [InlineData("other-fingerprint")]
+    public void ParentTaskSteersOnlyTheAddressedBusyChildOnce(string link)
     {
         using var scope = DurableRunTestScope.Create();
         using var store = new AgentLocalStore(scope.Context);
@@ -622,15 +693,54 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { ParentSessionId = Guid.NewGuid() }).Status);
         Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { UserMessage = "Different instructions" }).Status);
         Assert.Equal(AgentRunStatus.Failed, store.SteerChild(followup with { WorkspaceId = "other" }).Status);
-        Assert.Throws<InvalidOperationException>(() => store.StageChildAdmission(followup, 0));
+        Assert.Throws<AgentUserTurnAdmissionException>(() => store.StageChildAdmission(followup, 0));
         Assert.Null(store.ReadChildAdmissionReceipts(parent.Key, steer.CallId));
         Assert.Equal(child.Key.SessionId, store.SteerChild(followup).SessionId);
         using var reopened = new AgentLocalStore(scope.Context);
-        Assert.Equal(AgentRunStatus.Running, reopened.SteerChild(followup).Status);
-        Assert.False(reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
-        var turn = Assert.Single(reopened.DeliverSteers(child.Key, child.Epoch, completing: false));
-        Assert.Equal(child.Key.RunId, turn.RunId);
-        Assert.Contains(message, Assert.Single(turn.Items).TextContent);
+        if (link is not ("original" or "other-workspace"))
+        {
+            var delivered = link is "other-delivery" or "invalid-delivery" or "other-fingerprint";
+            if (delivered)
+                Assert.Single(reopened.DeliverSteers(child.Key, child.Epoch, completing: false));
+            using var db = DurableRunTestScope.OpenDatabase(reopened.DatabasePath);
+            using var damage = db.CreateCommand();
+            damage.CommandText = link switch
+            {
+                "other-revision" => "UPDATE AgentSessionInputs SET ExpectedRunRevision = ExpectedRunRevision + 1 WHERE RequestId = $id;",
+                "other-mode" => "UPDATE AgentSessionInputs SET Mode = 'Queue' WHERE RequestId = $id;",
+                "other-profile" => "UPDATE AgentSessionInputs SET ProfileId = 'builder' WHERE RequestId = $id;",
+                "other-message" => "UPDATE AgentSessionInputs SET Body = 'Different instructions' WHERE RequestId = $id;",
+                "other-fingerprint" => "UPDATE AgentSessionInputs SET Fingerprint = hex(zeroblob(32)) WHERE RequestId = $id;",
+                "other-delivery" => "UPDATE AgentSessionInputs SET DeliveredRunId = $other WHERE RequestId = $id;",
+                "invalid-delivery" => "UPDATE AgentSessionInputs SET DeliveredRunId = 'broken' WHERE RequestId = $id;",
+                _ => throw new ArgumentOutOfRangeException(nameof(link)),
+            };
+            if (link == "other-delivery") damage.Parameters.AddWithValue("$other", parent.Key.RunId.ToString());
+            damage.Parameters.AddWithValue("$id", steer.ExecutionId.ToString());
+            Assert.Equal(1, damage.ExecuteNonQuery());
+            Assert.True(reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
+            Assert.Equal(AgentRunStatus.Failed, reopened.SteerChild(followup).Status);
+            Assert.Empty(reopened.DeliverSteers(child.Key, child.Epoch, completing: false));
+            Assert.Equal(delivered ? AgentInputState.Delivered : AgentInputState.Cancelled,
+                reopened.GetInputReceipt(AgentLocalStore.ChildSteerCaller, steer.ExecutionId)!.State);
+        }
+        else if (link == "other-workspace")
+        {
+            reopened.UpdateSession(parentSession with { WorkspaceId = new AgentWorkspaceService(reopened).CreateWorkspace("Other").WorkspaceId });
+            Assert.Empty(reopened.DeliverSteers(child.Key, child.Epoch, completing: false));
+            Assert.Equal(AgentInputState.Cancelled, reopened.GetInputReceipt(AgentLocalStore.ChildSteerCaller, steer.ExecutionId)!.State);
+            Assert.Equal(AgentRunStatus.Failed, reopened.SteerChild(followup).Status);
+            Assert.True(reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
+        }
+        else
+        {
+            Assert.Equal(AgentRunStatus.Running, reopened.SteerChild(followup).Status);
+            Assert.False(reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
+            var turn = Assert.Single(reopened.DeliverSteers(child.Key, child.Epoch, completing: false));
+            Assert.Equal(child.Key.RunId, turn.RunId);
+            Assert.Contains(message, Assert.Single(turn.Items).TextContent);
+            Assert.False(reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
+        }
         Assert.Empty(reopened.DeliverSteers(child.Key, child.Epoch, completing: true));
         Assert.Single(reopened.ListLifecycleOutboxEvents(), row => row.Kind == AgentLifecycleEventKind.UserTurnAdded);
         Assert.Equal(child.Key, reopened.GetLatestRun(child.Key.SessionId)!.Key);
@@ -641,6 +751,7 @@ public sealed class AgentToolExecutionLedgerTests
         Assert.Equal(AgentRunStatus.Failed, reopened.SteerChild(followup with { ParentToolCallId = stale.CallId }).Status);
         Assert.Equal(next.Run.Key, reopened.GetLatestRun(child.Key.SessionId)!.Key);
         Assert.Null(reopened.ReadChildAdmissionReceipts(parent.Key, stale.CallId));
+        Assert.Equal(link != "original", reopened.ReadChildAdmissionReceipts(parent.Key, steer.CallId)!.IsError);
 
         AgentToolExecutionRecord StartCall(AgentDurableRunRecord run, string callId, string toolId, string json)
         {
@@ -658,19 +769,27 @@ public sealed class AgentToolExecutionLedgerTests
         var waiting = restarted.GetRun(run.Key.RunId)!;
         Assert.Equal(AgentDurableRunStatus.WaitingForChildren, waiting.Status);
         Assert.Equal(AgentRunStatus.Running, restarted.GetLatestCheckpoint(run.Key.SessionId)!.Status);
+        var slots = Assert.IsType<AgentChildJoinRunSuspension>(waiting.Suspension).OutstandingTasks;
+        AgentChildJoinTransitionResult Complete(AgentChildJoinTask task) => restarted.CompleteChildJoinTask(
+            run.Key, restarted.GetRun(run.Key.RunId)!.Epoch, waiting.ContinuationToken!, task);
+        Assert.False(Complete(slots[0]).IsAccepted);
         foreach (var admitted in new[] { first, second })
         {
             var child = restarted.GetRun(admitted.Run.Key.RunId)!;
             var started = restarted.TryTransitionRun(child.Key, child.Epoch, AgentRunStatus.Running, "Working")!;
             Assert.NotNull(restarted.TryTransitionRun(child.Key, started.Run.Epoch, AgentRunStatus.Completed, "Done"));
             Assert.Equal(run.Key, Assert.Single(restarted.ListParentsWithFinishedChildren()).Key);
-            var result = new AgentChildJoinTaskResult(child.Key.SessionId, "delegate", AgentRunStatus.Completed, "Done", "Result",
-                ChildRunRevision: child.Key.RunRevision);
-            Assert.False(restarted.CompleteChildJoinTask(run.Key, waiting.ContinuationToken!,
-                result with { ChildRunRevision = child.Key.RunRevision + 1 }).IsAccepted);
-            var recorded = restarted.CompleteChildJoinTask(run.Key, waiting.ContinuationToken!, result);
+            var task = Assert.Single(slots, t => t.ChildSessionId == child.Key.SessionId);
+            Assert.False(Complete(task with { AdmissionSlot = 1 - task.AdmissionSlot }).IsAccepted);
+            Assert.False(Complete(task with { AdmissionSlot = -1 }).IsAccepted);
+            Assert.False(Complete(task with { ChildRunRevision = child.Key.RunRevision + 1 }).IsAccepted);
+            var recorded = Complete(task with { Title = "Untrusted title" });
             Assert.True(recorded.IsAccepted);
-            Assert.False(restarted.CompleteChildJoinTask(run.Key, waiting.ContinuationToken!, result).IsAccepted);
+            var result = Assert.Single(recorded.Suspension!.CompletedTasks, x => x.ChildSessionId == task.ChildSessionId);
+            Assert.Equal(AgentRunStatus.Completed, result.Status);
+            Assert.Equal("Done", result.Content);
+            Assert.Equal("Engineer", result.Title);
+            Assert.False(Complete(task).IsAccepted);
             Assert.Empty(restarted.ListParentsWithFinishedChildren());
         }
         restarted.RecoverInterruptedWork();
@@ -735,10 +854,12 @@ public sealed class AgentToolExecutionLedgerTests
         }, 0);
         Assert.Equal(child.Session.SessionId, reused.Session.SessionId);
         Assert.Equal(queued.Key.RunRevision + 1, reused.Admission.Run.Key.RunRevision);
-        var previousLink = Assert.Single(store.ListRecordedChildRuns(first.ExecutionId));
+        var history = store.ReadRecordedDelegation(first.ExecutionId);
+        var previousLink = Assert.Single(history.Children);
         Assert.Equal(queued.Key.RunRevision, previousLink.RunRevision);
         Assert.Equal(expected, previousLink.Status);
-        Assert.Equal(reused.Admission.Run.Key.RunRevision, Assert.Single(store.ListRecordedChildRuns(second.ExecutionId)).RunRevision);
+        if (!stop && startChild) Assert.Contains("apply_patch: Ambiguous", history.Description);
+        Assert.Equal(reused.Admission.Run.Key.RunRevision, Assert.Single(store.ReadRecordedDelegation(second.ExecutionId).Children).RunRevision);
     }
 
     [Fact]

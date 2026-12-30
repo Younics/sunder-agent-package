@@ -78,7 +78,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 else if (mode is "fault" or "cleanup-fault" or "primary-fault")
                 {
                     var error = await Assert.ThrowsAsync<SunderRpcException>(async () => await stream.MoveNextAsync());
-                    Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+                    Assert.True(error.IsHandlerFailure);
+                    Assert.Equal(SunderRpcRetrySafety.Unsafe, error.Error.RetrySafety);
                     Assert.DoesNotContain("private-failure", error.Message, StringComparison.Ordinal);
                     if (mode == "primary-fault") Assert.Equal("private-failure", state.LastInvocationFailure!.Message);
                 }

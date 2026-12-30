@@ -84,6 +84,12 @@ if (navigationService.Opens != 0) throw new Exception("Registration performed se
 AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true }).SetupWithoutStarting();
 // Match the real shell's base control themes; package item themes inherit them.
 Application.Current!.Styles.Add(new FluentTheme());
+using var activation = new CancellationTokenSource();
+module.StartAppServices(services, activation.Token);
+if (skills) PumpUntil(() => ((SkillsStateProbe)skillState!).Queries == 1);
+// Maker accepts Worker requests without requiring its page to be open.
+if (builder) PumpUntil(() => blocked!.Started == 1 && blocked.Active == 1);
+else if (blocked is { Started: not 0 }) throw new Exception("Activation opened an owner stream before demand.");
 if (shell)
 {
     var (type, registration) = registry.Views.Single();
@@ -135,12 +141,12 @@ if (shell)
 }
 if (agent)
 {
-    VerifyAgentViews(assembly, services, registry, blocked!, shellService, navigationService);
+    VerifyAgentViews(assembly, services, registry, blocked!, shellService, navigationService, activation);
     return;
 }
 if (builder)
 {
-    VerifyBuilderView(assembly, services, registry, blocked!, (BuilderStateProbe)builderState!, background, stateUpdates, executionObservations);
+    VerifyBuilderView(assembly, services, registry, blocked!, (BuilderStateProbe)builderState!, background, stateUpdates, executionObservations, activation);
     return;
 }
 if (subagents)
@@ -190,11 +196,16 @@ if (memory)
         new("younics.ai.agent.memory.semantic.inspector", new Dictionary<string, string?>())).AsTask();
     PumpUntil(() => blocked.Started == 7 && blocked.Active == 7);
 }
-// The blocked Skills subscription must release both initial reads at its
-// observation deadline. MCP's local initialization still starts immediately.
-if (skills) PumpUntil(() => blocked!.Started == 3 && blocked.Active == 3);
-if (mcp && (blocked!.Started != 3 || blocked.Active != 3))
-    throw new Exception("Construction lost its shared observation or per-view initialization. " + blocked.Diagnostic);
+if (mcp || skills)
+{
+    if (blocked!.Started != 0) throw new Exception("Settings construction started runtime work before navigation.");
+    var destination = new PackageViewNavigationContext(args[1] + ".settings", new Dictionary<string, string?>());
+    firstWarmup = ((IPackageViewNavigationPreparationTarget)model).PrepareNavigationAsync(destination).AsTask();
+    PumpUntil(() => blocked.Started == 2 && blocked.Active == 2);
+    secondWarmup = ((IPackageViewNavigationPreparationTarget)second.DataContext!).PrepareNavigationAsync(destination).AsTask();
+    PumpUntil(() => blocked.Started == 3 && blocked.Active == 3);
+    if (firstWarmup.IsCompleted || secondWarmup.IsCompleted) throw new Exception("Settings navigation skipped initialization.");
+}
 if (skills)
 {
     if (((SkillsStateProbe)skillState!).Queries != 1) throw new Exception("The shared Skills gateway did not replay cleanup exactly once.");
@@ -258,9 +269,10 @@ if (skills)
 if (mcp || skills)
 {
     var initialization = (Task)model.GetType().GetMethod("InitializeAsync")!.Invoke(model, null)!;
-    PumpUntil(() => initialization.IsCompleted && blocked!.Active == 2);
+    PumpUntil(() => initialization.IsCompleted && firstWarmup!.IsCompleted && blocked!.Active == 2);
     initialization.GetAwaiter().GetResult();
-    if (blocked!.Started != 3) throw new Exception("Disposed initialization restarted.");
+    firstWarmup!.GetAwaiter().GetResult();
+    if (blocked!.Started != 3 || secondWarmup!.IsCompleted) throw new Exception("Disposed initialization restarted or stopped its peer.");
 }
 else
 {
@@ -272,10 +284,13 @@ registry.Close(second);
 if (background.Subscriptions != 0) throw new Exception("Queue subscriptions survived view disposal.");
 if (blocked is not null)
 {
-    PumpUntil(() => blocked.Active == (docker ? 0 : 1) && (!memory || secondWarmup!.IsCompleted) && (secondInitialization?.IsCompleted ?? true));
+    PumpUntil(() => blocked.Active == (docker ? 0 : 1) && (secondWarmup?.IsCompleted ?? true) && (secondInitialization?.IsCompleted ?? true));
     if (docker && blocked.Started != 2) throw new Exception("Docker restarted a disposed image observation.");
     secondInitialization?.GetAwaiter().GetResult();
+    if (mcp || skills) secondWarmup!.GetAwaiter().GetResult();
     if (memory && (!secondWarmup!.IsCanceled || blocked.Started != 7)) throw new Exception("Memory warmup survived disposal or restarted.");
+    activation.Cancel();
+    PumpUntil(() => blocked.Active == 0);
     var shutdown = services.DisposeAsync().AsTask();
     PumpUntil(() => shutdown.IsCompleted && blocked.Active == 0);
     shutdown.GetAwaiter().GetResult();
@@ -304,7 +319,7 @@ static object? Field(object value, string name)
     => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(value);
 
 static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppViewRegistry registry, BlockedOwnerRpc blocked,
-    IPackageShellViewService shell, IPackageSettingsNavigationService navigation)
+    IPackageShellViewService shell, IPackageSettingsNavigationService navigation, CancellationTokenSource activation)
 {
     if (registry.Views.Count != 4 || registry.Settings.Single().Name != "AgentPermissionsView") throw new Exception("Agent contributions changed.");
     var controls = new List<Control>();
@@ -351,16 +366,19 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
     if (Field(controls[0], "TranscriptItemsControl")?.GetType().FullName != "Avalonia.Controls.ItemsRepeater"
         || Field(controls[6], "HistoryResultsRepeater")?.GetType().FullName != "Avalonia.Controls.ItemsRepeater")
         throw new Exception("Agent transcript/history controls were not compiled.");
-    // History starts transport negotiation, while Settings reads the shared
-    // preferences. Either owner call can reach the blocked scope first.
-    PumpUntil(() => blocked.ActiveWatches == 1 && blocked.Active == 2);
-    if (blocked.Started != 2 || !blocked.AgentMethods.Order(StringComparer.Ordinal)
-        .SequenceEqual(["agent-runtime:chat-preferences", "agent-runtime:transport-profile"]))
-        throw new Exception("Expected one shared preferences read and one transport negotiation. " + blocked.Diagnostic);
-    if (blocked.Watches != 1) throw new Exception("Agent catalog observation was duplicated.");
+    if (blocked.Started != 0 || blocked.Watches != 0) throw new Exception("Agent construction started runtime work.");
 
-    var loads = controls.Select(control => Initialize(control.DataContext!)).ToArray();
+    // The owner gateway shares one catalog watch. Each workspace model also
+    // tracks its editor catalog while the view is open.
+    var loads = controls.Select((control, index) => index is 2 or 3 ? Task.CompletedTask : Initialize(control.DataContext!)).ToArray();
+    PumpUntil(() => blocked.ActiveWatches == 1);
+    foreach (var index in new[] { 2, 3 })
+    {
+        loads[index] = Initialize(controls[index].DataContext!);
+        PumpUntil(() => blocked.ActiveWatches == index);
+    }
     PumpUntil(() => blocked.Active >= 3);
+    if (blocked.Watches != 3) throw new Exception("Agent catalog observation was duplicated.");
     Dispatcher.UIThread.RunJobs();
     if (loads.Any(load => load.IsCompleted)) throw new Exception("Agent view initialization did not wait for its runtime.");
     using (var cancellation = new CancellationTokenSource())
@@ -375,11 +393,14 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
         {
             registry.Close(controls[index]);
             PumpUntil(() => loads[index].IsCompleted);
+            if (index is 2 or 3) PumpUntil(() => blocked.ActiveWatches == 4 - index);
             try { loads[index].GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
             if (controls[index].DataContext is not null) throw new Exception("Agent view retained its disposed model.");
             if (parity == 0 && loads[index + 1].IsCompleted) throw new Exception("Agent view disposal stopped its peer.");
         }
-    if (blocked.ActiveWatches != 1 || blocked.Active == 0) throw new Exception("View disposal stopped an activation-owned Agent producer.");
+    if (blocked.Watches != 3 || blocked.ActiveWatches != 1 || blocked.Active == 0) throw new Exception("View disposal changed an activation-owned Agent producer.");
+    activation.Cancel();
+    PumpUntil(() => blocked.Active == 0);
     var shutdown = services.DisposeAsync().AsTask();
     PumpUntil(() => shutdown.IsCompleted && blocked.Active == 0 && blocked.ActiveWatches == 0);
     shutdown.GetAwaiter().GetResult();
@@ -394,14 +415,15 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
         controls.Add(first); controls.Add(second);
     }
     static Task Initialize(object model)
-        => Field(model, "_initialization") is Task pending ? pending
+        => model is IPackageViewNavigationPreparationTarget settings && model.GetType().Name == "AgentPermissionsViewModel"
+            ? settings.PrepareNavigationAsync(new("settings:younics.ai.agent.permissions", new Dictionary<string, string?>())).AsTask()
             : (Task)model.GetType().GetMethod("InitializeAsync", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
                 binder: null, types: [typeof(CancellationToken)], modifiers: null)!.Invoke(model, [CancellationToken.None])!;
 }
 
 static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppViewRegistry registry, BlockedOwnerRpc blocked,
     BuilderStateProbe state, DormantBackgroundQueue background, AppStateUpdatesProbe stateUpdates,
-    NoJobExecutionObservations executionObservations)
+    NoJobExecutionObservations executionObservations, CancellationTokenSource activation)
 {
     try
     {
@@ -428,26 +450,26 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         var queueHost = queue.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
             .Single(field => field.FieldType == typeof(IBackgroundTaskQueue)).GetValue(queue);
         if (!ReferenceEquals(background, queueHost)) throw new Exception("Builder lost its Host-owned background queue.");
-        if (blocked.Started != 0 || state.Reads != 0 || state.Writes != 0 || executionObservations.Attempts != 0)
+        if (blocked.Started != 1 || state.Reads != 0 || state.Writes != 0 || executionObservations.Attempts != 0)
             throw new Exception("Builder construction performed I/O.");
 
         var loading = ((IPackageViewWarmupTarget)first).WarmupAsync().AsTask();
-        PumpUntil(() => blocked.Started == 1 && blocked.Active == 1 && state.Reads == 1);
+        PumpUntil(() => blocked.Started == 2 && blocked.Active == 2 && state.Reads == 1);
         using var cancellation = new CancellationTokenSource();
         var navigation = ((IPackageViewNavigationTarget)second).OnNavigatedToAsync(
             new(registration.Id, new Dictionary<string, string?>()), cancellation.Token).AsTask();
         cancellation.Cancel();
         PumpUntil(() => navigation.IsCompleted);
-        if (!navigation.IsCanceled || loading.IsCompleted || blocked.Started != 1 || state.Reads != 1)
+        if (!navigation.IsCanceled || loading.IsCompleted || blocked.Started != 2 || state.Reads != 1)
             throw new Exception("Builder navigation cancellation changed activation-owned initialization.");
         registry.Close(first);
-        if (first.DataContext is not null || !ReferenceEquals(model, second.DataContext) || loading.IsCompleted || blocked.Active != 1)
+        if (first.DataContext is not null || !ReferenceEquals(model, second.DataContext) || loading.IsCompleted || blocked.Active != 2)
             throw new Exception("Closing a Builder view stopped its shared model.");
 
         var create = (Task)model.GetType().GetMethod("CreateProjectAsync")!.Invoke(model, null)!;
         PumpUntil(() => create.IsCompleted);
         create.GetAwaiter().GetResult();
-        if (!(bool)model.GetType().GetProperty("ShowCreation")!.GetValue(model)! || blocked.Started != 1 || state.Writes != 0)
+        if (!(bool)model.GetType().GetProperty("ShowCreation")!.GetValue(model)! || blocked.Started != 2 || state.Writes != 0)
             throw new Exception("Opening the creation wizard must not create source, install SDKs or persist a draft.");
         var project = ((System.Collections.IEnumerable)model.GetType().GetProperty("Projects")!.GetValue(model)!).Cast<object>().Single();
         var record = project.GetType().GetMethod("ToRecord")!.Invoke(project, null)!;
@@ -469,7 +491,7 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
             throw new Exception("Builder lost pending work across view reopening.");
         var resumed = ((IPackageViewWarmupTarget)reopened).WarmupAsync().AsTask();
         registry.Close(reopened);
-        if (reopened.DataContext is not null || resumed.IsCompleted || blocked.Started != 1 || state.Reads != 2)
+        if (reopened.DataContext is not null || resumed.IsCompleted || blocked.Started != 2 || state.Reads != 2)
             throw new Exception("Builder reopening restarted initialization.");
 
         var settings = registry.Open(settingsType);
@@ -489,12 +511,14 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         // not the already-completed navigation waiter, when checking its lifetime.
         var refresh = (Task)settingsModel.GetType().GetMethod("RefreshAsync")!
             .Invoke(settingsModel, [CancellationToken.None])!;
-        PumpUntil(() => blocked.Started == 3 && blocked.Active == 3);
+        PumpUntil(() => blocked.Started == 4 && blocked.Active == 4);
         registry.Close(settings);
         registry.Close(otherSettings);
-        if (settings.DataContext is not null || otherSettings.DataContext is not null || refresh.IsCompleted || blocked.Active != 3)
+        if (settings.DataContext is not null || otherSettings.DataContext is not null || refresh.IsCompleted || blocked.Active != 4)
             throw new Exception("Closing SDK settings cancelled activation-owned work.");
 
+        activation.Cancel();
+        PumpUntil(() => blocked.Active == 3);
         var shutdown = services.DisposeAsync().AsTask();
         PumpUntil(() => loading.IsCompleted && resumed.IsCompleted);
         loading.GetAwaiter().GetResult(); resumed.GetAwaiter().GetResult();
@@ -504,7 +528,7 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         PumpUntil(() => shutdown.IsCompleted);
         shutdown.GetAwaiter().GetResult();
         if (state.Writes != 1 || stateUpdates.Accepted != 1 || stateUpdates.Work?.IsCompletedSuccessfully != true
-            || blocked.Started != 3 || blocked.Active != 0 || !refresh.IsCompleted || background.Subscriptions != 0)
+            || blocked.Started != 4 || blocked.Active != 0 || !refresh.IsCompleted || background.Subscriptions != 0)
             throw new Exception("Builder shutdown repeated work or retained subscriptions.");
         if (executionObservations.Attempts != 0) throw new Exception("Builder view lifecycle accessed job execution observations.");
     }
@@ -774,13 +798,14 @@ public class AgentStateProbe : DispatchProxy
 
 public class SkillsStateProbe : DispatchProxy
 {
-    public int Queries { get; private set; }
+    private int _queries;
+    public int Queries => Volatile.Read(ref _queries);
     protected override object? Invoke(MethodInfo? method, object?[]? arguments)
     {
         if (method?.Name != "ListKeysAsync" || !Equals(arguments![0], "skills.transfer-cleanup.v1.")
-            || (CancellationToken)arguments[1]! != CancellationToken.None)
+            || arguments[1] is not CancellationToken { CanBeCanceled: true, IsCancellationRequested: false })
             throw new Exception("Unexpected Skills cleanup operation: " + method?.Name);
-        Queries++;
+        Interlocked.Increment(ref _queries);
         return Task.FromResult<IReadOnlyList<string>>([]);
     }
 }

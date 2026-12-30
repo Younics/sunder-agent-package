@@ -74,16 +74,22 @@ def matrices():
 def selected_files(args, source, packages=None):
     if args.inputs:
         root = inputs.directory(args.inputs)
-        if (root / inputs.MANIFEST).exists():
-            value = inputs.verify(source, root, inputs.file_sha(root / inputs.MANIFEST), head(source), packages=packages)
-            paths = [root / item["asset"]["name"] for item in value["candidates"]]
-            catalog = root / value["platformCatalog"]["asset"]["name"]
-            return scoped_candidates(source, paths, packages), catalog
-        value = inputs.read_prepared(source, root, packages)
-        paths = [root / item["name"] for item in value["candidates"]]
-        return scoped_candidates(source, paths, packages), root / value["platformCatalog"]["name"]
+        approved = os.environ.get("INPUTS_SHA256")
+        if approved is not None or (root / inputs.MANIFEST).exists():
+            if approved is None:  # Locally generated cold bundle.
+                approved = inputs.file_sha(root / inputs.MANIFEST)
+            value = inputs.verify(source, root, approved, head(source), packages=packages)
+            assets = [item["asset"] for item in value["candidates"]]
+            catalog = value["platformCatalog"]["asset"]
+        else:
+            value = inputs.read_prepared(source, root, packages)
+            assets, catalog = value["candidates"], value["platformCatalog"]
+        candidates = scoped_candidates(source, [root / item["name"] for item in assets], packages)
+        catalog_path = root / catalog["name"]
+        hashes = {item["name"]: item["sha256"] for item in [*assets, catalog]}
+        return candidates, catalog_path, {str(path): hashes[path.name] for path in [*candidates, catalog_path]}
     inputs.require(args.catalog, "Supply exact --candidate and --catalog files, or --inputs")
-    return [inputs.regular(path).resolve() for path in args.candidate or []], inputs.regular(args.catalog).resolve()
+    return [inputs.regular(path).resolve() for path in args.candidate or []], inputs.regular(args.catalog).resolve(), {}
 
 
 def scoped_candidates(source, candidates, packages):
@@ -169,10 +175,18 @@ def prepare_native_graph(source, project, root, props, env):
     return graph
 
 
+def verify_input_hashes(hashes):
+    for path, expected in hashes.items():
+        actual = inputs.file_sha(path)
+        inputs.require(actual == expected,
+                       f"CI input/tool bytes changed for {Path(path).name}: expected SHA-256 {expected}, got {actual}")
+
+
 def prepare(args):
     import project_scope
     import version_selection
     source = Path(args.source).resolve(strict=True)
+    commit = head(source)
     before = inputs.source_snapshot(source)
     output = Path(args.work).resolve()
     inputs.require(not output.is_relative_to(source), "Keep CI state outside source")
@@ -202,8 +216,10 @@ def prepare(args):
     for project in projects:
         inputs.source_file(source, project)
     scope = project_scope.packages(source, projects, props, env)
-    candidates, catalog = selected_files(args, source, scope) if scope else ([], None)
+    candidates, catalog, hashes = selected_files(args, source, scope) if scope else ([], None, {})
     selected = inputs.verify_selected_files(source, candidates, catalog, scope) if scope else {}
+    if scope and not hashes:
+        hashes = {str(path): inputs.file_sha(path) for path in [*candidates, catalog]}
     mixed_versions = len(selected) != len({package_id for package_id, _ in selected})
     restore_inputs = {}
     if scope:
@@ -231,8 +247,15 @@ def prepare(args):
             graph = prepare_native_graph(source, project, root, props, env)
             props["RuntimeIdentifierGraphPath"] = str(graph)
         build_project = project_scope.write_build_graph(source, projects, root)
+        hashes[str(build_project)] = inputs.file_sha(build_project)
+        if len(projects) > 1:
+            solution = source / "Sunder.AgentPackage.slnx"
+            hashes[str(solution)] = inputs.file_sha(solution)
+        if graph:
+            hashes[str(graph)] = PORTABLE_GRAPH_SHA256
         subprocess.run(["dotnet", "restore", str(build_project), "--configfile", str(source / "NuGet.Config"),
                         "--locked-mode", *arguments(props), *arguments(restore_inputs)], cwd=source, env=env, check=True)
+        sdk = inputs.qualify_build_sdk(source, scope, root, env, arguments(props))
         if mixed_versions:
             for row, lock in inputs.lock_documents(source, scope):
                 exact = {}
@@ -244,49 +267,55 @@ def prepare(args):
                 if exact:
                     subprocess.run(["dotnet", "msbuild", str(source / row["projectPath"]), "-t:RestoreSunderContracts",
                                     *arguments(props), *arguments(exact)], cwd=source, env=env, check=True)
-        state = dict(schemaVersion=4, source=str(source), sourceCommit=head(source),
-                      home=str(home), cache=str(cache), properties=props, sourceInputs=before,
-                      candidates=[str(path) for path in candidates], catalog=str(catalog) if catalog else None,
-                       packages=scope, selectedPackages=selection, projects=projects, buildProject=str(build_project),
-                      inputHashes={str(path): inputs.file_sha(path) for path in [build_project,
-                                      *([source / "Sunder.AgentPackage.slnx"] if len(projects) > 1 else []),
-                                      *candidates, *([catalog] if catalog else [])]})
-        if graph:
-            inputs.require(inputs.file_sha(graph) == PORTABLE_GRAPH_SHA256, "Portable RID graph changed during restore")
-            state["inputHashes"][str(graph)] = PORTABLE_GRAPH_SHA256
-        (root / "ci-state.json").write_bytes(inputs.canonical(state) + b"\n")
-        print(root / "ci-state.json")
+            inputs.bind_build_sdk(source, sdk, env, scope)
     finally:
         inputs.require(inputs.source_snapshot(source) == before, "CI hydration changed committed contract/release inputs")
+    # Bind prepared state to the inputs that entered restore. Recomputing a
+    # new baseline afterwards would approve files changed by a build step.
+    inputs.require(head(source) == commit, "CI checkout identity changed during restore")
+    verify_input_hashes(hashes)
+    state = dict(schemaVersion=5, buildSdk=sdk, source=str(source), sourceCommit=commit,
+                 home=str(home), cache=str(cache), properties=props, sourceInputs=before,
+                 candidates=[str(path) for path in candidates], catalog=str(catalog) if catalog else None,
+                 packages=scope, selectedPackages=selection, projects=projects, buildProject=str(build_project), inputHashes=hashes)
+    (root / "ci-state.json").write_bytes(inputs.canonical(state) + b"\n")
+    print(root / "ci-state.json")
 
 
 def context(path):
     import project_scope
     path = Path(path).resolve(strict=True)
     state = inputs.load(path)
-    inputs.closed(state, "schemaVersion source sourceCommit home cache properties sourceInputs candidates catalog inputHashes"
+    inputs.closed(state, "schemaVersion buildSdk source sourceCommit home cache properties sourceInputs candidates catalog inputHashes"
                    " packages selectedPackages projects buildProject")
-    inputs.require(state["schemaVersion"] == 4 and head(state["source"]) == state["sourceCommit"], "CI checkout identity changed")
+    inputs.require(state["schemaVersion"] == 5 and head(state["source"]) == state["sourceCommit"], "CI checkout identity changed")
     inputs.require(inputs.source_snapshot(state["source"]) == state["sourceInputs"], "CI contract/release inputs changed")
-    inputs.require(all(inputs.file_sha(file) == digest for file, digest in state["inputHashes"].items()), "CI input/tool bytes changed")
+    target = project_scope.build_target(state["source"], state["projects"], path.parent)
+    inputs.require(state["buildProject"] == str(target), "CI build graph differs from the prepared roots")
+    expected = {str(target), *state["candidates"]}
+    if state["catalog"] is not None:
+        expected.add(state["catalog"])
+    if len(state["projects"]) > 1:
+        expected.add(str(Path(state["source"]) / "Sunder.AgentPackage.slnx"))
+    props = state["properties"]
+    if "RuntimeIdentifierGraphPath" in props:
+        expected.add(props["RuntimeIdentifierGraphPath"])
+        inputs.require(state["inputHashes"].get(props["RuntimeIdentifierGraphPath"]) == PORTABLE_GRAPH_SHA256,
+                       "Prepared RID graph differs")
+    inputs.require(state["inputHashes"].keys() == expected, "CI input hash inventory differs from the prepared inputs")
+    verify_input_hashes(state["inputHashes"])
     if state.get("packages") == []:
         inputs.require(not state["candidates"] and state["catalog"] is None, "Dependency-free test roots cannot receive contract inputs")
     else:
         inputs.verify_selected_files(state["source"], state["candidates"], state["catalog"], state.get("packages"))
-    target = project_scope.build_target(state["source"], state["projects"], path.parent)
-    inputs.require(state["buildProject"] == str(target) and str(target) in state["inputHashes"],
-                   "CI build graph differs from the prepared roots")
     if len(state["projects"]) > 1:
         inputs.require(inputs.load(target) == project_scope.filter_document(state["source"], state["projects"]),
                        "CI solution filter differs from the prepared roots")
-    props = state["properties"]
-    if "RuntimeIdentifierGraphPath" in props:
-        inputs.require(state["inputHashes"].get(props["RuntimeIdentifierGraphPath"]) == PORTABLE_GRAPH_SHA256,
-                       "Prepared RID graph differs")
     inputs.require(props["RestoreLockedMode"] == "true" and props["Configuration"] == "Release"
                     and props["SunderContractCacheRoot"] == state["cache"],
                    "CI build context differs")
     env = inputs.isolated_env(state["home"], state["cache"])
+    inputs.bind_build_sdk(state["source"], state["buildSdk"], env, state["packages"])
     env.update(props)
     if state["catalog"] is not None:
         env["SUNDER_AGENT_SOURCE_PLATFORM_CATALOG"] = state["catalog"]
@@ -517,7 +546,7 @@ def validate(args):
         if status: raise subprocess.CalledProcessError(status, command)
         if leaf:
             def tested_input():
-                selection = native["select_native"](source, package, args.rid, expected["version"])
+                selection = native["select_native"](source, package, args.rid, expected["version"], prepared["buildSdk"])
                 return inputs.file_sha(selection)
             before = tested_input()
             test_lanes.validate(state, args.mode, args.stress, rid=args.rid, pack_source=False)

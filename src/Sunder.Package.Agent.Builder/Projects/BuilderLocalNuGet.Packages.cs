@@ -12,7 +12,9 @@ internal static partial class BuilderLocalNuGet
     private const string TemplateRoot = "content/sunder-package/";
     private const string TemplateProject = TemplateRoot + "Sunder.Package.Template/";
 
-    private static async Task<string?> ValidatePackageAsync(string path, string id, string version, IReadOnlyDictionary<string, string> versions, CancellationToken token)
+    private readonly record struct PackagePin(string Id, string Version);
+
+    private static async Task<PackagePin?> ValidatePackageAsync(string path, string id, string version, IReadOnlyDictionary<string, string> versions, CancellationToken token)
     {
         await using var stream = OpenRead(path);
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
@@ -67,7 +69,7 @@ internal static partial class BuilderLocalNuGet
             var sdk = constraints.Length == 1 ? ExactPin(constraints[0]) : null;
             if (id == "Sunder.Sdk.Worker" && sdk is null)
                 throw new InvalidDataException("Sunder.Sdk.Worker must pin its exact Sunder.Sdk dependency.");
-            return sdk;
+            return sdk is null ? null : new PackagePin("Sunder.Sdk", sdk);
         }
         else if (id == "Sunder.Package.Build")
         {
@@ -78,6 +80,20 @@ internal static partial class BuilderLocalNuGet
             foreach (var name in new[] { "Sunder.Package.Build", "Sunder.Package.Format", "Sunder.Sdk", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" })
                 Require($"tasks/{BuilderProjectDriverOutputs.SupportedFramework}/{name}.dll");
             Require("analyzers/dotnet/cs/Sunder.Package.Build.Editor.dll");
+            if (entries.ContainsKey("Sdk/Sdk.props"))
+            {
+                Require("Sdk/Sdk.targets");
+                var props = ParseXml(await ReadEntryAsync(Require("Sdk/Sdk.props"), token).ConfigureAwait(false));
+                var pins = props.Descendants("_SunderDefaultWorkerVersion").ToArray();
+                if (pins.Length != 0)
+                {
+                    if (pins.Length != 1 || pins[0].HasElements || pins[0].HasAttributes
+                        || pins[0].Parent?.Name != "PropertyGroup" || pins[0].Parent?.HasAttributes != false
+                        || pins[0].Parent?.Parent != props.Root || !SemanticVersion.TryParse(pins[0].Value, out _))
+                        throw new InvalidDataException("The project SDK must declare one literal, unconditional Worker version.");
+                    return new PackagePin("Sunder.Sdk.Worker", pins[0].Value);
+                }
+            }
         }
         else
         {
@@ -95,10 +111,18 @@ internal static partial class BuilderLocalNuGet
             var frameworks = project.Descendants("TargetFramework").Select(element => element.Value).ToArray();
             if (frameworks is not [BuilderProjectDriverOutputs.SupportedFramework])
                 throw new InvalidDataException($"Sunder template must declare one canonical .NET Worker target framework: {BuilderProjectDriverOutputs.SupportedFramework}.");
-            RequireReference(project, "Sunder.Sdk.Worker", versions, legacyRange);
             RequireBuildSdk(project, versions, legacyRange);
+            var explicitWorker = project.Descendants("PackageReference").Any(reference => (string?)reference.Attribute("Include") == "Sunder.Sdk.Worker");
+            if (explicitWorker) RequireReference(project, "Sunder.Sdk.Worker", versions, legacyRange);
             foreach (var (folder, package) in new[] { ("Views/Avalonia", "Sunder.Sdk.Avalonia"), ("Stacks/Stacks", "Sunder.Sdk.Stacks") })
                 RequireReference(ParseXml(await ReadEntryAsync(Require(TemplateProject + folder + ".PackageReferences.props"), token).ConfigureAwait(false)), package, versions, legacyRange);
+            if (!explicitWorker)
+            {
+                if (((string?)project.Root?.Attribute("Sdk"))?.Split('/') is not ["Sunder.Package.Build", var buildVersion]
+                    || !SemanticVersion.TryParse(buildVersion, out _))
+                    throw new InvalidDataException("A template without an explicit Worker requires an exact Sunder.Package.Build SDK.");
+                return new PackagePin("Sunder.Package.Build", buildVersion);
+            }
         }
         return null;
     }

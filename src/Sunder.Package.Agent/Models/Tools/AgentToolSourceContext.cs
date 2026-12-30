@@ -15,7 +15,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Profile">The selected agent profile, or <see langword="null" /> when no profile is in scope.</param>
 /// <param name="Workspace">The selected workspace, or <see langword="null" /> when discovery is not workspace-bound.</param>
 /// <param name="ExecutionBinding">The workspace's selected execution-target binding, or <see langword="null" /> when none is available.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolSourceContext(
     Guid? SessionId,
     AgentProfileRecord? Profile,

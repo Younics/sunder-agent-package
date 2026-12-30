@@ -144,15 +144,16 @@ public sealed class McpCallbackFlowTests
         using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
         using var viewModel = new AgentMcpSettingsViewModel(gateway, jobs);
 
+        var navigation = StartPairedNavigation(viewModel, client);
         client.Subscribe.TrySetResult();
         await client.ServersSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.False(client.ReadStarted.Task.IsCompleted);
-        Assert.False(viewModel.Initialization.IsCompleted);
+        Assert.False(navigation.IsCompleted);
         client.SendStatus.TrySetResult();
         await client.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.True(client.StatusSentBeforeRead);
         client.FinishRead.TrySetResult();
-        await viewModel.Initialization.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.True(viewModel.IsRuntimeAvailable);
         Assert.Equal(1, client.ReadCount);
 
@@ -168,13 +169,14 @@ public sealed class McpCallbackFlowTests
         await using var gateway = new McpAppRuntimeGateway(client, loggerFactory: null);
         using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
         using var viewModel = new AgentMcpSettingsViewModel(gateway, jobs);
+        var navigation = StartPairedNavigation(viewModel, client);
         client.Subscribe.TrySetResult();
         client.SendStatus.TrySetResult();
         await client.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
         client.Change.TrySetResult();
         await client.ChangeSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
         client.FinishRead.TrySetResult();
-        await viewModel.Initialization.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.Equal(2, client.ReadCount);
     }
 
@@ -185,16 +187,24 @@ public sealed class McpCallbackFlowTests
         await using var gateway = new McpAppRuntimeGateway(client, loggerFactory: null);
         using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
         using var viewModel = new AgentMcpSettingsViewModel(gateway, jobs);
+        var navigation = StartPairedNavigation(viewModel, client);
         client.Subscribe.TrySetResult();
         await client.ServersSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
         client.FinishRead.TrySetResult();
-        await viewModel.Initialization.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(1, client.ReadCount);
         Assert.False(client.StatusSentBeforeRead);
 
         client.SendStatus.TrySetResult();
         await client.Refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(2, client.ReadCount);
+    }
+
+    private static Task<bool> StartPairedNavigation(AgentMcpSettingsViewModel viewModel, PairedCatalogClient client)
+    {
+        Assert.Equal(0, client.Subscriptions);
+        Assert.Equal(0, client.ReadCount);
+        return viewModel.PrepareNavigationAsync(new("settings:younics.ai.agent.mcp", new Dictionary<string, string?>())).AsTask();
     }
 
     [Fact]
@@ -206,12 +216,21 @@ public sealed class McpCallbackFlowTests
         gateway.ServersChanged += () => changed.TrySetResult();
         try
         {
+            using var activation = new CancellationTokenSource();
+            gateway.Start(activation.Token);
+            gateway.Start(CancellationToken.None);
+            Assert.Equal(0, client.SubscriptionCount);
+            var startup = gateway.ObserveAsync(CancellationToken.None);
+            Assert.Same(startup, gateway.ObserveAsync(CancellationToken.None));
+            await startup;
             await client.SecondSubscriptionStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
             Assert.True(gateway.IsOwnerStreamAvailable);
             Assert.Equal(2, client.SubscriptionCount);
 
+            activation.Cancel();
+            await gateway.ObservationTask.WaitAsync(TimeSpan.FromSeconds(3));
             await gateway.DisposeAsync();
             Assert.True(gateway.ObservationTask.IsCompletedSuccessfully);
             Assert.False(gateway.IsOwnerStreamAvailable);
@@ -449,11 +468,13 @@ public sealed class McpCallbackFlowTests
         internal TaskCompletionSource Refreshed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private volatile bool _statusSent;
         internal bool StatusSentBeforeRead;
+        internal int Subscriptions;
         internal int ReadCount;
 
         public override async IAsyncEnumerable<McpChanged> ChangesAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref Subscriptions);
             await Subscribe.Task.WaitAsync(cancellationToken);
             yield return new(McpChangeKind.Servers);
             ServersSent.TrySetResult();

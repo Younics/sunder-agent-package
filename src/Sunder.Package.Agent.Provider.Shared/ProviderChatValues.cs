@@ -20,14 +20,7 @@ internal static class ProviderChatValues
         foreach (var content in messages.SelectMany(message => message.Contents).Select(content => content.Content).OfType<SunderContent>())
         {
             if (contents.ContainsKey(content)) continue;
-            if (content.Length is not { } length || length is < 0 or > MaximumContentBytes)
-                throw new InvalidDataException("Chat binary content exceeds the transfer limit or has no known length.");
-            await using var source = await content.OpenReadAsync(token).ConfigureAwait(false);
-            var bytes = new byte[checked((int)length)];
-            await source.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-            if (await source.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
-                throw new InvalidDataException("Chat binary content exceeds its declared length.");
-            contents.Add(content, bytes);
+            contents.Add(content, await content.ReadAllBytesAsync(MaximumContentBytes, cancellationToken: token).ConfigureAwait(false));
         }
         return messages.Select(message => new ChatMessage(new ChatRole(message.Role), message.Contents.Select(content => Content(content, contents)).ToList())
         { MessageId = message.MessageId, AuthorName = message.AuthorName }).ToArray();

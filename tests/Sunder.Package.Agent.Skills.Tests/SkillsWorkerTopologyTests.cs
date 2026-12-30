@@ -105,8 +105,13 @@ public sealed class SkillsWorkerTopologyTests
             var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             gateway.SkillsChanged += () => changed.TrySetResult();
             var read = gateway.ListAsync();
-            // A synchronous subscription failure releases the read immediately.
-            if (failFirstAttempt) Assert.Equal(1, client.Queries);
+            // Startup yields off the dispatcher. A failed first subscription
+            // must still release the read before the two-second replay timeout.
+            if (failFirstAttempt)
+            {
+                await client.Failed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await read.WaitAsync(TimeSpan.FromSeconds(1));
+            }
             Assert.Empty(await read.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.False(gateway.IsOwnerStreamAvailable);
             Assert.Equal(1, client.Queries);
@@ -152,12 +157,18 @@ public sealed class SkillsWorkerTopologyTests
         gateway.SkillsChanged += () => changed.TrySetResult();
         try
         {
+            using var activation = new CancellationTokenSource();
+            gateway.Start(activation.Token);
+            Assert.Equal(0, client.SubscriptionCount);
+            await gateway.ObserveAsync(CancellationToken.None);
             await client.SecondSubscriptionStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
             Assert.True(gateway.IsOwnerStreamAvailable);
             Assert.Equal(2, client.SubscriptionCount);
 
+            activation.Cancel();
+            await gateway.ObservationTask.WaitAsync(TimeSpan.FromSeconds(3));
             await gateway.DisposeAsync();
             Assert.True(gateway.ObservationTask.IsCompletedSuccessfully);
             Assert.False(gateway.IsOwnerStreamAvailable);
@@ -295,6 +306,7 @@ public sealed class SkillsWorkerTopologyTests
 
     private sealed class DelayedOwnerClient(bool failFirstAttempt = false) : NullOwnerClient
     {
+        internal TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Subscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource WaitingForChange { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Changed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -312,6 +324,7 @@ public sealed class SkillsWorkerTopologyTests
             if (failFirstAttempt)
             {
                 failFirstAttempt = false;
+                Failed.SetResult();
                 throw new IOException("Injected initial subscription failure.");
             }
             await Subscribed.Task.WaitAsync(cancellationToken);

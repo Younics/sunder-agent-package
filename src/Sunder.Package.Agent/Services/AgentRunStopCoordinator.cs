@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 
@@ -26,13 +27,15 @@ public sealed class AgentRunStopCoordinator(
         var store = _sessionService.Store;
         var receipt = store.GetPackageSubmissionStatus(caller, requestId);
         if (receipt is null) return null;
-        using var gate = await _transitionGate.EnterAsync(receipt.SessionId, cancellationToken).ConfigureAwait(false);
-        if (store.CancelPendingPackageInput(caller, requestId))
+        var cancellations = new AgentActiveRunRegistry.CancellationBatch(_activeRunRegistry);
+        await using (var stopped = new AgentPreparedTools.StoppedRuns(_sessionService.PreparedTools, cancellations))
+        using (await _transitionGate.EnterAsync(receipt.SessionId, cancellationToken).ConfigureAwait(false))
         {
-            _sessionService.PublishCommittedSessionChanged(receipt.SessionId);
-        }
-        else
-        {
+            if (store.CancelPendingPackageInput(caller, requestId))
+            {
+                _sessionService.PublishCommittedSessionChanged(receipt.SessionId);
+                return store.GetPackageSubmissionStatus(caller, requestId);
+            }
             // Promotion can win the pending-row update. Only a queue receipt owns
             // a run; a delivered steer must never cancel its human recipient.
             receipt = store.GetPackageSubmissionStatus(caller, requestId);
@@ -45,119 +48,90 @@ public sealed class AgentRunStopCoordinator(
                 var lease = active?.DurableLease is { } activeLease && activeLease.Epoch == run.Epoch
                     ? activeLease
                     : new AgentDurableRunLease(run);
-                var stopped = _sessionService.TryStopRun(lease,
-                    "Run cancelled by the submitting package.", cancelSessionInputs: false);
-                if (stopped is not null)
-                {
-                    _activeRunRegistry.TryCleanupCurrent(receipt.SessionId, runId, revision);
-                    active?.RequestCancellation();
-                    _activeRunRegistry.CancelEndedChildren(stopped.EndedChildren);
-                }
+                _sessionService.TryStopRun(lease,
+                    "Run cancelled by the submitting package.", cancelSessionInputs: false, stopped: stopped);
             }
         }
+        cancellations.ThrowIfFailed();
         return store.GetPackageSubmissionStatus(caller, requestId);
     }
 
     public async Task<AgentRunCheckpointRecord?> StopAsync(Guid sessionId)
     {
-        var sessions = ResolveSessionTree(sessionId);
+        var sessions = _sessionService.Store.ListSessionTree(sessionId);
         if (sessions.Count == 0)
         {
             return _sessionService.GetLatestCheckpoint(sessionId);
         }
 
         AgentRunCheckpointRecord? requestedCheckpoint = null;
+        var notifications = new List<(AgentSessionRecord Session, AgentActiveRunHandle Handle, AgentRunCheckpointRecord Checkpoint)>();
+        var cancellations = new AgentActiveRunRegistry.CancellationBatch(_activeRunRegistry);
         using var commands = shellCommands is null ? null : new AgentRunShellCommands.StopBatch(shellCommands);
-        foreach (var session in sessions)
+        ExceptionDispatchInfo? failure = null;
+        await using (var stopped = new AgentPreparedTools.StoppedRuns(_sessionService.PreparedTools, cancellations))
         {
-            AgentActiveRunHandle? activeRun;
-            AgentRunCheckpointRecord? latest;
-            AgentRunCheckpointRecord? checkpoint;
-            using (await _transitionGate.EnterAsync(session.SessionId).ConfigureAwait(false))
+            foreach (var session in sessions)
+                await FinishAsync(StopSessionAsync(session)).ConfigureAwait(false);
+
+            async Task StopSessionAsync(AgentSessionRecord session)
             {
+                using var gate = await _transitionGate.EnterAsync(session.SessionId).ConfigureAwait(false);
                 // Stop also applies between two runs. A dispatcher that promoted
                 // before this write is visible to the subsequent run lookup.
                 var cancelledInputs = _sessionService.Store.CancelPendingInputs(session.SessionId);
-                activeRun = _activeRunRegistry.GetCurrent(session.SessionId);
-                latest = _sessionService.GetLatestCheckpoint(session.SessionId);
-                checkpoint = TrySaveStoppedCheckpoint(
+                var activeRun = _activeRunRegistry.GetCurrent(session.SessionId);
+                var latest = _sessionService.GetLatestCheckpoint(session.SessionId);
+                var checkpoint = TrySaveStoppedCheckpoint(
                     session,
                     latest,
                     activeRun,
-                    session.SessionId == sessionId);
+                    session.SessionId == sessionId,
+                    stopped);
                 // A provider that observes retirement may record Interrupted.
                 // Commit Stop first, then retire only the handle we observed.
                 if (activeRun is not null)
                 {
                     _activeRunRegistry.TryCleanupCurrent(session.SessionId, activeRun.RunId, activeRun.RunRevision);
-                    activeRun.RequestCancellation();
+                    cancellations.Add(activeRun);
+                    if (checkpoint is not null) notifications.Add((session, activeRun, checkpoint));
                 }
-                if (commands is not null)
-                    await commands.MarkStoppingAsync(session.SessionId).ConfigureAwait(false);
                 if (cancelledInputs && checkpoint is null)
                 {
                     _sessionService.PublishCommittedSessionChanged(session.SessionId);
                 }
-            }
-
-            if (checkpoint is not null)
-            {
-                if (activeRun is not null)
-                {
-                    await PublishRunStoppedAsync(session, activeRun, checkpoint).ConfigureAwait(false);
-                }
-            }
-
-            if (session.SessionId == sessionId)
-            {
-                requestedCheckpoint = checkpoint ?? latest;
+                if (session.SessionId == sessionId) requestedCheckpoint = checkpoint ?? latest;
+                if (commands is not null)
+                    await commands.MarkStoppingAsync(session.SessionId).ConfigureAwait(false);
             }
         }
 
         if (commands is not null)
-            await commands.CancelAsync().ConfigureAwait(false);
+            await FinishAsync(commands.CancelAsync()).ConfigureAwait(false);
+        foreach (var (session, handle, checkpoint) in notifications)
+            await FinishAsync(PublishRunStoppedAsync(session, handle, checkpoint)).ConfigureAwait(false);
+        failure?.Throw();
+        cancellations.ThrowIfFailed();
         return requestedCheckpoint ?? _sessionService.GetLatestCheckpoint(sessionId);
-    }
 
-    private IReadOnlyList<AgentSessionRecord> ResolveSessionTree(Guid sessionId)
-    {
-        var rootSession = _sessionService.GetSession(sessionId);
-        if (rootSession is null)
+        // A damaged journal or listener cannot undo a committed stop or
+        // prevent the remaining sessions and claimed tickets from stopping.
+        async Task FinishAsync(Task operation)
         {
-            return [];
-        }
-
-        var sessions = _sessionService.ListSessions();
-        var descendantsByParent = sessions
-            .Where(session => session.ParentSessionId is not null)
-            .GroupBy(session => session.ParentSessionId!.Value)
-            .ToDictionary(group => group.Key, group => group.ToArray());
-        var ordered = new List<AgentSessionRecord> { rootSession };
-        var queue = new Queue<Guid>();
-        queue.Enqueue(rootSession.SessionId);
-        while (queue.Count > 0)
-        {
-            var parentId = queue.Dequeue();
-            if (!descendantsByParent.TryGetValue(parentId, out var children))
+            try { await operation.ConfigureAwait(false); }
+            catch (Exception error) when (!AgentServiceExceptionPolicy.IsFatal(error))
             {
-                continue;
-            }
-
-            foreach (var child in children)
-            {
-                ordered.Add(child);
-                queue.Enqueue(child.SessionId);
+                failure ??= ExceptionDispatchInfo.Capture(error);
             }
         }
-
-        return ordered;
     }
 
     private AgentRunCheckpointRecord? TrySaveStoppedCheckpoint(
         AgentSessionRecord session,
         AgentRunCheckpointRecord? latest,
         AgentActiveRunHandle? activeRun,
-        bool isRequestedSession)
+        bool isRequestedSession,
+        AgentPreparedTools.StoppedRuns stopped)
     {
         var durableRun = _sessionService.GetLatestRun(session.SessionId);
         if (durableRun?.FinishedAtUtc is not null
@@ -184,10 +158,8 @@ public sealed class AgentRunStopCoordinator(
                          && durableRun.Status != Models.AgentDurableRunStatus.AnswerReady
                 ? activeLease
                 : new Sunder.Package.Agent.Models.AgentDurableRunLease(durableRun);
-            var stopped = _sessionService.TryStopRun(lease, summary);
-            if (stopped is not null)
-                _activeRunRegistry.CancelEndedChildren(stopped.EndedChildren);
-            return stopped?.Checkpoint ?? _sessionService.GetLatestCheckpoint(session.SessionId);
+            var transition = _sessionService.TryStopRun(lease, summary, stopped: stopped);
+            return transition?.Checkpoint ?? _sessionService.GetLatestCheckpoint(session.SessionId);
         }
 
         var checkpoint = _sessionService.SaveCheckpoint(

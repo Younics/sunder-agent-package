@@ -70,6 +70,35 @@ public sealed class AgentProviderRetryStateTests
     }
 
     [Fact]
+    public void Schedule_NestedRpcDefaultsCannotAuthorizeAnotherModelRequest()
+    {
+        var state = new AgentProviderRetryState();
+        var nested = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.other-operation", "connection timeout"));
+        Assert.Null(state.TrySchedule(nested, false, default));
+        Assert.Null(state.TrySchedule(new IOException("temporarily unavailable", nested), true, default));
+        Assert.Null(state.TrySchedule(new AggregateException(new TimeoutException(), nested), false, default));
+        var unclassified = new AgentChatProviderException("timeout", "connection", innerException: nested);
+        Assert.Null(state.TrySchedule(unclassified, false, default));
+        // An adapter can normalize a failure before the stream normalizes it again.
+        var mapped = AgentProviderFailureClassifier.Normalize(unclassified);
+        Assert.Equal("rpc.worker.unsafe-dispatch", mapped.ErrorCode);
+        Assert.Null(state.TrySchedule(mapped, false, default));
+        Assert.Null(state.TrySchedule(AgentProviderFailureClassifier.Normalize(mapped), true, default));
+        Assert.Null(state.TrySchedule(new AgentChatProviderException("temporary", "try again", mapped.ErrorCode)
+        { FailureKind = AgentChatProviderFailureKind.Transient }, true, default));
+        var provider = new AgentChatProviderException("temporary", "try again", innerException: nested)
+        { FailureKind = AgentChatProviderFailureKind.Transient };
+        foreach (var code in new[] { "rpc.provider.handler-fault", "rpc.binding.retired" })
+        {
+            var terminal = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, code, "connection timeout"));
+            var wrapped = new AgentChatProviderException("temporary", "try again", innerException: terminal)
+            { FailureKind = AgentChatProviderFailureKind.Transient };
+            Assert.Null(state.TrySchedule(wrapped, false, default));
+        }
+        Assert.Equal(2, state.TrySchedule(AgentProviderFailureClassifier.Normalize(provider), false, default)?.Attempt);
+    }
+
+    [Fact]
     public void Schedule_CancellationAndUnsafeDispatchAlwaysWin()
     {
         var state = new AgentProviderRetryState();
@@ -86,6 +115,19 @@ public sealed class AgentProviderRetryStateTests
         var state = new AgentProviderRetryState();
         Assert.Null(state.TrySchedule(new AgentChatProviderException("Unknown failure", "Check provider settings."), false, default));
         Assert.Null(state.TrySchedule(new HttpRequestException("connection overloaded", null, System.Net.HttpStatusCode.BadRequest), false, default));
+        Assert.Null(state.TrySchedule(new AggregateException(new TimeoutException("timeout"),
+            new HttpRequestException("Rejected", null, System.Net.HttpStatusCode.BadRequest)), true, default));
+        // A context hint would trigger a separate compaction request. A positive
+        // authentication rejection elsewhere in the same failure rules that out.
+        var overflow = new AgentChatProviderException("Context overflow", "Reduce the prompt.")
+        { FailureKind = AgentChatProviderFailureKind.ContextWindowExceeded, StatusCode = 400 };
+        var rejected = new HttpRequestException("Rejected", null, System.Net.HttpStatusCode.Unauthorized);
+        var mixed = new AgentChatProviderException("overloaded", "Retry later.",
+            innerException: new AggregateException(overflow, rejected)) { StatusCode = 503 };
+        var mapped = AgentProviderFailureClassifier.Normalize(mixed);
+        Assert.Equal(AgentChatProviderFailureKind.Authentication, mapped.FailureKind);
+        Assert.Equal(401, mapped.StatusCode);
+        Assert.Equal(AgentChatProviderFailureKind.ContextWindowExceeded, AgentProviderFailureClassifier.Normalize(overflow).FailureKind);
         Assert.Null(state.TrySchedule(new AgentChatProviderException("overloaded", "Retry later.", innerException:
             new HttpRequestException("Rejected", null, System.Net.HttpStatusCode.BadRequest))
         { FailureKind = AgentChatProviderFailureKind.Overloaded }, false, default));
@@ -96,6 +138,58 @@ public sealed class AgentProviderRetryStateTests
         Assert.Null(state.TrySchedule(normalized, false, default));
         Assert.Equal(AgentChatProviderFailureKind.Unknown,
             AgentProviderFailureClassifier.Classify("""{"response":"not an object","error":["connection interrupted"]}"""));
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"message":"rejected"},"output":"connection timeout"}""")]
+    [InlineData("""{"output":"connection timeout","error":""")]
+    [InlineData("""{"error":{"message":"\uD800"},"output":"connection timeout"}""")]
+    [InlineData("""{"error":{"message":"{\"output\":\"connection timeout\"}"}}""")]
+    [InlineData("""{"error":{"code":"invalid_api_key","code":"connection timeout"}}""")]
+    public void Schedule_DiagnosticFallbackCannotRecoverFromEchoedOutput(string payload)
+    {
+        var state = new AgentProviderRetryState();
+        var raw = new InvalidOperationException(payload);
+        var wrapped = new AgentChatProviderException("Provider failed", payload, innerException: raw);
+        Assert.Null(state.TrySchedule(wrapped, false, default));
+        Assert.Null(state.TrySchedule(raw, true, default));
+        Assert.Equal(0, state.RetryCount);
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(413)]
+    [InlineData(422)]
+    public void Schedule_CompatibleHttpStatusSurvivesAdapterWrapping(int status)
+    {
+        var response = new HttpRequestException("Bad request", null, (System.Net.HttpStatusCode)status);
+        var failure = new AgentChatProviderException("Context length exceeded", "Reduce the prompt.",
+            innerException: new InvalidOperationException("Adapter error", response))
+        { FailureKind = AgentChatProviderFailureKind.ContextWindowExceeded };
+        var normalized = AgentProviderFailureClassifier.Normalize(failure);
+        Assert.Equal(status, normalized.StatusCode);
+        Assert.Equal(AgentChatProviderFailureKind.ContextWindowExceeded, normalized.FailureKind);
+        Assert.Null(new AgentProviderRetryState().TrySchedule(normalized, false, default));
+    }
+
+    [Theory]
+    [InlineData(409, AgentChatProviderFailureKind.InvalidRequest)]
+    [InlineData(429, AgentChatProviderFailureKind.RateLimited)]
+    [InlineData(503, AgentChatProviderFailureKind.Overloaded)]
+    public void Schedule_ConflictingStatusDoesNotTriggerCompaction(int status, AgentChatProviderFailureKind expected)
+    {
+        var error = new AgentChatProviderException("Context length exceeded", "Reduce the prompt.")
+        { StatusCode = status, FailureKind = AgentChatProviderFailureKind.ContextWindowExceeded };
+        var mapped = AgentProviderFailureClassifier.Normalize(error);
+        Assert.Equal(expected, mapped.FailureKind);
+        Assert.Equal(expected, AgentProviderFailureClassifier.Normalize(mapped).FailureKind);
+        var raw = new HttpRequestException("Rejected", null, (System.Net.HttpStatusCode)status);
+        Assert.Equal(AgentProviderResilience.IsTransient(raw), AgentProviderResilience.IsTransient(mapped));
+        var wrapped = new AgentChatProviderException(error.Message, error.Content, innerException: raw)
+        { FailureKind = AgentChatProviderFailureKind.ContextWindowExceeded };
+        var fromHttp = AgentProviderFailureClassifier.Normalize(wrapped);
+        Assert.Equal(status, fromHttp.StatusCode);
+        Assert.Equal(expected, fromHttp.FailureKind);
     }
 
     [Theory]
@@ -110,6 +204,7 @@ public sealed class AgentProviderRetryStateTests
     [Theory]
     [InlineData("Our servers are currently overloaded. Please try again later.", null, AgentChatProviderFailureKind.Overloaded)]
     [InlineData("server_error", 400, AgentChatProviderFailureKind.InvalidRequest)]
+    [InlineData("rate limit", 400, AgentChatProviderFailureKind.InvalidRequest)]
     [InlineData("insufficient_quota", 429, AgentChatProviderFailureKind.QuotaExceeded)]
     [InlineData("error", 503, AgentChatProviderFailureKind.Overloaded)]
     public void Classification_PreservesPositiveTerminalEvidence(string text, int? status, AgentChatProviderFailureKind expected)

@@ -74,7 +74,7 @@ public sealed partial class BuilderSourceMigrationTests
         AssertResponseBounds(assembly);
         state.FailNextResponseContentRegistration(new IOException("private-content-store-failure"));
         var contentFailure = await Assert.ThrowsAsync<SunderRpcException>(() => Invoke(gateway, "InspectAsync", entry, CancellationToken.None));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, contentFailure.Error.Kind);
+        Assert.True(contentFailure.IsHandlerFailure);
         Assert.DoesNotContain("private-content-store-failure", contentFailure.Message, StringComparison.Ordinal);
         using (var cancelled = new CancellationTokenSource())
         {

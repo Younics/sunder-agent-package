@@ -28,20 +28,31 @@ using Sunder.Sdk.Services;
 - Imported role/action grants are explicit. Replayable content watches may opt into
   `CompleteOnResponseContentRetirement`; other failures remain failures.
 
+`WorkspaceExecutionResolver.ResolveAsync` v1 returns a complete snapshot with an
+exact execution-target reference. A missing workspace, disabled binding, unready
+target or absent path fails the call. Keep the selected binding and surface the
+failure; never substitute a same-name provider. A later independent lookup may
+succeed. The reference alone grants no permission to invoke a target.
+
+`ChildRunExecutor.RunChildAsync` represents an expected admission denial with
+`Status = Failed`, `SessionId = Guid.Empty` and a diagnostic. Do not submit the
+request again or execute it inline. A handler failure is a failed call and gives
+no guarantee about side effects.
+
 See the [quickstart](extension-quickstart.md), [contract catalog](extension-points.md)
 and [Core service guide](https://github.com/Younics/sunder-core/blob/main/docs/package-development/ORDINARY-SERVICES.md).
 
 ## Imported C# Name Map
 
-Imported canonical interfaces use
-`Sunder.Generated.Packages.<Authority>_Services.<ContractSymbol>.<Interface>`.
-The reviewed Agent locks select ultimate authority `younics.ai.agent`, encoded
-as `Younics_Ai_Agent`; every scope below therefore starts with
-`Sunder.Generated.Packages.Younics_Ai_Agent_Services.`. The contract symbol is
-`C` followed by its dot-separated segments with Pascal initials and underscores.
-File-local aliases keep provider attributes, method signatures and explicit
-`DescribeAsync` implementations readable.
+Use the alias supplied by the generated provider example. If two packages
+use the same short name, give each a distinct local alias. For projects that
+use an interface in several files, a project-wide alias in `GlobalUsings.cs`
+also works. Agent's canonical imports start with
+`Sunder.Generated.Packages.Younics_Ai_Agent_Services.` and end with the
+contract symbol and interface below.
 
+<!-- Regenerate from the reviewed inventory: python3 -B scripts/test/verify-current-contracts.py --source-only --write-name-map -->
+<!-- public-services -->
 | Interface / usual local alias | Contract id | Contract symbol |
 | --- | --- | --- |
 | `IBehaviorLoopService` | `younics.ai.agent.behavior.loop` | `CYounics_Ai_Agent_Behavior_Loop` |
@@ -64,6 +75,7 @@ File-local aliases keep provider attributes, method signatures and explicit
 | `IToolSourceService` | `younics.ai.agent.tool.source` | `CYounics_Ai_Agent_Tool_Source` |
 | `IWorkspaceEditorService` | `younics.ai.agent.workspace.editor` | `CYounics_Ai_Agent_Workspace_Editor` |
 | `IWorkspaceExecutionResolverService` | `younics.ai.agent.workspace.execution.resolver` | `CYounics_Ai_Agent_Workspace_Execution_Resolver` |
+<!-- /public-services -->
 
 Imported `IPackageApi` always lives under the corresponding contract scope, even
 for a one-service contract. Provider-key aliases remain stable. Agent's owned and

@@ -45,10 +45,7 @@ public sealed partial class AgentLocalStore
         cancellationToken.ThrowIfCancellationRequested();
         var workspaceSessionRecords = selectedWorkspace is null
             ? []
-            : ListChatSessionsForWorkspace(
-                connection,
-                transaction,
-                selectedWorkspace.WorkspaceId);
+            : ListSessionsForWorkspace(connection, selectedWorkspace.WorkspaceId, transaction);
         var rootSessions = workspaceSessionRecords
             .Where(static session => session.ParentSessionId is null)
             .ToArray();
@@ -97,7 +94,7 @@ public sealed partial class AgentLocalStore
                     connection,
                     transaction,
                     selectedSession.Session.SessionId),
-                ListChatPendingPermissionRequests(
+                ListPendingPermissionRequestsForSessionTree(
                         connection,
                         transaction,
                         selectedSession.Session.SessionId)
@@ -194,18 +191,6 @@ public sealed partial class AgentLocalStore
         return workspaces;
     }
 
-    private static IReadOnlyList<AgentSessionRecord> ListChatSessionsForWorkspace(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
-        string workspaceId)
-    {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT SessionId, Title, State, CreatedAtUtc, UpdatedAtUtc, ParentSessionId, RootSessionId, ParentRunId, ParentRunRevision, ParentToolCallId, TaskId, ProfileId, BehaviorLoopId, AgentKind, WorkspaceId FROM AgentSessions WHERE WorkspaceId = $workspaceId ORDER BY UpdatedAtUtc DESC;";
-        command.Parameters.AddWithValue("$workspaceId", workspaceId);
-        return ReadSessions(command);
-    }
-
     private static IReadOnlyList<AgentTurnRecord> ListChatRecentTurns(
         SqliteConnection connection,
         SqliteTransaction transaction,
@@ -229,39 +214,6 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$global", Guid.Empty.ToString());
         var value = command.ExecuteScalar();
         return new AgentSessionPermissionState(sessionId, value is null || Convert.ToInt64(value) == 1);
-    }
-
-    private static IReadOnlyList<AgentPendingPermissionRequestRecord> ListChatPendingPermissionRequests(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
-        Guid sessionId)
-    {
-        var rootSessionId = sessionId;
-        using (var rootCommand = connection.CreateCommand())
-        {
-            rootCommand.Transaction = transaction;
-            rootCommand.CommandText = "SELECT RootSessionId FROM AgentSessions WHERE SessionId = $sessionId;";
-            rootCommand.Parameters.AddWithValue("$sessionId", sessionId.ToString());
-            var value = rootCommand.ExecuteScalar();
-            if (value is string text && Guid.TryParse(text, out var parsed))
-            {
-                rootSessionId = parsed;
-            }
-        }
-
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = $"SELECT {PendingPermissionColumns} FROM AgentPendingPermissionRequests WHERE Status IN ('Pending', 'Claimed') AND (SessionId = $sessionId OR RootSessionId = $rootSessionId OR ParentSessionId = $sessionId) ORDER BY CreatedAtUtc DESC;";
-        command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
-        command.Parameters.AddWithValue("$rootSessionId", rootSessionId.ToString());
-        using var reader = command.ExecuteReader();
-        var requests = new List<AgentPendingPermissionRequestRecord>();
-        while (reader.Read())
-        {
-            requests.Add(ReadPendingPermissionRequest(reader));
-        }
-
-        return requests;
     }
 
     private static AgentSessionRecord? ResolveSelectedRootSession(

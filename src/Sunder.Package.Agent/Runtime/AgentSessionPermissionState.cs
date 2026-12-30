@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// </remarks>
 /// <param name="SessionId">The requested session, or <see cref="Guid.Empty"/> for the Agent-wide default.</param>
 /// <param name="IsUnrestrictedModeEnabled">Whether ask-by-default permission boundaries are bypassed for this session, subject to hard denials and host security checks.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentSessionPermissionState(
     Guid SessionId,
     bool IsUnrestrictedModeEnabled);

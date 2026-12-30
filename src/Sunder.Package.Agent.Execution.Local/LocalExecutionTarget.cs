@@ -8,13 +8,9 @@ using Sunder.Sdk.Services;
 namespace Sunder.Package.Agent.Execution.Local;
 
 [SunderServiceProvider(typeof(IExecutionTargetService), ProviderId = "local.execution.target")]
-#if SUNDER_AGENT_LIVE_COMMANDS
 [SunderServiceProvider(typeof(Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService), ProviderId = "local.execution.target.commands")]
-#endif
 public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDisposable, IAsyncDisposable, Sunder.Sdk.Worker.ISunderWorkerSettingsSchemaProvider
-#if SUNDER_AGENT_LIVE_COMMANDS
     , Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService
-#endif
 {
     private readonly LocalExecutionWorkspaceConfigService _configService;
     private readonly IPackageContext _packageContext;
@@ -55,10 +51,8 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         Facets =
         [
             AgentExecutionFacetIds.ProcessExecution,
-#if SUNDER_AGENT_LIVE_COMMANDS
             AgentExecutionFacetIds.LiveCommands,
             AgentExecutionFacetIds.LoopbackServer,
-#endif
             AgentExecutionFacetIds.ResourceResolution,
             AgentExecutionFacetIds.ResourceAuthority,
             AgentExecutionFacetIds.ExecutionScope,
@@ -136,7 +130,7 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
         {
             if (!string.IsNullOrWhiteSpace(path) && !path.Contains('\0'))
                 return LocalResourceResolver.ResolveFileResource(
-                    config, path, allowOutsideConfiguredScope: true, context, _resourceReferences);
+                    config, path, allowOutsideConfiguredScope: true, context, _resourceReferences, cancellationToken);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException
             or ArgumentException { ParamName: "path" })
@@ -197,16 +191,13 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     internal Guid ReserveCommand(AgentExecutionTargetContext context, AgentShellCommandRequest request)
         => CommandJobs.Reserve(CommandJobScope.From(context), async (output, stop) =>
         {
-#if SUNDER_AGENT_LIVE_COMMANDS
             if (LoopbackServerCommand.Parse(request.Command, request.WorkingDirectory) is { } server)
                 return await ServeAsync(context, server, request.TimeoutSeconds, output, stop).ConfigureAwait(false);
-#endif
             using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, stop).ConfigureAwait(false);
             var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
             return await _shellExecutor.ExecuteShellAsync(config, context, request, stop, output).ConfigureAwait(false);
         });
 
-#if SUNDER_AGENT_LIVE_COMMANDS
     private async ValueTask<AgentShellCommandResult> ServeAsync(AgentExecutionTargetContext context,
         LoopbackServerCommand server, long? timeout, CommandOutputWindow output, CancellationToken stop)
     {
@@ -226,7 +217,6 @@ public sealed partial class LocalExecutionTarget : IExecutionTargetService, IDis
     public ValueTask<AgentCommandPage> ReadCommandAsync(CYounics_Ai_Agent_Execution_Commands_ExecutionCommandsReadCommandRequest request, CancellationToken token = default)
         => CommandJobs.ReadTicketAsync(request, token);
     public ValueTask CancelCommandAsync(AgentCommandTicket ticket, CancellationToken token = default) => CommandJobs.CancelTicketAsync(ticket, token);
-#endif
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,

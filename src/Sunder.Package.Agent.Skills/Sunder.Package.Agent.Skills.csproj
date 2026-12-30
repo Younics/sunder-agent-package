@@ -1,19 +1,17 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.skills</SunderPackageFamilyId>
     <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
-    <DefineConstants>$(DefineConstants);SUNDER_SKILLS_WORKER;SUNDER_SKILLS_APP</DefineConstants>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
 
   <ItemGroup>
+    <Compile Include="$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="CommunityToolkit.Mvvm" />

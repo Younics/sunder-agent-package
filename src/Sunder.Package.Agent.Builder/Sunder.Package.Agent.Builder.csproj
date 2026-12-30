@@ -1,15 +1,13 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.sunder.package.maker</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
   </PropertyGroup>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Sunder.Agent.Worker.props" />
-
   <ItemGroup>
+    <Reference Include="Sunder.Package.Format" HintPath="$(SunderPackageFormatAssembly)" Private="true" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
@@ -17,7 +15,13 @@
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />
 
+  <!-- Required by the generated JavaScript interop for Browser animation frames. -->
+  <PropertyGroup Condition="'$(SunderPackageCompilationRole)' == 'app'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
   <ItemGroup>
+    <Compile Include="..\Sunder.Package.Agent.Shared\PackageViews\ViewPolling.cs" Link="PackageViews\ViewPolling.cs" />
     <SunderBrowserRpcMethod Include="younics.sunder.package.maker.runtime:builder-runtime:paired-projects" />
     <SunderBrowserRpcMethod Include="younics.sunder.package.maker.runtime:builder-runtime:request-build" />
   </ItemGroup>
@@ -34,6 +38,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\HostLinkResolution.cs" Link="HostLinkResolution.cs" />
     <Compile Include="..\Sunder.Package.Agent\Models\Tools\AgentToolResultErrorCodes.cs" Link="Domain\AgentToolResultErrorCodes.cs" />
     <Compile Remove="..\Sunder.Package.Agent.Shared\Presentation\CapabilitySelectionState.cs;..\Sunder.Package.Agent.Shared\Presentation\ModelBindingEditorState.cs;..\Sunder.Package.Agent.Shared\Presentation\ProviderModelLoader.cs;..\Sunder.Package.Agent.Shared\Presentation\AgentToolPresentationMarkdown.cs" />
   </ItemGroup>

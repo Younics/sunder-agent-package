@@ -73,6 +73,35 @@ public sealed class BuilderLocalNuGetTests
     }
 
     [Theory]
+    [InlineData(null, false)]
+    [InlineData("$(WorkerVersion)", false)]
+    [InlineData("1.1.1", false)]
+    [InlineData("1.1.0", true)]
+    public async Task MinimalTemplateUsesOnlyTheRetainedSdkWorkerPin(string? pin, bool accepted)
+    {
+        using var fixture = new Fixture();
+        fixture.CreateFeed();
+        fixture.WritePackage("Sunder.Package.Templates", buildSdkVersion: "1.1.0", implicitWorker: true);
+        fixture.WritePackage("Sunder.Package.Build", workerPin: pin);
+        var original = File.ReadAllBytes(fixture.Archive("Sunder.Package.Templates"));
+        if (accepted)
+        {
+            var retained = await BuilderLocalNuGet.LoadOptionsAsync(fixture.Options,
+                new Dictionary<string, string> { ["Sunder.Package.Templates"] = "1.1.0" },
+                isUnpublished: (_, _, _) => Task.FromResult(true));
+            var feed = Path.Combine(Path.GetDirectoryName(retained.NuGetConfigPath!)!, "feed");
+            Assert.Equal(new[] { "Sunder.Package.Build", "Sunder.Package.Templates", "Sunder.Sdk", "Sunder.Sdk.Worker" }
+                .Select(id => id + ".1.1.0.nupkg"), Directory.EnumerateFiles(feed).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => fixture.SelectAsync());
+            Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Snapshots));
+        }
+        Assert.Equal(original, File.ReadAllBytes(fixture.Archive("Sunder.Package.Templates")));
+    }
+
+    [Theory]
     [InlineData("1.1.0", "1.0.0", true)]
     [InlineData("1.1.1", "1.0.0", false)]
     [InlineData("1.1.0", "2.0.0", false)]
@@ -588,7 +617,7 @@ public sealed class BuilderLocalNuGetTests
             });
         }
         internal void WritePackage(string id, string? failure = null, string marker = "original", int paddingBytes = 0, string? dependencyVersion = null,
-            string? buildSdkVersion = null, string? templateMinimum = null)
+            string? buildSdkVersion = null, string? templateMinimum = null, bool implicitWorker = false, string? workerPin = null)
         {
             using var output = File.Create(Archive(id)); using var zip = new ZipArchive(output, ZipArchiveMode.Create);
             void Add(string path, string text = "artifact")
@@ -616,6 +645,11 @@ public sealed class BuilderLocalNuGetTests
                 Add("buildTransitive/Sunder.Toolchains.props");
                 foreach (var name in new[] { "Sunder.Package.Build", "Sunder.Package.Format", "Sunder.Sdk", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" }) Add("tasks/net11.0/" + name + ".dll");
                 Add("analyzers/dotnet/cs/Sunder.Package.Build.Editor.dll");
+                if (workerPin is not null)
+                {
+                    Add("Sdk/Sdk.props", $"<Project><PropertyGroup><_SunderDefaultWorkerVersion>{workerPin}</_SunderDefaultWorkerVersion></PropertyGroup></Project>");
+                    Add("Sdk/Sdk.targets", "<Project />");
+                }
             }
             else
             {
@@ -623,7 +657,7 @@ public sealed class BuilderLocalNuGetTests
                 Add(root + ".template.config/template.json", JsonSerializer.Serialize(new { identity = "Sunder.Package", shortName = "sunder-package", symbols = new { } }));
                 string Reference(string package) => $"<PackageReference Include=\"{package}\" Version=\"{templateMinimum ?? "[" + (failure == "template-dependency" ? "99.0.0" : Versions.GetValueOrDefault(package, "1.1.0")) + "]"}\" />";
                 var sdk = buildSdkVersion is null ? "" : $" Sdk=\"Sunder.Package.Build/{buildSdkVersion}\"";
-                Add(project + "Sunder.Package.Template.csproj", "<Project" + sdk + "><PropertyGroup><TargetFramework>" + (failure == "template-framework" ? "net9.0" : "net11.0") + "</TargetFramework></PropertyGroup><ItemGroup>" + Reference("Sunder.Sdk.Worker") + (buildSdkVersion is null ? Reference("Sunder.Package.Build") : "") + "</ItemGroup></Project>");
+                Add(project + "Sunder.Package.Template.csproj", "<Project" + sdk + "><PropertyGroup><TargetFramework>" + (failure == "template-framework" ? "net9.0" : "net11.0") + "</TargetFramework></PropertyGroup><ItemGroup>" + (implicitWorker ? "" : Reference("Sunder.Sdk.Worker")) + (buildSdkVersion is null ? Reference("Sunder.Package.Build") : "") + "</ItemGroup></Project>");
                 Add(project + "Views/Avalonia.PackageReferences.props", "<Project><ItemGroup>" + Reference("Sunder.Sdk.Avalonia") + "</ItemGroup></Project>");
                 Add(project + "Stacks/Stacks.PackageReferences.props", "<Project><ItemGroup>" + Reference("Sunder.Sdk.Stacks") + "</ItemGroup></Project>");
             }
@@ -691,19 +725,8 @@ public sealed class BuilderLocalNuGetTests
                 && !request.Arguments.Any(argument => argument.StartsWith("-t:", StringComparison.Ordinal)))
             {
                 var root = Path.Combine(Property("SunderPackageComposedOutputRoot"), "sunder-dev");
-                var rid = BuilderToolchainPlatform.Current.DotnetRid;
-                Directory.CreateDirectory(Path.Combine(root, "manifest")); Directory.CreateDirectory(Path.Combine(root, "payload/runtime", rid));
-                await File.WriteAllTextAsync(Path.Combine(root, "payload/runtime", rid, "worker.js"), "worker", cancellationToken);
-                await File.WriteAllTextAsync(Path.Combine(root, "manifest/sunder-package.json"), JsonSerializer.Serialize(new
-                {
-                    archiveFormatVersion = 1, manifestVersion = 1, id = "sample.local", version = "1.0.0",
-                    targets = new[] { new { role = "runtime", rid, kind = "worker", entryPoint = "worker.js", targetFramework = "net11.0" } },
-                }), cancellationToken);
-                var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != "content-index.json").Select(path => new
-                {
-                    path = Path.GetRelativePath(root, path).Replace('\\', '/'), size = new FileInfo(path).Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
-                });
-                await File.WriteAllTextAsync(Path.Combine(root, "manifest/content-index.json"), JsonSerializer.Serialize(new { schemaVersion = 1, files }), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                await BuilderTestDevelopmentOutput.WritePackageAsync(root, "sample.local", "net11.0");
                 return new(0, "", "");
             }
             throw new InvalidOperationException("Captured process boundary; fixture does not launch build tools.");

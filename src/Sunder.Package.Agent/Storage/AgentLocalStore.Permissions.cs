@@ -294,13 +294,22 @@ public sealed partial class AgentLocalStore
         using var connection = CreateConnection();
         connection.Open();
 
-        var session = GetSession(sessionId);
-        var rootSessionId = session?.RootSessionId ?? sessionId;
+        return ListPendingPermissionRequestsForSessionTree(connection, null, sessionId);
+    }
 
+    private static IReadOnlyList<AgentPendingPermissionRequestRecord> ListPendingPermissionRequestsForSessionTree(
+        SqliteConnection connection, SqliteTransaction? transaction, Guid sessionId)
+    {
         using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {PendingPermissionColumns} FROM AgentPendingPermissionRequests WHERE Status IN ('Pending', 'Claimed') AND (SessionId = $sessionId OR RootSessionId = $rootSessionId OR ParentSessionId = $sessionId) ORDER BY CreatedAtUtc DESC;";
+        command.Transaction = transaction;
+        command.CommandText = $"""
+            {SessionTreeSql}
+            SELECT {PendingPermissionColumns} FROM AgentPendingPermissionRequests
+            WHERE Status IN ('Pending', 'Claimed') AND SessionId IN (SELECT SessionId FROM SessionTree)
+            ORDER BY CreatedAtUtc DESC;
+            """;
         command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
-        command.Parameters.AddWithValue("$rootSessionId", rootSessionId.ToString());
+        command.Parameters.AddWithValue("$includeParents", true);
 
         using var reader = command.ExecuteReader();
         var requests = new List<AgentPendingPermissionRequestRecord>();

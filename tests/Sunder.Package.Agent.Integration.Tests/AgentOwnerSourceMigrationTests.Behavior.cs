@@ -142,7 +142,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
         Assert.Throws<AgentAttachmentTransferOperationException>(() => transfers.BeginAdoption([handle]));
         state.FailNextResponseContentRegistration(new IOException("private content registration failure"));
         var error = await Assert.ThrowsAsync<SunderRpcException>(() => app.Download(metadata, default));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+        Assert.True(error.IsHandlerFailure);
         Assert.DoesNotContain("private content", error.Message, StringComparison.Ordinal);
     }
 
@@ -201,10 +201,11 @@ public sealed partial class AgentOwnerSourceMigrationTests
         var longError = await Assert.ThrowsAsync<SunderRpcException>(() => app.Invoke("profile-command",
             new AgentProfileCommand(AgentProfileCommandKind.Save, ProfileId: new string('x', 3000))));
         Assert.Equal("agent.owner.operation-failed", longError.Error.Code);
-        Assert.Equal(2048, longError.Error.Message.Length);
+        Assert.Equal(512, longError.Error.Message.Length);
+        Assert.EndsWith(" [truncated]", longError.Error.Message, StringComparison.Ordinal);
         probe.Failure = new IOException("private owner failure");
         var unexpected = await Assert.ThrowsAsync<SunderRpcException>(() => app.Invoke("dashboard", new AgentDashboardRequest()));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, unexpected.Error.Kind);
+        Assert.True(unexpected.IsHandlerFailure);
         Assert.DoesNotContain("private owner", unexpected.Message, StringComparison.Ordinal);
         probe.Failure = null;
         probe.OverrideProfile = new(0, 1, 1, 1, false);

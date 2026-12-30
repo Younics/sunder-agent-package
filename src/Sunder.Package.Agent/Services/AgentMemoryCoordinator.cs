@@ -5,7 +5,6 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -259,8 +258,7 @@ public sealed class AgentMemoryCoordinator(
                         AgentPromptContextHostPolicy.Normalize(block, required)));
                 }
             }
-            catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-                && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
             {
                 if (required)
                 {
@@ -313,8 +311,7 @@ public sealed class AgentMemoryCoordinator(
         {
             await sinks[0].Service.AcknowledgeAsync(receipt, cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException ex) when (!cancellationToken.IsCancellationRequested
-            && ex.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException ex) when (AgentProviderAvailability.IsUnavailable(ex, cancellationToken))
         {
             throw new InvalidOperationException(
                 $"Required scoped instruction acknowledgment is unavailable: {AgentPromptContextHostPolicy.BoundMessage(ex.Message)}",

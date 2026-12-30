@@ -155,12 +155,16 @@ public sealed class AgentRpcStreamingBridgeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Streams_PreserveNestedTerminalFailureBeforeTransientWrapper(bool providerStream)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Streams_PreserveNestedTerminalFailureBeforeTransientWrapper(bool providerStream, bool codeOnly)
     {
-        var terminal = new AgentChatProviderException("Quota exhausted", "Check billing.", "insufficient_quota")
-        { FailureKind = AgentChatProviderFailureKind.QuotaExceeded, StatusCode = 429 };
+        var terminal = codeOnly
+            ? new AgentChatProviderException("Connection timeout during setup.", "Check configuration.", "gemini-client-init")
+            : new AgentChatProviderException("Quota exhausted", "Check billing.", "insufficient_quota")
+            { FailureKind = AgentChatProviderFailureKind.QuotaExceeded, StatusCode = 429 };
         var failure = new AgentChatProviderException("Servers overloaded", "Retry later.", "server_error", terminal)
         { FailureKind = AgentChatProviderFailureKind.Overloaded, StatusCode = 503 };
         var chat = new SequenceChatClient([], failure);
@@ -181,8 +185,9 @@ public sealed class AgentRpcStreamingBridgeTests
             await foreach (var item in control.StreamChatAsync(invocationId, ChatRequest(), null)) events.Add(item);
             error = Assert.IsType<AgentChatErrorEvent>(Assert.Single(events));
         }
-        Assert.Equal(AgentChatProviderFailureKind.QuotaExceeded, error.ErrorFailureKind);
-        Assert.Equal(429, error.StatusCode);
+        Assert.Equal(codeOnly ? AgentChatProviderFailureKind.InvalidRequest : AgentChatProviderFailureKind.QuotaExceeded, error.ErrorFailureKind);
+        Assert.Equal(terminal.ErrorCode, error.ErrorCode);
+        Assert.Equal(terminal.StatusCode, error.StatusCode);
         Assert.Null(new AgentProviderRetryState().TrySchedule(AgentChatFailureProjection.CreateProviderException(error), false, default));
     }
 
@@ -219,12 +224,14 @@ public sealed class AgentRpcStreamingBridgeTests
     }
 
     [Theory]
-    [InlineData(AgentChatProviderFailureKind.ContextWindowExceeded)]
-    [InlineData(AgentChatProviderFailureKind.Overloaded)]
-    public async Task RunControlStream_PreservesUpdatesThenMapsOneProviderError(AgentChatProviderFailureKind kind)
+    [InlineData(AgentChatProviderFailureKind.ContextWindowExceeded, 400, AgentChatProviderFailureKind.ContextWindowExceeded)]
+    [InlineData(AgentChatProviderFailureKind.ContextWindowExceeded, 503, AgentChatProviderFailureKind.Overloaded)]
+    [InlineData(AgentChatProviderFailureKind.Overloaded, 503, AgentChatProviderFailureKind.Overloaded)]
+    public async Task RunControlStream_PreservesUpdatesThenMapsOneProviderError(
+        AgentChatProviderFailureKind kind, int status, AgentChatProviderFailureKind expected)
     {
         var failure = new AgentChatProviderException("provider failed", "safe failure", "expected-provider-error")
-        { FailureKind = kind, StatusCode = 503, RetryAfterMilliseconds = 12_000 };
+        { FailureKind = kind, StatusCode = status, RetryAfterMilliseconds = 12_000 };
         var chat = new SequenceChatClient([Update(new TextContent("before failure"))], failure,
             new InvalidOperationException("cleanup must not replace provider failure"));
         await using var catalog = new RegressionTestExtensionCatalog();
@@ -238,8 +245,8 @@ public sealed class AgentRpcStreamingBridgeTests
         Assert.IsType<AgentChatUpdateEvent>(events[0]);
         var error = Assert.IsType<AgentChatErrorEvent>(events[1]);
         Assert.Equal("expected-provider-error", error.ErrorCode);
-        Assert.Equal(kind, error.ErrorFailureKind);
-        Assert.Equal(503, error.StatusCode);
+        Assert.Equal(expected, error.ErrorFailureKind);
+        Assert.Equal(status, error.StatusCode);
         Assert.Equal(12_000, error.RetryAfterMilliseconds);
     }
 

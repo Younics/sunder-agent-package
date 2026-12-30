@@ -1,10 +1,8 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
   <PropertyGroup>
     <Version>0.3.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.tools.browser</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
-  <Import Project="..\..\Sunder.Agent.Worker.props" />
   <ItemGroup>
     <SunderBrowserRpcMethod Include="younics.ai.agent.tools.browser.surface:browser-surface:observe-tabs" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.tools.browser.surface:browser-surface:stop-action" />

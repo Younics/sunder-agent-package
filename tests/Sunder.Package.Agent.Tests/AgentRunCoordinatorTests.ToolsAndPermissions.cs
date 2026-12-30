@@ -662,6 +662,65 @@ public sealed partial class AgentRunCoordinatorTests
                     && item.ErrorCode == "permission-denied");
     }
 
+    [Theory]
+    [InlineData("issuance")]
+    [InlineData("revalidation")]
+    [InlineData("preflight")]
+    public async Task PermissionPlanning_AbortedBeforeDispatchReleasesAuthorityOnce(string stage)
+    {
+        const string toolId = "interrupted_permission_tool";
+        using var cancellation = new CancellationTokenSource();
+        var events = new RecordingPackageEventLogger();
+        using var runtime = AgentTestRuntime.CreateWithLogging(new ScriptedProvider((_, index) =>
+            index == 1 ? ToolRequest("call-1", toolId, "{}") : throw new Xunit.Sdk.XunitException("Unexpected resend.")), events);
+        var source = new PreflightPermissionedToolSource(toolId, deferInPreflight: false)
+        {
+            BeforePermissionReturn = stage == "issuance" ? cancellation.Cancel : null,
+            FailPreflight = true,
+        };
+        var target = new ReleasingResourceAuthorityExecutionTarget
+        {
+            OnRevalidation = stage == "revalidation" ? cancellation.Cancel : null,
+            FailRelease = stage != "preflight",
+        };
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, source);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.PermissionSurfaces, source);
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ExecutionTargets, target, "test.execution.target.package");
+        var session = await runtime.CreateSessionAsync(toolId);
+        runtime.WorkspaceService.SavePrimaryExecutionBinding(runtime.CurrentWorkspaceId, target.Descriptor.TargetId);
+        if (stage == "revalidation")
+        {
+            var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                runtime.ToolService.BuildPermissionRequestAsync(toolId, "{}", session, runtime.CurrentProfileId,
+                    runtime.WorkspaceService.GetWorkspace(runtime.CurrentWorkspaceId), Guid.NewGuid(), 1,
+                    Guid.NewGuid(), "call-1", cancellation.Token));
+            Assert.Equal(cancellation.Token, canceled.CancellationToken);
+        }
+        else
+        {
+            runtime.PermissionService.SetSessionUnrestrictedMode(session, isEnabled: true);
+            var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
+                session, runtime.CurrentProfileId, "Check the tool.", runtime.CurrentWorkspaceId, cancellation.Token);
+            Assert.Equal(stage == "issuance" ? AgentRunStatus.Interrupted : AgentRunStatus.Failed, checkpoint.Status);
+            var execution = Assert.Single(runtime.Store.ListToolExecutions(session));
+            Assert.Null(execution.StartedAtUtc);
+            Assert.Null(runtime.ToolService.GetPreparedInvocation(execution.ExecutionId));
+            Assert.Null(runtime.ToolService.GetPreparedResourceCapabilities(execution.ExecutionId));
+        }
+        Assert.Equal(stage == "preflight" ? 1 : 0, source.PreflightCount);
+        Assert.Equal(0, source.ExecutionCount);
+        Assert.Equal(["test-transient-outside-authority"], target.ReleasedCapabilities);
+        var warnings = events.Events.Where(e => e.EventName == "tool.authority.release_failed");
+        if (stage != "preflight")
+        {
+            var warning = Assert.Single(warnings);
+            Assert.Equal("test.execution.target.package", warning.Attributes["package.id"]);
+            Assert.Null(warning.Exception);
+            Assert.DoesNotContain("test-transient-outside-authority", warning.Message);
+        }
+        else Assert.Empty(warnings);
+    }
+
     [Fact]
     public async Task PendingPermissionPersistenceFailure_ReleasesPreparedResourceAuthority()
     {
@@ -946,11 +1005,15 @@ public sealed partial class AgentRunCoordinatorTests
                 2 => AssertAndComplete(request, toolId, "call-1"),
                 _ => throw new Xunit.Sdk.XunitException($"Unexpected provider request {requestIndex}."),
             });
-        using var runtime = AgentTestRuntime.Create(provider);
+        var events = new RecordingPackageEventLogger();
+        using var runtime = AgentTestRuntime.CreateWithLogging(provider, events);
         var source = new PreflightPermissionedToolSource(toolId, deferInPreflight: false);
+        var target = new ReleasingResourceAuthorityExecutionTarget { FailRelease = true };
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ExecutionTargets, target, "test.execution.target.package");
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, source);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.PermissionSurfaces, source);
         var sessionId = await runtime.CreateSessionAsync(toolId);
+        runtime.WorkspaceService.SavePrimaryExecutionBinding(runtime.CurrentWorkspaceId, target.Descriptor.TargetId);
         runtime.PermissionService.SetSessionUnrestrictedMode(sessionId, isEnabled: true);
 
         var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
@@ -964,13 +1027,18 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(1, source.ExecutionCount);
         Assert.True(source.PreflightAllowedOutsideConfiguredScope);
         Assert.True(source.ExecutionAllowedOutsideConfiguredScope);
+        Assert.Equal(["test-transient-outside-authority"], target.ReleasedCapabilities);
+        Assert.Single(events.Events, e => e.EventName == "tool.authority.release_failed");
         var execution = Assert.Single(runtime.Store.ListToolExecutions(sessionId));
+        Assert.Null(runtime.ToolService.GetPreparedResourceCapabilities(execution.ExecutionId));
         Assert.Equal(AgentToolExecutionStatus.Completed, execution.Status);
         Assert.NotNull(execution.StartedAtUtc);
     }
 
-    [Fact]
-    public async Task ConfiguredScopeApproval_PropagatesResourceReferencesToPreflightAndExecution()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfiguredScopeApproval_PropagatesResourceReferencesToPreflightAndExecution(bool ask)
     {
         const string toolId = "configured_scope_approved_tool";
         const string resourceReference = "configured-resource-lease";
@@ -987,10 +1055,13 @@ public sealed partial class AgentRunCoordinatorTests
             deferInPreflight: false,
             boundaryId: AgentPermissionBoundaryIds.ConfiguredScope,
             resourceReferences: [resourceReference]);
+        var target = new ReleasingResourceAuthorityExecutionTarget();
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ExecutionTargets, target, "test.execution.target.package");
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, source);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.PermissionSurfaces, source);
         var sessionId = await runtime.CreateSessionAsync(toolId);
-        runtime.PermissionService.SetSessionUnrestrictedMode(sessionId, isEnabled: true);
+        runtime.WorkspaceService.SavePrimaryExecutionBinding(runtime.CurrentWorkspaceId, target.Descriptor.TargetId);
+        if (!ask) runtime.PermissionService.SetSessionUnrestrictedMode(sessionId, isEnabled: true);
 
         var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
             sessionId,
@@ -998,15 +1069,39 @@ public sealed partial class AgentRunCoordinatorTests
             "Run the configured-scope tool.",
             runtime.CurrentWorkspaceId);
 
+        if (ask)
+        {
+            Assert.Equal(AgentRunStatus.WaitingForApproval, checkpoint.Status);
+            Assert.Empty(target.ReleasedCapabilities);
+            var pending = Assert.Single(runtime.PermissionService.ListPendingRequests(sessionId));
+            checkpoint = Assert.IsType<AgentRunCheckpointRecord>(
+                await runtime.RunCoordinator.ApprovePendingPermissionAsync(sessionId, pending.RequestId));
+        }
         Assert.Equal(AgentRunStatus.Completed, checkpoint.Status);
         Assert.Equal([resourceReference], source.PreflightApprovedResourceReferences);
         Assert.Equal([resourceReference], source.ExecutionApprovedResourceReferences);
+        Assert.Equal(["test-directory-lease"], source.PreflightApprovedResourceCapabilities);
+        Assert.Equal(["test-directory-lease"], source.ExecutionApprovedResourceCapabilities);
+        Assert.Equal(["test-directory-lease"], target.ReleasedCapabilities);
         Assert.False(source.PreflightAllowedOutsideConfiguredScope);
         Assert.False(source.ExecutionAllowedOutsideConfiguredScope);
     }
 
-    [Fact]
-    public async Task ApprovedToolPreflight_DefersBeforePermissionExecutionStarts()
+    [Theory]
+    [InlineData("approve")]
+    [InlineData("approve-displaced")]
+    [InlineData("unexpected")]
+    [InlineData("deny")]
+    [InlineData("supersede")]
+    [InlineData("supersede-after-commit")]
+    [InlineData("rollback")]
+    [InlineData("rollback-only")]
+    [InlineData("stop")]
+    [InlineData("stop-callback-failure")]
+    [InlineData("stop-claimed")]
+    [InlineData("delete")]
+    [InlineData("retire")]
+    public async Task ApprovedToolPreflight_DefersBeforePermissionExecutionStarts(string resolution)
     {
         const string toolId = "approved_preflight_deferred_tool";
         const string errorCode = "test-approved-preflight-deferred";
@@ -1014,6 +1109,7 @@ public sealed partial class AgentRunCoordinatorTests
             (request, requestIndex) => requestIndex switch
             {
                 1 => ToolRequest("call-1", toolId, "{}"),
+                2 when resolution is "supersede" or "rollback" => Complete("New run only."),
                 2 => AssertErroredToolResultAndComplete(
                     request,
                     toolId,
@@ -1023,13 +1119,26 @@ public sealed partial class AgentRunCoordinatorTests
                 _ => throw new Xunit.Sdk.XunitException($"Unexpected provider request {requestIndex}."),
             });
         using var runtime = AgentTestRuntime.Create(provider);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var source = new PreflightPermissionedToolSource(
             toolId,
             deferInPreflight: true,
-            deferredErrorCode: errorCode);
+            deferredErrorCode: errorCode)
+        {
+            ReturnNewAuthorityOnApproval = resolution == "unexpected",
+            DuringPreflight = resolution == "stop-claimed" ? () =>
+            {
+                entered.SetResult();
+                return resume.Task;
+            } : null,
+        };
+        var target = new ReleasingResourceAuthorityExecutionTarget();
+        runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ExecutionTargets, target, "test.execution.target.package");
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, source);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.PermissionSurfaces, source);
         var sessionId = await runtime.CreateSessionAsync(toolId);
+        runtime.WorkspaceService.SavePrimaryExecutionBinding(runtime.CurrentWorkspaceId, target.Descriptor.TargetId);
 
         var waiting = await runtime.RunCoordinator.QueueUserMessageAsync(
             sessionId,
@@ -1037,24 +1146,129 @@ public sealed partial class AgentRunCoordinatorTests
             "Run the approved preflight tool.",
             runtime.CurrentWorkspaceId);
         var pending = Assert.Single(runtime.PermissionService.ListPendingRequests(sessionId));
-        var completed = await runtime.RunCoordinator.ApprovePendingPermissionAsync(sessionId, pending.RequestId);
-
         Assert.Equal(AgentRunStatus.WaitingForApproval, waiting.Status);
-        Assert.True(
-            completed?.Status == AgentRunStatus.Completed,
-            completed?.Summary ?? completed?.Status.ToString() ?? "No checkpoint returned.");
-        Assert.Equal(1, source.PreflightCount);
+        Assert.Empty(target.ReleasedCapabilities);
+        Assert.Equal(["test-transient-outside-authority"], runtime.ToolService.GetPreparedResourceCapabilities(pending.ToolExecutionId!.Value));
+        if (resolution is "approve" or "approve-displaced")
+        {
+            using var previous = new CancellationTokenSource();
+            var oldId = Guid.NewGuid();
+            var gateAvailable = false;
+            using var callback = previous.Token.Register(() =>
+            {
+                using var cancel = new CancellationTokenSource();
+                var entry = AgentSessionTransitionGate.Shared.EnterAsync(sessionId, cancel.Token);
+                gateAvailable = entry.IsCompletedSuccessfully;
+                if (!gateAvailable) cancel.Cancel();
+                entry.GetAwaiter().GetResult().Dispose();
+                throw new InvalidOperationException("Older segment failed during cancellation.");
+            });
+            if (resolution == "approve-displaced")
+                Assert.True(runtime.ActiveRunRegistry.Activate(sessionId, new(oldId, pending.RunRevision - 1,
+                    DateTimeOffset.UtcNow, runtime.CurrentProfileId, "Previous run.", previous)).IsAccepted);
+            AgentRunCheckpointRecord? completed;
+            try { completed = await runtime.RunCoordinator.ApprovePendingPermissionAsync(sessionId, pending.RequestId); }
+            finally { runtime.ActiveRunRegistry.Complete(sessionId, oldId, pending.RunRevision - 1); }
+            Assert.Equal(resolution == "approve-displaced", gateAvailable);
+            Assert.False(runtime.ActiveRunRegistry.IsActive(sessionId));
+            Assert.True(completed?.Status == AgentRunStatus.Completed, completed?.Summary ?? "No completed checkpoint returned.");
+            Assert.Equal(1, source.PreflightCount);
+            Assert.True(source.PreflightAllowedOutsideConfiguredScope);
+            var persistedPermission = Assert.IsType<AgentPendingPermissionRequestRecord>(
+                runtime.Store.GetPermissionRequest(sessionId, pending.RequestId));
+            Assert.Equal(AgentPendingPermissionStatus.Failed, persistedPermission.Status);
+            Assert.Null(persistedPermission.ExecutionStartedAtUtc);
+            var execution = Assert.IsType<AgentToolExecutionRecord>(runtime.Store.GetToolExecution(pending.ToolExecutionId.Value));
+            Assert.Equal(AgentToolExecutionStatus.Failed, execution.Status);
+            Assert.Null(execution.StartedAtUtc);
+            Assert.Equal(errorCode, execution.OutcomeCode);
+        }
+        else if (resolution == "stop-claimed")
+        {
+            var approval = runtime.RunCoordinator.ApprovePendingPermissionAsync(sessionId, pending.RequestId);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var stopped = await runtime.RunCoordinator.StopAsync(sessionId).WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(AgentRunStatus.Stopped, stopped?.Status);
+                Assert.Empty(target.ReleasedCapabilities);
+                Assert.NotNull(runtime.ToolService.GetPreparedInvocation(pending.ToolExecutionId.Value));
+            }
+            finally
+            {
+                resume.TrySetResult();
+            }
+            await approval.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, source.PreflightCount);
+        }
+        else
+        {
+            if (resolution == "delete")
+                await runtime.SessionService.DeleteSessionAsync(sessionId);
+            else if (resolution == "unexpected")
+                await runtime.RunCoordinator.ApprovePendingPermissionAsync(sessionId, pending.RequestId);
+            else if (resolution == "deny")
+                await runtime.RunCoordinator.DenyPendingPermissionAsync(sessionId, pending.RequestId);
+            else if (resolution == "supersede")
+                await runtime.RunCoordinator.QueueUserMessageAsync(
+                    sessionId, runtime.CurrentProfileId, "Start a new run.", runtime.CurrentWorkspaceId);
+            else if (resolution == "supersede-after-commit")
+            {
+                var failure = new InvalidOperationException("Lost the admission reply after commit.");
+                runtime.Store.AfterUserTurnAdmissionCommit = () => throw failure;
+                Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    runtime.RunCoordinator.QueueUserMessageAsync(
+                        sessionId, runtime.CurrentProfileId, "Committed replacement.", runtime.CurrentWorkspaceId)));
+                Assert.Equal(waiting.RunRevision + 1, runtime.Store.GetLatestRun(sessionId)?.Key.RunRevision);
+            }
+            else if (resolution == "rollback")
+                await runtime.RunCoordinator.RollbackAndQueueUserMessageAsync(
+                    sessionId, pending.UserTurnId, runtime.CurrentProfileId, "Replace this turn.", runtime.CurrentWorkspaceId, []);
+            else if (resolution == "rollback-only")
+            {
+                var rollback = await runtime.SessionService.RollbackTranscriptAsync(sessionId, pending.UserTurnId);
+                Assert.Contains(pending.UserTurnId, rollback.DeletedTurnIds);
+                Assert.Empty(runtime.PermissionService.ListPendingRequests(sessionId));
+            }
+            else if (resolution == "stop-callback-failure")
+            {
+                using var lifetime = new CancellationTokenSource();
+                var failure = new InvalidOperationException("Callback failed after durable Stop.");
+                using var callback = lifetime.Token.Register(() => throw failure);
+                Assert.True(runtime.ActiveRunRegistry.Activate(sessionId, new(pending.RunId, pending.RunRevision,
+                    DateTimeOffset.UtcNow, runtime.CurrentProfileId, pending.UserMessage, lifetime)).IsAccepted);
+                try
+                {
+                    var error = await Assert.ThrowsAsync<AggregateException>(() => runtime.RunCoordinator.StopAsync(sessionId));
+                    Assert.Same(failure, Assert.Single(error.InnerExceptions));
+                    Assert.Equal(AgentRunStatus.Stopped, runtime.SessionService.GetLatestCheckpoint(sessionId)?.Status);
+                }
+                finally { runtime.ActiveRunRegistry.Complete(sessionId, pending.RunId, pending.RunRevision); }
+            }
+            else
+            {
+                var replacement = new ReleasingResourceAuthorityExecutionTarget();
+                if (resolution == "retire")
+                {
+                    await runtime.ExtensionCatalog.RetireProviderAsync(target);
+                    runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ExecutionTargets, replacement, "test.execution.target.package");
+                }
+                await runtime.RunCoordinator.StopAsync(sessionId);
+                await runtime.RunCoordinator.StopAsync(sessionId);
+                Assert.Empty(replacement.ReleasedCapabilities);
+            }
+            Assert.Equal(0, source.PreflightCount);
+        }
+        Assert.Null(runtime.ToolService.GetPreparedInvocation(pending.ToolExecutionId.Value));
+        Assert.Null(runtime.ToolService.GetPreparedResourceCapabilities(pending.ToolExecutionId.Value));
+        string[] released = resolution switch
+        {
+            "retire" => [],
+            "unexpected" => ["unexpected-authority", "test-transient-outside-authority"],
+            _ => ["test-transient-outside-authority"],
+        };
+        Assert.Equal(released, target.ReleasedCapabilities);
         Assert.Equal(0, source.ExecutionCount);
-        Assert.True(source.PreflightAllowedOutsideConfiguredScope);
-        var persistedPermission = Assert.IsType<AgentPendingPermissionRequestRecord>(
-            runtime.Store.GetPermissionRequest(sessionId, pending.RequestId));
-        Assert.Equal(AgentPendingPermissionStatus.Failed, persistedPermission.Status);
-        Assert.Null(persistedPermission.ExecutionStartedAtUtc);
-        var execution = Assert.IsType<AgentToolExecutionRecord>(
-            runtime.Store.GetToolExecution(pending.ToolExecutionId!.Value));
-        Assert.Equal(AgentToolExecutionStatus.Failed, execution.Status);
-        Assert.Null(execution.StartedAtUtc);
-        Assert.Equal(errorCode, execution.OutcomeCode);
     }
 
     [Fact]
@@ -1359,6 +1573,18 @@ public sealed partial class AgentRunCoordinatorTests
 
         var request = Assert.Single(pending);
         Assert.Equal(childSession.SessionId, request.SessionId);
+        var other = runtime.WorkspaceService.CreateWorkspace("Other");
+        var unrelated = runtime.SessionService.CreateSession("Unrelated", workspaceId: other.WorkspaceId);
+        // A stale root/parent hint on a pending request cannot move that
+        // request to another workspace or delete it with the hinted parent.
+        runtime.PermissionService.SavePendingRequest(request with
+        {
+            RequestId = "other-request", SessionId = unrelated.SessionId, WorkspaceId = other.WorkspaceId,
+        });
+        Assert.Equal(childSession.SessionId,
+            Assert.Single(runtime.PermissionService.ListPendingRequestsForSessionTree(parentSessionId)).SessionId);
+        runtime.Store.DeleteSessionTree(parentSessionId);
+        Assert.Equal("other-request", Assert.Single(runtime.PermissionService.ListPendingRequests(unrelated.SessionId)).RequestId);
     }
 
     [Fact]
@@ -1424,6 +1650,12 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(AgentPermissionDecisionSource.SessionApproval, evaluation.Source);
         Assert.Equal(parentSessionId, evaluation.SourceSessionId);
         Assert.Contains("session-scoped approval", evaluation.Reason, StringComparison.Ordinal);
+        var other = runtime.WorkspaceService.CreateWorkspace("Other");
+        runtime.Store.UpdateSession(childSession with { WorkspaceId = other.WorkspaceId });
+        var separate = await runtime.PermissionService.EvaluateAsync(childSession.SessionId,
+            new AgentPermissionRequest(PermissionedToolSource.ActionIdForTests,
+                PermissionedToolSource.BoundaryIdForTests, "Execute approval tool"));
+        Assert.Equal(AgentPermissionDecision.Ask, separate.Decision);
     }
 
     [Fact]

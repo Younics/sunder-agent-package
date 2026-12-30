@@ -922,6 +922,21 @@ public sealed partial class AgentRunCoordinatorTests
     }
 
     [Fact]
+    public async Task QueueUserMessageAsync_UnrelatedRpcFailureDoesNotRepeatTheProviderRequest()
+    {
+        var nested = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.unrelated", "connection timeout"));
+        var provider = new ScriptedProvider((_, index) => index == 1
+            ? throw new InvalidOperationException("connection interrupted", nested)
+            : Complete("duplicate request"));
+        using var runtime = AgentTestRuntime.Create(provider);
+        var sessionId = await runtime.CreateSessionAsync("noop");
+        var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
+            sessionId, runtime.CurrentProfileId, "Send once.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Failed, checkpoint.Status);
+        Assert.Single(provider.Requests);
+    }
+
+    [Fact]
     public async Task QueueUserMessageAsync_RetriesTransientFailureBeforeAnyOutput()
     {
         var provider = new ScriptedProvider(
@@ -950,12 +965,16 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal("final answer after pre-output retry", RenderTurnText(assistantTurn));
     }
 
-    [Fact]
-    public async Task QueueUserMessageAsync_ContextOverflowBeforeOutputCompactsAndRetriesOnce()
+    [Theory]
+    [InlineData("test-context-window-exceeded", true)]
+    [InlineData("openai-auth-required", false)]
+    [InlineData("rpc.worker.unsafe-dispatch", false)]
+    [InlineData("rpc.worker.stream-queue-limit", false)]
+    public async Task QueueUserMessageAsync_ContextOverflowBeforeOutputHonorsDispatchSafety(string code, bool canCompact)
     {
         var provider = new ScriptedProvider(
             (request, requestIndex) => requestIndex == 1
-                ? ContextWindowError()
+                ? ContextWindowError(code)
                 : Complete("continued after compaction"));
         using var runtime = AgentTestRuntime.Create(provider);
         var sessionId = await runtime.CreateSessionAsync("noop");
@@ -973,9 +992,17 @@ public sealed partial class AgentRunCoordinatorTests
             "Continue after provider overflow.",
             runtime.CurrentWorkspaceId);
 
-        Assert.True(checkpoint.Status == AgentRunStatus.Completed, checkpoint.Summary);
-        Assert.Equal(2, provider.Requests.Count);
-        Assert.True(provider.Requests[1].Turns.Count < provider.Requests[0].Turns.Count);
+        if (canCompact)
+        {
+            Assert.True(checkpoint.Status == AgentRunStatus.Completed, checkpoint.Summary);
+            Assert.Equal(2, provider.Requests.Count);
+            Assert.True(provider.Requests[1].Turns.Count < provider.Requests[0].Turns.Count);
+        }
+        else
+        {
+            Assert.Single(provider.Requests);
+            Assert.Equal(code == "rpc.worker.stream-queue-limit" ? AgentRunStatus.Interrupted : AgentRunStatus.Failed, checkpoint.Status);
+        }
     }
 
     [Fact]
@@ -1936,8 +1963,10 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.DoesNotContain(AgentSendSetupNotice.ErrorCode, prompt);
     }
 
-    [Fact]
-    public async Task QueueUserMessageAsync_DistinguishesFailedDiscoveryFromRemovedProvider()
+    [Theory]
+    [InlineData("test.describe")]
+    [InlineData("rpc.provider.handler-fault")]
+    public async Task QueueUserMessageAsync_DistinguishesFailedDiscoveryFromRemovedProvider(string errorCode)
     {
         var provider = new ScriptedProvider((_, _) => Complete("Done."));
         using var runtime = AgentTestRuntime.Create(provider);
@@ -1947,7 +1976,13 @@ public sealed partial class AgentRunCoordinatorTests
         AgentSendSetupNotice LastNotice() => AgentSendSetupNotice.Read(
             runtime.SessionService.ListTurns(session).Last(turn => turn.Role == AgentMessageRole.User))!;
 
+        provider.DescriptorFailureCode = errorCode;
         provider.DescriptorFailure = SunderRpcErrorKind.Unavailable;
+        if (errorCode == "rpc.provider.handler-fault")
+        {
+            var failure = await Assert.ThrowsAsync<SunderRpcException>(() => runtime.ProfileService.ListChatProviderDescriptorsAsync());
+            Assert.True(failure.IsHandlerFailure);
+        }
         Assert.Equal(AgentRunStatus.Failed, await SendAsync("Lookup failed"));
         var outage = LastNotice();
         Assert.Null(outage.ProfileId);
@@ -1982,6 +2017,11 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.True(selection.IsAvailable);
         Assert.False(selection.IsTemporarilyUnavailable);
 
+        first.DescriptorFailure = SunderRpcErrorKind.Unavailable;
+        first.DescriptorFailureCode = "rpc.provider.handler-fault";
+        var failed = await Assert.ThrowsAsync<SunderRpcException>(() => resolver.ResolveChatProviderAsync(profile).AsTask());
+        Assert.True(failed.IsHandlerFailure);
+        first.DescriptorFailureCode = "test.describe";
         first.DescriptorFailure = SunderRpcErrorKind.PermissionDenied;
         var denied = await Assert.ThrowsAsync<SunderRpcException>(() => resolver.ResolveChatProviderAsync(profile).AsTask());
         Assert.Equal(SunderRpcErrorKind.PermissionDenied, denied.Error.Kind);
@@ -2516,8 +2556,10 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Contains("newer response", transcript);
     }
 
-    [Fact]
-    public async Task StopAsync_CancelsRegisteredPreparationAndPreventsLateStartWithoutDisposingLiveOwner()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopAsync_CancelsRegisteredPreparationAndPreventsLateStartWithoutDisposingLiveOwner(bool finishDuringCallback)
     {
         var readinessEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2549,10 +2591,30 @@ public sealed partial class AgentRunCoordinatorTests
             runtime.Store.GetLatestRun(sessionId)!.Key.RunId,
             runtime.Store.GetLatestRun(sessionId)!.Key.RunRevision));
 
-        var stopped = await runtime.RunCoordinator.StopAsync(sessionId);
-
-        Assert.Equal(AgentRunStatus.Stopped, stopped?.Status);
-        _ = handle.CancellationTokenSource.Token;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(!finishDuringCallback);
+        using var registration = handle.CancellationTokenSource.Token.Register(() =>
+        {
+            entered.TrySetResult();
+            Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+        });
+        var stopping = runtime.RunCoordinator.StopAsync(sessionId);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (finishDuringCallback)
+            {
+                // Execution may finish before an unrelated token callback.
+                // Publish completion for reentrancy but retain the source until both drain.
+                releaseReadiness.TrySetResult();
+                await handle.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(stopping.IsCompleted);
+                Assert.False(runTask.IsCompleted);
+            }
+            _ = handle.CancellationTokenSource.Token;
+        }
+        finally { release.Set(); }
+        Assert.Equal(AgentRunStatus.Stopped, (await stopping)?.Status);
         Assert.Empty(provider.Requests);
         releaseReadiness.TrySetResult();
         var runResult = await runTask.WaitAsync(TimeSpan.FromSeconds(10));

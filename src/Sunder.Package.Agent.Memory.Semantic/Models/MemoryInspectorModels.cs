@@ -24,7 +24,6 @@ public sealed record MemoryProjection(
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record MemoryGraphPage(IReadOnlyList<StoredMemoryRecord> Memories, bool HasMore);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum MemoryChangeKind
 {
     [System.Text.Json.Serialization.JsonStringEnumMemberName("session")] Session,
@@ -32,5 +31,4 @@ public enum MemoryChangeKind
     [System.Text.Json.Serialization.JsonStringEnumMemberName("reset-required")] ResetRequired,
 }
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record MemoryChanged(MemoryChangeKind Kind, Guid? SessionId = null);

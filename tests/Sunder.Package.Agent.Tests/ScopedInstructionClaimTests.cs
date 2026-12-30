@@ -222,7 +222,7 @@ public sealed class ScopedInstructionClaimTests
     }
 
     [Fact]
-    public async Task OutsideCapability_TransfersAcrossPreflightExecutionAndPostAccessThenReleasesUnusedAuthority()
+    public async Task OutsideCapability_TransfersAcrossPreflightAndExecutionThenCallerReleasesUnusedAuthority()
     {
         using var fixture = await Fixture.CreateAsync();
         var outside = Path.Combine(fixture.ScopeRoot, "outside-lifecycle");
@@ -255,6 +255,10 @@ public sealed class ScopedInstructionClaimTests
 
         Assert.False(result.IsError, result.Content);
         Assert.Contains("approved content", result.Content, StringComparison.Ordinal);
+        // Files consumed the read grant. Only the caller owns the remaining
+        // grant and knows when the invocation has finished all its work.
+        Assert.Single(capabilities, capability => fixture.IsCurrent(capability, claim, operation));
+        await context.ExecutionTarget!.Service.ReleaseResourceAuthorityAsync(capabilities);
         Assert.All(capabilities, capability =>
             Assert.False(fixture.IsCurrent(capability, claim, operation)));
         Assert.DoesNotContain(

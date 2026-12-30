@@ -227,14 +227,25 @@ public sealed class WorkspaceEditorFailureContainmentTests
         var invariant = new InvalidOperationException("local contributor invariant");
         failing.EnqueueDiscovery(_ => ValueTask.FromException<IReadOnlyList<AgentEditorSection>>(invariant));
         var healthy = new ScriptedWorkspaceEditorContributor("local", "healthy-settings", "Healthy settings");
-        using var host = await EditorTestHost.CreateAsync(
+        // The fault retires its provider immediately. Observe the error before
+        // the catalog notification removes the retired section from the UI.
+        using var host = await EditorTestHost.CreateWithPausedCatalogAsync(
+            waitForEditor: true,
             (failing, "local.package"),
             (healthy, "healthy.package"));
 
-        Assert.Equal("Healthy settings", Assert.Single(host.ViewModel.EditorSections, static section => !section.IsError).Title);
+        var healthySection = Assert.Single(host.ViewModel.EditorSections, static section => !section.IsError);
+        Assert.Equal("Healthy settings", healthySection.Title);
         Assert.Contains("package-invariant-failure", Assert.Single(host.ViewModel.EditorSections, static section => section.IsError).DiagnosticText);
         Assert.Equal("local.package", host.Catalog.LastInvariantViolationPackageId);
-        await host.ViewModel.CurrentEditorSectionRefresh;
+        Assert.Equal(1, host.Catalog.InvariantViolationReportCount);
+        Assert.Equal("healthy.package", Assert.Single((await host.Catalog.WorkspaceEditors.ListAsync()).Providers).PackageId);
+
+        host.ResumeCatalogNotifications();
+        await WaitUntilAsync(() => TrySnapshot(host.ViewModel.EditorSections, out var sections)
+            && sections is [{ IsError: false, Title: "Healthy settings" }]);
+        await host.ViewModel.CurrentEditorSectionRefresh.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Same(healthySection, Assert.Single(host.ViewModel.EditorSections));
     }
 
     [Theory]

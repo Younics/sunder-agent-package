@@ -5,49 +5,31 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Sunder.Package.Agent.Shared.Importing;
-#if SUNDER_SKILLS_APP
 using Sunder.Package.Agent.Shared.Presentation;
-#endif
 using Sunder.Package.Agent.Skills.Services;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-#if SUNDER_SKILLS_APP
 using Sunder.Generated.Packages.Younics_Ai_Agent_Skills_Services;
-#endif
 
 namespace Sunder.Package.Agent.Skills.Runtime;
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
-internal static class SkillRuntimeExceptionPolicy
-{
-    public static bool IsFatal(Exception exception)
-        => exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or System.Runtime.InteropServices.SEHException
-           || exception is AggregateException aggregate && aggregate.InnerExceptions.Any(IsFatal)
-           || exception.InnerException is { } inner && IsFatal(inner);
-}
-
-#if SUNDER_SKILLS_APP
 internal sealed partial class SkillAppRuntimeGateway :
     ISkillManagementGateway,
     IOwnerStreamAvailability,
+    IPackageAppActivationService,
     IDisposable,
     IAsyncDisposable
 {
     private readonly ISkillsManagementService _client;
 #if !SUNDER_BROWSER
     private readonly IPackageContext _context;
+#else
+    private static Task PendingTransferCleanup => Task.CompletedTask;
 #endif
-    private readonly Task _pendingTransferCleanupTask = Task.CompletedTask;
     private readonly ILogger<SkillAppRuntimeGateway> _logger;
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly OwnerStreamObserver _observer;
-    private readonly Task _observationTask;
-    private int _disposed;
-    private int _lifetimeDisposed;
 
     public SkillAppRuntimeGateway(ISkillsManagementService client, IPackageContext context)
     {
@@ -55,10 +37,9 @@ internal sealed partial class SkillAppRuntimeGateway :
         _logger = context.Logging.LoggerFactory.CreateLogger<SkillAppRuntimeGateway>();
 #if !SUNDER_BROWSER
         _context = context;
-        _pendingTransferCleanupTask = CleanupPendingTransfersAsync();
+        _pendingTransferCleanupTask = new(() => _lifetime.RunAsync(CleanupPendingTransfersAsync));
 #endif
         _observer = new OwnerStreamObserver(LogObservationRetry);
-        _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
     }
 
     public event Action? SkillsChanged;
@@ -69,12 +50,21 @@ internal sealed partial class SkillAppRuntimeGateway :
         remove => _observer.AvailabilityChanged -= value;
     }
 
-    internal Task ObservationTask => _observationTask;
+    internal Task ObservationTask => _observer.Completion;
+
+    public void Start(CancellationToken activationCancellationToken)
+    {
+        _lifetime.StopOnActivationEnd(activationCancellationToken);
+        _ = PendingTransferCleanup;
+    }
+
+    internal Task ObserveAsync(CancellationToken token)
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, token);
 
     public async Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default)
     {
-        await _observer.WaitForInitialObservationAsync(cancellationToken).ConfigureAwait(false);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await ObserveAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
         return (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
     }
 
@@ -105,7 +95,8 @@ internal sealed partial class SkillAppRuntimeGateway :
         var cleanupRegistered = false;
         try
         {
-            await _pendingTransferCleanupTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await PendingTransferCleanup.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _lifetime.CancellationToken.ThrowIfCancellationRequested();
             await RegisterTransferCleanupAsync(transferId, cancellationToken).ConfigureAwait(false);
             cleanupRegistered = true;
             Directory.CreateDirectory(Path.GetDirectoryName(temporaryArchive)!);
@@ -218,45 +209,15 @@ internal sealed partial class SkillAppRuntimeGateway :
     }
 #endif
 
-    public void Dispose()
-    {
-        StopObservation();
-        DisposeLifetime();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
     public async ValueTask DisposeAsync()
     {
-        StopObservation();
-        try
-        {
-            await Task.WhenAll(_observationTask, _pendingTransferCleanupTask).ConfigureAwait(false);
-        }
-        finally
-        {
-            DisposeLifetime();
-        }
-    }
-
-    private void StopObservation()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _observer.TryCompleteInitialObservation();
-            _lifetime.Cancel();
-        }
-    }
-
-    private void DisposeLifetime()
-    {
-        if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
-        {
-            _lifetime.Dispose();
-        }
+        await _lifetime.DisposeAsync().ConfigureAwait(false);
+        await Task.WhenAll(ObservationTask, PendingTransferCleanup).ConfigureAwait(false);
     }
 }
-#endif
 
-#if SUNDER_SKILLS_WORKER
 [SunderService(Key = "management", ContractId = "younics.ai.agent.skills.owner", ServiceId = "skills-management", IncludeSchemaDialect = true)]
 [SunderServiceProvider(ProviderId = "skills.management")]
 [SunderServiceError("skills.owner.operation-failed", Description = "The requested Skills operation could not be completed.")]
@@ -629,7 +590,6 @@ internal sealed partial class SkillRuntimeHandler(
 
 }
 
-#endif
 
 internal static class OwnerJson
 {

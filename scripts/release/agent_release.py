@@ -53,9 +53,12 @@ def regular(path):
     return path
 
 
-def load(path):
+def load(path, *, expected_sha256=None):
     with regular(path).open("rb") as stream:
-        return decode(stream.read(16 * 1024 * 1024 + 1))
+        data = stream.read(16 * 1024 * 1024 + 1)
+    if expected_sha256 is not None:
+        require(sha(data) == expected_sha256, f"{Path(path).name} differs from its approved SHA-256")
+    return decode(data)
 
 
 def encoded(value):
@@ -224,7 +227,7 @@ def package_imports(lock):
         require(type(entry) is dict, "Invalid package API selection")
         require("consumerRoles" in entry,
                  f"{package_id}: package-api.consumer-roles-required; select and review dependency consumerRoles with the current contract tooling")
-        closed(entry, "localName presence requiredContracts consumerRoles")
+        closed(entry, "localName presence requiredContracts consumerRoles" + (" selectedContracts" if "selectedContracts" in entry else ""))
         require(entry["consumerRoles"] in (["app"], ["runtime"], ["app", "runtime"]),
                 f"{package_id}: package-api.consumer-roles-invalid")
         require(type(entry["localName"]) is str and re.fullmatch(r"[a-z][A-Za-z0-9]{0,127}", entry["localName"]),
@@ -235,8 +238,15 @@ def package_imports(lock):
                 and required == sorted(set(required)), "Invalid required-contract readiness")
         require(package_id in lock["packageArtifacts"], "Package API has no selected artifact")
         contracts = lock["packageArtifacts"][package_id]["contracts"]
-        require(set(required) <= {key for key, record in contracts.items() if record["authorityKind"] == "package"},
-                "Required contract is outside the selected consumer subset")
+        eligible = {key for key, record in contracts.items() if record["authorityKind"] == "package"}
+        if "selectedContracts" in entry:
+            scope = entry["selectedContracts"]
+            require(type(scope) is dict and scope and list(scope) == sorted(scope) and scope.keys() <= eligible,
+                    "Invalid selected contract roots")
+            for actions in scope.values():
+                use_policy(dict(required=False, actions=actions))
+            eligible = scope.keys()
+        require(set(required) <= eligible, "Required contract is outside the selected consumer subset")
     return imports
 
 
@@ -348,28 +358,71 @@ def source_use_policies(lock, manifest, bundles, role_uses):
     return policies
 
 
-def verify_consumer_projection(lock, manifest, *, role_uses=()):
+def api_bundles(package_id, artifact, roots, projections):
+    # Traverse only the exact owner projection authenticated by the reviewed lock.
+    # Transporting a service reference never makes its target a consumer root.
+    data = projections.get(package_id)
+    require(data is not None and len(data) == artifact["modelProjectionBytes"] <= 4194304
+            and sha(data) == artifact["modelProjectionSha256"], "Missing or changed reviewed model projection")
+    model = decode(data)
+    contracts = artifact["contracts"]
+    require(model["schemaVersion"] == 1 and model["packageId"] == package_id
+            and model["packageVersion"] == artifact["selectedPackageVersion"]
+            and [item["contractId"] for item in model["contracts"]] == sorted(contracts),
+            "Selected model projection inventory differs")
+    by_id = {item["contractId"]: item for item in model["contracts"]}
+    seen, pending = set(), list(roots)
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        record = contracts.get(key)
+        require(record and record["authorityKind"] == "package"
+                and by_id[key]["contractVersion"] == record["resolvedContractVersion"]
+                and all(by_id[key][field] == record[field] for field in ("descriptorSha256", "abiSha256")),
+                "Service reference is outside the selected inventory")
+        pending.extend(ref["contractId"] for ref in by_id[key]["modelProjection"].get("serviceReferences", {}).values())
+    return sorted(seen)
+
+
+def verify_consumer_projection(lock, manifest, *, role_uses=(), projections=None):
     imports = package_imports(lock)
     groups = {item["packageId"]: item for item in manifest.get("packageApiImports", [])}
     require(len(groups) == len(manifest.get("packageApiImports", [])) and set(groups) == set(imports),
             "Packed package API import set differs from committed lock")
     present = {target["role"] for target in manifest.get("targets", [])}
-    readiness = {}
+    readiness, policies, scoped_roles = {}, {}, set()
     for package_id, entry in imports.items():
         group = groups[package_id]
         roles = set(entry["consumerRoles"]) & present
         require(roles, f"{package_id}: package-api.consumer-roles-unavailable")
-        contracts = lock["packageArtifacts"][package_id]["contracts"]
-        bundles = sorted((key, record["resolvedContractVersion"]) for key, record in contracts.items()
-                         if record["authorityKind"] == "package")
-        expected_bundles = [{"contractId": key, "contractVersion": version} for key, version in bundles]
-        expected_uses = [{"role": role, **bundle} for role in sorted(roles) for bundle in expected_bundles]
+        artifact = lock["packageArtifacts"][package_id]
+        contracts = artifact["contracts"]
+        scope = entry.get("selectedContracts")
+        if scope:
+            require(group.get("selection") == "contracts", "Missing scoped API selection")
+            scoped_roles.update(roles)
+            roots = list(scope)
+            metadata = api_bundles(package_id, artifact, roots, projections or {})
+        else:
+            require("selection" not in group, "Unexpected scoped API selection")
+            metadata = roots = sorted(key for key, record in contracts.items() if record["authorityKind"] == "package")
+        expected_bundles = [dict(contractId=key, contractVersion=contracts[key]["resolvedContractVersion"]) for key in metadata]
+        expected_uses = [dict(role=role, contractId=key, contractVersion=contracts[key]["resolvedContractVersion"])
+                         for role in sorted(roles) for key in roots]
         require(group["presence"] == entry["presence"] and group["bundleRefs"] == expected_bundles
                 and group["useRefs"] == expected_uses, "Packed consumer role/bundle projection differs from reviewed intent")
         for role in roles:
-            for key, version in bundles:
-                identity = (role, key, version)
+            for key in roots:
+                identity = (role, key, contracts[key]["resolvedContractVersion"])
                 readiness[identity] = readiness.get(identity, False) or key in entry["requiredContracts"]
+                if scope:
+                    actions = tuple(scope[key])
+                    require(policies.setdefault(identity, actions) == actions, "Conflicting reviewed actions across imports")
+    for target in manifest.get("targets", []):
+        require(("package-api.selection.v1" in target.get("requiredHostCapabilities", [])) == (target["role"] in scoped_roles),
+                "Scoped API capability differs from consuming roles")
     bundles = {(bundle["contractId"], bundle["version"]): bundle for bundle in manifest.get("contractBundles", [])}
     require(len(bundles) == len(manifest.get("contractBundles", [])), "Duplicate contract bundle identity")
     source_policies = source_use_policies(lock, manifest, bundles, role_uses)
@@ -390,6 +443,8 @@ def verify_consumer_projection(lock, manifest, *, role_uses=()):
         # a separate exact policy and cannot broaden/narrow a group's role set.
         if identity in readiness:
             require(required == readiness[identity], "Packed imported uses/readiness differ from role-scoped reviewed intent")
+        if identity in policies:
+            require(actions == policies[identity], "Packed use differs from selected actions")
         if identity in source_policies:
             require((required, actions) == source_policies[identity], "Packed use differs from reviewed source role-use policy")
 
@@ -607,7 +662,17 @@ def verify_family(source, assets, registry=None, *, source_role_uses=None):
         if evidence is not None:
             closed(evidence, "lockSha256 roleUses")
             require(evidence["lockSha256"] == file_sha(lock_path), "Source role-use evidence differs from the committed lock")
-        verify_consumer_projection(lock, manifest, role_uses=evidence["roleUses"] if evidence is not None else ())
+        projections = {}
+        for selected_id, intent in package_imports(lock).items():
+            if "selectedContracts" in intent:
+                require(selected_id in metadata, "Selected API owner is outside the retained cohort")
+                record = next(item for item in records if item["packageId"] == selected_id)
+                with zipfile.ZipFile(Path(assets) / record["path"]) as archive:
+                    entry = archive.getinfo("payload/shared/contracts/rpc-model-projection.v1.json")
+                    require(0 < entry.file_size <= 4194304, "Owner model projection exceeds its bound")
+                    projections[selected_id] = archive.read(entry)
+        verify_consumer_projection(lock, manifest, role_uses=evidence["roleUses"] if evidence is not None else (),
+                                   projections=projections)
         imports = {i["packageId"]: i for i in manifest.get("packageArtifactImports", [])}
         require(len(imports) == len(manifest.get("packageArtifactImports", [])), "Duplicate artifact import")
         require(set(imports) == set(lock["packageArtifacts"]), "Archive/committed lock import set differs")
@@ -659,17 +724,43 @@ def family_plan(source, assets, registry):
             "publications": [publication(record) for record in verified["artifacts"]]}
 
 
+BUILD_SDK_LOCK = "tests/Sunder.Package.Agent.Integration.Tests/packages.release.lock.json"
+BUILD_SDK = "Sunder.Package.Build"
+
+
+def project_sdk(source, project):
+    return ET.parse(source_file(source, project)).getroot().get("Sdk") == BUILD_SDK
+
+
+def locked_build_sdk(source):
+    # SDK resolution reads global.json outside the role's NuGet graph.
+    # Use the direct tooling consumer as the single reviewed content pin.
+    pin = load(source_file(source, "global.json"))["msbuild-sdks"][BUILD_SDK]
+    tooling = load(source_file(source, BUILD_SDK_LOCK))
+    entries = {(entry["resolved"], entry["contentHash"]) for graph in tooling["dependencies"].values()
+               if (entry := graph.get(BUILD_SDK)) and entry["type"] == "Direct"}
+    require(len(entries) == 1 and all(release == pin and content for release, content in entries),
+            "Build SDK and locked tooling differ")
+    return entries.pop()
+
+
 def sdk_materials(source, package_ids=None):
     """Provenance of the declared NuGet graph, not another SDK verification."""
     names = {"Sunder.Package.Build", "Sunder.Sdk", "Sunder.Sdk.Avalonia", "Sunder.Sdk.Stacks", "Sunder.Sdk.Worker"}
     result = set()
+    uses_sdk = False
     for row in inventory(source)["packages"]:
         if package_ids is not None and row["packageId"] not in package_ids:
             continue
+        uses_sdk |= project_sdk(source, row["projectPath"])
         relative = str(PurePosixPath(row["projectPath"]).with_name("packages.release.lock.json"))
         for graph in load(source_file(source, relative))["dependencies"].values():
             result.update((name, entry["resolved"], entry["contentHash"])
                           for name, entry in graph.items() if name in names)
+    if uses_sdk:
+        tool = (BUILD_SDK, *locked_build_sdk(source))
+        require(all(entry == tool for entry in result if entry[0] == BUILD_SDK), "Build SDK and locked tooling differ")
+        result.add(tool)
     return [dict(name=name, packageVersion=release, contentHash=content, source="https://api.nuget.org/v3/index.json")
             for name, release, content in sorted(result)]
 

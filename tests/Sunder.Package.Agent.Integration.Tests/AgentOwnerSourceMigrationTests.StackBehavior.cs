@@ -166,7 +166,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             Assert.NotEmpty(malformed.GetProperty("warnings").EnumerateArray());
             probe.Fail = true;
             var error = await Assert.ThrowsAsync<SunderRpcException>(() => Call(targetEndpoint, "export", exportRequest));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, error.Error.Kind);
+            Assert.True(error.IsHandlerFailure);
             Assert.DoesNotContain("private stack failure", error.Message, StringComparison.Ordinal);
             await state.RetireAsync(targetImplementation);
             Assert.Empty((await rpc.DiscoverAsync(descriptor.ContractId)).Providers);

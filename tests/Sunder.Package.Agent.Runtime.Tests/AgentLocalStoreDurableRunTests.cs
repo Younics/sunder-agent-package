@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
+using static Sunder.Package.Agent.Tests.DurableRunTestScope;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Runtime;
@@ -749,8 +750,11 @@ public sealed class AgentLocalStoreDurableRunTests
         var workspace = new AgentWorkspaceService(store).CreateWorkspace("Durable run tests");
         return store.CreateSession("Session", workspaceId: workspace.WorkspaceId);
     }
+}
 
-    private static SqliteConnection OpenDatabase(string databasePath)
+internal sealed class DurableRunTestScope : IDisposable
+{
+    internal static SqliteConnection OpenDatabase(string databasePath)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -760,10 +764,7 @@ public sealed class AgentLocalStoreDurableRunTests
         connection.Open();
         return connection;
     }
-}
 
-internal sealed class DurableRunTestScope : IDisposable
-{
     private DurableRunTestScope(string rootPath)
     {
         RootPath = rootPath;

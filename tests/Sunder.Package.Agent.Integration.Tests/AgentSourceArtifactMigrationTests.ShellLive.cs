@@ -157,6 +157,31 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal(0, recovered.GetProperty("item").GetProperty("exitCode").GetInt32());
             Assert.Equal("once", Assert.Single(await File.ReadAllLinesAsync(Path.Combine(root, "lost-launch"), token)).Trim());
             Assert.Equal(2, target.Calls.Count(item => item.Method == "start-command"));
+
+            // A damaged record must still block replay of its call, retain the
+            // long command file and leave the other commands usable.
+            var completed = (await shell.Storage.State.GetValueAsync(key, token))!;
+            var reservations = target.Calls.Count(item => item.Method == "reserve-command");
+            await shell.Storage.State.SetValueAsync(key, "{", token);
+            Assert.Equal(lostId, Assert.Single((await Query(owner, "list", new { })).EnumerateArray()).GetProperty("commandId").GetGuid());
+            Assert.Equal(AgentToolResultErrorCodes.ToolOutcomeAmbiguous, (await execute("shell", args, context, token)).ErrorCode);
+            Assert.Equal(reservations, target.Calls.Count(item => item.Method == "reserve-command"));
+            var withoutEpoch = stale.Where(pair => pair.Key != "TargetEpoch").ToDictionary(pair => pair.Key, pair => pair.Value);
+            await shell.Storage.State.SetValueAsync(key, JsonSerializer.Serialize(withoutEpoch), token);
+            Assert.Equal(lostId, Assert.Single((await Query(owner, "list", new { })).EnumerateArray()).GetProperty("commandId").GetGuid());
+            stale["TargetActivation"] = JsonSerializer.SerializeToElement(Guid.Empty);
+            var damaged = JsonSerializer.Serialize(stale);
+            await shell.Storage.State.SetValueAsync(key, damaged, token);
+            Assert.Equal(lostId, Assert.Single((await Query(owner, "list", new { })).EnumerateArray()).GetProperty("commandId").GetGuid());
+            // The 32 pending slots include damaged records. Reject a new
+            // launch before even reserving a ticket; leave room after repair.
+            var unreadable = Enumerable.Range(0, 31).Select(_ => $"shell.command.v1.{Guid.NewGuid():N}").ToArray();
+            foreach (var invalidKey in unreadable) await shell.Storage.State.SetValueAsync(invalidKey, "{", token);
+            var blocked = await execute("shell", new { command = "echo blocked" },
+                ShellRunContext(execution, "blocked", shell.PackageId), token);
+            Assert.Equal("shell-command-limit", blocked.ErrorCode);
+            Assert.Equal(reservations, target.Calls.Count(item => item.Method == "reserve-command"));
+            foreach (var invalidKey in unreadable) await shell.Storage.State.DeleteValueAsync(invalidKey, token);
             var cancel = await PrepareGatedExitAsync(root, "stop", token);
             var cancelResult = await execute("shell", new { command = cancel.Command, foregroundWaitSeconds = 0 },
                 ShellRunContext(execution, "panel-stop", shell.PackageId), token);
@@ -172,6 +197,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("running", (await Query(owner, "detail", running)).GetProperty("item").GetProperty("state").GetString());
             Assert.True((await Query(owner, "stop", running)).GetBoolean());
             Assert.Equal("canceled", (await Query(owner, "detail", running)).GetProperty("item").GetProperty("state").GetString());
+            Assert.Equal(damaged, await shell.Storage.State.GetValueAsync(key, token));
+            await shell.Storage.State.SetValueAsync(key, completed, token);
+            Assert.Equal(command, (await Query(owner, "detail", id)).GetProperty("item").GetProperty("command").GetString());
+            Assert.Single(await File.ReadAllLinesAsync(attempts, token));
         }
         finally
         {

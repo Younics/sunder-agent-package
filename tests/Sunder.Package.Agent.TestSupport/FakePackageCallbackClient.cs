@@ -1,9 +1,9 @@
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Callbacks;
 
-namespace Sunder.Package.Agent.Provider.OpenAI.Tests;
+namespace Sunder.Package.Agent.TestSupport;
 
-internal sealed class FakePackageCallbackClient : IPackageCallbackClient
+public sealed class FakePackageCallbackClient : IPackageCallbackClient
 {
     private readonly Queue<PackageCallbackSessionStatus> _statuses = new();
 

@@ -99,7 +99,7 @@ public sealed class CredentialSourceMigrationTests
         Assert.False(await clear(default));
         secrets.Fail = true;
         var failed = await Assert.ThrowsAsync<SunderRpcException>(() => query(default).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failed.Error.Kind);
+        Assert.True(failed.IsHandlerFailure);
         Assert.DoesNotContain("private secret storage", failed.Message, StringComparison.Ordinal);
         secrets.Fail = false;
         await state.RetireAsync(instance);

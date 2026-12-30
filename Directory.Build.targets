@@ -4,6 +4,10 @@
   <PropertyGroup Condition="'$(SunderPackageProject)' == 'true' and '$(SunderSdkAvaloniaReference)' == 'true'">
     <SunderPackageBrowser Condition="'$(SunderPackageBrowser)' == ''">true</SunderPackageBrowser>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SunderPackageProject)' == 'true'">
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' == 'true' and '$(SunderPackageProject)' == 'true'">
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
@@ -34,15 +38,6 @@
                       PrivateAssets="all" />
   </ItemGroup>
 
-  <!-- A canonical package has multiple generated assembly identities. Keep the
-       build dependency, but do not let editors substitute its combined source
-       compilation for either role DLL. ResolveableAssembly also excludes the
-       design-time BuildProjectReferences=true output from project references. -->
-  <ItemGroup>
-    <ProjectReference Update="@(ProjectReference->WithMetadataValue('Targets', 'GetSunderPackageRoleReference'))"
-                      ReferenceOutputAssembly="false" OutputItemType="Reference" ResolveableAssembly="false" />
-  </ItemGroup>
-
   <!-- Exact emitted-binding tests are tooling consumers. No authored package role
        receives a compile/runtime reference to the build implementation. -->
   <ItemGroup Condition="'$(IsTestProject)' == 'true' and '$(SunderBuildToolingReference)' == 'true'">
@@ -69,10 +64,6 @@
     <PackageReference Include="Sunder.Sdk.Worker" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(SunderPackageProject)' == 'true' or '$(SunderPackageBuildReference)' == 'true'">
-    <PackageReference Include="Sunder.Package.Build" PrivateAssets="all" />
-  </ItemGroup>
-
   <!-- These are byte sources for existing local selections, not selection
        defaults for Add/Update/Implement commands. No private scratch cache is
        required; ordinary restore populates the normal user cache. -->
@@ -83,15 +74,8 @@
 
   <Target Name="ValidateAgentPackageRole"
           BeforeTargets="_GenerateRestoreProjectPathWalk;CollectPackageReferences;PrepareForBuild">
-    <Error Condition="'$(SunderPackageRole)' != '' and '$(SunderPackageRole)' != 'test'"
-           Text="SunderPackageRole must be unset for canonical package projects or 'test' for test projects, but was '$(SunderPackageRole)'." />
-    <Error Condition="'$(SunderPackageRole)' != '' and '$(SunderPackageFamilyId)' == ''"
-           Text="SunderPackageFamilyId is required when SunderPackageRole is set." />
+    <Error Condition="'$(SunderPackageRole)' != '' or '$(SunderPackageFamilyId)' != ''"
+           Text="Declare package identity in PackageMetadata.cs. Package roles are generated from the canonical project." />
   </Target>
 
-  <!-- NuGet excludes PackageReference build imports during restore. Resolve the
-       same centrally pinned tooling SDK explicitly on that cold path; ordinary
-       warm builds already imported these targets from PackageReference. -->
-  <Import Project="../buildTransitive/Sunder.Package.Build.targets" Sdk="Sunder.Package.Build"
-          Condition="('$(SunderPackageProject)' == 'true' or '$(SunderPackageBuildReference)' == 'true') and '$(_SunderPackageBuildTargetsImported)' != 'true'" />
 </Project>

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -60,18 +59,11 @@ internal static class McpManagementContent
 
     private static async ValueTask<byte[]> ReadBytesAsync(SunderContent content, CancellationToken token)
     {
-        if (content.Length is not { } length || length is < 0 or > MaximumPayloadBytes
-            || !string.Equals(content.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
+        if (!string.Equals(content.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
             || content.Sha256 is not { Length: 64 } digest
             || digest.Any(character => character is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
             || content.ExpiresAtUtc is { } expiry && expiry <= DateTimeOffset.UtcNow)
             throw new InvalidDataException("The MCP content metadata is invalid.");
-        await using var stream = await content.OpenReadAsync(token).ConfigureAwait(false);
-        var bytes = new byte[checked((int)length)];
-        await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-        if (await stream.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0
-            || !string.Equals(digest, Convert.ToHexStringLower(SHA256.HashData(bytes)), StringComparison.Ordinal))
-            throw new InvalidDataException("The MCP content digest or length is invalid.");
-        return bytes;
+        return await content.ReadAllBytesAsync(MaximumPayloadBytes, requireSha256: true, cancellationToken: token).ConfigureAwait(false);
     }
 }

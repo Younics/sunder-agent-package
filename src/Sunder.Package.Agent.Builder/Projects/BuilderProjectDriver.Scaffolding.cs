@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Sunder.Package.Format;
 
 namespace Sunder.Package.Agent.Builder;
 
@@ -31,7 +32,7 @@ public sealed partial class BuilderProjectDriver
                 await WriteSdkPinAsync(staging, selection.Installation.Version, token).ConfigureAwait(false);
                 using var template = await scaffold.EnsureDotnetTemplateAsync(selection, staging, reporter, token).ConfigureAwait(false);
                 reporter.Update(new() { Message = "Creating the .NET package source." });
-                await scaffold.RunAsync(selection, ["new", "sunder-package", "--name", ProjectName(request.DisplayName!),
+                await scaffold.RunAsync(selection, ["new", "sunder-package", "--name", SunderPackageNames.ProjectName(request.DisplayName!),
                     "--packageId", request.PackageId!, "--packageName", request.DisplayName!, "--withAvalonia", "true", "--output", payload],
                     staging, reporter, token, cliHome: template.HomePath).ConfigureAwait(false);
                 await WriteSdkPinAsync(payload, selection.Installation.Version, token).ConfigureAwait(false);
@@ -207,12 +208,6 @@ public sealed partial class BuilderProjectDriver
     {
         if (File.Exists(path) || Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any())
             throw new IOException("The destination contains user files. Choose an absent or empty directory; use setup for an existing project.");
-    }
-
-    private static string ProjectName(string name)
-    {
-        var value = new string(name.Where(char.IsAsciiLetterOrDigit).Take(64).ToArray());
-        return value.Length == 0 ? "SunderPackage" : char.IsAsciiDigit(value[0]) ? "Package" + value : value;
     }
 
     private sealed class CacheLease(FileStream stream, SemaphoreSlim semaphore) : IDisposable

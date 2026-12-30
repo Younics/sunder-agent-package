@@ -25,7 +25,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private readonly LatestRequestCoordinator _requests = new();
     private readonly KeyedAdaptiveListDetailState<string, McpServerRow> _listDetail;
     private readonly SerializedRefreshLoop _runtimeRefresh;
-    private readonly Task _initialization;
+    private readonly Lazy<Task> _initialization;
     private volatile bool _awaitingInitialCatalog;
     private bool _suppressEditorTracking;
     private bool _disposed;
@@ -71,7 +71,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             _ownerAvailability.OwnerStreamAvailabilityChanged += OnOwnerStreamAvailabilityChanged;
         }
         IsRuntimeAvailable = _ownerAvailability?.IsOwnerStreamAvailable ?? true;
-        _initialization = InitializeCoreAsync(_lifetimeCancellation.Token);
+        _initialization = new(() => InitializeCoreAsync(_lifetimeCancellation.Token));
     }
 
     // A catalog read deserializes fresh arrays. A saved row only changes when a write advances its version.
@@ -84,9 +84,9 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
     internal IReadOnlyList<McpCatalogDiagnostic> CatalogDiagnostics => _gateway.Diagnostics;
 
-    internal Task Initialization => _initialization;
+    internal Task Initialization => _initialization.Value;
 
-    public Task InitializeAsync() => _initialization;
+    public Task InitializeAsync() => Initialization;
 
     private async Task InitializeCoreAsync(CancellationToken token)
     {
@@ -115,7 +115,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
     {
-        await _initialization.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await Initialization.WaitAsync(cancellationToken);
         return true;
     }
 
@@ -728,29 +729,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             OnPropertyChanged(nameof(ShowConnect));
             if (_listDetail.IsExistingDetail && SelectedServer is { } selected)
             {
-                var sameServer = string.Equals(LoadedDocument?.Server.ServerId, selected.ServerId, StringComparison.OrdinalIgnoreCase);
-                if (!sameServer && !_suppressDocumentLoad)
-                {
-                    IsConfigurationExpanded = false;
-                    ApplyEditorDocument(selected.Server.Name, string.Empty, null);
-                }
-                if (!SameCatalogVersion(LoadedDocument?.Server, selected.Server)) RefreshConnectionStatus(null);
-                UpdateSelectedStatus();
-                if (IsRuntimeAvailable) RefreshConnectionStatus(selected.Server);
-                if (_suppressDocumentLoad)
-                {
-                    var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
-                    _listDetail.TrySetDetailReady(ticket);
-                    _currentDocumentLoad = Task.CompletedTask;
-                }
-                else if (IsHostManaged || !sameServer || !HasUnsavedChanges)
-                {
-                    _currentDocumentLoad = LoadSelectedServerAsync(selected.Server, _lifetimeCancellation.Token);
-                }
-                else if (IsPaired && !SameCatalogVersion(LoadedDocument?.Server, selected.Server) && PendingSubmission is null)
-                {
-                    PresentNotice("This draft changed on another device. Copy your edits and reopen the server.", McpStatusKind.Warning);
-                }
+                RefreshSelectedDocument(selected);
             }
             else if (_listDetail.IsList)
             {

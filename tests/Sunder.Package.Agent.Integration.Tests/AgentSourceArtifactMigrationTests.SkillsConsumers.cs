@@ -104,7 +104,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         foreach (var failure in new[] { SunderRpcErrorKind.PermissionDenied, SunderRpcErrorKind.Unavailable })
         {
             target.Failure = failure;
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => consumer.Resolve(context, handle))).Error.Kind);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => consumer.Resolve(context, handle))).IsHandlerFailure);
         }
         target.Failure = null;
         await using (var stale = NewConsumer())

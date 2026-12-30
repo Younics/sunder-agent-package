@@ -1,4 +1,4 @@
-#if SUNDER_AGENT_LIVE_COMMANDS
+#if SUNDER_AGENT_PACKAGE_MODELS
 using System.Text;
 
 namespace Sunder.Agent.Execution.Common;
