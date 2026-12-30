@@ -403,10 +403,10 @@ public sealed partial class AgentPermissionResumeCoordinator(
                 approvedToolOutcome.Result?.Summary ?? "Approved tool executed.");
 
             var refreshed = ResolveProfile(pending.ProfileId);
-            if (refreshed is null && WorkspaceProfileId.IsBound(pending.ProfileId))
+            if (WorkspaceProfileId.IsBound(pending.ProfileId) && refreshed?.UpdatedAtUtc != profile.UpdatedAtUtc)
             {
                 var interrupted = TransitionOrLatest(AgentRunStatus.Interrupted,
-                    "Approved tool completed. Review the workspace agent before continuing.");
+                    "Approved tool completed. The workspace agent changed before the run could continue.");
                 return await _parentRunContinuationService.TryResumeAfterChildCompletionAsync(
                     session, interrupted, workspace.WorkspaceId, runCancellationToken).ConfigureAwait(false) ?? interrupted;
             }
@@ -629,8 +629,9 @@ public sealed partial class AgentPermissionResumeCoordinator(
                     || !AgentPermissionFingerprint.MatchesExecutionContext(
                         pending.ExecutionSnapshotJson,
                         pending,
-                         currentWorkspace,
-                        currentBinding)
+                        currentWorkspace,
+                        currentBinding,
+                        WorkspaceProfileId.IsBound(pending.ProfileId) ? ResolveProfile(pending.ProfileId) : null)
                     || !_activeRunRegistry.IsCurrent(
                         sessionId,
                         pending.RunId,

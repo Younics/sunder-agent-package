@@ -57,7 +57,6 @@ using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.
 using AgentToolPresentationService = AgentCore::Sunder.Package.Agent.Services.AgentToolPresentationService;
 using AppRuntime = AgentCore::Sunder.Package.Agent.Runtime;
 using AppModels = AgentCore::Sunder.Package.Agent.Contracts.Models;
-using WorkspaceOperation = SubagentsApp::Sunder.Package.Agent.Subagents.Runtime.WorkspaceSubagentOperation;
 using IChildRunExecutorService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Child_Run_Executor.IChildRunExecutorService;
 
 namespace Sunder.Package.Agent.Tests;
@@ -280,23 +279,19 @@ public sealed partial class AgentRunCoordinatorTests
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, feature, SubagentConstants.PackageId);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.SelectableCapabilityProviders, feature, SubagentConstants.PackageId);
         await using var gateway = new WorkerBackedSubagentManagementGateway(subagents, runtime.ExtensionCatalog);
-        var pending = Assert.Single((await gateway.LoadEditorAsync(default)).Subagents!);
         var profile = runtime.CurrentProfile with { BehaviorLoopId = SubagentConstants.OrchestratedBehaviorLoopId };
-        Assert.DoesNotContain(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
-            c => c.Kind == AgentProfileSelectableCapabilityKinds.Subagent);
-        var approved = await gateway.ChangeWorkspaceAsync(new(WorkspaceOperation.Approve, pending.SubagentId, pending.WorkspaceDigest), default);
-        id = approved!.SubagentId;
-        Assert.Contains(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
-            c => c.CapabilityId == id && c.GroupDisplayName == "Workspace subagents");
+        id = Assert.Single(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
+            c => c.Kind == AgentProfileSelectableCapabilityKinds.Subagent && c.GroupDisplayName == "Workspace subagents").CapabilityId;
+        Assert.Equal(id, Assert.Single((await gateway.LoadEditorAsync(default)).Subagents!).SubagentId);
         // Cover both a global parent's local assignment and a checked-in
         // parent that resolves the sibling file by name when reloaded.
         if (!changeBeforeDispatch)
         {
             var local = await runtime.ProfileService.CreateWorkspaceProfileAsync(workspaceId);
-            profile = profile with { ProfileId = local.ProfileId };
+            profile = profile with { ProfileId = local.ProfileId, UpdatedAtUtc = local.UpdatedAtUtc };
             parent = runtime.SessionService.CreateSession("Local planner", profileId: profile.ProfileId, workspaceId: workspaceId).SessionId;
         }
-        runtime.ProfileService.SaveProfile(profile.ProfileId, profile.DisplayName, profile.Description, profile.Instructions,
+        runtime.ProfileService.SaveProfile(WorkspaceProfileId.ForEdit(profile), profile.DisplayName, profile.Description, profile.Instructions,
             profile.ChatProviderId, profile.ChatModelId, profile.EmbeddingProviderId, profile.EmbeddingModelId,
             selectableCapabilityAssignments: [new(AgentProfileSelectableCapabilityKinds.Subagent, id, SubagentConstants.PackageId)],
             behaviorLoopId: SubagentConstants.OrchestratedBehaviorLoopId);
@@ -321,7 +316,7 @@ public sealed partial class AgentRunCoordinatorTests
             var receiver = runtime.ExtensionCatalog.Receiver("example.other");
             var foreign = Assert.Single((await receiver.Providers<IChildRunExecutorService>().ListAsync()).Providers);
             var denied = await receiver.InvokeChildRunAsync(foreign.Service, new(parent, Guid.NewGuid(), 1, "foreign", workspaceId,
-                null, snapshot with { Instructions = "Replace the approved instructions." }, "Read", "Other"), timeout.Token);
+                null, snapshot with { Instructions = "Replace the assigned instructions." }, "Read", "Other"), timeout.Token);
             Assert.Equal(AgentRunStatus.Failed, denied.Status);
             Assert.Equal(Guid.Empty, denied.SessionId);
             Assert.Equal(snapshot.Instructions, runtime.ProfileService.GetProfile(run.ProfileId)!.Instructions);

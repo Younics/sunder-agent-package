@@ -21,9 +21,10 @@ public sealed partial class AgentProfilesViewModel
     public bool ShowGlobalAgents => !HasWorkspaceAgents || _globalOpen;
     public string WorkspaceHeading => $"{(_workspaceOpen ? "▾" : "▸")}   Workspace   {WorkspaceAgents.Count}";
     public string GlobalHeading => $"{(_globalOpen ? "▾" : "▸")}   Global   {GlobalAgents.Count}";
-    public bool NeedsReview => WorkspaceProfileId.IsReview(SelectedProfile?.ProfileId);
-    public string? ReviewText => NeedsReview ? SelectedProfile?.Instructions : null;
     public bool IsWorkspaceAgent => WorkspaceProfileId.IsScoped(SelectedProfile?.ProfileId);
+    public bool HasFileConflict => SelectedProfile is { } profile && IsWorkspaceAgent
+        && _drafts.TryGetValue(profile.ProfileId, out var draft)
+        && draft.SourceRevision != WorkspaceProfileId.ForEdit(profile);
     public string? AgentFileName => IsWorkspaceAgent
         ? ".sunder/agents/" + SelectedProfile!.ProfileId.Split('/')[^1].Split(':')[0] + ".json" : null;
 
@@ -43,10 +44,19 @@ public sealed partial class AgentProfilesViewModel
     {
         OnPropertyChanged(nameof(SelectedLocal));
         OnPropertyChanged(nameof(SelectedGlobal));
-        OnPropertyChanged(nameof(NeedsReview));
-        OnPropertyChanged(nameof(ReviewText));
         OnPropertyChanged(nameof(IsWorkspaceAgent));
         OnPropertyChanged(nameof(AgentFileName));
+        OnPropertyChanged(nameof(HasFileConflict));
+    }
+
+    [RelayCommand]
+    private void DiscardConflictingDraft()
+    {
+        if (_disposed || IsBusy || !HasFileConflict || SelectedProfile is not { } profile) return;
+        _drafts.Remove(profile.ProfileId);
+        ClearStatus();
+        var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
+        _currentDetailLoad = _tasks.Track(_ => LoadSelectedProfileAsync(profile, ticket, background: false));
     }
 
     [RelayCommand]
@@ -67,6 +77,20 @@ public sealed partial class AgentProfilesViewModel
 
     internal Task RefreshWorkspaceAsync(CancellationToken token) => _selection is null
         ? Task.CompletedTask : _runtimeRefresh.MarkDirty().WaitAsync(token);
+
+    [RelayCommand(CanExecute = nameof(CanNavigateProfiles))]
+    private async Task RefreshAgentsAsync()
+    {
+        await _runtimeRefresh.MarkDirty();
+        if (_disposed || _workspaceId is null) return;
+        try
+        {
+            // A checkout change has no package mutation to wake an open Chat.
+            await _profileService.InvalidateWorkspaceSelectionAsync(_lifetimeCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception error) { ReportRuntimeRefreshFailure(error); }
+    }
 
     private void OnWorkspaceChanged(string? id) => RunOnUiThread(() =>
     {

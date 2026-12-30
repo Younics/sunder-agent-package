@@ -274,7 +274,7 @@ public sealed partial class SubagentStore
         for (var index = 0; index < records.Count; index++)
         {
             var record = records[index];
-            if (SubagentRecord.IsScoped(record.SubagentId) || record.WorkspaceDigest is not null || record.ReviewText is not null)
+            if (SubagentRecord.IsScoped(record.SubagentId) || record.WorkspaceDigest is not null)
                 throw new InvalidDataException("Workspace subagents cannot be stored as global subagents.");
             if (string.IsNullOrWhiteSpace(record.SubagentId) || string.IsNullOrWhiteSpace(record.DisplayName))
             {

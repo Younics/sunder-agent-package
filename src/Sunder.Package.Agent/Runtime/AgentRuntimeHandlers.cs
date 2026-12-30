@@ -560,7 +560,7 @@ internal sealed class AgentProfileCommandHandler(
                         request.EmbeddingProviderId, request.EmbeddingModelId, request.Assignments,
                         request.BehaviorLoopId, request.BehaviorLoopSourceId,
                         request.BehaviorLoopSettingsJson, request.ChatModelSettingsJson);
-                    profile = profiles.GetProfile(profileId);
+                    profile = profiles.GetProfile(WorkspaceProfileId.Canonical(profileId));
                     break;
                 case AgentProfileCommandKind.Delete:
                     profiles.DeleteProfile(Require(request.ProfileId, "Profile id"));

@@ -248,16 +248,34 @@
         <Grid RowDefinitions="Auto,*,Auto">
           <Border Grid.Row="0"
                   Classes="profile-pane-header">
-            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-              <TextBlock Classes="profile-title" Text="Agents" VerticalAlignment="Center" />
-              <WrapPanel Grid.Column="1" HorizontalAlignment="Right" ItemSpacing="6" LineSpacing="6">
-                <Button Classes="secondary-action compact-action" Padding="7,0" IsVisible="{Binding CanCreateHere}"
-                        Content="+ Workspace" Command="{Binding CreateWorkspaceProfileCommand}"
-                        ToolTip.Tip="Create an agent in .sunder/agents" />
-                <Button Classes="secondary-action compact-action" Padding="7,0"
-                        Content="+ Global" Command="{Binding CreateProfileCommand}"
-                        ToolTip.Tip="Create an agent for all workspaces" />
-              </WrapPanel>
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                <TextBlock Classes="profile-title" Text="Agents" />
+              </Viewbox>
+              <Button Grid.Column="1" Classes="profile-field-icon-action" Width="36" Height="36"
+                      Command="{Binding RefreshAgentsCommand}" ToolTip.Tip="Refresh agents" AutomationProperties.Name="Refresh agents">
+                <Path Width="18" Height="18" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.6"
+                      StrokeLineCap="Round" StrokeJoin="Round" IsHitTestVisible="False"
+                      Data="M15.5 6.5 A7 7 0 1 0 15.5 11.5 M15.5 2 V6.5 H11" />
+              </Button>
+              <Button Grid.Column="2" Classes="primary-action compact-action" Height="36" Padding="11,0"
+                      IsEnabled="{Binding CanNavigateProfiles}" AutomationProperties.Name="New agent">
+                <StackPanel Orientation="Horizontal" Spacing="7" IsHitTestVisible="False">
+                  <Path Width="14" Height="14" Data="M7 1.5 V12.5 M1.5 7 H12.5" VerticalAlignment="Center"
+                        Stroke="{Binding #NewAgentLabel.Foreground}" StrokeThickness="1.6" StrokeLineCap="Round" />
+                  <TextBlock x:Name="NewAgentLabel" Text="New" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <Path Width="12" Height="12" Data="M2 4 L6 8 L10 4" VerticalAlignment="Center"
+                        Stroke="{Binding #NewAgentLabel.Foreground}" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
+                </StackPanel>
+                <Button.Flyout>
+                  <MenuFlyout Placement="BottomEdgeAlignedRight">
+                    <MenuItem Header="Workspace agent" MinHeight="38" Command="{Binding CreateWorkspaceProfileCommand}"
+                              IsEnabled="{Binding CanCreateHere}" ToolTip.Tip="Create an agent in .sunder/agents" />
+                    <MenuItem Header="Global agent" MinHeight="38" Command="{Binding CreateProfileCommand}"
+                              ToolTip.Tip="Create an agent for all workspaces" />
+                  </MenuFlyout>
+                </Button.Flyout>
+              </Button>
             </Grid>
           </Border>
 
@@ -300,8 +318,12 @@
                           Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
               <TextBlock Classes="profile-caption" IsVisible="{Binding IsWorkspaceAgent}"
                          Text="{Binding AgentFileName}" />
-              <TextBlock Classes="profile-field-help warning-text" IsVisible="{Binding NeedsReview}"
-                         Text="Review these settings. Saving enables this agent for this workspace." />
+              <StackPanel Spacing="6" IsVisible="{Binding HasFileConflict}">
+                <TextBlock Classes="profile-field-help warning-text" TextWrapping="Wrap"
+                           Text="The file changed while you were editing. Copy any edits you want to keep." />
+                <Button Classes="secondary-action compact-action" Content="Discard draft and reload"
+                        Command="{Binding DiscardConflictingDraftCommand}" IsEnabled="{Binding !IsBusy}" />
+              </StackPanel>
             </StackPanel>
           </Border>
 
@@ -516,10 +538,6 @@
                                   ItemTemplate="{StaticResource CapabilityGroupTemplate}" />
                   </StackPanel>
                 </Border>
-                <Expander Header="Original file settings" IsVisible="{Binding NeedsReview}">
-                  <SelectableTextBlock Text="{Binding ReviewText}" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource Sunder.Brush.Foreground.Primary}" />
-                </Expander>
               </StackPanel>
             </Border>
           </ScrollViewer>

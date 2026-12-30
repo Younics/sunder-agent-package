@@ -7,7 +7,7 @@ namespace Sunder.Package.Agent.Contracts.Models;
 public sealed record WorkspaceProfileList(bool CanCreate, IReadOnlyList<AgentProfileRecord> Profiles, string? Warning = null);
 
 // The checkout cannot supply identity, credentials, grants, target bindings or
-// internal flags. The owner editor can inspect a draft without activating it.
+// internal flags. Valid files are available to Chat and the editor alike.
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 internal sealed record WorkspaceAgentFile(string DisplayName, string? Description, string? Instructions,
     string? ChatProviderId, string? ChatModelId, string? ChatModelSettingsJson,
@@ -42,11 +42,15 @@ internal static class WorkspaceProfileId
 {
     internal const string SelectionKey = "agent.chat.selectedWorkspaceId";
     internal static bool IsScoped(string? id) => id?.StartsWith("workspace:", StringComparison.OrdinalIgnoreCase) == true;
-    internal static bool IsReview(string? id) => IsScoped(id) && id!.Count(c => c == ':') == 3;
-    internal static string Canonical(string id) => IsReview(id) ? id[..id.LastIndexOf(':')] : id;
+    // Keep sessions and assignments stable. Only editor mutations carry a
+    // revision, so an older draft cannot overwrite an external file change.
+    internal static bool HasRevision(string? id) => IsScoped(id) && id!.Count(c => c == ':') == 3;
+    internal static string Canonical(string id) => HasRevision(id) ? id[..id.LastIndexOf(':')] : id;
+    internal static string ForEdit(AgentProfileRecord profile) => IsScoped(profile.ProfileId)
+        ? FormattableString.Invariant($"{profile.ProfileId}:{profile.UpdatedAtUtc.UtcTicks}") : profile.ProfileId;
     internal static bool IsChild(string? id) => id?.StartsWith("subagent-workspace:", StringComparison.OrdinalIgnoreCase) == true;
     internal static bool IsBound(string? id) => IsScoped(id) || IsChild(id);
     internal static bool Allows(string? id, string? workspace) => !IsBound(id)
-        || !string.IsNullOrEmpty(workspace) && !IsReview(id) && id!.StartsWith(
+        || !string.IsNullOrEmpty(workspace) && !HasRevision(id) && id!.StartsWith(
             IsChild(id) ? $"subagent-workspace:{workspace}:" : $"workspace:{workspace}:", StringComparison.Ordinal);
 }

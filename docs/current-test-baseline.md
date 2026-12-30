@@ -102,12 +102,12 @@ link. Without a matching destination, History keeps the search results
 available. These links cannot open external URLs or pass credentials.
 
 Paired profile edits use the Agent owner's dashboard, catalog and profile
-commands. Workspace agents also select three private profile methods:
+commands. The paired editor selects three private profile methods:
 `list-workspace-profiles`, `create-workspace-profile` and
-`approve-workspace-profile`. Subagents selects `editor` and `change-workspace`
-for workspace edits. The Worker checks the exact file under review and
-announces committed workspace changes to the catalog. Paired clients cannot
-invoke `invalidate-workspace-selection`.
+`invalidate-workspace-selection`. **Refresh** uses the last method to tell
+Chat and catalog consumers to reread the selected workspace. Subagents uses
+`editor` and `change-workspace` for workspace edits. Valid files are available
+immediately. The Worker checks the file revision before saving or deleting it.
 
 Workspaces accepts paths on the Host, including `~/` for the Host
 user's home folder. The Worker checks the folders and documents before
@@ -298,14 +298,15 @@ The package-private `agent.profile` service adds the idempotent
 `list-workspace-profiles` query and the `create-workspace-profile` and
 `approve-workspace-profile` mutations. The list returns `canCreate`, profiles
 and an optional warning. The mutations declare `agent.owner.operation-failed`.
-`invalidate-workspace-selection` tells cached consumers to read the selected
-workspace again. Review copies belong to the owner editor. Public runtime
-catalog methods retain their signatures and list global profiles by default.
+`approve-workspace-profile` remains available to older owner clients for
+matching file digests. The paired editor omits it. Execution and selection use
+stable profile IDs; edits carry the observed revision. Public runtime catalog
+methods retain their signatures and list global profiles by default.
 
 The private `subagents.owner` service adds `editor` and `change-workspace`.
-`editor` combines workspace review records with the existing global records.
-`change-workspace` accepts a creation scope or an exact record identity and
-expected digest for approval, saving or deletion. Both operations declare
+`editor` combines workspace and global records. `change-workspace` accepts a
+creation scope or an exact record identity and expected digest for saving,
+deletion or the legacy approval operation. Both operations declare
 `subagents.owner.operation-failed`. The public delegation contracts stay unchanged.
 
 The private Agent workspace command now carries a nullable `selectedProfileId`.

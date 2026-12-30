@@ -112,11 +112,14 @@ internal sealed class WorkspaceAgentDirectory : IDisposable
             throw new InvalidDataException();
     }
 
-    internal byte[] Read(string name)
+    internal byte[] Read(string name) => Read(name, out _);
+
+    internal byte[] Read(string name, out DateTimeOffset modified)
     {
         using var handle = OperatingSystem.IsWindows() ? WindowsHandle(Path.Combine(_directory, name), false)
             : UnixHandle(Parent, name, Darwin ? 4 : 0x800); // O_NONBLOCK: never wait on a pipe.
         VerifyFile(handle);
+        modified = File.GetLastWriteTimeUtc(handle);
         using var stream = new FileStream(handle, FileAccess.Read);
         var length = stream.Length;
         if (length is <= 0 or > 65536) throw new InvalidDataException("Expected 1–65536 bytes.");

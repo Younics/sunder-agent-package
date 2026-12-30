@@ -21,9 +21,9 @@ public sealed partial class SubagentsViewModel
     public bool ShowGlobalSubagents => !HasWorkspaceSubagents || _globalOpen;
     public string WorkspaceHeading => $"{(_workspaceOpen ? "▾" : "▸")}   Workspace   {WorkspaceSubagents.Count}";
     public string GlobalHeading => $"{(_globalOpen ? "▾" : "▸")}   Global   {GlobalSubagents.Count}";
-    public string? ReviewText => SelectedSubagent?.ReviewText;
-    public bool NeedsReview => ReviewText is not null;
     public bool IsWorkspaceSubagent => SelectedSubagent?.WorkspaceDigest is not null;
+    public bool HasFileConflict => SelectedSubagent is { WorkspaceDigest: { } digest } subagent
+        && _drafts.TryGetValue(subagent.SubagentId, out var draft) && draft.SourceRevision != digest;
     public string? SubagentFileName => IsWorkspaceSubagent
         ? ".sunder/subagents/" + SelectedSubagent!.SubagentId.Split('/')[^1].Split(':')[0] + ".json" : null;
 
@@ -43,10 +43,19 @@ public sealed partial class SubagentsViewModel
     {
         OnPropertyChanged(nameof(SelectedLocal));
         OnPropertyChanged(nameof(SelectedGlobal));
-        OnPropertyChanged(nameof(NeedsReview));
-        OnPropertyChanged(nameof(ReviewText));
         OnPropertyChanged(nameof(IsWorkspaceSubagent));
         OnPropertyChanged(nameof(SubagentFileName));
+        OnPropertyChanged(nameof(HasFileConflict));
+    }
+
+    [RelayCommand]
+    private void DiscardConflictingDraft()
+    {
+        if (_disposed || IsBusy || !HasFileConflict || SelectedSubagent is not { } subagent) return;
+        _drafts.Remove(subagent.SubagentId);
+        ClearStatus();
+        var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
+        _currentDetailLoad = _tasks.Track(_ => LoadSelectedSubagentAsync(subagent, ticket));
     }
 
     [RelayCommand]
@@ -67,10 +76,12 @@ public sealed partial class SubagentsViewModel
 
     internal Task RefreshWorkspaceAsync(CancellationToken token) => _runtimeRefresh.MarkDirty().WaitAsync(token);
 
+    [RelayCommand(CanExecute = nameof(CanNavigateSubagents))]
+    private Task RefreshSubagentsAsync() => _runtimeRefresh.MarkDirty();
+
     private void ApplyEditor(SubagentProjection editor)
     {
-        // The change stream can announce approval before Save returns the
-        // canonical ID. Reconcile the reply first, then read the latest scope.
+        // The change stream can announce a save before its reply arrives.
         if (IsMutating)
         {
             _refreshPending = true;

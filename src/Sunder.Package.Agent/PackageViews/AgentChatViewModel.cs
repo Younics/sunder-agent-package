@@ -302,7 +302,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable, 
     {
         if (!CanSendMessage()) return Task.CompletedTask;
 
-        AgentRunCommandKind? action = ShowMessageMode ? SelectedMessageMode.Kind : null;
+        AgentRunCommandKind? action = AcceptsBusyInput ? SelectedMessageMode.Kind : null;
         return _operations.SubmitAsync(
             SendMessageOperation,
             token => SendMessageCoreAsync(token, action),

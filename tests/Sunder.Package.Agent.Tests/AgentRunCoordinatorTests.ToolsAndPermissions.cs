@@ -591,11 +591,14 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(1, toolSource.ExecutionCount);
     }
 
-    [Fact]
-    public async Task ApprovePendingPermission_ExpiresAfterWorkspaceAgentFileChanges()
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("edited")]
+    [InlineData("removed-and-restored")]
+    public async Task ApprovePendingPermission_RequiresTheSameWorkspaceAgentRevision(string change)
     {
         const string toolId = "approval_tool";
-        var provider = new ScriptedProvider((_, _) => ToolRequest("call-1", toolId, "{}"));
+        var provider = new ScriptedProvider((_, index) => index == 1 ? ToolRequest("call-1", toolId, "{}") : Complete("done"));
         using var runtime = AgentTestRuntime.Create(provider);
         var source = new PermissionedToolSource(toolId);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, source);
@@ -604,22 +607,44 @@ public sealed partial class AgentRunCoordinatorTests
         var root = Directory.CreateDirectory(Path.Combine(runtime.RootPath, "checkout")).FullName;
         if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
         runtime.WorkspaceService.SaveWorkspacePaths(workspace, [new("project", workspace, root, true, 0, default, default)]);
-        var id = (await runtime.ProfileService.CreateWorkspaceProfileAsync(workspace)).ProfileId;
-        runtime.ProfileService.SaveProfile(id, "Reviewer", null, null, "test-provider", "test-model", null, null,
+        var created = await runtime.ProfileService.CreateWorkspaceProfileAsync(workspace);
+        var id = created.ProfileId;
+        runtime.ProfileService.SaveProfile(WorkspaceProfileId.ForEdit(created), "Reviewer", null, null, "test-provider", "test-model", null, null,
             [new(AgentProfileSelectableCapabilityKinds.Tool, toolId, source.SourceId)]);
         var session = runtime.SessionService.CreateSession("Review", profileId: id, workspaceId: workspace).SessionId;
         var waiting = await runtime.RunCoordinator.QueueUserMessageAsync(session, id, "Review", workspace);
         Assert.Equal(AgentRunStatus.WaitingForApproval, waiting.Status);
         var pending = Assert.Single(runtime.PermissionService.ListPendingRequests(session));
-        await File.AppendAllTextAsync(Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents"))), " ");
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents")));
+        if (change == "edited")
+            await File.AppendAllTextAsync(path, " ");
+        else if (change == "removed-and-restored")
+        {
+            var original = await File.ReadAllBytesAsync(path);
+            File.Delete(path);
+            Assert.Empty((await runtime.ProfileService.ListWorkspaceProfilesAsync(workspace)).Profiles);
+            await File.WriteAllBytesAsync(path, original);
+        }
+        else
+            Assert.Equal(id, Assert.Single((await runtime.ProfileService.ListWorkspaceProfilesAsync(workspace)).Profiles).ProfileId);
         await runtime.RunCoordinator.AdmitPermissionDecisionAsync(session, pending.RequestId, true, true, default);
         await WaitUntilAsync(() => runtime.Store.GetRun(pending.RunId)?.FinishedAtUtc is not null);
-        Assert.Equal(AgentDurableRunStatus.Failed, runtime.Store.GetRun(pending.RunId)?.Status);
-        Assert.Equal(AgentPendingPermissionStatus.Expired, runtime.Store.GetPermissionRequest(session, pending.RequestId)?.Status);
         Assert.Empty(runtime.PermissionService.ListPendingRequests(session));
-        Assert.Empty(runtime.Store.ListSessionPermissionApprovals(session));
-        Assert.Single(provider.Requests);
-        Assert.Equal(0, source.ExecutionCount);
+        if (change == "unchanged")
+        {
+            Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetRun(pending.RunId)?.Status);
+            Assert.Equal(AgentPendingPermissionStatus.Executed, runtime.Store.GetPermissionRequest(session, pending.RequestId)?.Status);
+            Assert.Equal(2, provider.Requests.Count);
+            Assert.Equal(1, source.ExecutionCount);
+        }
+        else
+        {
+            Assert.Equal(AgentDurableRunStatus.Failed, runtime.Store.GetRun(pending.RunId)?.Status);
+            Assert.Equal(AgentPendingPermissionStatus.Expired, runtime.Store.GetPermissionRequest(session, pending.RequestId)?.Status);
+            Assert.Empty(runtime.Store.ListSessionPermissionApprovals(session));
+            Assert.Single(provider.Requests);
+            Assert.Equal(0, source.ExecutionCount);
+        }
     }
 
     [Fact]
@@ -1453,8 +1478,9 @@ public sealed partial class AgentRunCoordinatorTests
         {
             runtime.WorkspaceService.SaveWorkspacePaths(runtime.CurrentWorkspaceId,
                 [new("checkout", runtime.CurrentWorkspaceId, root, true, 0, default, default)]);
-            profileId = (await runtime.ProfileService.CreateWorkspaceProfileAsync(runtime.CurrentWorkspaceId)).ProfileId;
-            runtime.ProfileService.SaveProfile(profileId, "Reviewer", null, null, null, null, null, null,
+            var created = await runtime.ProfileService.CreateWorkspaceProfileAsync(runtime.CurrentWorkspaceId);
+            profileId = created.ProfileId;
+            runtime.ProfileService.SaveProfile(WorkspaceProfileId.ForEdit(created), "Reviewer", null, null, null, null, null, null,
                 [new(AgentProfileSelectableCapabilityKinds.Tool, toolId, "installed-packages")]);
             sessionId = runtime.SessionService.CreateSession("Review", profileId: profileId, workspaceId: runtime.CurrentWorkspaceId).SessionId;
         }

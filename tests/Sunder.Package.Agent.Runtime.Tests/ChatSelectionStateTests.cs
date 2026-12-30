@@ -11,6 +11,7 @@ using Xunit;
 using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentAppServices = AgentCore::Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 using AppViews = AgentCore::Sunder.Package.Agent.PackageViews;
+using AppModels = AgentCore::Sunder.Package.Agent.Contracts.Models;
 using WorkerModels = Sunder.Package.Agent.Contracts.Models;
 using WorkerRuntime = Sunder.Package.Agent.Runtime;
 
@@ -45,7 +46,15 @@ public sealed class ChatSelectionStateTests
         await using var gateway = new AgentAppRuntimeGateway(owner, resources, selectionState: selection, workspaceProfiles: profiles);
         AgentAppServices.IAgentProfileService paired = gateway;
         var created = await paired.CreateWorkspaceProfileAsync(second, default);
-        Assert.Equal(created.ProfileId, Assert.Single((await paired.ListWorkspaceProfilesAsync(second, default)).Profiles).ProfileId);
+        var listed = Assert.Single((await paired.ListWorkspaceProfilesAsync(second, default)).Profiles);
+        Assert.Equal(created.ProfileId, listed.ProfileId);
+        Assert.Equal(created.UpdatedAtUtc, listed.UpdatedAtUtc);
+        var edit = AppModels.WorkspaceProfileId.ForEdit(created);
+        await gateway.SaveProfileAsync(edit, "Paired agent", null, "Use this workspace", null, null, null, null);
+        var updated = Assert.Single((await paired.ListWorkspaceProfilesAsync(second, default)).Profiles);
+        Assert.Equal(created.ProfileId, updated.ProfileId);
+        Assert.Equal("Paired agent", updated.DisplayName);
+        Assert.NotEqual(edit, AppModels.WorkspaceProfileId.ForEdit(updated));
         var initial = await owner.GetChatPreferencesAsync(new(), default);
         Assert.Equal(first.WorkspaceId, initial.Selection.WorkspaceId);
         await Assert.ThrowsAsync<SunderRpcException>(async () => await owner.UpdateChatPreferencesAsync(
@@ -62,12 +71,20 @@ public sealed class ChatSelectionStateTests
         Assert.Equal(second, (await catalog.GetWorkspaceAsync(selected))?.WorkspaceId);
         Assert.Null((await owner.GetChatPreferencesAsync(new(first.WorkspaceId), default)).Selection.ProfileId);
         Assert.Equal(saved, await owner.GetChatPreferencesAsync(new(), default));
+        await paired.InvalidateWorkspaceSelectionAsync(default);
+        Assert.True(await updates.MoveNextAsync());
+        Assert.IsType<WorkerModels.AgentRuntimeCatalogResetEvent>(updates.Current);
+        Assert.True(await updates.MoveNextAsync());
+        Assert.Equal(string.Empty, Assert.IsType<WorkerModels.AgentProfileCatalogEvent>(updates.Current).ProfileId);
+        Assert.Equal(saved, await owner.GetChatPreferencesAsync(new(), default));
         await selection.SaveSelectedWorkspaceIdAsync(null);
         Assert.True(await updates.MoveNextAsync());
         Assert.IsType<WorkerModels.AgentRuntimeCatalogResetEvent>(updates.Current);
         Assert.Null(await selection.GetSelectedProfileIdAsync());
         Assert.Null(await catalog.GetWorkspaceAsync(selected));
         Assert.Equal(first.WorkspaceId, await scope.Context.Storage.State.GetValueAsync(WorkerModels.WorkspaceProfileId.SelectionKey));
+        await gateway.DeleteProfileAsync(AppModels.WorkspaceProfileId.ForEdit(updated));
+        Assert.Empty((await paired.ListWorkspaceProfilesAsync(second, default)).Profiles);
     }
 
     [Fact]

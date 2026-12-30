@@ -297,11 +297,13 @@ public sealed class ArchitectureReferenceTests
                     "Sunder.Package.Agent.Shared/Sunder.Package.Agent.Shared.props",
                     StringComparison.OrdinalIgnoreCase) == true)
                 .ToArray();
+            const string shared = "../Sunder.Package.Agent.Shared/";
+            const string polling = shared + "PackageViews/ViewPolling.cs";
             var directSharedItems = project.Descendants()
                 .Where(static element => element.Name.LocalName is "Compile" or "AvaloniaResource")
-                .Select(static element => element.Attribute("Include")?.Value)
-                .Where(static include => include?.Replace('\\', '/').Contains("Sunder.Package.Agent.Shared/Presentation/", StringComparison.OrdinalIgnoreCase) == true
-                    || include?.Replace('\\', '/').Contains("Sunder.Package.Agent.Shared/PackageViews/", StringComparison.OrdinalIgnoreCase) == true)
+                .Select(static element => element.Attribute("Include")?.Value.Replace('\\', '/'))
+                .Where(static include => include?.Contains("Sunder.Package.Agent.Shared/Presentation/", StringComparison.OrdinalIgnoreCase) == true
+                    || include?.Contains("Sunder.Package.Agent.Shared/PackageViews/", StringComparison.OrdinalIgnoreCase) == true)
                 .ToArray();
             var compiledBindings = project.Descendants("AvaloniaUseCompiledBindingsByDefault")
                 .Select(static element => element.Value)
@@ -322,8 +324,8 @@ public sealed class ArchitectureReferenceTests
             else if (projectName == "Sunder.Package.Agent.Tools.Shell")
             {
                 Assert.Empty(sharedImports);
-                Assert.Equal(new[] { "AgentToolPresentationMarkdown.cs", "PresentationStyles.axaml" },
-                    directSharedItems.Select(include => Path.GetFileName(include!.Replace('\\', '/'))).Order(StringComparer.Ordinal));
+                Assert.Equal(new[] { polling, shared + "Presentation/AgentToolPresentationMarkdown.cs",
+                    shared + "Presentation/PresentationStyles.axaml" }, directSharedItems.Order(StringComparer.Ordinal));
             }
             else if (projectName == "Sunder.Package.Agent.Tools.Browser")
             {
@@ -333,12 +335,13 @@ public sealed class ArchitectureReferenceTests
             else
             {
                 Assert.Single(sharedImports);
-                if (projectName is "Sunder.Package.Agent" or "Sunder.Package.Agent.Subagents")
+                if (projectName == "Sunder.Package.Agent.Builder")
                 {
-                    Assert.All(directSharedItems, include => Assert.EndsWith(
-                        "Sunder.Package.Agent.Shared/Presentation/ModelBindingStyles.axaml",
-                        include!.Replace('\\', '/'),
-                        StringComparison.Ordinal));
+                    Assert.Equal(polling, Assert.Single(directSharedItems));
+                }
+                else if (projectName is "Sunder.Package.Agent" or "Sunder.Package.Agent.Subagents")
+                {
+                    Assert.Equal(shared + "Presentation/ModelBindingStyles.axaml", Assert.Single(directSharedItems));
                 }
                 else
                 {

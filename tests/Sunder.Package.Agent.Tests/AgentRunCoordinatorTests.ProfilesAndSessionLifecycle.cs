@@ -69,7 +69,7 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 public sealed partial class AgentRunCoordinatorTests
 {
     [Fact]
-    public async Task WorkspaceAgent_RestrictsRunsAndToolDispatchToApprovedInstructionsAndTheirWorkspace()
+    public async Task WorkspaceAgent_UsesCurrentInstructionsAndRestrictsToolDispatchToItsWorkspace()
     {
         var provider = new ScriptedProvider((_, _) => Complete("done"));
         var tool = new TestTool("fetch_page");
@@ -83,9 +83,10 @@ public sealed partial class AgentRunCoordinatorTests
         var other = runtime.WorkspaceService.CreateWorkspace("Other");
         var otherSession = runtime.SessionService.CreateSession("Other session", workspaceId: other.WorkspaceId);
         var profiles = runtime.ProfileService;
-        var id = (await profiles.CreateWorkspaceProfileAsync(local)).ProfileId;
+        var created = await profiles.CreateWorkspaceProfileAsync(local);
+        var id = created.ProfileId;
         const string instructions = "Check the project-specific release notes before proposing a change.";
-        profiles.SaveProfile(id, "Reviewer", null, instructions, "test-provider", "test-model", null, null,
+        profiles.SaveProfile(WorkspaceProfileId.ForEdit(created), "Reviewer", null, instructions, "test-provider", "test-model", null, null,
             [new(AgentProfileSelectableCapabilityKinds.Tool, "fetch_page", "installed-packages")]);
         var session = runtime.SessionService.CreateSession("Project session", profileId: id, workspaceId: local);
         var catalog = new AgentRuntimeCatalog(runtime.SessionService, profiles, runtime.WorkspaceService);
@@ -113,13 +114,19 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.False(allowed.IsError, allowed.Summary);
         Assert.Equal(1, tool.ExecutionCount);
         var path = Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents")));
-        await File.AppendAllTextAsync(path, "\n");
+        const string replacement = "Read the current changelog.";
+        await File.WriteAllTextAsync(path, File.ReadAllText(path).Replace(instructions, replacement, StringComparison.Ordinal));
+        Assert.Equal(replacement, (await catalog.GetSessionProfileAsync(session.SessionId))?.Instructions);
+        var again = await runtime.RunCoordinator.QueueUserMessageAsync(session.SessionId, id, "Repeat", local);
+        Assert.Equal(AgentRunStatus.Completed, again.Status);
+        Assert.Contains(provider.Requests[1].Turns, t => RenderTurnText(t).Contains(replacement, StringComparison.Ordinal));
+        File.Delete(path);
         Assert.Null(await catalog.GetSessionProfileAsync(session.SessionId));
         Assert.True((await runtime.ToolService.ExecuteAsync("fetch_page", "{}", session.SessionId, id, workspace)).IsError);
         Assert.Equal(1, tool.ExecutionCount);
         var stale = await runtime.RunCoordinator.QueueUserMessageAsync(session.SessionId, id, "Repeat", local);
         Assert.Equal(AgentRunStatus.Failed, stale.Status);
-        Assert.Single(provider.Requests);
+        Assert.Equal(2, provider.Requests.Count);
     }
 
     [Fact]

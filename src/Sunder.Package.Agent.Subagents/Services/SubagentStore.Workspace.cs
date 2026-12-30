@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Sunder.Package.Agent.Contracts.Models;
@@ -12,7 +11,7 @@ namespace Sunder.Package.Agent.Subagents.Services;
 public sealed partial class SubagentStore
 {
     // Checkout files cannot specify an identity, activation, parent, grants,
-    // behavior loop or internal flags. Approval stays in private Worker storage.
+    // behavior loop or internal flags.
     private sealed record Capability(string Kind, string CapabilityId, string? SourceId);
     private sealed record WorkspaceFile(string DisplayName, string? Description, string? Instructions,
         string? ChatProviderId, string? ChatModelId, string? ChatModelSettingsJson,
@@ -32,8 +31,6 @@ public sealed partial class SubagentStore
         return (root.HostPath, Prefix(root.WorkspaceId, root.PathId, root.HostPath));
     }
 
-    private string Approvals => Path.Combine(Path.GetDirectoryName(_filePath)!, "workspace-subagents");
-    private string Approval(string id) => Path.Combine(Approvals, Digest(Encoding.UTF8.GetBytes(id)));
     private static bool FileError(Exception e) => e is JsonException or IOException or InvalidDataException
         or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
@@ -53,28 +50,22 @@ public sealed partial class SubagentStore
         return file;
     }
 
-    private SubagentRecord ReadWorkspace(string id, byte[] bytes)
+    private static SubagentRecord ReadWorkspace(string id, byte[] bytes, DateTimeOffset modified)
     {
         var file = Parse(bytes);
-        var stamp = Approval(id);
-        var digest = Digest(bytes);
-        var approved = File.Exists(stamp) && File.ReadAllText(stamp) == digest;
-        var time = approved ? new DateTimeOffset(File.GetLastWriteTimeUtc(stamp)) : DateTimeOffset.MinValue;
         var assignments = file.Capabilities?.Select(c => new AgentProfileSelectableCapabilityAssignmentRecord
             { Kind = c.Kind, CapabilityId = c.CapabilityId, SourceId = c.SourceId }).ToArray();
-        return new SubagentRecord(approved ? id : $"{id}:{digest}", file.DisplayName, file.Description,
-            file.Instructions, file.ChatProviderId, file.ChatModelId, assignments ?? [], time, time, file.ChatModelSettingsJson)
+        return new SubagentRecord(id, file.DisplayName, file.Description,
+            file.Instructions, file.ChatProviderId, file.ChatModelId, assignments ?? [], modified, modified, file.ChatModelSettingsJson)
         {
-            WorkspaceDigest = digest,
-            ReviewText = approved ? null : JsonSerializer.Serialize(file, WorkspaceJson),
+            WorkspaceDigest = Digest(bytes),
         };
     }
 
-    internal SubagentProjection ListWorkspace(AgentWorkspaceRecord? workspace, bool editor, CancellationToken token)
+    internal SubagentProjection ListWorkspace(AgentWorkspaceRecord? workspace, CancellationToken token)
     {
         if (Location(workspace) is not { } location) return new(Subagents: []);
         EnsureInitialized();
-        if (!editor && !Directory.Exists(Approvals)) return new(Subagents: []);
         var rows = new List<SubagentRecord>();
         string? warning = null;
         try
@@ -92,10 +83,8 @@ public sealed partial class SubagentStore
                 {
                     var slug = name[..^5];
                     if (!ValidSlug(slug)) throw new InvalidDataException();
-                    var id = location.Scope + slug;
-                    if (!editor && !File.Exists(Approval(id))) continue;
-                    var row = ReadWorkspace(id, directory.Read(name));
-                    if (editor || row.ReviewText is null) rows.Add(row);
+                    var bytes = directory.Read(name, out var modified);
+                    rows.Add(ReadWorkspace(location.Scope + slug, bytes, modified));
                 }
                 catch (Exception error) when (FileError(error))
                 {
@@ -124,44 +113,36 @@ public sealed partial class SubagentStore
             if (!ValidSlug(slug) || create && change.ScopeOrId != location.Scope) throw new InvalidDataException();
             var id = location.Scope + slug;
             var name = slug + ".json";
-            var stamp = Approval(id);
             using var directory = new WorkspaceAgentDirectory(location.HostPath, create, subagents: true);
             directory.CheckEntry(name, create);
-            var original = create ? null : directory.Read(name);
-            var row = original is null ? SubagentService.NewRecord(id, "New Subagent") : ReadWorkspace(id, original);
+            DateTimeOffset modified = default;
+            var original = create ? null : directory.Read(name, out modified);
+            var row = original is null ? SubagentService.NewRecord(id, "New Subagent") : ReadWorkspace(id, original, modified);
             if (!create && (row.SubagentId != change.ScopeOrId || row.WorkspaceDigest != change.ExpectedDigest))
-                throw new SubagentOwnerOperationException("This file changed. Refresh Subagents and review it before saving.");
+                throw new SubagentOwnerOperationException("This file changed. Refresh Subagents to load the latest version.");
             if (change.Operation == WorkspaceSubagentOperation.Delete)
             {
                 directory.Delete(name);
-                File.Delete(stamp);
                 return null;
             }
-            byte[] bytes;
+            // Retain the existing owner protocol for clients with an older editor.
             if (change.Operation == WorkspaceSubagentOperation.Approve)
+                return row.HasRequiredDescription ? row : throw new InvalidDataException();
+            if (!create)
             {
-                if (row.ReviewText is null || !row.HasRequiredDescription) throw new InvalidDataException();
-                bytes = original!;
+                if (change.Operation != WorkspaceSubagentOperation.Save || change.Settings is not { } settings
+                    || settings.SubagentId != row.SubagentId) throw new InvalidDataException();
+                row = SubagentService.Apply(row, settings);
             }
-            else
-            {
-                if (!create)
-                {
-                    if (change.Operation != WorkspaceSubagentOperation.Save || change.Settings is not { } settings
-                        || settings.SubagentId != row.SubagentId) throw new InvalidDataException();
-                    row = SubagentService.Apply(row, settings);
-                }
-                var capabilities = row.SelectableCapabilityAssignments?
-                    .Select(c => new Capability(c.Kind, c.CapabilityId, c.SourceId)).ToArray();
-                bytes = JsonSerializer.SerializeToUtf8Bytes(new WorkspaceFile(row.DisplayName, row.Description, row.Instructions,
-                    row.ChatProviderId, row.ChatModelId, row.ChatModelSettingsJson, capabilities), WorkspaceJson);
-                Parse(bytes);
-                directory.Write(name, bytes, create, original);
-            }
-            Directory.CreateDirectory(Approvals);
-            File.WriteAllText(stamp, Digest(bytes));
-            var current = ReadWorkspace(id, directory.Read(name));
-            return current.ReviewText is null ? current : throw new InvalidDataException();
+            var capabilities = row.SelectableCapabilityAssignments?
+                .Select(c => new Capability(c.Kind, c.CapabilityId, c.SourceId)).ToArray();
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new WorkspaceFile(row.DisplayName, row.Description, row.Instructions,
+                row.ChatProviderId, row.ChatModelId, row.ChatModelSettingsJson, capabilities), WorkspaceJson);
+            Parse(bytes);
+            directory.Write(name, bytes, create, original);
+            var saved = directory.Read(name, out modified);
+            if (!saved.AsSpan().SequenceEqual(bytes)) throw new InvalidDataException();
+            return ReadWorkspace(id, saved, modified);
         }
         catch (Exception error) when (FileError(error))
         {

@@ -73,14 +73,15 @@ public sealed class SubagentHydrationTests
             await model.InitializeAsync();
             Assert.True(model.CanCreateHere, model.StatusText);
             Assert.Equal(2, model.GlobalSubagents.Count);
-            var pending = Assert.Single(model.WorkspaceSubagents);
-            Assert.NotNull(pending.ReviewText);
-            Assert.Equal("Review required", pending.DescriptionDisplay);
+            var initial = Assert.Single(model.WorkspaceSubagents);
+            Assert.Equal("Review gameplay changes and identify regressions.", initial.DescriptionDisplay);
             Assert.Equal(2, (await gateway.ListSubagentsAsync()).Count);
             var localList = view.FindControl<ListBox>("WorkspaceSubagentList")!;
             var globalList = view.FindControl<ListBox>("GlobalSubagentList")!;
             await Layout();
             Assert.True(localList.IsEffectivelyVisible && globalList.IsEffectivelyVisible);
+            var refresh = Assert.Single(view.GetVisualDescendants().OfType<Button>(), b => b.Command == model.RefreshSubagentsCommand);
+            Assert.True(refresh.IsEffectivelyVisible && refresh.IsEffectivelyEnabled);
             UiCapture.Save(window, "workspace-subagents");
             var title = Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Subagents");
             var titleWidth = title.Bounds.Width;
@@ -89,6 +90,8 @@ public sealed class SubagentHydrationTests
             Assert.True(titleWidth > 0 && title.Bounds.Width >= titleWidth - 1);
             Assert.InRange(view.FindControl<Border>("SubagentListPane")!.Bounds.Width, 319, 320);
             UiCapture.Save(window, "subagent-narrow");
+            await RenderedWorkspaceFixture.CheckCreationMenuAsync(window, "subagent", refresh,
+                model.CreateWorkspaceSubagentCommand, model.CreateSubagentCommand, canCreateHere: true);
             window.Width = 486;
             await Layout();
             model.ToggleWorkspaceCommand.Execute(null);
@@ -97,20 +100,13 @@ public sealed class SubagentHydrationTests
             model.ToggleGlobalCommand.Execute(null);
             Assert.False(globalList.IsVisible);
             model.ToggleGlobalCommand.Execute(null);
-            model.ActivateSubagent(pending);
+            model.ActivateSubagent(initial);
             await Ready();
-            Assert.True(model.NeedsReview);
             Assert.False(model.IsDirty);
             Assert.Contains("combat balance", model.Instructions);
-            UiCapture.Save(window, "subagent-review");
-            await model.SaveSubagentCommand.ExecuteAsync(null);
-            Assert.False(model.IsStatusError, model.StatusText);
-            await model.RefreshWorkspaceAsync(default);
-            var approved = Assert.Single(model.WorkspaceSubagents);
-            Assert.Null(approved.ReviewText);
+            Assert.False(model.SaveSubagentCommand.CanExecute(null));
+            UiCapture.Save(window, "subagent-checkout");
             Assert.Equal(original, await File.ReadAllTextAsync(path));
-            model.ActivateSubagent(approved);
-            await Ready();
             model.DisplayName = "Gameplay reviewer";
             await model.SaveSubagentCommand.ExecuteAsync(null);
             Assert.False(model.IsStatusError, model.StatusText);
@@ -124,23 +120,42 @@ public sealed class SubagentHydrationTests
             window.Width = 1100;
             window.Height = 820;
             await Layout();
+            await Ready();
             Assert.True(model.ShowWideLayout);
             Assert.True(title.Bounds.Width >= titleWidth - 1);
             UiCapture.Save(window, "subagent-wide");
+            model.Instructions = "Keep this draft";
+            var external = Path.Combine(folder, "external.json");
+            await File.WriteAllTextAsync(external, """{"displayName":"External","description":"Run tests"}""");
+            await model.RefreshSubagentsCommand.ExecuteAsync(null);
+            await Ready();
+            Assert.Contains(model.WorkspaceSubagents, p => p.DisplayName == "External");
+            Assert.True(model.IsDirty && !model.HasFileConflict);
+            File.Delete(external);
             await File.WriteAllTextAsync(path, """
                 {"displayName":"Reviewer","description":"Check gameplay changes.",
                  "chatProviderId":"offline","chatModelId":"custom-model","chatModelSettingsJson":"{\"reasoningVariantId\":\"careful\"}",
                  "capabilities":[{"kind":"tool","capabilityId":"project-tool"}]}
                 """);
-            await model.RefreshWorkspaceAsync(default);
-            model.ActivateSubagent(Assert.Single(model.WorkspaceSubagents));
+            await model.RefreshSubagentsCommand.ExecuteAsync(null);
             await Ready();
-            Assert.True(model.NeedsReview);
+            Assert.Equal(initial.SubagentId, Assert.Single(model.WorkspaceSubagents).SubagentId);
+            Assert.Equal("Keep this draft", model.Instructions);
+            Assert.True(model.HasFileConflict);
+            Assert.False(model.SaveSubagentCommand.CanExecute(null) || model.DeleteSubagentCommand.CanExecute(null));
+            model.DiscardConflictingDraftCommand.Execute(null);
+            await Ready();
+            Assert.False(model.HasFileConflict || model.IsDirty);
+            Assert.Equal("Check gameplay changes.", model.Description);
+            await File.WriteAllTextAsync(path, File.ReadAllText(path).Replace("Check gameplay changes.", "Check the latest build."));
+            await model.RefreshSubagentsCommand.ExecuteAsync(null);
+            await Ready();
+            Assert.Equal("Check the latest build.", model.Description);
+            Assert.False(model.IsDirty || model.HasFileConflict);
             model.Instructions = "Report any regressions.";
             await model.SaveSubagentCommand.ExecuteAsync(null);
             await Ready();
             Assert.False(model.IsStatusError, model.StatusText);
-            Assert.False(model.NeedsReview);
             updated = await File.ReadAllTextAsync(path);
             Assert.Contains("Report any regressions.", updated);
             Assert.Contains("offline", updated);
@@ -156,13 +171,15 @@ public sealed class SubagentHydrationTests
             Assert.True(model.ShowGlobalSubagents);
             Assert.Equal("Private draft", model.Instructions);
             var stale = await Assert.ThrowsAsync<Sunder.Sdk.Rpc.SunderRpcException>(() => gateway.ChangeWorkspaceAsync(
-                new(AppSubagents.WorkspaceSubagentOperation.Delete, approved.SubagentId, approved.WorkspaceDigest), default));
+                new(AppSubagents.WorkspaceSubagentOperation.Delete, initial.SubagentId, initial.WorkspaceDigest), default));
             Assert.Equal("subagents.owner.operation-failed", stale.Error.Code);
             Assert.Equal(updated, await File.ReadAllTextAsync(path));
             await selection.SaveSelectedWorkspaceIdAsync(project.WorkspaceId);
             await model.RefreshWorkspaceAsync(default);
             await Ready();
-            await model.CreateWorkspaceSubagentCommand.ExecuteAsync(null);
+            await RenderedWorkspaceFixture.CheckCreationMenuAsync(window, "subagent", refresh,
+                model.CreateWorkspaceSubagentCommand, model.CreateSubagentCommand, canCreateHere: true, createHere: true);
+            await model.CreateWorkspaceSubagentCommand.ExecutionTask!;
             await Ready();
             Assert.True(model.IsWorkspaceSubagent, model.StatusText);
             Assert.Equal(2, Directory.GetFiles(folder).Length);

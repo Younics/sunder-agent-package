@@ -26,7 +26,7 @@ using IToolSourceService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai
 public sealed class SubagentRuntimeOrchestrationTests
 {
     [Fact]
-    public void WorkspaceSubagentApprovalIsBoundToFileBytesAndRootAndCannotBeImported()
+    public void WorkspaceSubagentsAreAvailableImmediatelyAndEditsAreBoundToFileBytesAndRoot()
     {
         using var scope = RegressionTestPackageScope.Create();
         var root = Path.Combine(scope.RootPath, "checkout");
@@ -45,31 +45,36 @@ public sealed class SubagentRuntimeOrchestrationTests
         File.WriteAllText(Path.Combine(folder, "nested.json"), """{"displayName":"QA","capabilities":[{"kind":"subagent","capabilityId":"other","sourceId":"younics.ai.agent.subagents"}]}""");
         if (!OperatingSystem.IsWindows()) File.CreateSymbolicLink(Path.Combine(folder, "link.json"), path);
         var service = new SubagentService(new SubagentStore(scope.Context));
-        var editor = service.WorkspaceSubagents(workspace, true, default);
+        var editor = service.WorkspaceSubagents(workspace, default);
         Assert.NotNull(editor.WorkspaceWarning);
-        var pending = Assert.Single(editor.Subagents!);
-        Assert.Equal(DateTimeOffset.MinValue, pending.UpdatedAtUtc);
-        Assert.False(SubagentService.IsUsable(pending));
-        Assert.Empty(service.WorkspaceSubagents(workspace, false, default).Subagents!);
+        var initial = Assert.Single(editor.Subagents!);
+        Assert.True(SubagentService.IsUsable(initial));
+        Assert.Equal("Read the log", initial.Instructions);
+        var modified = File.GetLastWriteTimeUtc(path);
         File.WriteAllText(path, original.Replace("log", "map", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path, modified);
+        var changed = Assert.Single(service.WorkspaceSubagents(workspace, default).Subagents!);
+        Assert.Equal(initial.SubagentId, changed.SubagentId);
+        Assert.NotEqual(initial.WorkspaceDigest, changed.WorkspaceDigest);
+        Assert.Equal("Read the map", changed.Instructions);
         Assert.Throws<SubagentOwnerOperationException>(() => service.ChangeWorkspaceSubagent(workspace,
-            new(Operation.Approve, pending.SubagentId, pending.WorkspaceDigest)));
-        var changed = Assert.Single(service.WorkspaceSubagents(workspace, true, default).Subagents!);
+            new(Operation.Save, initial.SubagentId, initial.WorkspaceDigest,
+                new(initial.SubagentId, "QA", "Old draft", null, null, null, [], null))));
         var saved = service.ChangeWorkspaceSubagent(workspace, new(Operation.Save, changed.SubagentId, changed.WorkspaceDigest,
             new(changed.SubagentId, "QA", "Check builds", "Inspect results", null, null, [], null)))!;
         Assert.True(SubagentService.IsUsable(saved));
         Assert.DoesNotContain("Read the map", File.ReadAllText(path), StringComparison.Ordinal);
-        Assert.Equal(saved.SubagentId, Assert.Single(service.WorkspaceSubagents(workspace, false, default).Subagents!).SubagentId);
+        Assert.Equal(saved.SubagentId, Assert.Single(service.WorkspaceSubagents(workspace, default).Subagents!).SubagentId);
         Assert.Throws<InvalidDataException>(() => service.ImportSubagent(saved));
         var global = service.CreateSubagent("QA");
         Assert.Null(SubagentDescriptorSchema.ResolveEnabledSubagent([saved, global], "QA"));
         Assert.Equal(saved, SubagentDescriptorSchema.ResolveEnabledSubagent([saved, global], saved.SubagentId));
         var moved = workspace with { Paths = [workspace.Paths[0] with { PathId = "replacement" }] };
-        Assert.Empty(service.WorkspaceSubagents(moved, false, default).Subagents!);
+        Assert.NotEqual(saved.SubagentId, Assert.Single(service.WorkspaceSubagents(moved, default).Subagents!).SubagentId);
         Assert.Throws<SubagentOwnerOperationException>(() => service.ChangeWorkspaceSubagent(moved,
             new(Operation.Delete, saved.SubagentId, saved.WorkspaceDigest)));
         File.WriteAllText(path, original);
-        Assert.Empty(service.WorkspaceSubagents(workspace, false, default).Subagents!);
+        Assert.Equal(initial.WorkspaceDigest, Assert.Single(service.WorkspaceSubagents(workspace, default).Subagents!).WorkspaceDigest);
         Assert.Throws<SubagentOwnerOperationException>(() => service.ChangeWorkspaceSubagent(workspace,
             new(Operation.Delete, saved.SubagentId, saved.WorkspaceDigest)));
         Assert.Equal(original, File.ReadAllText(path));
@@ -78,26 +83,27 @@ public sealed class SubagentRuntimeOrchestrationTests
         var count = Directory.GetFiles(folder, "*.json").Length;
         for (var i = count; i < 32; ++i)
             File.WriteAllText(Path.Combine(folder, $"helper-{i}.json"), """{"displayName":"Draft"}""");
-        var full = service.WorkspaceSubagents(workspace, true, default);
+        var full = service.WorkspaceSubagents(workspace, default);
         Assert.Null(full.CreationScope);
         var incomplete = full.Subagents!.First(row => row.DisplayName == "Draft");
+        Assert.False(SubagentService.IsUsable(incomplete));
         Assert.Throws<SubagentOwnerOperationException>(() => service.ChangeWorkspaceSubagent(workspace,
             new(Operation.Approve, incomplete.SubagentId, incomplete.WorkspaceDigest)));
         Assert.Throws<SubagentOwnerOperationException>(() => service.ChangeWorkspaceSubagent(workspace,
             new(Operation.Create, editor.CreationScope!)));
         File.WriteAllText(Path.Combine(folder, "overflow.json"), original);
-        var overflow = service.WorkspaceSubagents(workspace, true, default);
+        var overflow = service.WorkspaceSubagents(workspace, default);
         Assert.Empty(overflow.Subagents!);
         Assert.Contains("32 subagents", overflow.WorkspaceWarning);
     }
 
     [Fact]
-    public void WorkspaceSubagentReviewBoundsEscapedSettingsAndKeepsGlobalRows()
+    public void WorkspaceSubagentListBoundsEscapedSettingsAndKeepsGlobalRows()
     {
         var global = SubagentService.NewRecord("global", "Reviewer");
-        var pending = global with { SubagentId = "workspace:project:root/review", ReviewText = new string('<', 60_000) };
+        var local = global with { SubagentId = "workspace:project:root/review", Instructions = new string('<', 60_000) };
         var projection = SubagentsWorker::Sunder.Package.Agent.Subagents.Runtime.SubagentManagementService.FitEditor(
-            new(Subagents: Enumerable.Repeat(pending, 32).ToArray(), CreationScope: "workspace:project:root/"), [global]);
+            new(Subagents: Enumerable.Repeat(local, 32).ToArray(), CreationScope: "workspace:project:root/"), [global]);
         Assert.NotNull(projection.WorkspaceWarning);
         Assert.Null(projection.CreationScope);
         Assert.InRange(projection.Subagents!.Count, 2, 32);

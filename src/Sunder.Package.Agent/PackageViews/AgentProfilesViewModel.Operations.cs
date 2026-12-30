@@ -64,10 +64,10 @@ public sealed partial class AgentProfilesViewModel
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanEditProfile))]
+    [RelayCommand(CanExecute = nameof(CanSaveProfile))]
     private async Task SaveProfileAsync()
     {
-        if (!CanEditProfile() || SelectedProfile is null)
+        if (!CanSaveProfile() || SelectedProfile is null)
         {
             return;
         }
@@ -76,39 +76,30 @@ public sealed partial class AgentProfilesViewModel
         try
         {
             var profileId = SelectedProfile.ProfileId;
-            var review = ReviewFile(SelectedProfile);
             var intent = IntentRevision;
             var displayName = string.IsNullOrWhiteSpace(DisplayName) ? "Unnamed Profile" : DisplayName.Trim();
-            if (review is not null && !IsDirty)
-            {
-                // Keep formatting and any unavailable provider options byte-for-byte.
-                await _profileService.ApproveWorkspaceProfileAsync(profileId, _lifetimeCancellation.Token).ConfigureAwait(false);
-            }
-            else
-            {
-                var embedding = CanConfigureEmbeddings ? EmbeddingBinding.Selection
-                    : IsWorkspaceAgent ? CreatePersistedDraft(SelectedProfile).EmbeddingBinding : null;
-                var loopSettings = review?.BehaviorLoopSettingsJson ?? SelectedProfile.BehaviorLoopSettingsJson;
-                if (IsWorkspaceAgent && (SelectedBehaviorLoop?.LoopId != (review?.BehaviorLoopId ?? SelectedProfile.BehaviorLoopId)
-                    || SelectedBehaviorLoop?.SourceId != (review?.BehaviorLoopSourceId ?? SelectedProfile.BehaviorLoopSourceId)))
-                    loopSettings = null;
-                await _profileService.SaveProfileAsync(
-                        profileId,
-                        displayName,
-                        Normalize(Description),
-                        Normalize(Instructions),
-                        ChatBinding.SelectedProvider?.Id,
-                        ChatBinding.SelectedModel?.Id,
-                        embedding?.ProviderId,
-                        embedding?.ModelId,
-                        Capabilities.Assignments,
-                        SelectedBehaviorLoop?.LoopId ?? string.Empty,
-                        SelectedBehaviorLoop?.SourceId ?? string.Empty,
-                        loopSettings ?? string.Empty,
-                        ChatBinding.SettingsJson ?? string.Empty,
-                        _lifetimeCancellation.Token)
-                    .ConfigureAwait(false);
-            }
+            var embedding = CanConfigureEmbeddings ? EmbeddingBinding.Selection
+                : IsWorkspaceAgent ? CreatePersistedDraft(SelectedProfile).EmbeddingBinding : null;
+            var loopSettings = SelectedProfile.BehaviorLoopSettingsJson;
+            if (IsWorkspaceAgent && (SelectedBehaviorLoop?.LoopId != SelectedProfile.BehaviorLoopId
+                || SelectedBehaviorLoop?.SourceId != SelectedProfile.BehaviorLoopSourceId))
+                loopSettings = null;
+            await _profileService.SaveProfileAsync(
+                    WorkspaceProfileId.ForEdit(SelectedProfile),
+                    displayName,
+                    Normalize(Description),
+                    Normalize(Instructions),
+                    ChatBinding.SelectedProvider?.Id,
+                    ChatBinding.SelectedModel?.Id,
+                    embedding?.ProviderId,
+                    embedding?.ModelId,
+                    Capabilities.Assignments,
+                    SelectedBehaviorLoop?.LoopId ?? string.Empty,
+                    SelectedBehaviorLoop?.SourceId ?? string.Empty,
+                    loopSettings ?? string.Empty,
+                    ChatBinding.SettingsJson ?? string.Empty,
+                    _lifetimeCancellation.Token)
+                .ConfigureAwait(false);
 
             DiscardPendingProfileRefresh();
             await _uiDispatcher.InvokeAsync(() =>
@@ -134,9 +125,7 @@ public sealed partial class AgentProfilesViewModel
             var profiles = await LoadProfilesAsync(_lifetimeCancellation.Token).ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
-                if (!_disposed && ApplyProfiles(profiles) && review is not null && IntentRevision == intent && !IsCompactLayout
-                    && Profiles.FirstOrDefault(p => p.ProfileId == WorkspaceProfileId.Canonical(profileId)) is { } enabled)
-                    _listDetail.ShowExistingDetail(enabled);
+                if (!_disposed) ApplyProfiles(profiles);
             }).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -164,7 +153,7 @@ public sealed partial class AgentProfilesViewModel
             var profileId = SelectedProfile.ProfileId;
             var deletedName = SelectedProfile.DisplayName;
             var shouldClearSelection = IsCompactLayout;
-            await _profileService.DeleteProfileAsync(profileId, _lifetimeCancellation.Token)
+            await _profileService.DeleteProfileAsync(WorkspaceProfileId.ForEdit(SelectedProfile), _lifetimeCancellation.Token)
                 .ConfigureAwait(false);
 
             DiscardPendingProfileRefresh();
@@ -206,7 +195,8 @@ public sealed partial class AgentProfilesViewModel
         }
     }
 
-    private bool CanEditProfile() => SelectedProfile is not null && !IsBusy && IsEditorEnabled;
+    private bool CanEditProfile() => SelectedProfile is not null && !IsBusy && IsEditorEnabled && !HasFileConflict;
+    private bool CanSaveProfile() => CanEditProfile() && (!IsWorkspaceAgent || IsDirty);
 
     [RelayCommand(CanExecute = nameof(CanLeaveProfileDetail))]
     private void BackToProfileList()

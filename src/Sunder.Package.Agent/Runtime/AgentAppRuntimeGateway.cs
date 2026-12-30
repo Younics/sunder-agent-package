@@ -158,7 +158,7 @@ internal sealed partial class AgentAppRuntimeGateway :
     Task<AgentProfileRecord> AgentServices.IAgentProfileService.ApproveWorkspaceProfileAsync(string profileId, CancellationToken token)
         => WorkspaceProfiles.ApproveWorkspaceProfileAsync(profileId, token);
     Task AgentServices.IAgentProfileService.InvalidateWorkspaceSelectionAsync(CancellationToken token)
-        => throw new NotSupportedException("The Agent Worker announces workspace changes when it saves the selection.");
+        => WorkspaceProfiles.InvalidateWorkspaceSelectionAsync(token);
     async Task<AgentProfileRecord?> AgentServices.IAgentProfileService.GetProfileAsync(string profileId, CancellationToken cancellationToken)
         => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles
             .FirstOrDefault(profile => string.Equals(profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));

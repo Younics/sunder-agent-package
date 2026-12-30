@@ -19,14 +19,13 @@ internal sealed partial class SubagentManagementService(SubagentService service,
         {
             var workspace = await SubagentCatalogSelection.WorkspaceAsync(runtimes, AgentDelegationProtocol.SelectedWorkspace, token)
                 .ConfigureAwait(false);
-            var local = service.WorkspaceSubagents(workspace, true, token);
+            var local = service.WorkspaceSubagents(workspace, token);
             return FitEditor(local, service.ListSubagents());
         });
 
     internal static SubagentProjection FitEditor(SubagentProjection local, IReadOnlyList<Models.SubagentRecord> global)
     {
-        // Reserve room for all global profiles. A review copy includes escaped
-        // settings, so the on-disk file size alone cannot bound the response.
+        // Reserve room for global profiles and account for JSON escaping.
         var remaining = SubsessionAroundTurnPayload.MaximumResponseBytes
             - JsonSerializer.SerializeToUtf8Bytes(local with { Subagents = global }, SubagentOwnerJson.Options).Length;
         if (remaining < 0) throw new SubagentOwnerOperationException("The global subagent list is too large.");
@@ -90,10 +89,17 @@ internal sealed partial class SubagentManagementService(SubagentService service,
         => ProjectAsync(() => WithRuntimeAsync(async (runtime, cancellation) =>
         {
             var sessions = await runtime.ListSessionsAsync(cancellation).ConfigureAwait(false);
+            // The Subsessions view needs parent titles, but only displays run
+            // state and profile names for children. Each lookup crosses Workers.
+            var parents = new HashSet<Guid>();
+            var profileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var checkpoints = new List<AgentRunCheckpointRecord>();
             var activities = new List<SubsessionRunActivity>();
             foreach (var session in sessions)
             {
+                if (session.ParentSessionId is not { } parent) continue;
+                parents.Add(parent);
+                if (!string.IsNullOrWhiteSpace(session.ProfileId)) profileIds.Add(session.ProfileId);
                 if (await runtime.GetLatestCheckpointAsync(session.SessionId, cancellation).ConfigureAwait(false) is not { } checkpoint) continue;
                 checkpoints.Add(checkpoint);
                 if (checkpoint.Status == AgentRunStatus.Running
@@ -101,7 +107,11 @@ internal sealed partial class SubagentManagementService(SubagentService service,
                     && activity.RunRevision == checkpoint.RunRevision)
                     activities.Add(new(session.SessionId, activity));
             }
-            return new SubagentProjection(Sessions: sessions, Profiles: await runtime.ListProfilesAsync(cancellation).ConfigureAwait(false), Checkpoints: checkpoints, Activities: activities);
+            var profiles = profileIds.Count == 0 ? [] : (await runtime.ListProfilesAsync(cancellation).ConfigureAwait(false))
+                .Where(profile => profileIds.Contains(profile.ProfileId)).ToArray();
+            return new SubagentProjection(
+                Sessions: parents.Count == 0 ? [] : sessions.Where(s => s.ParentSessionId is not null || parents.Contains(s.SessionId)).ToArray(),
+                Profiles: profiles, Checkpoints: checkpoints, Activities: activities);
         }, token));
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent, Errors = ["subagents.owner.operation-failed"])]

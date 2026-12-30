@@ -139,7 +139,8 @@ internal static class AgentPermissionFingerprint
         string snapshotJson,
         AgentPendingPermissionRequestRecord pending,
         AgentWorkspaceRecord workspace,
-        AgentWorkspaceBindingRecord? binding)
+        AgentWorkspaceBindingRecord? binding,
+        AgentProfileRecord? currentWorkspaceProfile)
     {
         if (string.IsNullOrWhiteSpace(snapshotJson))
         {
@@ -154,7 +155,9 @@ internal static class AgentPermissionFingerprint
                    && snapshot.RunRevision == pending.RunRevision
                    && string.Equals(snapshot.CallId, pending.CallId, StringComparison.Ordinal)
                    && string.Equals(snapshot.ArgumentsJson, NormalizeJson(pending.ArgumentsJson), StringComparison.Ordinal)
-                    && JsonEquals(snapshot.Workspace, workspace)
+                   && (!WorkspaceProfileId.IsBound(pending.ProfileId)
+                       || currentWorkspaceProfile is not null && JsonEquals(snapshot.Profile, currentWorkspaceProfile))
+                   && JsonEquals(snapshot.Workspace, workspace)
                    && JsonEquals(snapshot.Binding, binding);
         }
         catch (JsonException)

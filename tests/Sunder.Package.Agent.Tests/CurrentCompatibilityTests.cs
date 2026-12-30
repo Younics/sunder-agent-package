@@ -85,7 +85,8 @@ public sealed class CurrentCompatibilityTests
                 if (include.Contains("$(", StringComparison.Ordinal)) continue;
                 var target = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path)!, include));
                 Assert.True(File.Exists(target), $"Missing project reference: {target}");
-                var package = CurrentContractInventory.Packages.SingleOrDefault(value => Path.Combine(root, value.ProjectPath) == target);
+                var relative = Path.GetRelativePath(root, target).Replace('\\', '/');
+                var package = CurrentContractInventory.Packages.SingleOrDefault(value => value.ProjectPath == relative);
                 if (reference.Name == "SunderPackageReference")
                 {
                     Assert.NotNull(package);
@@ -154,7 +155,7 @@ public sealed class CurrentCompatibilityTests
         {
             var profiles = CurrentContractInventory.Find("younics.ai.agent.agent.profile");
             Assert.True(profiles.App && profiles.Exposure == "package" && profiles.PackageId == contract.PackageId);
-            string[] methods = ["approve-workspace-profile", "create-workspace-profile", "list-workspace-profiles"];
+            string[] methods = ["create-workspace-profile", "invalidate-workspace-selection", "list-workspace-profiles"];
             Assert.All(methods, method => Assert.Contains(method, profiles.Methods));
             expected = expected.Concat(methods.Select(method => $"younics.ai.agent.agent.profile:{profiles.Service}:{method}"));
         }

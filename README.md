@@ -95,39 +95,38 @@ retained implementation library.
 ## Sending a message during a run
 
 Choose the Agent beside the send controls on the right of the chat toolbar.
-While a run is active, choose how to deliver the next message, then press
-**Send** or Enter.
+Start typing while a run is active to see the delivery options. Choose how
+to deliver the next message, then press **Send** or Enter.
 
 - **Steer** adds the message at the next model request in the current run.
 - **Queue** starts a later turn. Queued messages run in order.
 - **Replace** stops the current run and starts with this message. Select it
   explicitly each time.
 
-Changing the selector sends nothing. Between queued turns only **Queue** is
-available. During a run the button shows **Stop** while the prompt is empty.
+Changing the selector sends nothing. Between queued turns, sending a message
+queues it automatically. During a run the button shows **Stop** while the prompt is empty.
 Type a message to switch it to **Send**. Clear the prompt to bring back **Stop**,
 or choose **Stop session work** from the session menu to keep your draft.
 
 ## Workspace agents and subagents
 
-Open **Agents** with a workspace selected. **+ Workspace** saves an agent
-in `.sunder/agents` in the workspace's default folder. **+ Global** creates
+Open **Agents** with a workspace selected. **New → Workspace agent** saves an agent
+in `.sunder/agents` in the workspace's default folder. **New → Global agent** creates
 one for use in any workspace. Both **Agents** and the agent picker in chat
 show **Workspace** above **Global**. In **Agents**, you can collapse each group
-independently. Chat keeps both groups open and lists only enabled agents.
-With no enabled workspace agents, the picker shows a single list of global agents.
+independently. Chat keeps both groups open. With no workspace agents,
+the picker shows a single list of global agents.
 
-Workspace and global agents share the same settings editor. An agent file added
-or changed outside Sunder needs review. Select the entry marked **Review required**,
-review the settings and choose **Save** only if you trust them. Saving enables
-the agent for this workspace.
+Workspace and global agents share the same settings editor. Valid workspace
+files are available immediately. Use **Refresh** beside **Agents** or
+**Subagents** to see changes made outside Sunder.
 
-Use **Subagents → + Workspace** for a project-specific helper in
+Use **Subagents → New → Workspace subagent** for a project-specific helper in
 `.sunder/subagents`. The Subagents editor lists workspace helpers first,
 then global ones. Assign helpers to a parent agent for delegation. The chat
 picker continues to list agents only.
 See [workspace agents and subagents](docs/workspace-agents.md)
-for the JSON format, scope and approval rules.
+for the JSON format, workspace scope and permissions.
 
 ## Agent settings
 

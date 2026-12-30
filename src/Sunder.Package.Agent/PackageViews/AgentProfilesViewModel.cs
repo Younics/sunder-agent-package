@@ -574,6 +574,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         DeleteProfileCommand.NotifyCanExecuteChanged();
         CreateProfileCommand.NotifyCanExecuteChanged();
         CreateWorkspaceProfileCommand.NotifyCanExecuteChanged();
+        RefreshAgentsCommand.NotifyCanExecuteChanged();
         BackToProfileListCommand.NotifyCanExecuteChanged();
     }
 
@@ -786,8 +787,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> values)
         => ObservableCollectionReconciler.Apply(target, values);
 
-    private static string? Normalize(string? value)
-        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
 }
 

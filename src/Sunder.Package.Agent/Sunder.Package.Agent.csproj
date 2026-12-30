@@ -15,11 +15,11 @@
     <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
   </ItemGroup>
 
-  <!-- Workspace review uses three private profile operations. Public extension
-       APIs and the separate workspace invalidation operation stay unselected. -->
+  <!-- Refresh tells other views to reread the selected workspace. The older
+       approval operation stays outside the paired editor's method list. -->
   <ItemGroup>
-    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:approve-workspace-profile" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:create-workspace-profile" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:invalidate-workspace-selection" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:list-workspace-profiles" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:activity-members" />
     <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-discard" />

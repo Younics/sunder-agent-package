@@ -35,18 +35,19 @@ public sealed partial class AgentChatViewModel
 
     private bool HasSessionWork => (IsSelectedSessionRunActive || HasPendingSessionInputs) && !IsRollbackPending;
     private bool HasDraftText => !string.IsNullOrWhiteSpace(DraftMessage);
-    public bool ShowMessageMode => HasSessionWork && _runCoordinator is IAgentBusyInputGateway;
-    public bool ShowStopAction => HasSessionWork && (_runCoordinator is not IAgentBusyInputGateway || !HasDraftText);
-    public bool ShowSendAction => ShowMessageMode
+    private bool AcceptsBusyInput => HasSessionWork && _runCoordinator is IAgentBusyInputGateway;
+    public bool ShowMessageMode => AcceptsBusyInput && IsSelectedSessionRunActive && HasDraftText;
+    public bool ShowStopAction => HasSessionWork && (!AcceptsBusyInput || !HasDraftText);
+    public bool ShowSendAction => AcceptsBusyInput
         ? HasDraftText
         : !IsSelectedSessionSendPending() && (IsSelectedSessionRunInactive || IsRollbackPending);
-    public string SendToolTip => ShowMessageMode ? SelectedMessageMode.Description : "Send";
+    public string SendToolTip => AcceptsBusyInput ? SelectedMessageMode.Description : "Send";
 
     private bool CanSendMessage()
     {
         if (!CanUseChat || IsSelectedSessionSendPending()) return false;
         if (!HasSessionWork) return HasDraftText || HasPendingAttachments;
-        return ShowMessageMode && HasDraftText && !HasPendingAttachments && SelectedSession?.DisplayedRunRevision is not null
+        return AcceptsBusyInput && HasDraftText && !HasPendingAttachments && SelectedSession?.DisplayedRunRevision is not null
             && (IsSelectedSessionRunActive || SelectedMessageMode == AgentMessageMode.Queue);
     }
 
@@ -57,17 +58,17 @@ public sealed partial class AgentChatViewModel
         var target = (SelectedSession?.SessionId, SelectedSession?.DisplayedRunRevision);
         if (!IsSelectedSessionRunActive && HasPendingSessionInputs)
             SelectedMessageMode = AgentMessageMode.Queue;
-        else if (_modeTarget != target || !ShowMessageMode)
+        else if (_modeTarget != target || !AcceptsBusyInput)
             SelectedMessageMode = AgentMessageMode.Steer;
         _modeTarget = target;
 
         NotifyComposerButtons();
-        OnPropertyChanged(nameof(ShowMessageMode));
         OnPropertyChanged(nameof(SendToolTip));
     }
 
     private void NotifyComposerButtons()
     {
+        OnPropertyChanged(nameof(ShowMessageMode));
         OnPropertyChanged(nameof(ShowStopAction));
         OnPropertyChanged(nameof(ShowSendAction));
         SendMessageCommand.NotifyCanExecuteChanged();

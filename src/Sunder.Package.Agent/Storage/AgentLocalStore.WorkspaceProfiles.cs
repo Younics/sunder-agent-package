@@ -14,8 +14,8 @@ public sealed partial class AgentLocalStore
 {
     private readonly object _workspaceAgentWrites = new();
 
-    private string ApprovalDirectory => Path.Combine(Path.GetDirectoryName(DatabasePath)!, "workspace-agents");
-    private string Approval(string id) => Path.Combine(ApprovalDirectory, Digest(Encoding.UTF8.GetBytes(id)));
+    private string RevisionDirectory => Path.Combine(Path.GetDirectoryName(DatabasePath)!, "workspace-agents");
+    private string RevisionPath(string id) => Path.Combine(RevisionDirectory, Digest(Encoding.UTF8.GetBytes(id)));
     private static string Prefix(AgentWorkspacePathRecord path) =>
         WorkspaceAgentDirectory.Prefix(path.WorkspaceId, path.PathId, path.HostPath);
 
@@ -33,7 +33,6 @@ public sealed partial class AgentLocalStore
     {
         if (snapshot.SelectedWorkspace is not { } workspace) return true;
         var cached = snapshot.Profiles.Where(p => WorkspaceProfileId.IsScoped(p.ProfileId));
-        if (!Directory.Exists(ApprovalDirectory)) return !cached.Any();
         // Snapshot paths can be truncated to fit the transport budget. Always
         // resolve the actual configured root before opening any checkout.
         var source = workspace with { Paths = ListWorkspacePaths(workspace.WorkspaceId) };
@@ -44,10 +43,32 @@ public sealed partial class AgentLocalStore
 
     internal WorkspaceProfileList WorkspaceProfiles(AgentWorkspaceRecord? workspace, bool editor, CancellationToken token)
     {
-        if (AgentRoot(workspace) is not { } root || !editor && !Directory.Exists(ApprovalDirectory))
-            return new(false, []);
-        var rows = new List<AgentProfileRecord>();
+        if (AgentRoot(workspace) is not { } root) return new(false, []);
+        WorkspaceProfileList list;
+        lock (_workspaceAgentWrites)
+        {
+            list = ReadWorkspaceProfiles(root, token);
+            token.ThrowIfCancellationRequested();
+            RetireMissingWorkspaceAccess(root.WorkspaceId, list.Profiles);
+        }
+        if (!editor) return list;
+
+        // Fit the owner response only after reconciling every file. An omitted
+        // row due to JSON escaping does not mean the file was removed.
         var available = AgentRuntimePayloadLimits.GetResponsePayloadBytes(AgentRuntimePayloadLimits.StandardFallbackProfile) - 1024;
+        for (var index = 0; index < list.Profiles.Count; index++)
+        {
+            available -= AgentRuntimePayloadLimits.GetSerializedByteCount(list.Profiles[index]) + 1;
+            if (available < 0)
+                return new(false, list.Profiles.Take(index).ToArray(),
+                    "The workspace agent list is too large. Reduce the size or number of files.");
+        }
+        return list;
+    }
+
+    private WorkspaceProfileList ReadWorkspaceProfiles(AgentWorkspacePathRecord root, CancellationToken token)
+    {
+        var rows = new List<AgentProfileRecord>();
         string? warning = null;
         try
         {
@@ -64,17 +85,7 @@ public sealed partial class AgentLocalStore
                 {
                     if (!ValidSlug(name[..^5])) throw new InvalidDataException();
                     var id = Prefix(root) + name[..^5];
-                    if (!editor && !File.Exists(Approval(id))) continue;
-                    var profile = ReadAgent(directory.Read(name), id);
-                    if (editor)
-                    {
-                        // Review JSON can expand when escaped in the owner RPC.
-                        var size = AgentRuntimePayloadLimits.GetSerializedByteCount(profile) + 1;
-                        if (size > available)
-                            return new(false, rows, "The workspace agent list is too large. Reduce the size or number of files.");
-                        available -= size;
-                    }
-                    if (editor || !WorkspaceProfileId.IsReview(profile.ProfileId)) rows.Add(profile);
+                    rows.Add(ReadAgent(directory, name, id));
                 }
                 catch (Exception error) when (FileError(error))
                 {
@@ -91,7 +102,7 @@ public sealed partial class AgentLocalStore
     }
 
     // A durable admission can outlive the originating Subagents RPC. Keep its
-    // immutable history, but require the approved source bytes at execution.
+    // immutable history, but require the original source bytes at execution.
     internal bool CurrentWorkspaceChild(string id, SqliteTransaction? transaction = null)
     {
         try
@@ -120,24 +131,41 @@ public sealed partial class AgentLocalStore
         return file;
     }
 
-    private AgentProfileRecord ReadAgent(byte[] bytes, string id)
+    private AgentProfileRecord ReadAgent(WorkspaceAgentDirectory directory, string name, string id)
     {
+        var bytes = directory.Read(name);
         var file = ParseAgent(bytes);
-        var hash = Digest(bytes);
-        var stamp = Approval(id);
-        if (!File.Exists(stamp) || File.ReadAllText(stamp) != hash)
-        {
-            // Only the owner editor can receive this inert review copy. No model
-            // catalog or capability provider should see unapproved settings.
-            return new(id + ":" + hash, file.DisplayName, "Review required",
-                JsonSerializer.Serialize(file, WorkspaceAgentFile.Options), null, null, null, null, default, default);
-        }
-        var time = File.GetLastWriteTimeUtc(stamp);
-        return new(id, file.DisplayName, file.Description, file.Instructions, file.ChatProviderId, file.ChatModelId,
+        return ProjectAgent(file, id, ObserveRevision(id, Digest(bytes)));
+    }
+
+    private static AgentProfileRecord ProjectAgent(WorkspaceAgentFile file, string id, DateTimeOffset time)
+        => new(id, file.DisplayName, file.Description, file.Instructions, file.ChatProviderId, file.ChatModelId,
             file.EmbeddingProviderId, file.EmbeddingModelId, time, time,
             AgentProfileService.BuildModelBindings(id, file.ChatProviderId, file.ChatModelId, file.ChatModelSettingsJson,
                 file.EmbeddingProviderId, file.EmbeddingModelId, null, time), file.ResolveCapabilities(id),
             file.BehaviorLoopId, file.BehaviorLoopSourceId, file.BehaviorLoopSettingsJson);
+
+    // The local revision tracks bytes, including edits that preserve the checkout's
+    // modification time. A revision never confers permission to submit messages.
+    private static (string? Digest, long Ticks) ReadRevision(string path)
+    {
+        if (!File.Exists(path)) return default;
+        var value = File.ReadAllText(path);
+        if (value.Length == 64) return (value, File.GetLastWriteTimeUtc(path).Ticks);
+        return value.Length > 65 && value[64] == ':' && long.TryParse(value.AsSpan(65), out var ticks)
+            && ticks > 0 && ticks < DateTime.MaxValue.Ticks ? (value[..64], ticks) : default;
+    }
+
+    private DateTimeOffset ObserveRevision(string id, string hash)
+    {
+        var path = RevisionPath(id);
+        var previous = ReadRevision(path);
+        if (previous.Digest == hash) return new(previous.Ticks, TimeSpan.Zero);
+        var ticks = Math.Max(DateTimeOffset.UtcNow.UtcTicks, previous.Ticks + 1);
+        Directory.CreateDirectory(RevisionDirectory);
+        ResetWorkspaceAccess(id, path);
+        File.WriteAllText(path, FormattableString.Invariant($"{hash}:{ticks}"));
+        return new(ticks, TimeSpan.Zero);
     }
 
     private (AgentWorkspacePathRecord Root, string Id, string Name) Locate(string id, SqliteTransaction? transaction = null)
@@ -154,41 +182,50 @@ public sealed partial class AgentLocalStore
         throw new InvalidDataException();
     }
 
-    internal AgentProfileRecord? GetWorkspaceProfile(string id, SqliteTransaction? transaction = null, bool editor = false)
-    {
-        try
-        {
-            if (!editor && WorkspaceProfileId.IsReview(id)) return null;
-            var (root, canonical, name) = Locate(id, transaction);
-            using var directory = new WorkspaceAgentDirectory(root.HostPath, false);
-            directory.CheckEntry(name);
-            var profile = ReadAgent(directory.Read(name), canonical);
-            return profile.ProfileId == id ? profile : null;
-        }
-        catch (Exception error) when (FileError(error)) { return null; }
-    }
-
-    internal AgentProfileRecord ApproveWorkspaceProfile(string id)
+    internal AgentProfileRecord? GetWorkspaceProfile(string id)
     {
         lock (_workspaceAgentWrites)
         try
         {
             var (root, canonical, name) = Locate(id);
+            if (id != canonical) return null;
+            try
+            {
+                using var directory = new WorkspaceAgentDirectory(root.HostPath, false);
+                directory.CheckEntry(name);
+                return ReadAgent(directory, name, canonical);
+            }
+            catch (Exception error) when (FileError(error))
+            {
+                var stamp = RevisionPath(canonical);
+                if (File.Exists(stamp)) ResetWorkspaceAccess(canonical, stamp);
+                return null;
+            }
+        }
+        catch (Exception error) when (FileError(error)) { return null; }
+    }
+
+    // The inbox already holds the database writer. Verify the last observed
+    // bytes without taking the editor lock or advancing a grant to new content.
+    private bool CurrentWorkspaceProfile(string id, SqliteTransaction transaction)
+    {
+        try
+        {
+            var (root, canonical, name) = Locate(id, transaction);
+            if (canonical != id) return false;
             using var directory = new WorkspaceAgentDirectory(root.HostPath, false);
             directory.CheckEntry(name);
-            if (!WorkspaceProfileId.IsReview(id) || ReadAgent(directory.Read(name), canonical).ProfileId != id)
-                throw new InvalidDataException();
-            var stamp = Approval(canonical);
-            Directory.CreateDirectory(Path.GetDirectoryName(stamp)!);
-            ResetWorkspaceAccess(canonical, stamp);
-            File.WriteAllText(stamp, id[(canonical.Length + 1)..]);
-            var approved = ReadAgent(directory.Read(name), canonical);
-            return approved.ProfileId == canonical ? approved : throw new InvalidDataException();
+            return Digest(directory.Read(name)) == ReadRevision(RevisionPath(id)).Digest;
         }
-        catch (Exception error) when (FileError(error))
-        {
-            throw new AgentProfileOperationException("Could not enable this file. Refresh Agents and review the current version.");
-        }
+        catch (Exception error) when (FileError(error)) { return false; }
+    }
+
+    internal AgentProfileRecord ReadLegacyWorkspaceDraft(string id)
+    {
+        var canonical = WorkspaceProfileId.Canonical(id);
+        if (GetWorkspaceProfile(canonical) is { } profile && id == $"{canonical}:{ReadRevision(RevisionPath(canonical)).Digest}")
+            return profile;
+        throw new AgentProfileOperationException("This file changed. Refresh Agents to load the latest version.");
     }
 
     internal string NewWorkspaceProfileId(string workspaceId)
@@ -199,7 +236,7 @@ public sealed partial class AgentLocalStore
         return Prefix(root) + Guid.NewGuid().ToString("N");
     }
 
-    internal void WriteWorkspaceProfile(string id, AgentProfileRecord? profile, bool create = false)
+    internal AgentProfileRecord? WriteWorkspaceProfile(string id, AgentProfileRecord? profile, bool create = false)
     {
         lock (_workspaceAgentWrites)
         try
@@ -208,14 +245,16 @@ public sealed partial class AgentLocalStore
             using var directory = new WorkspaceAgentDirectory(root.HostPath, create);
             directory.CheckEntry(name, create);
             var original = create ? null : directory.Read(name);
-            if (original is null ? id != canonical : ReadAgent(original, canonical).ProfileId != id)
-                throw new AgentProfileOperationException("This file changed. Refresh Agents and review it before saving.");
-            var stamp = Approval(canonical);
+            var stamp = RevisionPath(canonical);
+            var previous = ReadRevision(stamp);
+            if (original is null ? id != canonical : previous.Digest != Digest(original)
+                || id != FormattableString.Invariant($"{canonical}:{previous.Ticks}"))
+                throw new AgentProfileOperationException("This file changed. Refresh Agents to load the latest version.");
             if (profile is null)
             {
                 directory.Delete(name);
                 ResetWorkspaceAccess(canonical, stamp);
-                return;
+                return null;
             }
             var scope = Prefix(root);
             var capabilities = NormalizeSelectableAssignments(profile).Select(a =>
@@ -231,11 +270,8 @@ public sealed partial class AgentLocalStore
                 throw new AgentProfileOperationException("Workspace agents require a name of up to 128 characters and a file of up to 64 KiB.");
             ParseAgent(bytes);
             var hash = Digest(bytes);
-            // Saving a reviewed draft may enable only the user's edited bytes.
-            if (!create && (id != canonical || File.ReadAllText(stamp) != hash)) ResetWorkspaceAccess(canonical, stamp);
             directory.Write(name, bytes, create, original);
-            Directory.CreateDirectory(Path.GetDirectoryName(stamp)!);
-            File.WriteAllText(stamp, hash);
+            return ProjectAgent(file, canonical, ObserveRevision(canonical, hash));
         }
         catch (Exception error) when (FileError(error))
         {
@@ -243,8 +279,40 @@ public sealed partial class AgentLocalStore
         }
     }
 
-    // Invalidate the old approval under the database writer before publishing a
-    // new one. No grant or queued package request can carry over to new bytes.
+    // A deleted or invalid file never reaches ObserveRevision. A later checkout
+    // of identical bytes must not revive package grants or pending approvals.
+    private void RetireMissingWorkspaceAccess(string workspaceId, IReadOnlyList<AgentProfileRecord> current)
+    {
+        if (!Directory.Exists(RevisionDirectory)) return;
+        using var connection = CreateConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT ProfileId FROM AgentSessionInputGrants WHERE WorkspaceId = $workspace
+            UNION
+            SELECT ProfileId FROM AgentPendingPermissionRequests WHERE WorkspaceId = $workspace
+              AND ProfileId IS NOT NULL AND Status IN ('Pending', 'Claimed')
+              AND ExecutionFingerprint <> '' AND CallId <> '';
+            """;
+        command.Parameters.AddWithValue("$workspace", workspaceId);
+        var missing = new List<string>();
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                if (WorkspaceProfileId.IsScoped(id) && current.All(p => p.ProfileId != id)) missing.Add(id);
+            }
+        }
+        foreach (var id in missing)
+        {
+            var stamp = RevisionPath(id);
+            if (File.Exists(stamp)) ResetWorkspaceAccess(id, stamp);
+        }
+    }
+
+    // Invalidate the old revision under the database writer before publishing
+    // a new revision. No grant or queued package request can carry over.
     private void ResetWorkspaceAccess(string id, string stamp)
     {
         using var connection = CreateConnection();

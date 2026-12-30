@@ -42,7 +42,7 @@ public sealed class ProfileHydrationTests
         store.SaveWorkspaceAggregate(workspace, [new("project", workspace.WorkspaceId, root, true, 0, default, default)], [], null);
         await selection.SaveSelectedWorkspaceIdAsync(workspace.WorkspaceId);
         var created = await profiles.CreateWorkspaceProfileAsync(workspace.WorkspaceId);
-        profiles.SaveProfile(created.ProfileId, "Game developer", "Work on gameplay and tools", null, null, null, null, null);
+        profiles.SaveProfile(WorkspaceProfileId.ForEdit(created), "Game developer", "Work on gameplay and tools", null, null, null, null, null);
         var path = Path.Combine(folder, "reviewer.json");
         const string original = """
             {
@@ -75,11 +75,15 @@ public sealed class ProfileHydrationTests
             var local = view.FindControl<ListBox>("WorkspaceAgentList")!;
             var global = view.FindControl<ListBox>("GlobalAgentList")!;
             Assert.True(local.IsEffectivelyVisible && global.IsEffectivelyVisible);
+            var refresh = Assert.Single(view.GetVisualDescendants().OfType<Button>(), b => b.Command == model.RefreshAgentsCommand);
+            Assert.True(refresh.IsEffectivelyVisible && refresh.IsEffectivelyEnabled);
             UiCapture.Save(window, "workspace-agents");
             window.Width = 320;
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
             Assert.InRange(view.FindControl<Border>("ProfileListPane")!.Bounds.Width, 319, 320);
             UiCapture.Save(window, "agent-narrow");
+            await RenderedWorkspaceFixture.CheckCreationMenuAsync(window, "agent", refresh,
+                model.CreateWorkspaceProfileCommand, model.CreateProfileCommand, canCreateHere: true);
             window.Width = 486;
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
             model.ToggleWorkspaceCommand.Execute(null);
@@ -89,7 +93,6 @@ public sealed class ProfileHydrationTests
             model.ToggleGlobalCommand.Execute(null);
             Assert.False(global.IsVisible);
             model.ActivateProfile(model.WorkspaceAgents.Single(p => p.DisplayName == "Reviewer"));
-            Assert.True(model.NeedsReview);
             await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
             var name = view.FindControl<TextBox>("ProfileDisplayNameTextBox")!;
@@ -99,14 +102,14 @@ public sealed class ProfileHydrationTests
             Assert.Equal("fast", model.SelectedChatModel?.Id);
             Assert.Equal("read", Assert.Single(model.Capabilities.Assignments).CapabilityId);
             Assert.NotNull(skills.LastRequest);
-            Assert.Null(skills.LastRequest.Profile);
+            Assert.Equal(model.SelectedProfile?.ProfileId, skills.LastRequest.Profile?.ProfileId);
             Assert.Equal("review", model.SelectedBehaviorLoop?.LoopId);
             Assert.False(model.IsDirty);
-            Assert.DoesNotContain(profiles.ListWorkspaceChatProfiles(workspace.WorkspaceId, default), p => p.DisplayName == "Reviewer");
+            Assert.Contains(profiles.ListWorkspaceChatProfiles(workspace.WorkspaceId, default), p => p.DisplayName == "Reviewer");
             var save = Assert.Single(view.GetVisualDescendants().OfType<Button>(), b => b.Command == model.SaveProfileCommand);
             Assert.Equal("Save", save.Content);
-            Assert.True(save.IsEffectivelyEnabled && save.IsEffectivelyVisible);
-            UiCapture.Save(window, "workspace-review");
+            Assert.True(!save.IsEffectivelyEnabled && save.IsEffectivelyVisible);
+            UiCapture.Save(window, "workspace-checkout");
             name.Text = "Code reviewer";
             model.Description = "Review code before merging";
             model.Instructions = "Report regressions first. Include a test for each finding.";
@@ -129,7 +132,6 @@ public sealed class ProfileHydrationTests
             Assert.DoesNotContain(profiles.ListProfiles(), p => p.ProfileId == saved.ProfileId);
             model.ActivateProfile(model.WorkspaceAgents.Single(p => p.ProfileId == saved.ProfileId));
             await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
-            Assert.False(model.NeedsReview);
             Assert.Equal("Review code before merging", model.Description);
             Assert.Equal("Report regressions first. Include a test for each finding.", model.Instructions);
             Assert.Equal("deep", model.SelectedChatModel?.Id);
@@ -164,30 +166,54 @@ public sealed class ProfileHydrationTests
             Assert.False(local.IsEffectivelyVisible);
             Assert.Equal(2, model.Profiles.Count);
             UiCapture.Save(window, "global-agents");
+            await RenderedWorkspaceFixture.CheckCreationMenuAsync(window, "agent", refresh,
+                model.CreateWorkspaceProfileCommand, model.CreateProfileCommand, canCreateHere: false);
             await selection.SaveSelectedWorkspaceIdAsync(workspace.WorkspaceId);
             await RenderedViewWaits.WaitUntilAsync(() => model.HasWorkspaceAgents);
             model.ActivateProfile(model.WorkspaceAgents.Single(p => p.ProfileId == created.ProfileId));
             await RenderedViewWaits.WaitUntilAsync(() => !model.IsHydrating);
             Assert.Equal("Draft name", model.DisplayName);
 
-            // A reviewed file changes key when it becomes active. Keep the
-            // selection on that agent in the split editor, with no rewrite.
             window.Width = 1090;
             window.Height = 800;
             await RenderedViewWaits.WaitUntilAsync(() => model.ShowWideLayout && !model.IsBusy);
+            var added = Path.Combine(folder, "external.json");
+            await File.WriteAllTextAsync(added, """{"displayName":"External"}""");
             await File.WriteAllTextAsync(path, original);
-            await model.RefreshWorkspaceAsync(default);
+            await model.RefreshAgentsCommand.ExecuteAsync(null);
+            await model.CurrentRuntimeRefresh;
+            Assert.Contains(model.WorkspaceAgents, p => p.DisplayName == "External");
+            Assert.Equal("Draft name", model.DisplayName);
+            Assert.True(model.IsDirty && !model.HasFileConflict);
             model.ActivateProfile(model.WorkspaceAgents.Single(p => p.DisplayName == "Reviewer"));
             await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
-            Assert.True(model.NeedsReview && !model.IsDirty);
-            await model.SaveProfileCommand.ExecuteAsync(null);
-            await model.CurrentRuntimeRefresh;
-            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
-            Assert.False(model.NeedsReview);
+            Assert.False(model.IsDirty);
             Assert.Equal(saved.ProfileId, model.SelectedProfile?.ProfileId);
             Assert.Equal(original, await File.ReadAllTextAsync(path));
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
             UiCapture.Save(window, "workspace-wide");
+
+            model.Instructions = "Unsaved changes";
+            File.Delete(added);
+            var changed = original.Replace("Review changes and report any regressions.", "New instructions from disk.");
+            await File.WriteAllTextAsync(path, changed);
+            await model.RefreshAgentsCommand.ExecuteAsync(null);
+            await model.CurrentRuntimeRefresh;
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
+            Assert.DoesNotContain(model.WorkspaceAgents, p => p.DisplayName == "External");
+            Assert.Equal("Unsaved changes", model.Instructions);
+            Assert.True(model.HasFileConflict);
+            Assert.False(model.SaveProfileCommand.CanExecute(null) || model.DeleteProfileCommand.CanExecute(null));
+            model.DiscardConflictingDraftCommand.Execute(null);
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy && !model.HasFileConflict);
+            Assert.Equal("New instructions from disk.", model.Instructions);
+            Assert.Equal(changed, await File.ReadAllTextAsync(path));
+            await File.WriteAllTextAsync(path, original);
+            await model.RefreshAgentsCommand.ExecuteAsync(null);
+            await model.CurrentRuntimeRefresh;
+            await RenderedViewWaits.WaitUntilAsync(() => !model.IsBusy);
+            Assert.Equal("Review changes and report any regressions.", model.Instructions);
+            Assert.False(model.IsDirty || model.HasFileConflict);
         }
         finally { window.Close(); }
     }

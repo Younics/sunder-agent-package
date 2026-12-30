@@ -136,9 +136,7 @@ public sealed partial class SubagentsViewModel
                 ChatBinding.SettingsJson);
             if (selected.WorkspaceDigest is { } digest)
             {
-                var approve = NeedsReview && !IsDirty;
-                workspaceChange = new(approve ? WorkspaceSubagentOperation.Approve : WorkspaceSubagentOperation.Save,
-                    selected.SubagentId, digest, approve ? null : request);
+                workspaceChange = new(WorkspaceSubagentOperation.Save, selected.SubagentId, digest, request);
             }
             mutation = _requests.Begin(MutationChannel, _lifetimeCancellation.Token);
             operation = BeginOperation(SubagentOperation.Save);
@@ -169,9 +167,11 @@ public sealed partial class SubagentsViewModel
                 }
 
                 var editedDuringSave = editRevision != _editRevision;
-                if (editedDuringSave && saved.SubagentId != selectedSubagent.SubagentId
-                    && _drafts.Remove(selectedSubagent.SubagentId, out var edited))
+                if (editedDuringSave && _drafts.Remove(selectedSubagent.SubagentId, out var edited))
+                {
+                    edited.SourceRevision = saved.WorkspaceDigest;
                     _drafts[saved.SubagentId] = edited;
+                }
                 if (!editedDuringSave)
                 {
                     _drafts.Remove(selectedSubagent.SubagentId);
@@ -240,7 +240,7 @@ public sealed partial class SubagentsViewModel
         await RunOnUiThreadAsync(() =>
         {
             selected = SelectedSubagent;
-            if (selected is null)
+            if (selected is null || !CanEditSubagent())
             {
                 return;
             }
@@ -313,7 +313,7 @@ public sealed partial class SubagentsViewModel
         }
     }
 
-    private bool CanEditSubagent() => SelectedSubagent is not null && !IsBusy;
+    private bool CanEditSubagent() => SelectedSubagent is not null && !IsBusy && !HasFileConflict;
 
     private bool CanSaveSubagent() => CanSaveSelectedSubagent;
 
