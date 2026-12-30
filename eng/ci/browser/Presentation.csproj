@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- Restore only. The Build SDK generates and publishes each actual presentation. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0-browser</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <WasmBuildNative>true</WasmBuildNative>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Avalonia.Browser;Avalonia.Fonts.Inter"
+                    Version="@(PackageVersion->WithMetadataValue('Identity', 'Avalonia')->'%(Version)')" />
+    <PackageReference Include="Avalonia.Browser;Avalonia.Fonts.Inter;Avalonia.Themes.Fluent" />
+  </ItemGroup>
+</Project>

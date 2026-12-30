@@ -221,6 +221,27 @@ class ColdInputsTests(unittest.TestCase):
         self.assertEqual(15, sum(any(a.startswith("-p:SunderPackageCandidatePath=") for a in c) for c in restores))
         self.assertTrue((self.work / "cold-state.json").is_file())
 
+    def test_browser_restore_uses_qualified_cache_before_offline_build_and_fences_lock(self):
+        project = self.source / inputs.BROWSER_PROJECT
+        lock = self.source / inputs.BROWSER_LOCK
+        write(lock, {"version": 2})
+        project.write_text('<Project Sdk="Microsoft.NET.Sdk.WebAssembly" />')
+        packages = str(self.root / "qualified-packages")
+        def qualify(source, scope, work, env, common):
+            env["NUGET_PACKAGES"] = packages
+            return {"packages": packages, "files": {}}
+        with patch.object(inputs, "qualify_build_sdk", side_effect=qualify), patch.object(inputs, "bind_build_sdk"):
+            self.prepare()
+        position, = [i for i, (args, _) in enumerate(self.calls) if args[2] == str(project)]
+        command, env = self.calls[position]
+        self.assertEqual(["dotnet", "restore"], command[:2])
+        self.assertIn("--locked-mode", command)
+        self.assertEqual(packages, env["NUGET_PACKAGES"])
+        self.assertFalse(any(args[0] == "deny-network" for args, _ in self.calls[:position]))
+        write(lock, {"version": 1})
+        with self.assertRaisesRegex(release.Invalid, "source/locks changed"):
+            inputs.execute(self.work / "cold-state.json", ["dotnet", "build", "P0.csproj", "--no-restore"])
+
     def test_wrong_missing_diagnostic_fails_without_online_fallback(self):
         self.bad_diagnostic = True
         with self.assertRaisesRegex(release.Invalid, "missing-cache diagnostic"):

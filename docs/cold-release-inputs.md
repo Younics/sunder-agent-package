@@ -51,7 +51,7 @@ It writes `ci-state.json` only if the checkout and those inputs still match.
 
 ## Explicit cold preparation and execution
 
-Runners need Python 3.9+, the pinned .NET SDK, Git, `gh` and Bash. Native producers
+Runners need Python 3.9+, the pinned .NET SDK with `wasm-tools`, Git, `gh` and Bash. Native producers
 also need PowerShell 7. `release_inputs.py prepare`:
 
 1. Checks the clean Agent source, generated manifest and complete
@@ -59,7 +59,11 @@ also need PowerShell 7. `release_inputs.py prepare`:
 2. Requires a new external Sunder home/cache, with both `SUNDER_HOME` and
    `SunderContractCacheRoot` supplied explicitly. It never adopts or clears a warm home.
 3. Restores the entire declared RID graph in Release/CI from public NuGet, in locked mode,
-   before network denial.
+   before network denial. The [Browser restore project](../eng/ci/browser/Presentation.csproj)
+   populates the same package cache with the WebAssembly dependencies the Build SDK's
+   generated presentation needs. Keep its lock aligned with the published SDK and the
+   central Avalonia version. It is only restored during cold preparation; each package
+   continues to produce its own presentation through the SDK.
 4. Denies network to the process tree and probes a combined consumer with only the
    catalog. Core must report `contract-cache.entry-missing` and preserve source/cache.
 5. Hydrates exact selected candidates/catalog through `RestoreSunderContracts`,

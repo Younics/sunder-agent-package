@@ -24,6 +24,8 @@ from ci_platforms import RIDS
 import read_retry
 MANIFEST = "cold-inputs.json"
 MAX_MANIFEST = 262144
+BROWSER_PROJECT = "eng/ci/browser/Presentation.csproj"
+BROWSER_LOCK = "eng/ci/browser/packages.release.lock.json"
 
 
 def python_version():
@@ -329,7 +331,8 @@ def fetch(source, destination, source_sha, core_sha=None, selected=None, *, pack
 def source_snapshot(source):
     names = {"packages.json"}
     names.update(name for name in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
-                                  "NuGet.Config", "global.json", BUILD_SDK_LOCK) if (Path(source) / name).exists())
+                                  "NuGet.Config", "global.json", BUILD_SDK_LOCK, BROWSER_PROJECT, BROWSER_LOCK)
+                 if (Path(source) / name).exists())
     for package in inventory(source)["packages"]:
         names.add(package["projectPath"])
         parent = PurePosixPath(package["projectPath"]).parent
@@ -348,7 +351,7 @@ def clean_source(source, source_sha):
             "Cold source checkout is not the approved artifact source")
     require(subprocess.run(["git", "-C", str(source), "diff", "--quiet", "HEAD", "--", "packages.json", "src",
                             "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
-                            "NuGet.Config", "global.json", BUILD_SDK_LOCK], check=False).returncode == 0,
+                            "NuGet.Config", "global.json", BUILD_SDK_LOCK, BROWSER_PROJECT, BROWSER_LOCK], check=False).returncode == 0,
             "Cold source/lock/baseline checkout has local changes")
 
 
@@ -516,6 +519,13 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
                     "--locked-mode", "-p:SunderRestoreContracts=false", *common]
             require(run(args, env, source).returncode == 0, "Explicit dependency restore failed")
         sdk = qualify_build_sdk(source, None, work, env, common)
+        if sdk is not None:
+            # The generated presentation has its own WebAssembly restore graph.
+            # Warm the qualified package root before denying network to the build.
+            project = source_file(source, BROWSER_PROJECT)
+            source_file(source, BROWSER_LOCK)
+            require(run(["dotnet", "restore", str(project), "--configfile", str(source / "NuGet.Config"),
+                         "--locked-mode", *common], env, source).returncode == 0, "Browser dependency restore failed")
         for package in rows:
             evaluated = run(["dotnet", "msbuild", str(source / package["projectPath"]), *common,
                              "-getProperty:Configuration,Version,ContinuousIntegrationBuild,RuntimeIdentifiers,SunderPackageRuntimeIdentifiers,ProjectAssetsFile"], env, source, True)
