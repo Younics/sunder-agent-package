@@ -151,9 +151,23 @@ class ColdInputsTests(unittest.TestCase):
     def test_exact_numeric_assets_and_complete_local_lock_entries(self):
         self.assertEqual(self.manifest, self.verify())
         original = self.archive.read_bytes()
-        self.archive.write_bytes(original + b"tamper")
-        with self.assertRaisesRegex(release.Invalid, "bytes changed"):
+        for changed in (original[:-1], original + b"tamper"):
+            with self.subTest(size=len(changed)):
+                self.archive.write_bytes(changed)
+                with self.assertRaisesRegex(release.Invalid, "bytes changed") as error:
+                    self.verify()
+                self.assertIn(self.archive.name, str(error.exception))
+                self.assertIn(f"expected {len(original)} bytes, got {len(changed)}", str(error.exception))
+                self.assertNotIn(str(self.bundle), str(error.exception))
+        self.archive.write_bytes(original)
+        catalog = self.catalog_path.read_bytes()
+        self.catalog_path.write_bytes(catalog[:-1] + b" ")
+        with self.assertRaisesRegex(release.Invalid, "SHA-256") as error:
             self.verify()
+        self.assertIn(self.catalog_path.name, str(error.exception))
+        self.assertIn(release.sha(catalog), str(error.exception))
+        self.assertIn(release.file_sha(self.catalog_path), str(error.exception))
+        self.assertNotIn(str(self.bundle), str(error.exception))
 
     def test_scoped_owner_preparation_needs_no_candidates_and_cannot_cover_consumers(self):
         owner = [self.rows[0]["packageId"]]
@@ -219,6 +233,52 @@ class ColdInputsTests(unittest.TestCase):
         with self.assertRaisesRegex(release.Invalid, "declared RID"):
             self.prepare()
         self.assertFalse(any("-t:RestoreSunderContracts" in c for c, _ in self.calls))
+
+    def test_installed_sdk_must_match_clean_locked_extraction_before_and_after_preparation(self):
+        project = self.source / self.rows[0]["projectPath"]
+        project.write_text(project.read_text().replace("<Project>", '<Project Sdk="Sunder.Package.Build">'))
+        write(self.source / "global.json", {"msbuild-sdks": {release.BUILD_SDK: "1.4.0"}})
+        entry = dict(type="Direct", resolved="1.4.0", contentHash="reviewed")
+        write(self.source / release.BUILD_SDK_LOCK, {"dependencies": {"net11.0": {release.BUILD_SDK: entry}}})
+        packages = (self.root / "nuget").resolve()
+        relative = Path("sunder.package.build/1.4.0")
+        sdk = packages / relative
+        task = "tasks/net11.0/Sunder.Package.Build.dll"
+        def install(root):
+            for path in ["Sdk/Sdk.props", "Sdk/Sdk.targets", "buildTransitive/Sunder.Package.Build.targets",
+                         task, "analyzers/dotnet/cs/Sunder.Package.Build.Editor.dll"]:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes(path.encode())
+        install(sdk)
+        def check(command, env, cwd, capture=False):
+            if command[1] == "msbuild":
+                props = dict(NuGetPackageRoot=str(packages), _SunderPackageBuildSdkDirectory=str(sdk / "Sdk"),
+                             _SunderPackageBuildSdkTargetsDirectory=str(sdk / "buildTransitive"),
+                             SunderPackageBuildTaskAssembly=str(sdk / task))
+                return subprocess.CompletedProcess(command, 0, release.encoded(dict(Properties=props)).decode())
+            self.assertIn("--locked-mode", command)
+            self.assertEqual(str(sdk), command[command.index("--source") + 1])
+            lock = inputs.load(Path(command[2]).with_name("packages.lock.json"))
+            self.assertEqual("reviewed", lock["dependencies"]["net11.0"][release.BUILD_SDK]["contentHash"])
+            fresh = Path(command[command.index("--packages") + 1])
+            self.assertFalse(fresh.exists())
+            install(fresh / relative)
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(inputs, "run", side_effect=check):
+            env = {}
+            record = inputs.qualify_build_sdk(self.source, None, self.root, env, [])
+            self.assertEqual(str(packages), env["NUGET_PACKAGES"])
+            (sdk / "Sdk/Sdk.props").write_bytes(b"changed")
+            with self.assertRaisesRegex(release.Invalid, "Build SDK files changed"):
+                inputs.qualify_build_sdk(self.source, None, self.root, env, [])
+        install(sdk)
+        for path in [task, "buildTransitive/Extra.targets"]:
+            (sdk / path).write_bytes(b"changed")
+            with self.assertRaisesRegex(release.Invalid, "Build SDK files changed"):
+                inputs.bind_build_sdk(self.source, record, env)
+            install(sdk)
+        with self.assertRaisesRegex(release.Invalid, "Missing Build SDK qualification"):
+            inputs.bind_build_sdk(self.source, None, env)
 
     def test_lock_mutation_is_not_repaired_or_accepted(self):
         self.mutate_lock = True

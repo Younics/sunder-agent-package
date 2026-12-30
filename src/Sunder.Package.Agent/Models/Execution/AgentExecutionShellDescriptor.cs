@@ -12,7 +12,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ExecutablePath">The interpreter path in the target's namespace, which may not be a usable host path.</param>
 /// <param name="SyntaxKind">The command-language discriminator, normally one of the values in <see cref="AgentShellSyntaxKinds"/>.</param>
 /// <param name="Description">User- and model-facing guidance about the interpreter and its expected command syntax.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionShellDescriptor(
     string ShellId,
     string DisplayName,

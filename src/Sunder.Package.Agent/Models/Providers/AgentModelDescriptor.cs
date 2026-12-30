@@ -17,7 +17,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Variants">Optional reasoning choices supported by this model.</param>
 /// <param name="SpeedOptions">Optional latency or processing-tier choices supported by this model.</param>
 /// <param name="ModeOptions">Optional provider operating modes supported by this model.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentModelDescriptor(
     string ModelId,
     string DisplayName,
@@ -44,7 +43,6 @@ public sealed record AgentModelDescriptor(
 /// <param name="DisplayName">The option name shown to users.</param>
 /// <param name="Description">An optional explanation of cost, latency, or reasoning behavior.</param>
 /// <param name="ReasoningEffort">The standardized effort hint to send to the provider, or <see langword="null" /> for provider-specific handling.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentModelVariantDescriptor(
     string VariantId,
     string DisplayName,
@@ -57,7 +55,6 @@ public sealed record AgentModelVariantDescriptor(
 /// <param name="SpeedOptionId">The stable identifier stored in <see cref="AgentChatModelSettings" /> and passed to the provider adapter.</param>
 /// <param name="DisplayName">The option name shown to users.</param>
 /// <param name="Description">An optional explanation, including relevant cost or latency tradeoffs.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentModelSpeedOptionDescriptor(
     string SpeedOptionId,
     string DisplayName,
@@ -70,7 +67,6 @@ public sealed record AgentModelSpeedOptionDescriptor(
 /// <param name="DisplayName">The option name shown to users.</param>
 /// <param name="Description">An optional explanation of the mode's behavior and tradeoffs.</param>
 /// <param name="DisablesReasoning">Whether selecting this mode suppresses any independently selected reasoning variant.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentModelModeOptionDescriptor(
     string ModeOptionId,
     string DisplayName,
@@ -81,7 +77,6 @@ public sealed record AgentModelModeOptionDescriptor(
 /// Defines provider-neutral reasoning effort hints.
 /// </summary>
 /// <remarks>Providers map supported values to their own controls; a catalog must not advertise an effort it cannot translate.</remarks>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentReasoningEffort
 {
     /// <summary>Explicitly disables provider reasoning when the selected model supports that control.</summary>

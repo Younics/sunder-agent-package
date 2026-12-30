@@ -24,7 +24,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="BehaviorLoopSourceId">An optional package/source identifier used to disambiguate behavior loops with the same loop identifier.</param>
 /// <param name="BehaviorLoopSettingsJson">Optional settings JSON interpreted according to the selected behavior loop's schema.</param>
 /// <param name="IsInternal">Whether the profile is runtime-managed and omitted from the built-in public profile listing, such as a generated child-run profile.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentProfileRecord(
     string ProfileId,
     string DisplayName,

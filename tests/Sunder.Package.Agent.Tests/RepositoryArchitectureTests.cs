@@ -218,7 +218,7 @@ public sealed partial class RepositoryArchitectureTests
         var root = AgentPackageRepositoryInventory.RepositoryRoot.FullName;
         var protocolRoot = CanonicalPackageRoles.Source("Agent");
         var project = XDocument.Load(Path.Combine(protocolRoot, "Sunder.Package.Agent.csproj"));
-        Assert.Equal("younics.ai.agent", GetSingleProperty(project, "SunderPackageFamilyId"));
+        Assert.Empty(project.Descendants("SunderPackageFamilyId"));
         Assert.Empty(project.Descendants("SunderPackageRole"));
         var descriptors = CanonicalDescriptorInventory.PublicAgent().Select(entry => entry.Descriptor)
             .OrderBy(static descriptor => descriptor.ContractId, StringComparer.Ordinal)
@@ -653,8 +653,8 @@ public sealed partial class RepositoryArchitectureTests
             "tests",
             "Sunder.Package.Agent.Presentation.Tests",
             "Sunder.Package.Agent.Presentation.Tests.csproj"));
-        Assert.Equal("younics.ai.agent", GetSingleProperty(presentationTestProject, "SunderPackageFamilyId"));
-        Assert.Equal("test", GetSingleProperty(presentationTestProject, "SunderPackageRole"));
+        Assert.Empty(presentationTestProject.Descendants("SunderPackageFamilyId"));
+        Assert.Empty(presentationTestProject.Descendants("SunderPackageRole"));
 
         var storageKeyItem = Assert.Single(buildTargets.Descendants("Compile"), static item =>
             item.Attribute("Include")?.Value.EndsWith(

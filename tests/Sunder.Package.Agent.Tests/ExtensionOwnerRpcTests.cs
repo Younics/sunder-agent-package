@@ -120,9 +120,8 @@ public sealed class ExtensionOwnerRpcTests
         var connected = await MoveToSubagentChangeAsync(subscription, AppSubagentChangeKind.Connected);
         Assert.Equal(startup.Revision, connected.Revision);
         Assert.Equal(startup.RuntimeInstanceId, connected.RuntimeInstanceId);
-        var authorityFailure = new SunderRpcException(
-            new SunderRpcError(errorKind, errorCode, "Authenticated Host retirement."),
-            hostAuthenticated: true);
+        var authorityFailure = TestSupport.TestRpcInvocation.HostError(
+            new SunderRpcError(errorKind, errorCode, "Authenticated Host retirement."));
         boundary.State.FailNextResponseContentRegistration(authorityFailure);
 
         boundary.Service.NotifySubagentsImported();
@@ -144,12 +143,11 @@ public sealed class ExtensionOwnerRpcTests
         {
             boundary.Service.NotifySubagentsImported();
         }
-        var authorityFailure = new SunderRpcException(
+        var authorityFailure = TestSupport.TestRpcInvocation.HostError(
             new SunderRpcError(
                 SunderRpcErrorKind.Unavailable,
                 "rpc.content.authority-revoked",
-                "The invocation content authority retired."),
-            hostAuthenticated: true);
+                "The invocation content authority retired."));
         boundary.State.FailNextResponseContentRegistration(authorityFailure);
 
         await using (var stale = boundary.Client.ChangesAsync(0).GetAsyncEnumerator())

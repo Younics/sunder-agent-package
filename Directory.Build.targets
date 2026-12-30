@@ -1,4 +1,8 @@
 <Project>
+  <PropertyGroup Condition="'$(SunderPackageProject)' == 'true'">
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' == 'true' and '$(SunderPackageProject)' == 'true'">
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
@@ -64,7 +68,7 @@
     <PackageReference Include="Sunder.Sdk.Worker" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(SunderPackageProject)' == 'true' or '$(SunderPackageBuildReference)' == 'true'">
+  <ItemGroup Condition="'$(SunderSdkWorkerReference)' == 'true' and '$(SunderPackageProject)' == 'true'">
     <PackageReference Include="Sunder.Package.Build" PrivateAssets="all" />
   </ItemGroup>
 
@@ -78,15 +82,13 @@
 
   <Target Name="ValidateAgentPackageRole"
           BeforeTargets="_GenerateRestoreProjectPathWalk;CollectPackageReferences;PrepareForBuild">
-    <Error Condition="'$(SunderPackageRole)' != '' and '$(SunderPackageRole)' != 'test'"
-           Text="SunderPackageRole must be unset for canonical package projects or 'test' for test projects, but was '$(SunderPackageRole)'." />
-    <Error Condition="'$(SunderPackageRole)' != '' and '$(SunderPackageFamilyId)' == ''"
-           Text="SunderPackageFamilyId is required when SunderPackageRole is set." />
+    <Error Condition="'$(SunderPackageRole)' != '' or '$(SunderPackageFamilyId)' != ''"
+           Text="Declare package identity in PackageMetadata.cs. Package roles are generated from the canonical project." />
   </Target>
 
   <!-- NuGet excludes PackageReference build imports during restore. Resolve the
        same centrally pinned tooling SDK explicitly on that cold path; ordinary
        warm builds already imported these targets from PackageReference. -->
   <Import Project="../buildTransitive/Sunder.Package.Build.targets" Sdk="Sunder.Package.Build"
-          Condition="('$(SunderPackageProject)' == 'true' or '$(SunderPackageBuildReference)' == 'true') and '$(_SunderPackageBuildTargetsImported)' != 'true'" />
+          Condition="'$(SunderSdkWorkerReference)' == 'true' and '$(SunderPackageProject)' == 'true' and '$(_SunderPackageBuildTargetsImported)' != 'true'" />
 </Project>

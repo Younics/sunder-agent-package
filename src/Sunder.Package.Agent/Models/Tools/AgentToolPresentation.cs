@@ -13,7 +13,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="IsError">Whether the tool reported an error result.</param>
 /// <param name="ErrorCode">The optional machine-readable tool error code.</param>
 /// <param name="BackendId">The optional backend identity that executed the call.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolPresentationRequest(
     string ToolId,
     string ArgumentsJson,
@@ -36,7 +35,6 @@ public sealed record AgentToolPresentationRequest(
 /// <param name="HeaderText">An optional compact, single-row summary.</param>
 /// <param name="DetailMarkdown">Optional untrusted Markdown describing arguments or structured details.</param>
 /// <param name="OutputText">Optional plain-text output shown for the result.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolPresentation(
     string? HeaderText = null,
     string? DetailMarkdown = null,

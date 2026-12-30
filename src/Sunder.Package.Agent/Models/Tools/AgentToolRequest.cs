@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// </remarks>
 /// <param name="ToolId">The requested tool identifier from the ready catalog.</param>
 /// <param name="ArgumentsJson">The raw JSON object arguments, subject to shared payload limits and tool-specific validation.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolRequest(
     string ToolId,
     string ArgumentsJson);

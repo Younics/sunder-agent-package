@@ -26,6 +26,24 @@ public sealed class BuilderProjectMetadataTests : IDisposable
         Assert.All(result, item => Assert.Equal("Old display", item.DisplayName));
     }
 
+    [Theory]
+    [InlineData("Sunder.Package.Build", true)]
+    [InlineData("Sunder.Package.Build/1.3.0", true)]
+    [InlineData("Sunder.Package.Build/$(Pinned)", false)]
+    [InlineData("Sunder.Package.Build.Other/1.3.0", false)]
+    public async Task Discovery_IdentifiesTheProjectSdkStatically(string sdk, bool expected)
+    {
+        var entry = await DotnetAsync("sdk");
+        await File.WriteAllTextAsync(entry, $"<Project Sdk=\"{sdk}\"><Target Name=\"Build\"><Error Text=\"Never run this\" /></Target></Project>");
+        var discovered = await _discovery.DiscoverAsync(_root);
+        if (expected)
+        {
+            Assert.Equal(entry, Assert.Single(discovered).EntryPoint);
+            Assert.False((await _discovery.InspectAsync(entry)).CanEditPackageId);
+        }
+        else Assert.Empty(discovered);
+    }
+
     [FileSystemFact(TestFileSystemCapability.DirectorySymbolicLinks,
         "Linked project and metadata rejection requires symbolic links.", TestFileSystemCapability.FileSymbolicLinks)]
     public async Task Discovery_DoesNotFollowLinkedProjectsOrMetadata()
@@ -284,7 +302,7 @@ public sealed class BuilderProjectMetadataTests : IDisposable
     private async Task<string> NodeAsync(string folder)
     {
         await WriteAsync(folder + "/sunder.package.json", """
-            {"schemaVersion":3,"id":"example.old","name":"Old display","summary":"Keep summary","version":"1.0.0","workerCapabilities":[],"services":{"module":"src/services.ts"},"app":{"root":"app","entryPoint":"index.html","views":[{"viewId":"example.old.main","displayName":"Old display","route":"/","defaultPlacement":"middle","showInHotbar":true}]}}
+            {"schemaVersion":3,"id":"example.old","name":"Old display","summary":"Keep summary","version":"1.0.0","services":{"module":"src/services.ts"},"app":{"root":"app","entryPoint":"index.html","views":[{"viewId":"example.old.main","displayName":"Old display","route":"/","defaultPlacement":"middle","showInHotbar":true}]}}
             """);
         await WriteAsync(folder + "/sunder-contracts.lock.json", "{\"lockVersion\":1,\"packageArtifacts\":{},\"packageImports\":{},\"providerImports\":{},\"platformImports\":{}}\n");
         await WriteAsync(folder + "/package.json", "{\"name\":\"npm-name-is-unrelated\"}");

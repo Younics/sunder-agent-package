@@ -3,7 +3,6 @@ using System.Net.Http;
 using System.Net.Sockets;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Services;
-using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Services.BehaviorLoops;
 
@@ -20,9 +19,7 @@ internal static class AgentProviderResilience
         }
         if (HasTerminalProviderFailure(exception)) return false;
 
-        // Structured dispatch metadata is an unconditional safety boundary, even
-        // when an outer provider wrapper says overload/timeout.
-        if (TryClassifyRpcFailure(exception, out var retryable)) return retryable;
+        if (AgentProviderFailureClassifier.RpcRecoveryBlock(exception) is not null) return false;
 
         if (exception is AgentChatProviderException rawProviderException)
         {
@@ -65,40 +62,6 @@ internal static class AgentProviderResilience
         return IsTransientByTypeName(exception)
                 || IsTransientMessage(exception.Message)
                 || (exception.InnerException is not null && IsTransient(exception.InnerException, cancellationToken));
-    }
-
-    private static bool TryClassifyRpcFailure(Exception exception, out bool retryable)
-    {
-        var found = false;
-        retryable = false;
-        var pending = new Stack<Exception>();
-        pending.Push(exception);
-        while (pending.TryPop(out var current))
-        {
-            if (current is SunderRpcException rpcException)
-            {
-                found = true;
-                if (rpcException.Error.Kind is not (SunderRpcErrorKind.DeadlineExceeded or SunderRpcErrorKind.Unavailable)
-                    || rpcException.Error.DispatchState != SunderRpcDispatchState.NotDispatched
-                    || rpcException.Error.RetrySafety != SunderRpcRetrySafety.Safe)
-                    return true;
-            }
-
-            if (current is AggregateException aggregate)
-            {
-                for (var index = aggregate.InnerExceptions.Count - 1; index >= 0; index--)
-                {
-                    pending.Push(aggregate.InnerExceptions[index]);
-                }
-            }
-            else if (current.InnerException is not null)
-            {
-                pending.Push(current.InnerException);
-            }
-        }
-
-        retryable = found;
-        return found;
     }
 
     private static bool HasTerminalProviderFailure(Exception exception)

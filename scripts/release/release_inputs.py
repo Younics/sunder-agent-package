@@ -16,9 +16,9 @@ import subprocess
 import sys
 import tempfile
 
-from agent_release import (Invalid, archive_metadata, authoring_origin, canonical, closed,
+from agent_release import (BUILD_SDK, BUILD_SDK_LOCK, Invalid, archive_metadata, authoring_origin, canonical, closed,
                            decode, digest, file_sha, inventory, load, locks, positive,
-                           package_imports, regular, require, safe_relative, sha, source_file, version)
+                           locked_build_sdk, package_imports, project_sdk, regular, require, safe_relative, sha, source_file, version)
 
 from ci_platforms import RIDS
 import read_retry
@@ -188,15 +188,25 @@ def input_asset(value, schema, maximum=268435456):
     return value
 
 
+def verify_asset_bytes(directory, asset, label):
+    # Names and bounds have already been checked by input_asset. Reject a wrong
+    # length without hashing a potentially oversized download.
+    path = regular(directory / asset["name"])
+    size = path.stat().st_size
+    message = f"{label} bytes changed for {path.name}: "
+    require(size == asset["size"], message + f"expected {asset['size']} bytes, got {size}")
+    actual = file_sha(path)
+    require(actual == asset["sha256"], message + f"expected SHA-256 {asset['sha256']}, got {actual} ({size} bytes)")
+
+
 def verify(source, bundle, approved_sha, source_sha, core_sha=None, packages=None):
     bundle = directory(bundle)
-    require(file_sha(bundle / MANIFEST) == digest(approved_sha), "Cold manifest differs from its approved hash")
-    value = validate_manifest(source, load(bundle / MANIFEST), source_sha, core_sha, packages)
+    document = load(bundle / MANIFEST, expected_sha256=digest(approved_sha))
+    value = validate_manifest(source, document, source_sha, core_sha, packages)
     expected = {MANIFEST, *[i["asset"]["name"] for i in [*value["candidates"], value["platformCatalog"]]]}
     require({p.name for p in bundle.iterdir()} == expected, "Cold bundle has missing/extra members")
     for item in [*value["candidates"], value["platformCatalog"]]:
-        path = regular(bundle / item["asset"]["name"])
-        require(path.stat().st_size == item["asset"]["size"] and file_sha(path) == item["asset"]["sha256"], "Cold input bytes changed")
+        verify_asset_bytes(bundle, item["asset"], "Cold input")
     verify_selected_files(source, [bundle / item["asset"]["name"] for item in value["candidates"]],
                           bundle / value["platformCatalog"]["asset"]["name"], value.get("packageIds"))
     return value
@@ -269,8 +279,7 @@ def read_prepared(source, destination, packages=None):
         "Prepared dependency scope/source differs")
     for asset in [*value["candidates"], value["platformCatalog"]]:
         input_asset(asset, value["schemaVersion"])
-        path = regular(destination / asset["name"])
-        require(path.stat().st_size == asset["size"] and file_sha(path) == asset["sha256"], "Prepared dependency bytes changed")
+        verify_asset_bytes(destination, asset, "Prepared dependency")
     verify_selected_files(source, [destination / row["name"] for row in value["candidates"]],
                           destination / value["platformCatalog"]["name"], scope)
     return value
@@ -307,7 +316,7 @@ def fetch(source, destination, source_sha, core_sha=None, selected=None, *, pack
     require(not destination.exists() and not destination.is_symlink(), "Cold input destination must be new")
     destination.mkdir()
     download(selected, destination / MANIFEST, MAX_MANIFEST)
-    value = validate_manifest(source, load(destination / MANIFEST), source_sha, core_sha, packages)
+    value = validate_manifest(source, load(destination / MANIFEST, expected_sha256=selected["sha256"]), source_sha, core_sha, packages)
     for item in [*value["candidates"], value["platformCatalog"]]:
         download(item["asset"], destination / item["asset"]["name"], 67108864 if item is value["platformCatalog"] else 268435456)
     verify(source, destination, selected["sha256"], source_sha, core_sha, packages)
@@ -320,7 +329,7 @@ def fetch(source, destination, source_sha, core_sha=None, selected=None, *, pack
 def source_snapshot(source):
     names = {"packages.json"}
     names.update(name for name in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
-                                  "NuGet.Config", "global.json") if (Path(source) / name).exists())
+                                  "NuGet.Config", "global.json", BUILD_SDK_LOCK) if (Path(source) / name).exists())
     for package in inventory(source)["packages"]:
         names.add(package["projectPath"])
         parent = PurePosixPath(package["projectPath"]).parent
@@ -338,7 +347,8 @@ def clean_source(source, source_sha):
     require(subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == source_sha,
             "Cold source checkout is not the approved artifact source")
     require(subprocess.run(["git", "-C", str(source), "diff", "--quiet", "HEAD", "--", "packages.json", "src",
-                            "Directory.Build.props", "Directory.Build.targets"], check=False).returncode == 0,
+                            "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
+                            "NuGet.Config", "global.json", BUILD_SDK_LOCK], check=False).returncode == 0,
             "Cold source/lock/baseline checkout has local changes")
 
 
@@ -389,7 +399,7 @@ def without_credentials():
 def isolated_env(home, cache):
     env = without_credentials()
     # CI chooses dependencies through NuGet.Config and the committed graph.
-    excluded = {"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders",
+    excluded = {"inputs_sha", "inputs_sha256", "restoresources", "restoreadditionalprojectsources", "restorefallbackfolders",
                 "restoreadditionalprojectfallbackfolders", "restoreconfigfile"}
     env = {key: value for key, value in env.items() if key.lower() not in excluded
            and not key.lower().startswith(("sunderpackagebuildtask", "sunder_native_task_"))}
@@ -397,6 +407,79 @@ def isolated_env(home, cache):
                MSBUILDDISABLENODEREUSE="1", DOTNET_CLI_USE_MSBUILD_SERVER="0", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="true",
                DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1", DOTNET_CLI_TELEMETRY_OPTOUT="1", PYTHONDONTWRITEBYTECODE="1")
     return env
+
+
+def build_sdk_files(package):
+    """Keep the entire installed tool surface, including file membership, immutable."""
+    package = directory(package)
+    result = {}
+    for name in ("Sdk", "buildTransitive", "tasks", "analyzers"):
+        for path in directory(package / name).rglob("*"):
+            require(not path.is_symlink(), "Linked Build SDK input")
+            if not path.is_dir():
+                result[path.relative_to(package).as_posix()] = file_sha(path)
+    require({"Sdk/Sdk.props", "Sdk/Sdk.targets", "buildTransitive/Sunder.Package.Build.targets",
+             "tasks/net11.0/Sunder.Package.Build.dll"} <= result.keys(), "Incomplete Build SDK")
+    return result
+
+
+def sdk_project(source, package_ids):
+    return next((row["projectPath"] for row in inventory(source)["packages"]
+                 if (package_ids is None or row["packageId"] in package_ids) and project_sdk(source, row["projectPath"])), None)
+
+
+def qualify_build_sdk(source, package_ids, work, env, common):
+    project = sdk_project(source, package_ids)
+    if project is None:
+        return None  # Historical PackageReference builds and dependency-free test roots.
+    pin, content = locked_build_sdk(source)
+    version(pin)
+    query = "-getProperty:NuGetPackageRoot,_SunderPackageBuildSdkDirectory,_SunderPackageBuildSdkTargetsDirectory,SunderPackageBuildTaskAssembly"
+    probe = run(["dotnet", "msbuild", project, "-nologo", query, *common], env, source, True)
+    require(probe.returncode == 0, "Could not locate the resolved Build SDK")
+    props = decode(probe.stdout.encode())["Properties"]
+    require(Path(props["NuGetPackageRoot"]).is_absolute(), "Missing restored NuGet package root for Build SDK")
+    packages = directory(props["NuGetPackageRoot"])
+    relative = Path(BUILD_SDK.lower()) / pin.lower()
+    package = directory(packages / relative)
+    require(package == packages / relative and
+            all(Path(props[key]).resolve(strict=True) == package / path for key, path in (
+                ("_SunderPackageBuildSdkDirectory", "Sdk"),
+                ("_SunderPackageBuildSdkTargetsDirectory", "buildTransitive"),
+                ("SunderPackageBuildTaskAssembly", "tasks/net11.0/Sunder.Package.Build.dll"))),
+            "Resolved SDK imports/tasks differ from the locked Build SDK")
+    # Have NuGet authenticate the cached nupkg in an empty cache. Repository
+    # signing can change the raw package digest. Never trust installed metadata
+    # alone, or restore a native project/leaf during composition.
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        root = Path(scratch)
+        verify = root / "Verify.csproj"
+        verify.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework>'
+                          f'</PropertyGroup><ItemGroup><PackageReference Include="{BUILD_SDK}" Version="[{pin}]" '
+                          'ExcludeAssets="all" /></ItemGroup></Project>', encoding="utf-8")
+        entry = dict(type="Direct", requested=f"[{pin}, {pin}]", resolved=pin, contentHash=content)
+        (root / "packages.lock.json").write_bytes(canonical(dict(version=1, dependencies={"net11.0": {BUILD_SDK: entry}})))
+        clean = {key: value for key, value in env.items() if not key.lower().startswith(("restore", "nuget_"))}
+        command = ["dotnet", "restore", str(verify), "--locked-mode", "--source", str(package),
+                   "--packages", str(root / "packages"), "-p:NuGetAudit=false", "-p:ImportDirectoryBuildProps=false",
+                   "-p:ImportDirectoryBuildTargets=false", "-p:ImportDirectoryPackagesProps=false"]
+        require(run(command, clean, source).returncode == 0, "NuGet rejected the locked Build SDK")
+        expected = build_sdk_files(root / "packages" / relative)
+    record = dict(packages=str(packages), files=expected)
+    bind_build_sdk(source, record, env, package_ids)
+    return record
+
+
+def bind_build_sdk(source, record, env, package_ids=None):
+    if record is None:
+        require(sdk_project(source, package_ids) is None, "Missing Build SDK qualification")
+        return
+    closed(record, "packages files")
+    pin, _ = locked_build_sdk(source)
+    packages = directory(record["packages"])
+    package = packages / BUILD_SDK.lower() / pin.lower()
+    require(directory(package) == package and build_sdk_files(package) == record["files"], "Build SDK files changed")
+    env["NUGET_PACKAGES"] = str(packages)
 
 
 def verify_network_denial(prefix, env, source):
@@ -432,6 +515,7 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
             args = ["dotnet", "restore", str(project), "--configfile", str(source / "NuGet.Config"),
                     "--locked-mode", "-p:SunderRestoreContracts=false", *common]
             require(run(args, env, source).returncode == 0, "Explicit dependency restore failed")
+        sdk = qualify_build_sdk(source, None, work, env, common)
         for package in rows:
             evaluated = run(["dotnet", "msbuild", str(source / package["projectPath"]), *common,
                              "-getProperty:Configuration,Version,ContinuousIntegrationBuild,RuntimeIdentifiers,SunderPackageRuntimeIdentifiers,ProjectAssetsFile"], env, source, True)
@@ -469,7 +553,8 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
                 require(run(args, env, source).returncode == 0, "Exact cold hydration failed; no online retry is permitted")
             require(source_snapshot(source) == before, "Hydration changed reviewed source/lock/baseline bytes")
         verify(source, bundle, approved_sha, source_sha)
-        state = {"schemaVersion": 2, "source": str(source), "bundle": str(bundle), "manifestSha256": approved_sha,
+        bind_build_sdk(source, sdk, env)
+        state = {"schemaVersion": 3, "buildSdk": sdk, "source": str(source), "bundle": str(bundle), "manifestSha256": approved_sha,
                  "sourceSha": source_sha, "home": str(home), "cache": str(cache),
                  "properties": common, "sourceInputs": before}
         (work / "cold-state.json").write_bytes(canonical(state) + b"\n")
@@ -481,12 +566,13 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
 
 def execute(state_path, command):
     state = load(state_path)
-    closed(state, "schemaVersion source bundle manifestSha256 sourceSha home cache properties sourceInputs")
-    require(state["schemaVersion"] == 2 and source_snapshot(state["source"]) == state["sourceInputs"], "Cold build source/locks changed")
+    closed(state, "schemaVersion buildSdk source bundle manifestSha256 sourceSha home cache properties sourceInputs")
+    require(state["schemaVersion"] == 3 and source_snapshot(state["source"]) == state["sourceInputs"], "Cold build source/locks changed")
     clean_source(state["source"], state["sourceSha"])
     verify(state["source"], state["bundle"], state["manifestSha256"], state["sourceSha"])
     require(Path(state["cache"]).is_dir(), "Cold hydration evidence is missing")
     env = isolated_env(state["home"], state["cache"])
+    bind_build_sdk(state["source"], state["buildSdk"], env)
     # Fan-in invokes the frozen native helper, which launches its own MSBuild
     # processes. Supply the identical evaluated properties there as environment
     # properties too, rather than editing its qualified Pack implementation.
@@ -503,6 +589,7 @@ def execute(state_path, command):
     try:
         return run([*prefix, *command], env, state["source"]).returncode
     finally:
+        bind_build_sdk(state["source"], state["buildSdk"], env)
         require(source_snapshot(state["source"]) == state["sourceInputs"], "Offline command changed reviewed lock/baseline bytes")
         verify(state["source"], state["bundle"], state["manifestSha256"], state["sourceSha"])
         clean_source(state["source"], state["sourceSha"])

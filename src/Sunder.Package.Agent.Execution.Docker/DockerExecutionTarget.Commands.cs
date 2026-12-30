@@ -18,10 +18,8 @@ public sealed partial class DockerExecutionTarget
     internal Guid ReserveCommand(AgentExecutionTargetContext context, AgentShellCommandRequest request)
         => CommandJobs.Reserve(CommandJobScope.From(context), async (output, stop) =>
         {
-#if SUNDER_AGENT_LIVE_COMMANDS
             if (LoopbackServerCommand.Parse(request.Command, request.WorkingDirectory) is { } server)
                 return await ServeAsync(context, server, request.TimeoutSeconds, output, stop).ConfigureAwait(false);
-#endif
             using var writer = await _workspaceWriters.EnterAsync(context.Workspace.WorkspaceId, stop).ConfigureAwait(false);
             var config = await BuildRuntimeConfigAsync(context, stop).ConfigureAwait(false);
             using var configurationScope = _commandRunner.UseConfiguration(config);
@@ -32,7 +30,6 @@ public sealed partial class DockerExecutionTarget
 
     public ValueTask DisposeAsync() => CommandJobs.DisposeAsync();
 
-#if SUNDER_AGENT_LIVE_COMMANDS
     private async ValueTask<AgentShellCommandResult> ServeAsync(AgentExecutionTargetContext context,
         LoopbackServerCommand server, long? timeout, CommandOutputWindow output, CancellationToken stop)
     {
@@ -66,7 +63,6 @@ public sealed partial class DockerExecutionTarget
 
     public ValueTask CancelCommandAsync(AgentCommandTicket ticket, CancellationToken token = default)
         => CommandJobs.CancelTicketAsync(ticket, token);
-#endif
 
     public async ValueTask<AgentShellCommandResult> ExecuteProcessAsync(
         CYounics_Ai_Agent_Execution_Target_ExecutionTargetExecuteProcessRequest invocation,

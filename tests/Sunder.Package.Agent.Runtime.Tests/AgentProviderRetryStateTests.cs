@@ -70,6 +70,20 @@ public sealed class AgentProviderRetryStateTests
     }
 
     [Fact]
+    public void Schedule_NestedRpcDefaultsCannotAuthorizeAnotherModelRequest()
+    {
+        var state = new AgentProviderRetryState();
+        var nested = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.other-operation", "connection timeout"));
+        Assert.Null(state.TrySchedule(nested, false, default));
+        Assert.Null(state.TrySchedule(new IOException("temporarily unavailable", nested), true, default));
+        Assert.Null(state.TrySchedule(new AggregateException(new TimeoutException(), nested), false, default));
+        Assert.Null(state.TrySchedule(new AgentChatProviderException("timeout", "connection", innerException: nested), false, default));
+        var provider = new AgentChatProviderException("temporary", "try again", innerException: nested)
+        { FailureKind = AgentChatProviderFailureKind.Transient };
+        Assert.Equal(2, state.TrySchedule(provider, false, default)?.Attempt);
+    }
+
+    [Fact]
     public void Schedule_CancellationAndUnsafeDispatchAlwaysWin()
     {
         var state = new AgentProviderRetryState();

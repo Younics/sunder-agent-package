@@ -3,6 +3,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
@@ -15,7 +16,8 @@ internal static class BuilderDotnetMetadata
     internal static BuilderSourceMetadata Inspect(BuilderProjectSource source, string entryPoint)
     {
         var project = ReadXml(source.Files[Path.GetFileName(entryPoint)].Text);
-        if (project.Root?.Name.LocalName != "Project" || !project.Descendants().Any(element => element.Name.LocalName == "SunderPackageProject" && element.Value == "true"
+        if (project.Root?.Name.LocalName != "Project" || !IsPackageSdk(project.Root.Attribute("Sdk")?.Value)
+            && !project.Descendants().Any(element => element.Name.LocalName == "SunderPackageProject" && element.Value == "true"
             || element.Name.LocalName is "PackageReference" or "ProjectReference" && ((string?)element.Attribute("Include"))?.Contains("Sunder.", StringComparison.Ordinal) == true)
             && !project.Descendants().Any(element => element.Name.LocalName == "Import" && ((string?)element.Attribute("Project"))?.Contains("Sunder.", StringComparison.Ordinal) == true))
             throw new NotSunderProjectException("This is not an authored Sunder package project.");
@@ -77,6 +79,10 @@ internal static class BuilderDotnetMetadata
         }
         return new(name ?? Path.GetFileNameWithoutExtension(entryPoint), id ?? string.Empty, reason, idReason);
     }
+
+    private static bool IsPackageSdk(string? sdk)
+        => sdk == "Sunder.Package.Build"
+            || sdk?.Split('/') is ["Sunder.Package.Build", var version] && SemanticVersion.TryParse(version, out _);
 
     internal static Dictionary<string, byte[]> Plan(BuilderProjectSource source, BuilderProjectInspection expected, string name, string id)
     {

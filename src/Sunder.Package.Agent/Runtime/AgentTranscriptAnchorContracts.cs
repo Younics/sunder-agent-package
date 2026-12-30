@@ -9,7 +9,6 @@ internal interface IAgentTranscriptAnchorGateway
         CancellationToken cancellationToken = default);
 }
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentTranscriptAroundTurnRequest(
     Guid SessionId,
     Guid TurnId,
@@ -17,7 +16,6 @@ internal sealed record AgentTranscriptAroundTurnRequest(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0", Maximum = "30")] int AfterLimit = 20,
     Guid? ItemId = null);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record AgentTranscriptAroundTurnPage(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long Revision,
     IReadOnlyList<AgentTurnRecord> Turns,

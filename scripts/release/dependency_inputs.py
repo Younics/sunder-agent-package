@@ -104,7 +104,7 @@ def complete(source, directory, candidates):
               and value["lockSetSha256"] == r.locks(source), "Dependency preparation inputs changed")
     for asset in [*value["candidates"], value["platformCatalog"]]:
         inputs.input_asset(asset, value["schemaVersion"])
-        r.require(record(directory / asset["name"]) == asset, "Prepared dependency bytes changed")
+        inputs.verify_asset_bytes(directory, asset, "Prepared dependency")
     rows = {row["packageId"]: row for row in r.inventory(source)["packages"]}
     r.require(prepared["pending"] and len(set(prepared["pending"])) == len(prepared["pending"]), "Invalid missing dependency selection")
     from native_release_inputs import RIDS

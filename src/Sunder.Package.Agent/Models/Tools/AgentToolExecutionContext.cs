@@ -21,7 +21,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="RunRevision">The durable run revision that must remain current for execution.</param>
 /// <param name="UserTurnId">The user turn that initiated the provider run.</param>
 /// <param name="ToolCallId">The provider's call identifier used to correlate approval and result records.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentToolExecutionContext(
     Guid? SessionId,
     string? ProfileId = null,

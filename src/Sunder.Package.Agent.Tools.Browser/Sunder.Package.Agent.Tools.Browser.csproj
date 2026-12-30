@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Version>0.3.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.tools.browser</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
   <Import Project="..\..\Sunder.Agent.Worker.props" />

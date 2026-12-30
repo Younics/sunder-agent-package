@@ -5,16 +5,12 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Sunder.Package.Agent.Shared.Importing;
-#if SUNDER_SKILLS_APP
 using Sunder.Package.Agent.Shared.Presentation;
-#endif
 using Sunder.Package.Agent.Skills.Services;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-#if SUNDER_SKILLS_APP
 using Sunder.Generated.Packages.Younics_Ai_Agent_Skills_Services;
-#endif
 
 namespace Sunder.Package.Agent.Skills.Runtime;
 
@@ -30,7 +26,6 @@ internal static class SkillRuntimeExceptionPolicy
            || exception.InnerException is { } inner && IsFatal(inner);
 }
 
-#if SUNDER_SKILLS_APP
 internal sealed partial class SkillAppRuntimeGateway :
     ISkillManagementGateway,
     IOwnerStreamAvailability,
@@ -231,9 +226,7 @@ internal sealed partial class SkillAppRuntimeGateway :
         }
     }
 }
-#endif
 
-#if SUNDER_SKILLS_WORKER
 [SunderService(Key = "management", ContractId = "younics.ai.agent.skills.owner", ServiceId = "skills-management", IncludeSchemaDialect = true)]
 [SunderServiceProvider(ProviderId = "skills.management")]
 [SunderServiceError("skills.owner.operation-failed", Description = "The requested Skills operation could not be completed.")]
@@ -557,7 +550,6 @@ internal sealed partial class SkillRuntimeHandler(
 
 }
 
-#endif
 
 internal static class OwnerJson
 {

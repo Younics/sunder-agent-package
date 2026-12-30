@@ -29,7 +29,7 @@ test("runtime identity remains independent of C# project/assembly identity", asy
   const maker = evaluated.find((value) => value.familyId === "younics.sunder.package.maker");
   assert.equal(maker.packageId, "Sunder.Package.Agent.Builder");
   maker.familyId = "younics.ai.agent.builder";
-  assert((await check({ collectProjectEvaluations: async () => evaluated })).failures.some((value) => value.includes("SunderPackageFamilyId")));
+  assert((await check({ collectProjectEvaluations: async () => evaluated })).failures.some((value) => value.includes("SunderPackage assembly identity")));
 });
 
 test("changing the package release version does not rebind the independent contract baseline", async () => {

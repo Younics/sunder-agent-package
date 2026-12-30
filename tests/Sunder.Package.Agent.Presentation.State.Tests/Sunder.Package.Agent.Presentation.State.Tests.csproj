@@ -1,7 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <SunderPackageFamilyId>younics.ai.agent</SunderPackageFamilyId>
-    <SunderPackageRole>test</SunderPackageRole>
     <OutputType>Exe</OutputType>
     <SunderTestOwner>younics.ai.agent</SunderTestOwner>
     <SunderTestCategory>Unit</SunderTestCategory>

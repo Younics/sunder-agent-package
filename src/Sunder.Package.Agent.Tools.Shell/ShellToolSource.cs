@@ -37,7 +37,6 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         SelectionGroupDescription = null, SelectionGroupAllowsBulkSelection = true, ActivationRequirement = null, ConcurrencyMode = AgentToolConcurrencyMode.Sequential,
     };
 
-#if SUNDER_AGENT_LIVE_COMMANDS
     private static readonly AgentToolDescriptor LiveDescriptor = Descriptor with
     {
         ArgumentsJsonSchema = """
@@ -53,7 +52,6 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             - For static sites use `sunder:serve PORT` (1024–65535), set workingDirectory to the public assets directory, and use a short foregroundWaitSeconds. This serves that directory read-only at http://127.0.0.1:PORT/ on the host, including for verified Docker workspace mounts. Use a distinct port for each site. Other shell commands hold the workspace writer until exit.
             """,
     };
-#endif
 
     public string SourceId => "workspace-shell";
 
@@ -102,15 +100,12 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-#if SUNDER_AGENT_LIVE_COMMANDS
         if (_commands is not null && context.Workspace is { } workspace
             && context.ExecutionBinding is { IsEnabled: true } binding && binding.WorkspaceId == workspace.WorkspaceId)
             return ListBoundToolsAsync(_commands, context.ExecutionTarget, binding, cancellationToken);
-#endif
         return ValueTask.FromResult<IReadOnlyList<AgentToolDescriptor>>([Descriptor]);
     }
 
-#if SUNDER_AGENT_LIVE_COMMANDS
     private static async ValueTask<IReadOnlyList<AgentToolDescriptor>> ListBoundToolsAsync(
         ShellCommandRuns commands, ServiceReference<IExecutionTargetService>? reference,
         AgentWorkspaceBindingRecord binding, CancellationToken token)
@@ -138,15 +133,10 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         if (!live) return [Descriptor];
         return [SupportsServer(target.Descriptor) ? ServerDescriptor : LiveDescriptor];
     }
-#endif
 
     private static bool SupportsServer(AgentExecutionTargetDescriptor descriptor)
-#if SUNDER_AGENT_LIVE_COMMANDS
         => ShellCommandRuns.SupportsLiveCommands(descriptor)
             && descriptor.Facets.Contains(AgentExecutionFacetIds.LoopbackServer, StringComparer.Ordinal);
-#else
-        => false;
-#endif
 
     public async ValueTask<AgentPromptContextContribution?> ContributeAsync(
         AgentPromptContextRequest request,

@@ -41,12 +41,10 @@ internal sealed record McpProjection(
     IReadOnlyList<string>? ToolNames = null,
     ImportPreview? Preview = null);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal enum McpChangeKind
 {
     [System.Text.Json.Serialization.JsonStringEnumMemberName("servers")] Servers,
     [System.Text.Json.Serialization.JsonStringEnumMemberName("status")] Status,
 }
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal sealed record McpChanged(McpChangeKind Kind);

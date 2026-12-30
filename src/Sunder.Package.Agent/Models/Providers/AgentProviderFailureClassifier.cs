@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http;
 using Sunder.Package.Agent.Provider.Shared;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Contracts.Models;
 
@@ -8,6 +9,38 @@ namespace Sunder.Package.Agent.Contracts.Models;
 // over human-readable fallback text; never inspect tool output for retry advice.
 internal static class AgentProviderFailureClassifier
 {
+    internal const string StreamQueueLimitErrorCode = "rpc.worker.stream-queue-limit";
+    internal const string UnsafeRpcFailureErrorCode = "rpc.worker.unsafe-dispatch";
+
+    // An RPC in the exception tree may describe a different operation. Its
+    // public default flags can never authorize another model request. Preserve
+    // the same veto through both chat streams, including on older receivers.
+    internal static string? RpcRecoveryBlock(Exception error)
+    {
+        var explicitRecovery = error is AgentChatProviderException
+        {
+            FailureKind: AgentChatProviderFailureKind.Transient or AgentChatProviderFailureKind.Overloaded
+                or AgentChatProviderFailureKind.RateLimited or AgentChatProviderFailureKind.Timeout,
+        };
+        var blocked = false;
+        var pending = new Stack<Exception>();
+        pending.Push(error);
+        while (pending.TryPop(out var current))
+        {
+            if (current is SunderRpcException rpc)
+            {
+                if (rpc.Error.Code == StreamQueueLimitErrorCode) return StreamQueueLimitErrorCode;
+                blocked |= !explicitRecovery || rpc.Error.DispatchState != SunderRpcDispatchState.NotDispatched
+                    || rpc.Error.RetrySafety != SunderRpcRetrySafety.Safe
+                    || rpc.Error.Kind is not (SunderRpcErrorKind.Unavailable or SunderRpcErrorKind.DeadlineExceeded);
+            }
+            if (current is AggregateException aggregate)
+                foreach (var inner in aggregate.InnerExceptions) pending.Push(inner);
+            else if (current.InnerException is { } nested) pending.Push(nested);
+        }
+        return blocked ? UnsafeRpcFailureErrorCode : null;
+    }
+
     public static AgentChatProviderFailureKind Classify(string? diagnostic, int? status = null)
     {
         var text = ProviderErrorDiagnosticExtractor.Extract(diagnostic) ?? string.Empty;

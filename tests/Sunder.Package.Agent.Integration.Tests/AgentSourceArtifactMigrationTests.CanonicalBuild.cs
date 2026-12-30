@@ -53,7 +53,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         {
             var properties = evaluation.RootElement.GetProperty("Properties");
             Assert.Equal("true", properties.GetProperty("SunderPackageProject").GetString(), ignoreCase: true);
-            Assert.Equal(AgentPackageRepositoryInventory.GetRuntimePackageId(name), properties.GetProperty("SunderPackageFamilyId").GetString());
+            Assert.Equal(string.Empty, properties.GetProperty("SunderPackageFamilyId").GetString());
             Assert.Equal("Library", properties.GetProperty("OutputType").GetString(), ignoreCase: true);
             Assert.Equal(string.Empty, properties.GetProperty("SunderPackageAppProject").GetString());
             Assert.Equal(string.Empty, properties.GetProperty("SunderPackageRole").GetString());
@@ -74,6 +74,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
         // and composes sunder-dev before writing the archive. Probe those same
         // generated outputs instead of doing a separate build and copying twice.
         await build.Pack();
+        using var zip = ZipFile.OpenRead(Path.Combine(fixture, "bin/agent-source.sunderpkg"));
+        using var stream = zip.GetEntry(SunderPackageFormat.ManifestPath)!.Open();
+        using var manifest = JsonDocument.Parse(stream);
+        Assert.Equal(AgentPackageRepositoryInventory.GetRuntimePackageId(name), manifest.RootElement.GetProperty("id").GetString());
         return build;
     }
 

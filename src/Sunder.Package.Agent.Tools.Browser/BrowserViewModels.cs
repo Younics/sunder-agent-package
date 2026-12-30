@@ -5,13 +5,10 @@ using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserViewTarget(Guid SessionId, Guid TabId, long Revision);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserViewTab(BrowserViewTarget Target, string Address, bool IsPreview, string? Title);
 
-[SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
 public sealed record BrowserRequest(Guid RequestId, BrowserViewTarget Target, string Action, bool UserLink,
     string? Url = null, string? Selector = null, string? Text = null,
     [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int? Width = null,

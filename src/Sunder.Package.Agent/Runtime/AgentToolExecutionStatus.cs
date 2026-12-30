@@ -5,7 +5,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <summary>
 /// Describes the durable dispatch state of a provider-requested tool invocation.
 /// </summary>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum AgentToolExecutionStatus
 {
     /// <summary>The invocation is durable but has not entered its tool source.</summary>

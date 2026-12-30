@@ -20,7 +20,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="SortOrder">The relative ordering among bindings when a role permits multiple implementations; lower values are considered first.</param>
 /// <param name="CreatedAtUtc">The UTC instant at which the persisted binding was created.</param>
 /// <param name="UpdatedAtUtc">The UTC instant at which the persisted binding was last changed.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentWorkspaceBindingRecord(
     string BindingId,
     string WorkspaceId,

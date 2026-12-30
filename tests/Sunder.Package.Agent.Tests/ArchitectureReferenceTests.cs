@@ -276,8 +276,9 @@ public sealed class ArchitectureReferenceTests
     public void AvaloniaProjects_UseReviewedSharedPresentationSourcesAndCompiledBindings()
     {
         var sourceRoot = Path.Combine(AgentPackageRepositoryInventory.RepositoryRoot.FullName, "src");
-        var packageDefaults = XDocument.Load(Path.Combine(AgentPackageRepositoryInventory.RepositoryRoot.FullName, "Sunder.Agent.Worker.props"));
-        var defaultBindings = Assert.Single(packageDefaults.Descendants("AvaloniaUseCompiledBindingsByDefault")).Value;
+        var packageDefaults = XDocument.Load(Path.Combine(AgentPackageRepositoryInventory.RepositoryRoot.FullName, "Directory.Build.targets"));
+        var defaultBindings = Assert.Single(packageDefaults.Descendants("AvaloniaUseCompiledBindingsByDefault"));
+        Assert.Equal("'$(SunderPackageProject)' == 'true'", defaultBindings.Parent!.Attribute("Condition")?.Value);
         var providerSettings = XDocument.Load(Path.Combine(sourceRoot, "Sunder.Package.Agent.Provider.Shared/ProviderSettingsSources.props"));
         Assert.Contains(providerSettings.Descendants("AvaloniaResource"), item => item.Attribute("Include")?.Value.Replace('\\', '/')
             .EndsWith("Sunder.Package.Agent.Shared/Presentation/PresentationStyles.axaml", StringComparison.Ordinal) == true);
@@ -308,9 +309,10 @@ public sealed class ArchitectureReferenceTests
                 .SingleOrDefault();
             if (compiledBindings is null)
             {
-                Assert.Contains(project.Descendants("Import"), item => item.Attribute("Project")?.Value.Replace('\\', '/')
-                    .EndsWith("/Sunder.Agent.Worker.props", StringComparison.Ordinal) == true);
-                compiledBindings = defaultBindings;
+                if (project.Root!.Attribute("Sdk")?.Value != "Sunder.Package.Build")
+                    Assert.Contains(project.Descendants("Import"), item => item.Attribute("Project")?.Value.Replace('\\', '/')
+                        .EndsWith("/Sunder.Agent.Worker.props", StringComparison.Ordinal) == true);
+                compiledBindings = defaultBindings.Value;
             }
 
             var projectName = Path.GetFileNameWithoutExtension(projectPath);

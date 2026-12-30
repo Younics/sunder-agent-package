@@ -19,7 +19,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="PathStyleDescription">
 /// Optional user- and model-facing guidance about path syntax. It must not contain credentials or other sensitive host details.
 /// </param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionScopeDescriptor(
     string DisplayName,
     IReadOnlyList<string> WorkspacePaths,

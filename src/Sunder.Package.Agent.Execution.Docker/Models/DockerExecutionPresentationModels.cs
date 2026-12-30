@@ -1,6 +1,5 @@
 namespace Sunder.Package.Agent.Execution.Docker;
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record DockerExecutionOperationResponse(
     string? TimeoutSeconds = null,
     string? DockerCliPath = null,
@@ -10,14 +9,12 @@ public sealed record DockerExecutionOperationResponse(
     [property: Sunder.Sdk.Services.SunderValueConstraints(Minimum = "0")] long? CatalogRevision = null,
     DockerExecutionOperationError? Error = null);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record DockerExecutionOperationError(
     string Code,
     string Message,
     bool IsTransient,
     string CorrelationId);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record DockerImageDefinition(
     [property: Sunder.Sdk.Services.SunderValueConstraints(MinLength = 1, MaxLength = 512)]
     string ImageReference,
@@ -37,7 +34,6 @@ public sealed record DockerImagePullResult(
     string Message,
     DockerImageDefinition Image);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public enum DockerImageStatus
 {
     NotPulled = 0,

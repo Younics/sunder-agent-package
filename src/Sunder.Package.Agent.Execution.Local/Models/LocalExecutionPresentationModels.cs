@@ -1,6 +1,5 @@
 namespace Sunder.Package.Agent.Execution.Local;
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record LocalExecutionOperationResponse(
     string? TimeoutSeconds = null,
     IReadOnlyList<LocalShellDefinition>? DetectedShells = null,
@@ -10,14 +9,12 @@ public sealed record LocalExecutionOperationResponse(
     bool Success = true,
     LocalExecutionOperationError? Error = null);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record LocalExecutionOperationError(
     string Code,
     string Message,
     bool IsTransient = false,
     string? CorrelationId = null);
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record LocalShellDefinition(
     string ShellId,
     string DisplayName,

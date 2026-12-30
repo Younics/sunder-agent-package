@@ -656,6 +656,24 @@ class NativeFamilyFixture(unittest.TestCase):
         self.assertEqual(inputs.compact(document), data)
         self.assertEqual(document, {"schemaVersion": 1, "inputs": [{"runtimeIdentifier": inputs.RIDS[0], "path": inputs.ROLE_INPUTS,
                           "sha256": inputs.digest((selection.parent / inputs.ROLE_INPUTS).read_bytes())}]})
+        evidence = selection.parent / inputs.ROLE_INPUTS
+        leaf = json.loads(evidence.read_bytes())
+        leaf["inputs"]["externalInputs"] = file_list({"build-sdk:Sdk.props": b"props", "build-sdk:Sdk.targets": b"targets"})
+        leaf["inputs"]["toolset"] = file_list({"path.dll": b"tasks"})
+        write(evidence, leaf)
+        write(evidence.with_name(inputs.ROLE_INPUTS + ".sha256"), (inputs.digest(evidence.read_bytes()) + "\n").encode())
+        locked = {"Sdk/Sdk.props": inputs.digest(b"props"), "Sdk/Sdk.targets": inputs.digest(b"targets"),
+                  "tasks/net11.0/path.dll": inputs.digest(b"tasks")}
+        write(native / row["projectPath"], b'<Project Sdk="Sunder.Package.Build" />')
+        with self.assertRaisesRegex(ValueError, "Missing native Build SDK qualification"):
+            family.select_native(native, row["packageId"], inputs.RIDS[0], VERSION)
+        family.select_native(native, row["packageId"], inputs.RIDS[0], VERSION, dict(files=locked))
+        with self.assertRaisesRegex(ValueError, "locked Build SDK"):
+            family.verify_build_sdk({**leaf["inputs"], "externalInputs": []}, dict(files=locked), {})
+        for name in locked:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "locked Build SDK"):
+                family.select_native(native, row["packageId"], inputs.RIDS[0], VERSION,
+                                     dict(files={**locked, name: inputs.digest(b"different")}))
         self.assertFalse(self.log.exists())
         self.assertEqual(baseline.read_bytes(), before)
         document = json.loads(before)
@@ -683,6 +701,23 @@ class NativeFamilyFixture(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("explicit release version", result.stderr)
+
+    def test_maker_must_reference_and_ship_the_locked_inspector_in_both_roles(self):
+        rid = inputs.RIDS[0]
+        dll = "Sunder.Package.Format.dll"
+        reference = "reference:Sunder.Package.Format"
+        sdk = {"files": {"tasks/net11.0/" + dll: inputs.digest(b"reviewed")}}
+        frame = dict(packageId=family.runtime_evidence.MAKER_ID, runtimeIdentifier=rid,
+                     toolset=file_list({dll: b"reviewed"}), externalInputs=file_list({reference: b"reviewed"}))
+        shared = "payload/shared/lib/" + dll
+        data = {"sha256": inputs.digest(b"reviewed")}
+        family.verify_build_sdk(frame, sdk, {shared: data})
+        for key in ("reference", "runtime", "app"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "locked Build SDK inspector"):
+                changed = {**frame, "externalInputs": file_list({reference: b"other"})} if key == "reference" else frame
+                files = {"payload/" + role + "/" + rid + "/lib/" + dll:
+                         {"sha256": inputs.digest(b"other")} if key == role else data for role in ("app", "runtime")}
+                family.verify_build_sdk(changed, sdk, files)
 
     def test_qualified_absent_baseline_marker_preserves_exact_package_version(self):
         row = family.inventory(self.template / "native checkout")[0]

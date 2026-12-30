@@ -1,4 +1,3 @@
-#if SUNDER_SKILLS_APP
 using Microsoft.Extensions.Logging;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
@@ -156,4 +155,3 @@ internal sealed partial class SkillAppRuntimeGateway
     private static bool IsTransferId(string value)
         => value.Length == 32 && value.All(Uri.IsHexDigit);
 }
-#endif

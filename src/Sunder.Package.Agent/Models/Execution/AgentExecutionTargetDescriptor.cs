@@ -19,7 +19,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="Description">An optional user-facing explanation of the target, including material isolation or security limitations.</param>
 /// <param name="SupportsShell">Whether the target accepts shell command requests when it is ready.</param>
 /// <param name="SupportsFiles">Whether the target accepts file read and mutation requests when it is ready.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentExecutionTargetDescriptor(
     string TargetKind,
     string TargetId,

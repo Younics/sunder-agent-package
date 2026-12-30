@@ -9,17 +9,17 @@ namespace Sunder.Package.Agent.Tests;
 public sealed class AgentRpcDeadlineTests
 {
     [Theory]
-    [InlineData(SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Safe, true)]
-    [InlineData(SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe, false)]
-    [InlineData(SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Safe, false)]
-    [InlineData(SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Unsafe, false)]
-    public void RpcDeadlineUsesStructuredRetrySafetyAndAnInterruptedPresentation(
-        SunderRpcDispatchState dispatch, SunderRpcRetrySafety safety, bool retry)
+    [InlineData(SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Safe)]
+    [InlineData(SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe)]
+    [InlineData(SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Safe)]
+    [InlineData(SunderRpcDispatchState.NotDispatched, SunderRpcRetrySafety.Unsafe)]
+    public void RpcDeadlineInterruptsWithoutAuthorizingProviderReplay(
+        SunderRpcDispatchState dispatch, SunderRpcRetrySafety safety)
     {
         var failure = new SunderRpcException(new(SunderRpcErrorKind.DeadlineExceeded,
             "rpc.call.deadline-exceeded", "No timeout keywords here.", dispatch, safety));
-        Assert.Equal(retry, AgentProviderResilience.IsTransient(failure));
-        Assert.Equal(retry, AgentProviderResilience.IsTransient(new InvalidOperationException("connection timeout", failure)));
+        Assert.False(AgentProviderResilience.IsTransient(failure));
+        Assert.False(AgentProviderResilience.IsTransient(new InvalidOperationException("connection timeout", failure)));
         var presentation = AgentFailurePresentationPolicy.Create(new InvalidOperationException("Wrapper", failure));
         Assert.Equal(AgentRunStatus.Interrupted, presentation.Status);
         Assert.Equal(AgentFailurePresentationPolicy.DeadlineInterruptedMarkdown, presentation.Markdown);

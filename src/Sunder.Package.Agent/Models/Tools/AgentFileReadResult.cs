@@ -14,7 +14,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <c>sunder.tool-media.v1</c> attachment here. This is never a successful text or mutation snapshot.</param>
 /// <param name="IsDirectory">Whether <paramref name="Content" /> is a directory listing rather than file text.</param>
 /// <param name="WasTruncated">Whether entries or file content were omitted because a target limit was reached.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentFileReadResult(
     string Path,
     string Content,

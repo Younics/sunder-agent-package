@@ -9,7 +9,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="ModelId">The selected provider-specific model identifier, or <see langword="null"/> when no model is configured.</param>
 /// <param name="SettingsJson">Opaque provider/model settings JSON, or <see langword="null"/> for defaults. The target provider defines its schema and error behavior.</param>
 /// <param name="UpdatedAtUtc">The UTC time at which this binding snapshot was last persisted.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentProfileModelBindingRecord(
     string ProfileId,
     string CapabilityKind,

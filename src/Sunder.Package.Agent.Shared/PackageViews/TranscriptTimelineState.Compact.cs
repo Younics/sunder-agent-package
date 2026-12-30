@@ -319,7 +319,7 @@ internal sealed partial class TranscriptTimelineState<TRow> where TRow : class
 
     private static AgentCompactTranscriptRequest CompactRequest(Guid sessionId, AgentCompactTranscriptDirection direction,
         int limit, TranscriptPageCursor? anchor = null, TranscriptPageCursor? end = null)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { SessionId = sessionId, Direction = direction, Limit = limit,
             AnchorCreatedAtUtc = anchor is { } a ? AgentTranscriptTime.Write(a.CreatedAtUtc) : null, AnchorTurnId = anchor?.TurnId,
             EndCreatedAtUtc = end is { } e ? AgentTranscriptTime.Write(e.CreatedAtUtc) : null, EndTurnId = end?.TurnId };
@@ -328,7 +328,7 @@ internal sealed partial class TranscriptTimelineState<TRow> where TRow : class
 #endif
 
     private static AgentCompactTranscriptRequest AroundRequest(Guid sessionId, Guid turnId, Guid? itemId, int limit)
-#if SUNDER_SUBAGENTS_APP || SUNDER_SUBAGENTS_WORKER
+#if SUNDER_SUBAGENTS_MODELS
         => new() { SessionId = sessionId, Direction = TranscriptCompactDirections.Around, Limit = limit, AnchorTurnId = turnId, AnchorItemId = itemId };
 #else
         => new(sessionId, TranscriptCompactDirections.Around, limit, AnchorTurnId: turnId, AnchorItemId: itemId);

@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageFamilyId>younics.ai.agent.execution.local</SunderPackageFamilyId>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
     <DefineConstants>$(DefineConstants);SUNDER_AGENT_PACKAGE_MODELS</DefineConstants>

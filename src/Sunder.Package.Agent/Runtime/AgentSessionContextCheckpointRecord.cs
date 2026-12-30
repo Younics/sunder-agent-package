@@ -16,7 +16,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="SummaryText">The bounded, human-readable continuity projection.</param>
 /// <param name="DetailsJson">Optional host-defined structured summary details. Consumers must tolerate absent or unrecognized schemas.</param>
 /// <param name="CreatedAtUtc">The UTC time at which this checkpoint was persisted.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentSessionContextCheckpointRecord(
     Guid ContextCheckpointId,
     Guid SessionId,

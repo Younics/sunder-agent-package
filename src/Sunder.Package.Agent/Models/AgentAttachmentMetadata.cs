@@ -18,7 +18,6 @@ namespace Sunder.Package.Agent.Contracts.Models;
 /// <param name="StorageRelativePath">An opaque path relative to the host's attachment root. Host implementations reject locators that escape that root.</param>
 /// <param name="IsText">Whether the host decoded a text projection for prompt use.</param>
 /// <param name="WasTruncated">Whether the prompt-facing text projection was shortened; this does not indicate that stored bytes were discarded.</param>
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public sealed record AgentAttachmentMetadata(
     Guid AttachmentId,
     string FileName,
