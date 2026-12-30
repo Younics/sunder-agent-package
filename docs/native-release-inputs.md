@@ -38,6 +38,12 @@ only the first RID in `eng/ci/platforms.json` produces it. The other jobs
 set `SunderPackageBrowser=false` throughout restore, build and testing.
 The composer uses the same RID order to replay the qualified inputs.
 
+On Windows, keep the full checkout path short (roughly 50 characters or fewer). The pinned
+`wasm-opt` cannot open a generated `dotnet.native.wasm` path of 260 characters
+or more, even with Windows long paths enabled. The source and native producer
+jobs check out at the workspace root. If publication fails locally, run the
+build with `-v:normal` to see the failing command and full path.
+
 The Browser producer records `browserTargetSha256` for the complete target,
 including views and service access. Projects with a separate Browser compilation
 also retain Core's `browserApp` qualification. Only files in

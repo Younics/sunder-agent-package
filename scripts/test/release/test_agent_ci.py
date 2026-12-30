@@ -566,7 +566,7 @@ class AgentCiTests(unittest.TestCase):
         self.assertIn("if: " + arm + " && steps.dotnet.outcome == 'failure'", retry)
         self.assertNotIn("continue-on-error", retry)
         self.assertEqual(primary.partition("      uses: ")[2].strip(), retry.partition("      uses: ")[2].strip())
-        self.assertIn("global-json-file: sunder-agent-package/global.json", retry)
+        self.assertIn("global-json-file: ${{ inputs.checkout }}/global.json", retry)
 
     def test_node_provisioning_retry_keeps_the_same_version_pin_and_fails_closed(self):
         setup = (SCRIPTS.parent / ".github/actions/setup/action.yml").read_text()
@@ -578,7 +578,7 @@ class AgentCiTests(unittest.TestCase):
         self.assertIn("if: inputs.node == 'true' && steps.node.outcome == 'failure'", retry)
         self.assertNotIn("continue-on-error", retry)
         self.assertEqual(primary.partition("      uses: ")[2].strip(), retry.partition("      uses: ")[2].strip())
-        self.assertIn("node-version-file: sunder-agent-package/.node-version", retry)
+        self.assertIn("node-version-file: ${{ inputs.checkout }}/.node-version", retry)
         self.assertIn('test "$(node --version)" = "v$node_version"', npm)
 
     def test_platform_matrices_preserve_native_coverage_and_validate_runner_overrides(self):
@@ -595,7 +595,8 @@ class AgentCiTests(unittest.TestCase):
         github = SCRIPTS.parent / ".github"
         setup = (github / "actions/setup/action.yml").read_text()
         self.assertIn("if: inputs.wasm == 'true'", setup)
-        self.assertIn("working-directory: sunder-agent-package\n      run: dotnet workload install wasm-tools --skip-manifest-update", setup)
+        self.assertIn("default: 'sunder-agent-package'", setup)
+        self.assertIn("working-directory: ${{ inputs.checkout }}\n      run: dotnet workload install wasm-tools --skip-manifest-update", setup)
         for key, arg in (("ship", "platforms"), ("component", "matrix")):
             workflow = (github / f"workflows/sunder-package-{key}.yml").read_text()
             self.assertEqual(1, workflow.count("wasm:"))
@@ -604,6 +605,25 @@ class AgentCiTests(unittest.TestCase):
         self.assertIn("wasm: 'true'", smoke.split("\n  behavior:")[1])
         build = (SCRIPTS / "release/build-native-family.ps1").read_text()
         self.assertIn('"--native", "--producer-rid", $Rid', build)
+
+    def test_browser_producers_use_the_workspace_root_for_windows_wasm_opt(self):
+        workflows = SCRIPTS.parent / ".github/workflows"
+        for key, job in (("smoke", "behavior"), ("ship", "test"), ("component", "native")):
+            with self.subTest(workflow=key):
+                text = (workflows / f"sunder-package-{key}.yml").read_text()
+                body = re.split(r"^  [\w-]+:\s*$", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+                # The extra checkout directory takes wasm-opt past MAX_PATH
+                # for the provider projects on both Windows architectures.
+                checkout = body.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+                self.assertNotIn("path:", checkout)
+                self.assertIn("persist-credentials: false", checkout)
+                self.assertNotIn("sunder-agent-package/", body)
+                if key == "ship":
+                    self.assertIn("working-directory: .\n", body)
+                else:
+                    self.assertNotIn("working-directory:", body)
+                self.assertIn("uses: ./.github/actions/setup", body)
+                self.assertIn("checkout: '.'", body)
 
     def test_validation_runs_each_selected_suite_on_each_abi_once(self):
         package = "younics.ai.agent.execution.local"

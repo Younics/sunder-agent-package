@@ -80,16 +80,23 @@ jobs:
     strategy: &six
       fail-fast: false
       matrix: ${{ fromJSON(inputs.platforms) }}
+    # Keep wasm-opt paths short. Other jobs still need sibling checkouts
+    # for the original producer during release recovery.
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
     env:
       RID: ${{ matrix.rid }}
       PLAN_SHA: ${{ needs.prepare.outputs.plan }}
       INPUTS_SHA: ${{ needs.prepare.outputs.deps }}
+      SUNDER_AGENT_RETAINED_ARCHIVE_DIR: ${{ github.workspace }}/artifacts/release
     steps:
-      - &checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { path: sunder-agent-package, persist-credentials: false }
-      - uses: ./sunder-agent-package/.github/actions/setup
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
         with:
+          checkout: '.'
           wasm: ${{ matrix.rid == fromJSON(inputs.platforms).include[0].rid }}
       - &context
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -97,14 +104,14 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.context }}
           merge-multiple: true
           path: ${{ runner.temp }}/context
-      - uses: ./sunder-agent-package/.github/actions/browser-tests
+      - uses: ./.github/actions/browser-tests
         if: inputs.package == 'younics.ai.agent.tools.browser'
       - run: python3 -B scripts/ci/package_release.py leaf
       - name: Retain the tested native leaf
-        uses: ./sunder-agent-package/.github/actions/retain-release-artifact
+        uses: ./.github/actions/retain-release-artifact
         with:
           name: tested-leaf-${{ needs.prepare.outputs.context }}-${{ matrix.rid }}
-          path: sunder-agent-package/artifacts/leaf
+          path: artifacts/leaf
           retention-days: 30
       - name: Retain owned-test diagnostics
         if: always()
@@ -113,8 +120,8 @@ jobs:
         with:
           name: tests-${{ inputs.package }}-${{ matrix.rid }}-${{ github.run_attempt }}
           path: |
-            sunder-agent-package/artifacts/reports
-            sunder-agent-package/artifacts/test-results
+            artifacts/reports
+            artifacts/test-results
           if-no-files-found: ignore
 
   compose:
@@ -131,7 +138,9 @@ jobs:
       archive: ${{ steps.archive.outputs.artifact-id }}
       verifier: ${{ steps.verifier.outputs.artifact-id }}
     steps:
-      - *checkout
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: sunder-agent-package, persist-credentials: false }
       - &dotnet
         uses: ./sunder-agent-package/.github/actions/setup
         with: { node: 'false' }
