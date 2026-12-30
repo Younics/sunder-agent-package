@@ -390,7 +390,9 @@ def offline_prefix():
         return ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", "--"]
     if sys.platform == "linux":
         require(shutil.which("unshare"), "Linux network namespaces are unavailable; provision a reviewed offline runner")
-        return ["unshare", "--user", "--map-root-user", "--net", "--"]
+        # Build locks use the OS account's home. Mapping a non-root runner
+        # to uid 0 would point the SDK at an inaccessible root directory.
+        return ["unshare", "--user", "--map-current-user", "--net", "--"]
     raise Invalid("Provision SUNDER_AGENT_OFFLINE_RUNNER and its reviewed SHA-256 for process-tree network denial on this OS")
 
 

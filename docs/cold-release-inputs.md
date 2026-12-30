@@ -78,8 +78,9 @@ Neither profile changes the no-rebuild qualified-role fan-in boundary.
 
 ## Network denial
 
-Built-in launchers use Linux user/network namespaces (`unshare`) or macOS
-`sandbox-exec` with `deny network*`. A child must fail to reach a live loopback listener
+Linux uses `unshare --user --map-current-user --net` to keep the build
+account's UID, GID and home directory available for SDK process locks.
+macOS uses `sandbox-exec` with `deny network*`. A child must fail to reach a live loopback listener
 outside the boundary. There is no unsandboxed or proxy-only fallback.
 
 Where those facilities are unavailable, explicitly selected cold acceptance can

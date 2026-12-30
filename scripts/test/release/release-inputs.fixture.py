@@ -355,6 +355,11 @@ class ColdInputsTests(unittest.TestCase):
         self.assertFalse(any(arg.startswith("-p:SunderAgentVersion=") for arg in executed[0]))
         self.assertIn("-p:ContinuousIntegrationBuild=true", executed[0])
 
+    def test_linux_offline_launcher_preserves_the_build_account_in_its_network_namespace(self):
+        with patch.dict(os.environ, {"SUNDER_AGENT_OFFLINE_RUNNER": ""}), \
+                patch.object(inputs.sys, "platform", "linux"), patch.object(inputs.shutil, "which", return_value="/usr/bin/unshare"):
+            self.assertEqual(["unshare", "--user", "--map-current-user", "--net", "--"], inputs.offline_prefix())
+
     def test_offline_launcher_failure_has_no_unsandboxed_fallback(self):
         with patch.object(inputs, "clean_source"), patch.object(inputs, "offline_prefix", return_value=["denied", "--"]), \
                 patch.object(inputs, "verify_network_denial", side_effect=release.Invalid("launcher unavailable")), \
