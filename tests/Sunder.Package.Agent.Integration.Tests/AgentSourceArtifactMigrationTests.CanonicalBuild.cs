@@ -49,12 +49,23 @@ public sealed partial class AgentSourceArtifactMigrationTests
         // Imported props participate in the authored configuration. Raw XML is
         // not authoritative for whether the canonical root is a package project.
         using (var evaluation = JsonDocument.Parse(await build.Run("msbuild",
-                   ["-getProperty:SunderPackageProject,SunderPackageFamilyId,OutputType,SunderPackageAppProject,SunderPackageRole,MSBuildProjectFullPath"])))
+                   ["-getProperty:SunderPackageProject,SunderPackageFamilyId,OutputType,SunderPackageAppProject,SunderPackageRole,MSBuildProjectFullPath,"
+                    + "CopyLocalLockFileAssemblies,RuntimeIdentifiers,SelfContained,UseAppHost,PublishSingleFile,PublishTrimmed,EnableRuntimePackDownload,EnableAppHostPackDownload,AvaloniaUseCompiledBindingsByDefault",
+                    "-getItem:PackageReference"])))
         {
             var properties = evaluation.RootElement.GetProperty("Properties");
             Assert.Equal("true", properties.GetProperty("SunderPackageProject").GetString(), ignoreCase: true);
             Assert.Equal(string.Empty, properties.GetProperty("SunderPackageFamilyId").GetString());
             Assert.Equal("Library", properties.GetProperty("OutputType").GetString(), ignoreCase: true);
+            Assert.Equal("true", properties.GetProperty("CopyLocalLockFileAssemblies").GetString(), ignoreCase: true);
+            Assert.Equal("true", properties.GetProperty("AvaloniaUseCompiledBindingsByDefault").GetString(), ignoreCase: true);
+            Assert.Equal("win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64", properties.GetProperty("RuntimeIdentifiers").GetString());
+            foreach (var flag in new[] { "SelfContained", "UseAppHost", "PublishSingleFile", "PublishTrimmed", "EnableRuntimePackDownload", "EnableAppHostPackDownload" })
+                Assert.Equal("false", properties.GetProperty(flag).GetString(), ignoreCase: true);
+            var references = evaluation.RootElement.GetProperty("Items").GetProperty("PackageReference").EnumerateArray()
+                .Select(item => item.GetProperty("Identity").GetString()).ToArray();
+            Assert.Single(references, reference => reference == "Sunder.Sdk.Worker");
+            Assert.DoesNotContain("Sunder.Package.Build", references);
             Assert.Equal(string.Empty, properties.GetProperty("SunderPackageAppProject").GetString());
             Assert.Equal(string.Empty, properties.GetProperty("SunderPackageRole").GetString());
             Assert.Equal(Path.GetFullPath(project), properties.GetProperty("MSBuildProjectFullPath").GetString());

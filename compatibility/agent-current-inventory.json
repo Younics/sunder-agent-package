@@ -5,7 +5,7 @@
   "publicVersion": "1.0.0",
   "platform": { "contractId": "sunder.stack.contributor", "authorityKind": "platform", "authorityId": "sunder.core", "version": "2.0.0" },
   "packages": [
-    { "key": "agent", "packageId": "younics.ai.agent", "projectPath": "src/Sunder.Package.Agent/Sunder.Package.Agent.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": ["younics.ai.agent.behavior.loop", "younics.ai.agent.run.control", "younics.ai.agent.runtime.catalog"], "providers": {
+    { "key": "agent", "packageId": "younics.ai.agent", "projectPath": "src/Sunder.Package.Agent/Sunder.Package.Agent.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": ["younics.ai.agent.behavior.loop", "younics.ai.agent.run.control", "younics.ai.agent.runtime.catalog"], "providers": {
       "agent.attachment.cleaner": "younics.ai.agent.session.cleaner",
       "agent.behavior.loop": "younics.ai.agent.behavior.loop",
       "agent.child.runs": "younics.ai.agent.child.run.executor",
@@ -21,25 +21,30 @@
       "agent.workspace.execution.resolver": "younics.ai.agent.workspace.execution.resolver",
       "younics.ai.agent.agent.profile.provider": "younics.ai.agent.agent.profile"
     } },
-    { "key": "agent-builder", "packageId": "younics.sunder.package.maker", "projectPath": "src/Sunder.Package.Agent.Builder/Sunder.Package.Agent.Builder.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": [], "providers": {
+    { "key": "agent-builder", "packageId": "younics.sunder.package.maker", "projectPath": "src/Sunder.Package.Agent.Builder/Sunder.Package.Agent.Builder.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.execution.target": ["discover", "invoke"]
+    }, "requiredRuntime": [], "providers": {
       "builder.runtime": "younics.sunder.package.maker.runtime",
       "maker.permissions": "younics.ai.agent.permission.surface",
       "maker.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-execution-docker", "packageId": "younics.ai.agent.execution.docker", "projectPath": "src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-execution-docker", "packageId": "younics.ai.agent.execution.docker", "projectPath": "src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "docker.execution.target": "younics.ai.agent.execution.target",
       "docker.execution.target.commands": "younics.ai.agent.execution.commands",
       "docker.presentation": "younics.ai.agent.execution.docker.presentation",
       "docker.stack": "sunder.stack.contributor",
       "docker.workspace.editor": "younics.ai.agent.workspace.editor"
     } },
-    { "key": "agent-execution-local", "packageId": "younics.ai.agent.execution.local", "projectPath": "src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-execution-local", "packageId": "younics.ai.agent.execution.local", "projectPath": "src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "local.execution.target": "younics.ai.agent.execution.target",
       "local.execution.target.commands": "younics.ai.agent.execution.commands",
       "local.presentation": "younics.ai.agent.execution.local.presentation",
       "local.workspace.editor": "younics.ai.agent.workspace.editor"
     } },
-    { "key": "agent-mcp", "packageId": "younics.ai.agent.mcp", "projectPath": "src/Sunder.Package.Agent.Mcp/Sunder.Package.Agent.Mcp.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": [], "providers": {
+    { "key": "agent-mcp", "packageId": "younics.ai.agent.mcp", "projectPath": "src/Sunder.Package.Agent.Mcp/Sunder.Package.Agent.Mcp.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.execution.target": ["discover"],
+      "younics.ai.agent.runtime.catalog": ["discover", "invoke"]
+    }, "requiredRuntime": [], "providers": {
       "mcp.management": "younics.ai.agent.mcp.management",
       "mcp.selectable.capabilities": "younics.ai.agent.selectable.capability.provider",
       "mcp.session.cleaner": "younics.ai.agent.session.cleaner",
@@ -47,44 +52,67 @@
       "mcp.tools": "younics.ai.agent.tool.source",
       "mcp.tools.observed": "younics.ai.agent.tool.execution.observed"
     } },
-    { "key": "agent-memory-semantic", "packageId": "younics.ai.agent.memory.semantic", "projectPath": "src/Sunder.Package.Agent.Memory.Semantic/Sunder.Package.Agent.Memory.Semantic.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": ["younics.ai.agent.runtime.catalog"], "providers": {
+    { "key": "agent-memory-semantic", "packageId": "younics.ai.agent.memory.semantic", "projectPath": "src/Sunder.Package.Agent.Memory.Semantic/Sunder.Package.Agent.Memory.Semantic.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.embedding.provider": ["discover", "invoke"],
+      "younics.ai.agent.execution.target": ["discover"],
+      "younics.ai.agent.runtime.catalog": ["discover", "invoke", "subscribe"]
+    }, "requiredRuntime": ["younics.ai.agent.runtime.catalog"], "providers": {
       "semantic.memory.inspector": "younics.ai.agent.memory.semantic.inspector",
       "semantic.memory.lifecycle": "younics.ai.agent.durable.lifecycle.observer",
       "semantic.memory.profile.capabilities": "younics.ai.agent.profile.capability.consumer",
       "semantic.memory.prompt.context": "younics.ai.agent.prompt.context.contributor",
       "semantic.memory.session.cleaner": "younics.ai.agent.session.cleaner"
     } },
-    { "key": "agent-provider-anthropic", "packageId": "younics.ai.agent.provider.anthropic", "projectPath": "src/Sunder.Package.Agent.Provider.Anthropic/Sunder.Package.Agent.Provider.Anthropic.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-provider-anthropic", "packageId": "younics.ai.agent.provider.anthropic", "projectPath": "src/Sunder.Package.Agent.Provider.Anthropic/Sunder.Package.Agent.Provider.Anthropic.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "anthropic.chat": "younics.ai.agent.chat.provider", "anthropic.credentials": "younics.ai.agent.provider.anthropic.credentials"
     } },
-    { "key": "agent-provider-gemini", "packageId": "younics.ai.agent.provider.gemini", "projectPath": "src/Sunder.Package.Agent.Provider.Gemini/Sunder.Package.Agent.Provider.Gemini.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-provider-gemini", "packageId": "younics.ai.agent.provider.gemini", "projectPath": "src/Sunder.Package.Agent.Provider.Gemini/Sunder.Package.Agent.Provider.Gemini.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "gemini.chat": "younics.ai.agent.chat.provider", "gemini.credentials": "younics.ai.agent.provider.gemini.credentials", "gemini.embedding": "younics.ai.agent.embedding.provider"
     } },
-    { "key": "agent-provider-lmstudio", "packageId": "younics.ai.agent.provider.lmstudio", "projectPath": "src/Sunder.Package.Agent.Provider.LMStudio/Sunder.Package.Agent.Provider.LMStudio.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-provider-lmstudio", "packageId": "younics.ai.agent.provider.lmstudio", "projectPath": "src/Sunder.Package.Agent.Provider.LMStudio/Sunder.Package.Agent.Provider.LMStudio.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "lmstudio.chat": "younics.ai.agent.chat.provider", "lmstudio.credentials": "younics.ai.agent.provider.lmstudio.credentials", "lmstudio.embedding": "younics.ai.agent.embedding.provider"
     } },
-    { "key": "agent-provider-openai", "packageId": "younics.ai.agent.provider.openai", "projectPath": "src/Sunder.Package.Agent.Provider.OpenAI/Sunder.Package.Agent.Provider.OpenAI.csproj", "hasApp": true, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-provider-openai", "packageId": "younics.ai.agent.provider.openai", "projectPath": "src/Sunder.Package.Agent.Provider.OpenAI/Sunder.Package.Agent.Provider.OpenAI.csproj", "hasApp": true, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "openai.chat": "younics.ai.agent.chat.provider", "openai.continuation.cleaner": "younics.ai.agent.session.cleaner", "openai.embedding": "younics.ai.agent.embedding.provider", "openai.management": "younics.ai.agent.provider.openai.management"
     } },
-    { "key": "agent-skills", "packageId": "younics.ai.agent.skills", "projectPath": "src/Sunder.Package.Agent.Skills/Sunder.Package.Agent.Skills.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": ["younics.ai.agent.runtime.catalog"], "providers": {
+    { "key": "agent-skills", "packageId": "younics.ai.agent.skills", "projectPath": "src/Sunder.Package.Agent.Skills/Sunder.Package.Agent.Skills.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.execution.target": ["discover", "invoke"],
+      "younics.ai.agent.runtime.catalog": ["discover", "invoke"]
+    }, "requiredRuntime": ["younics.ai.agent.runtime.catalog"], "providers": {
       "skills.management": "younics.ai.agent.skills.owner", "skills.prompt.context": "younics.ai.agent.prompt.context.contributor", "skills.selectable.capabilities": "younics.ai.agent.selectable.capability.provider", "skills.stack": "sunder.stack.contributor", "skills.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-subagents", "packageId": "younics.ai.agent.subagents", "projectPath": "src/Sunder.Package.Agent.Subagents/Sunder.Package.Agent.Subagents.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": ["younics.ai.agent.behavior.loop", "younics.ai.agent.child.run.executor", "younics.ai.agent.run.control", "younics.ai.agent.runtime.catalog"], "providers": {
+    { "key": "agent-subagents", "packageId": "younics.ai.agent.subagents", "projectPath": "src/Sunder.Package.Agent.Subagents/Sunder.Package.Agent.Subagents.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.behavior.loop": ["discover", "invoke"],
+      "younics.ai.agent.chat.provider": ["discover", "invoke"],
+      "younics.ai.agent.child.run.executor": ["discover", "invoke"],
+      "younics.ai.agent.execution.target": ["discover", "invoke"],
+      "younics.ai.agent.run.control": ["discover", "invoke"],
+      "younics.ai.agent.runtime.catalog": ["discover", "invoke", "subscribe"],
+      "younics.ai.agent.selectable.capability.provider": ["discover", "invoke", "subscribe"],
+      "younics.ai.agent.tool.source": ["discover", "invoke"]
+    }, "requiredRuntime": ["younics.ai.agent.behavior.loop", "younics.ai.agent.child.run.executor", "younics.ai.agent.run.control", "younics.ai.agent.runtime.catalog"], "providers": {
       "subagents.behavior.loop": "younics.ai.agent.behavior.loop", "subagents.management": "younics.ai.agent.subagents.owner", "subagents.prompt.context": "younics.ai.agent.prompt.context.contributor", "subagents.selectable.capabilities": "younics.ai.agent.selectable.capability.provider", "subagents.stack": "sunder.stack.contributor", "subagents.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-tools-browser", "packageId": "younics.ai.agent.tools.browser", "projectPath": "src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": [], "providers": {
+    { "key": "agent-tools-browser", "packageId": "younics.ai.agent.tools.browser", "projectPath": "src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.execution.target": ["discover", "invoke"]
+    }, "requiredRuntime": [], "providers": {
       "browser.permissions": "younics.ai.agent.permission.surface",
       "browser.session.cleaner": "younics.ai.agent.session.cleaner",
       "browser.surface": "younics.ai.agent.tools.browser.surface",
       "browser.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-tools-files", "packageId": "younics.ai.agent.tools.files", "projectPath": "src/Sunder.Package.Agent.Tools.Files/Sunder.Package.Agent.Tools.Files.csproj", "hasApp": false, "packageApi": true, "requiredRuntime": [], "providers": {
+    { "key": "agent-tools-files", "packageId": "younics.ai.agent.tools.files", "projectPath": "src/Sunder.Package.Agent.Tools.Files/Sunder.Package.Agent.Tools.Files.csproj", "hasApp": false, "selectedContracts": {
+      "younics.ai.agent.execution.target": ["discover", "invoke"]
+    }, "requiredRuntime": [], "providers": {
       "files.permissions": "younics.ai.agent.permission.surface", "files.prompt.context": "younics.ai.agent.prompt.context.contributor", "files.session.cleaner": "younics.ai.agent.session.cleaner", "files.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-tools-shell", "packageId": "younics.ai.agent.tools.shell", "projectPath": "src/Sunder.Package.Agent.Tools.Shell/Sunder.Package.Agent.Tools.Shell.csproj", "hasApp": true, "packageApi": true, "requiredRuntime": [], "providers": {
+    { "key": "agent-tools-shell", "packageId": "younics.ai.agent.tools.shell", "projectPath": "src/Sunder.Package.Agent.Tools.Shell/Sunder.Package.Agent.Tools.Shell.csproj", "hasApp": true, "selectedContracts": {
+      "younics.ai.agent.execution.commands": ["discover", "invoke"],
+      "younics.ai.agent.execution.target": ["discover", "invoke"]
+    }, "requiredRuntime": [], "providers": {
       "shell.commands": "younics.ai.agent.tools.shell.commands", "shell.permissions": "younics.ai.agent.permission.surface", "shell.prompt.context": "younics.ai.agent.prompt.context.contributor", "shell.tools": "younics.ai.agent.tool.source"
     } },
-    { "key": "agent-tools-web", "packageId": "younics.ai.agent.tools.web", "projectPath": "src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj", "hasApp": false, "packageApi": false, "requiredRuntime": [], "providers": {
+    { "key": "agent-tools-web", "packageId": "younics.ai.agent.tools.web", "projectPath": "src/Sunder.Package.Agent.Tools.Web/Sunder.Package.Agent.Tools.Web.csproj", "hasApp": false, "selectedContracts": {}, "requiredRuntime": [], "providers": {
       "web.tools": "younics.ai.agent.tool.source"
     } }
   ],

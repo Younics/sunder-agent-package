@@ -4,8 +4,6 @@ using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using IExecutionCommandsService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService;
-using IExecutionTargetService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService;
 
 namespace Sunder.Package.Agent.Tools.Shell;
 
@@ -43,7 +41,9 @@ internal sealed partial class ShellCommandRuns
         if (issuer is null)
             return ShellToolSource.Error(toolId, "The selected execution target has no current command service.", "shell-live-unavailable");
 
-        await ListAsync(token).ConfigureAwait(false);
+        // Avoid reserving a ticket at capacity. Admission checks again under
+        // the journal lock in case another invocation claimed the last slot.
+        if ((await RefreshJournalAsync(token).ConfigureAwait(false)).IsFull) return PendingLimitReached(toolId);
         await selected.EnsureCurrentAsync(token).ConfigureAwait(false);
         var ticket = await issuer.Service.ReserveCommandAsync(new() { Context = targetContext, Request = command }, token).ConfigureAwait(false);
         if (ticket.TicketId == Guid.Empty || ticket.SessionId != proposed.Item.SessionId
@@ -58,9 +58,10 @@ internal sealed partial class ShellCommandRuns
             TargetProvider = issuer.ProviderId, TargetVersion = issuer.PackageVersion, TargetActivation = issuer.ActivationId,
             TargetEpoch = issuer.ActivationEpoch, TargetGeneration = issuer.SessionGeneration,
         }, token).ConfigureAwait(false);
-        if (!added)
+        if (!added || row is null)
         {
             await issuer.Service.CancelCommandAsync(ticket, token).ConfigureAwait(false);
+            if (row is null) return PendingLimitReached(toolId);
             return Receipt(toolId, descriptor, await RefreshAsync(row, token).ConfigureAwait(false));
         }
 

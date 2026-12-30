@@ -331,6 +331,7 @@ public sealed class ExecutionTargetDependencyRetirementTests
     [InlineData(SunderRpcErrorKind.Validation)]
     [InlineData(SunderRpcErrorKind.DeadlineExceeded)]
     [InlineData(SunderRpcErrorKind.ProviderFaulted)]
+    [InlineData(SunderRpcErrorKind.Unavailable)]
     public async Task FirstPartySources_StrictTargetCallbackFailuresPropagate(SunderRpcErrorKind errorKind)
     {
         using var scope = RegressionTestPackageScope.Create();
@@ -755,7 +756,7 @@ public sealed class ExecutionTargetDependencyRetirementTests
             => errorKind is { } kind
                 ? new SunderRpcException(new SunderRpcError(
                     kind,
-                    "test.execution-target.failure",
+                    kind == SunderRpcErrorKind.Unavailable ? "rpc.provider.handler-fault" : "test.execution-target.failure",
                     $"Injected {kind} target failure."))
                 : new InvalidOperationException("Injected internal target failure.");
     }

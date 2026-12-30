@@ -98,8 +98,8 @@ class CurrentContractsTests(unittest.TestCase):
         self.assertEqual({("runtime", "younics.ai.agent.execution.target"): (False, ["discover"])}, verifier.uses(web, self.expected))
         maker = next(p for p in self.expected["packages"] if p["key"] == "agent-builder")
         maker_policies = verifier.uses(maker, self.expected)
-        self.assertEqual(20, sum(role == "runtime" for role, _ in maker_policies))
-        self.assertFalse(any(required for (role, _), (required, _) in maker_policies.items() if role == "runtime"))
+        self.assertEqual({("runtime", "younics.ai.agent.execution.target"): (False, ["discover", "invoke"])},
+                         {key: policy for key, policy in maker_policies.items() if key[0] == "runtime"})
         self.assertEqual({("app", "younics.sunder.package.maker.runtime"): (True, ["discover", "invoke"])},
                          {key: policy for key, policy in maker_policies.items() if key[0] == "app"})
 
@@ -153,13 +153,21 @@ class CurrentContractsTests(unittest.TestCase):
                                             contractVersion=verifier.contract_version(contracts[cid], self.expected), abiSha256="b" * 64)
                                        for (role, cid), (required, actions) in policies.items()],
                         dependsOn=[dict(packageId=verifier.AGENT, versionRange=">=2.0.0 <3.0.0", presence="optional")],
-                        packageApiImports=[dict(packageId=verifier.AGENT, presence="optional",
-                                                bundleRefs=[dict(contractId=cid) for cid in sorted(ids) if contracts[cid]["exposure"] == "public"],
-                                                useRefs=[dict(role="runtime", contractId=cid) for cid in sorted(ids) if contracts[cid]["exposure"] == "public"])],
+                        packageApiImports=[dict(packageId=verifier.AGENT, presence="optional", selection="contracts",
+                                                bundleRefs=[dict(contractId=cid) for cid in package["selectedContracts"]],
+                                                useRefs=[dict(role="runtime", contractId=cid) for cid in package["selectedContracts"]])],
                         providerImports=[dict(packageId=verifier.AGENT, contractId=cid, presence="optional") for cid in package["providers"].values() if contracts[cid]["exposure"] == "public"],
                         targets=[dict(role=role, kind="avalonia" if role == "app" else "worker",
-                                      requiredHostCapabilities=self.inventory["capabilities"][package["packageId"]]) for role in ("app", "runtime")])
+                                      requiredHostCapabilities=[cap for cap in self.inventory["capabilities"][package["packageId"]]
+                                                                if role == "runtime" or cap != "package-api.selection.v1"]) for role in ("app", "runtime")])
         verifier.verify_manifest(manifest, package, self.expected, self.inventory)
+        for mutate in (lambda m: m["targets"][0]["requiredHostCapabilities"].append("package-api.selection.v1"),
+                       lambda m: m["packageApiImports"][0].pop("selection"),
+                       lambda m: m["packageApiImports"][0]["useRefs"].append(dict(role="runtime", contractId="younics.ai.agent.tool.source"))):
+            bad = copy.deepcopy(manifest)
+            mutate(bad)
+            with self.assertRaises(ValueError):
+                verifier.verify_manifest(bad, package, self.expected, self.inventory)
         for section in ("dependsOn", "packageApiImports", "providerImports"):
             with self.subTest(section=section):
                 bad = copy.deepcopy(manifest)

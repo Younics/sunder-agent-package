@@ -11,10 +11,6 @@ public sealed partial class GeminiSettingsViewModel : ObservableObject,
     IDisposable
 {
     private readonly ApiKeyUtilitySettingsState _settings;
-    private readonly object _initializationSyncRoot = new();
-    private readonly CancellationTokenSource _lifetime = new();
-    private Task? _initialization;
-    private bool _disposed;
 
     internal static IReadOnlyCollection<string> OwnedConfigurationKeys { get; } =
         [GeminiProviderConfiguration.ApiKeySecretKey, GeminiProviderConfiguration.UtilityModelKey];
@@ -42,17 +38,7 @@ public sealed partial class GeminiSettingsViewModel : ObservableObject,
     internal UtilityModelSettingsState UtilityModelSettings => _settings.UtilityModel;
 
     public Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        Task initialization;
-        lock (_initializationSyncRoot)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            initialization = _initialization ??= _settings.InitializeAsync(_lifetime.Token);
-        }
-        return cancellationToken.CanBeCanceled
-            ? initialization.WaitAsync(cancellationToken)
-            : initialization;
-    }
+        => _settings.InitializeAsync(cancellationToken);
 
     public async ValueTask<bool> PrepareNavigationAsync(
         PackageViewNavigationContext context,
@@ -71,20 +57,7 @@ public sealed partial class GeminiSettingsViewModel : ObservableObject,
     }
 
     [RelayCommand]
-    private async Task SaveSettingsAsync()
-    {
-        await _settings.SaveAsync();
-    }
+    private Task SaveSettingsAsync() => _settings.SaveAsync();
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-        _disposed = true;
-        _lifetime.Cancel();
-        _settings.Dispose();
-        _lifetime.Dispose();
-    }
+    public void Dispose() => _settings.Dispose();
 }

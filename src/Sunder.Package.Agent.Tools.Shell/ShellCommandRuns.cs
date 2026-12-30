@@ -2,8 +2,6 @@ using System.Text.Json;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Services;
-using IExecutionTargetService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService;
-using IExecutionCommandsService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Commands.IExecutionCommandsService;
 
 namespace Sunder.Package.Agent.Tools.Shell;
 
@@ -27,7 +25,15 @@ internal sealed partial class ShellCommandRuns
         AgentExecutionTargetContext targetContext, AgentShellCommandRequest command, int? foregroundWaitSeconds, CancellationToken token)
     {
         var proposed = ShellCommandJournal.Create(context, request.ArgumentsJson, command.Command);
-        if (await _journal.FindAsync(proposed.Item.CommandId, token).ConfigureAwait(false) is { } previous)
+        ShellCommandRecord? previous;
+        try { previous = await _journal.FindAsync(proposed.Item.CommandId, token).ConfigureAwait(false); }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            return ShellToolSource.Error(request.ToolId,
+                "The saved command could not be verified. It may have run. Check its effects before trying again.",
+                AgentToolResultErrorCodes.ToolOutcomeAmbiguous);
+        }
+        if (previous is not null)
         {
             if (previous.RequestHash != proposed.RequestHash)
                 return ShellToolSource.Error(request.ToolId, "This shell call already has different arguments or workspace ownership.", "shell-command-conflict");
@@ -40,6 +46,7 @@ internal sealed partial class ShellCommandRuns
             return ShellToolSource.Error(request.ToolId, "The selected target does not support a separate foreground wait.", "shell-live-unavailable");
 
         var (row, added) = await _journal.AdmitAsync(proposed with { Item = proposed.Item with { State = "running" } }, token).ConfigureAwait(false);
+        if (row is null) return PendingLimitReached(request.ToolId);
         if (!added) return Receipt(request.ToolId, descriptor, row);
         try
         {
@@ -95,7 +102,19 @@ internal sealed partial class ShellCommandRuns
 
     internal async Task<IReadOnlyList<ShellCommandListItem>> ListAsync(CancellationToken token)
     {
-        var rows = await _journal.RowsAsync(token).ConfigureAwait(false);
+        var snapshot = await RefreshJournalAsync(token).ConfigureAwait(false);
+        return snapshot.Rows.OrderByDescending(row => row.CreatedAt)
+            .Select(row => row.Item with { Command = ShellCommandJournal.Preview(row.Item.Command) }).ToArray();
+    }
+
+    private static AgentToolResult PendingLimitReached(string toolId)
+        => ShellToolSource.Error(toolId, "Too many commands have an unconfirmed outcome. Check Commands and the Shell log.",
+            "shell-command-limit");
+
+    private async Task<ShellCommandJournal.Snapshot> RefreshJournalAsync(CancellationToken token)
+    {
+        var snapshot = await _journal.ReadAsync(token).ConfigureAwait(false);
+        var rows = snapshot.Rows;
         // A command can finish without a foreground waiter or an open panel.
         // Reconcile before listing or counting active commands for a new launch.
         if (rows.Any(row => row.TicketId is not null && !row.IsFinal))
@@ -108,8 +127,7 @@ internal sealed partial class ShellCommandRuns
                     rows[i] = await RefreshLiveAsync(row, catalog, token).ConfigureAwait(false);
             }
         }
-        return rows.OrderByDescending(row => row.CreatedAt)
-            .Select(row => row.Item with { Command = ShellCommandJournal.Preview(row.Item.Command) }).ToArray();
+        return snapshot;
     }
 
     private Task<ShellCommandRecord> RefreshAsync(ShellCommandRecord row, CancellationToken token)

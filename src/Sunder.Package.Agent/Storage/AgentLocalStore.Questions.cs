@@ -58,18 +58,20 @@ public sealed partial class AgentLocalStore
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
+        command.CommandText = $"""
+            {SessionTreeSql}
             SELECT e.ExecutionId, e.SessionId, e.RunId, e.RunRevision, item.ArgumentsJson
-            FROM AgentRuns run JOIN AgentSessions s ON s.SessionId = run.SessionId
+            FROM AgentRuns run
             JOIN AgentToolExecutions e ON e.ExecutionId = run.ContinuationToken AND e.RunId = run.RunId
                 AND e.SessionId = run.SessionId AND e.RunRevision = run.RunRevision
             JOIN AgentTurnItems item ON item.ToolExecutionId = e.ExecutionId AND item.Kind = 'ToolCall'
-            WHERE (s.SessionId = $session OR s.RootSessionId = $session)
+            WHERE run.SessionId IN (SELECT SessionId FROM SessionTree)
                 AND run.Status = 'WaitingForAnswer' AND run.FinishedAtUtc IS NULL
                 AND e.Status = 'Prepared' AND e.OwnerPackageId = $owner AND e.ToolId = 'question'
             ORDER BY run.UpdatedAtUtc, e.ExecutionId LIMIT 1;
             """;
-        command.Parameters.AddWithValue("$session", sessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
+        command.Parameters.AddWithValue("$includeParents", false);
         command.Parameters.AddWithValue("$owner", AgentQuestionToolSource.Owner);
         using var reader = command.ExecuteReader();
         if (!reader.Read() || !AgentQuestionToolSource.TryReadQuestion(reader.GetString(4), out var prompt, out var options)) return null;

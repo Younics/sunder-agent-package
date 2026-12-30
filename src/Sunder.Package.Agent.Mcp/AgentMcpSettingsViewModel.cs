@@ -25,7 +25,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private readonly LatestRequestCoordinator _requests = new();
     private readonly KeyedAdaptiveListDetailState<string, McpServerRow> _listDetail;
     private readonly SerializedRefreshLoop _runtimeRefresh;
-    private readonly Task _initialization;
+    private readonly Lazy<Task> _initialization;
     private bool _suppressEditorTracking;
     private bool _disposed;
     private long _editorRevision;
@@ -68,7 +68,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         {
             _ownerAvailability.OwnerStreamAvailabilityChanged += OnOwnerStreamAvailabilityChanged;
         }
-        _initialization = InitializeCoreAsync(_lifetimeCancellation.Token);
+        _initialization = new(() => InitializeCoreAsync(_lifetimeCancellation.Token));
     }
 
     // A catalog read deserializes fresh arrays. A saved row only changes when a write advances its version.
@@ -81,9 +81,9 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
     internal IReadOnlyList<McpCatalogDiagnostic> CatalogDiagnostics => _gateway.Diagnostics;
 
-    internal Task Initialization => _initialization;
+    internal Task Initialization => _initialization.Value;
 
-    public Task InitializeAsync() => _initialization;
+    public Task InitializeAsync() => Initialization;
 
     private async Task InitializeCoreAsync(CancellationToken token)
     {
@@ -102,7 +102,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
     {
-        await _initialization.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await Initialization.WaitAsync(cancellationToken);
         return true;
     }
 

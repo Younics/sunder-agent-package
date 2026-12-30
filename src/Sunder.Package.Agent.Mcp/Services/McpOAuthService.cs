@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Client;
 using Sunder.Sdk.Abstractions;
+using static Sunder.Package.Agent.AgentServiceExceptionPolicy;
 
 namespace Sunder.Package.Agent.Mcp.Services;
 
@@ -353,14 +354,6 @@ public sealed class McpOAuthService : IAsyncDisposable
 
     private static string? GetValue(IReadOnlyDictionary<string, string?> values, string key)
         => values.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
-
-    private static bool IsFatal(Exception exception)
-        => exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or System.Runtime.InteropServices.SEHException
-           || exception is AggregateException aggregate && aggregate.InnerExceptions.Any(IsFatal)
-           || exception.InnerException is { } inner && IsFatal(inner);
 
     private sealed class McpOAuthFlow(
         string callbackSessionId,

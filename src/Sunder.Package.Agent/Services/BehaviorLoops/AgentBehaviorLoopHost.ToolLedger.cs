@@ -186,13 +186,14 @@ internal sealed partial class AgentBehaviorLoopHost
             ? execution
             : throw new InvalidOperationException($"Tool call '{callId}' has no prepared execution ledger row.");
 
-    internal void ReleaseToolBatchState(IReadOnlyList<AgentToolCallRequest> calls)
+    internal async ValueTask ReleaseToolBatchStateAsync(IReadOnlyList<AgentToolCallRequest> calls)
     {
-        // Durable ledger/permission rows own continuation. The host only needs
-        // this transient state while the current batch is executing.
+        // A persisted permission suspension has already taken its entry out
+        // of this batch. Drain the rest even after a failed sibling or preflight.
         foreach (var call in calls)
         {
-            _toolExecutionsByCallId.Remove(call.CallId);
+            if (_toolExecutionsByCallId.Remove(call.CallId, out var execution))
+                await _toolService.ReleasePreparedInvocationAsync(execution.ExecutionId).ConfigureAwait(false);
             _allowOutsideConfiguredScopeByCallId.Remove(call.CallId);
             _approvedResourceReferencesByCallId.Remove(call.CallId);
             _approvedResourceClaimsByCallId.Remove(call.CallId);

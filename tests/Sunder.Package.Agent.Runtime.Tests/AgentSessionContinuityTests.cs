@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
+using static Sunder.Package.Agent.Tests.DurableRunTestScope;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Services;
@@ -860,17 +860,6 @@ public sealed class AgentSessionContinuityTests
         command.Parameters.AddWithValue("$createdAtUtc", createdAtUtc.ToString("O"));
         command.Parameters.AddWithValue("$turnId", turnId.ToString());
         command.ExecuteNonQuery();
-    }
-
-    private static SqliteConnection OpenDatabase(string databasePath)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Pooling = false,
-        }.ToString());
-        connection.Open();
-        return connection;
     }
 
     private sealed class ContinuityFixture : IDisposable

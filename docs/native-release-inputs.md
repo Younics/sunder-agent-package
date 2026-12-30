@@ -31,6 +31,19 @@ freeze **all** owned baselines before the first native Build. The producer verif
 their frozen/published state; it does not refresh locks or freeze contracts. Keep
 source, locks and tools unchanged during the complete native operation.
 
+The package project SDK resolves through `global.json`. Its version must match
+the direct `Sunder.Package.Build` entry in the Integration test project's
+`packages.release.lock.json`. During preparation NuGet checks the cached
+archive against that locked content hash in a separate empty cache. This
+handles repository signatures without relying on the installed package's
+metadata. Preparation compares the installed imports, tasks and analyzers
+with the clean extraction. The CI and offline runners check these files
+again before and after each command. Native selection compares Core's
+`build-sdk:` entries and tool assemblies with the same extraction. For Package
+Maker it also checks the explicit `Sunder.Package.Format` reference and the
+inspector in both role payloads against the SDK's copy. This verification
+leaves the six prebuilt inputs untouched.
+
 From the Agent repository root:
 
 ```powershell

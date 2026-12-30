@@ -23,8 +23,10 @@ internal static class LocalResourceResolver
         string path,
         bool allowOutsideConfiguredScope,
         AgentExecutionTargetContext? context = null,
-        LocalResourceReference? resourceReferences = null)
+        LocalResourceReference? resourceReferences = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var fullPath = LocalSecurePathEngine.ResolveLexicalPath(config, path);
         using var directoryLease = context is null ? null : resourceReferences?.BorrowDirectoryOperation(context);
         var authority = HostSecurePathEngine.Capture(
@@ -41,7 +43,8 @@ internal static class LocalResourceResolver
             authority,
             issueOutsideAuthority: context?.ResourceOperation is { CanIssueOutsideAuthority: true },
             checked((int)(context?.ResourceOperation?.AuthorityUseCount ?? 1)),
-            resourceReferences);
+            resourceReferences,
+            cancellationToken);
     }
 
     internal static AgentResolvedResource ResolvePostMutationResource(
@@ -85,7 +88,8 @@ internal static class LocalResourceResolver
         LocalSecureApprovalLease retainedAuthority,
         bool issueOutsideAuthority,
         int authorityUseCount,
-        LocalResourceReference? resourceReferences)
+        LocalResourceReference? resourceReferences,
+        CancellationToken cancellationToken = default)
     {
         LocalSecureApprovalLease? authority = retainedAuthority;
         IReadOnlyList<string> authorityReferences = [];
@@ -165,7 +169,7 @@ internal static class LocalResourceResolver
                 })];
             }
             var resourceReference = HostResourceClaim.CreateReference(claim);
-            return new AgentResolvedResource
+            var result = new AgentResolvedResource
             {
                 ResourceKind = binding.TargetKind == LocalSecureNodeKind.Directory ? "directory" : "file",
                 DisplayName = binding.FullPath, CanonicalReference = resourceReference, PermissionBoundaryId = boundary, Exists = binding.Exists,
@@ -179,8 +183,12 @@ internal static class LocalResourceResolver
                 IsScopedInstructionDocument = string.Equals(
                     Path.GetFileName(binding.FullPath),
                     "AGENTS.md",
-                    StringComparison.Ordinal),
+                     StringComparison.Ordinal),
             };
+            // Files cannot release handles if cancellation prevents this reply
+            // from leaving Local. Keep issuance inside the rollback boundary.
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
         }
         catch
         {

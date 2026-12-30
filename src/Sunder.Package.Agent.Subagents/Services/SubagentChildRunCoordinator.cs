@@ -123,7 +123,7 @@ internal sealed partial class SubagentChildRunCoordinator(
                         AgentToolResultErrorCodes.PackageUnavailable);
                 }
             }
-            catch (Exception exception) when (SubagentCatalogSelection.IsUnavailable(exception, retirementToken, cancellationToken))
+            catch (Exception exception) when (AgentProviderAvailability.IsUnavailable(exception, retirementToken, cancellationToken))
             {
                 return _permissionStatusAdapter.CreateTaskFailure(
                     resultToolId,

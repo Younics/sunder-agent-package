@@ -57,7 +57,7 @@ public sealed class McpManagementSourceMigrationTests
         await Assert.ThrowsAsync<InvalidDataException>(() => gateway.PreviewFileAsync(oversizedImport));
         state.FailNextResponseContentRegistration(new IOException("private MCP content failure"));
         var contentFailure = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ListAsync());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, contentFailure.Error.Kind);
+        Assert.True(contentFailure.IsHandlerFailure);
         Assert.DoesNotContain("private MCP content failure", contentFailure.Message, StringComparison.Ordinal);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         gateway.ServersChanged += () => changed.TrySetResult();

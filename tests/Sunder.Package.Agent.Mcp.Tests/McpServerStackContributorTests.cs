@@ -10,6 +10,7 @@ using McpWorker::Sunder.Package.Agent.Mcp.Services;
 using Sunder.Package.Agent.Protocol;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Logging;
+using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Stacks;
 using Xunit;
 
@@ -547,10 +548,37 @@ public sealed class McpServerStackContributorTests
             await runtimeCatalog.WorkspaceListStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await cancellation.CancelAsync();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sync)
+            var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sync)
                 .WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(cancellation.Token, cancelled.CancellationToken);
             await runtimeCatalog.WorkspaceListCancellationObserved.Task
                 .WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task WorkspaceCatalogHandlerFailure_DoesNotCacheAnEmptyInitialization()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var context = new TestPackageContext(Path.Combine(root, "package"));
+            using var importer = new McpEcosystemConfigurationImporter(new McpServerCatalogService(context));
+            var runtime = new TestRuntimeCatalog([], failFirstWorkspaceList: true);
+            using var extensions = new TestExtensionCatalog(runtime);
+            var sync = new McpSunderConfigurationSyncService(importer, extensions.McpWorkspaces(), root, root);
+            await using var coordinator = new McpConfigurationCoordinator(importer, sync);
+
+            var failure = await Assert.ThrowsAsync<SunderRpcException>(() => coordinator.InitializeAsync());
+            Assert.True(failure.IsHandlerFailure);
+            Assert.Equal(1, runtime.WorkspaceListCalls);
+            var recovered = await coordinator.InitializeAsync();
+            Assert.Same(recovered, await coordinator.InitializeAsync());
+            Assert.Equal(2, runtime.WorkspaceListCalls);
         }
         finally
         {
@@ -779,8 +807,11 @@ public sealed class McpServerStackContributorTests
 
     private sealed class TestRuntimeCatalog(
         IReadOnlyList<AgentWorkspaceRecord> workspaces,
-        bool blockWorkspaceList = false) : IAgentRuntimeCatalog
+        bool blockWorkspaceList = false,
+        bool failFirstWorkspaceList = false) : IAgentRuntimeCatalog
     {
+        public int WorkspaceListCalls { get; private set; }
+
         public event Action<Guid>? SessionChanged;
 
         public event Action<Guid, AgentTurnRecord>? TurnChanged;
@@ -807,6 +838,8 @@ public sealed class McpServerStackContributorTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (++WorkspaceListCalls == 1 && failFirstWorkspaceList)
+                throw new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault", "Workspace listing failed."));
             if (!blockWorkspaceList)
             {
                 return workspaces;

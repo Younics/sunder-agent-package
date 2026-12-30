@@ -10,12 +10,16 @@ using Sunder.Sdk.Avalonia.Theming;
 namespace Sunder.Package.Agent.PackageViews;
 
 public sealed partial class AgentToolInvocationRowViewModel : AgentTranscriptRowViewModel,
-    ITranscriptToolExpansionOwner,
+    ITranscriptToolRow,
     ITranscriptToolDetailRefreshSource,
     IDisposable
 {
     private readonly Func<AgentTurnRecord, AgentTurnItemRecord, IReadOnlyList<AgentChildSessionLinkViewModel>>? _childSessionLinksResolver;
     private readonly TranscriptToolDetailState _detailState;
+    TranscriptToolDetailState ITranscriptToolRow.DetailState => _detailState;
+
+    bool ITranscriptToolRow.TryMaterializeDetails(TranscriptToolExpansionRequest request, TranscriptToolDetailData? data,
+        out TranscriptToolDetailViewModel? details) => TryMaterializeDetails(request, data, out details);
     private AgentTurnRecord _turn;
     private AgentTurnItemRecord _currentItem;
     private TranscriptToolProjection _projection;

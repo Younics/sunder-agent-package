@@ -12,12 +12,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/Platform/*.cs" Link="TestSupport/Platform/%(Filename)%(Extension)" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Builder/Sunder.Package.Agent.Builder.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="BuilderWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Builder/Sunder.Package.Agent.Builder.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=app" Aliases="BuilderApp" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" Role="worker" Aliases="global,AgentWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Builder/Sunder.Package.Agent.Builder.csproj" Role="worker" Aliases="BuilderWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Builder/Sunder.Package.Agent.Builder.csproj" Role="app" Aliases="BuilderApp" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport/Sunder.Package.Agent.TestSupport.csproj" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport.Avalonia/Sunder.Package.Agent.TestSupport.Avalonia.csproj" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
@@ -27,4 +24,5 @@
   </ItemGroup>
   <Import Project="../RegressionTestHarness.props" />
   <Import Project="../PackageContextFixtures.props" />
+  <Import Project="TestReferences.targets" Sdk="Sunder.Package.Build" />
 </Project>

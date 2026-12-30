@@ -2,7 +2,6 @@ using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services.BehaviorLoops;
 
@@ -30,8 +29,7 @@ public sealed class AgentBehaviorLoopResolver(
         {
             catalog = await behaviorLoops.ListAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
         {
             return new(defaultBehaviorLoop);
         }
@@ -51,8 +49,7 @@ public sealed class AgentBehaviorLoopResolver(
                         && descriptor.FeatureKinds?.Contains(AgentDelegationProtocol.OwnerDefaultLoop) == true
                             ? defaultBehaviorLoop : null);
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 // A missing selected extension falls back to the built-in loop.
             }
@@ -113,8 +110,7 @@ public sealed class AgentBehaviorLoopSelection
         {
             return await _provider!.Service.RunAsync(context, grant.InvocationId, control.Reference, cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
         {
             throw new AgentPackageUnavailableException(OwnerPackageId, exception);
         }

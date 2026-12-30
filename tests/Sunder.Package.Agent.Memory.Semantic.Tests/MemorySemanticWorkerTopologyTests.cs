@@ -63,10 +63,11 @@ public sealed class MemorySemanticWorkerTopologyTests
                 "core.v1",
                 "execution-runtime.v1",
                 "logging.v1",
+                "managed-rpc-client.v1",
+                "package-api.selection.v1",
                 "packaging.v1",
                 "role-local-workspace.v1",
                 "rpc.consumer-requirements.v1",
-                "rpc.extended-deadline.v1",
                 "rpc.v1",
                 "runtime-generations.v1",
                 "settings.schema.v1",
@@ -179,6 +180,8 @@ public sealed class MemorySemanticWorkerTopologyTests
     {
         var service = new ReconnectingInspectorService();
         var (gateway, lifetime) = CreateGateway(service);
+        using var activation = new CancellationTokenSource();
+        ((Sunder.Sdk.Abstractions.IPackageAppActivationService)lifetime).Start(activation.Token);
         var resetCount = 0;
         var resnapshot = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         gateway.ResetRequired += () =>
@@ -197,6 +200,8 @@ public sealed class MemorySemanticWorkerTopologyTests
             Assert.True(IsOwnerStreamAvailable(lifetime));
             Assert.Equal(2, service.SubscriptionCount);
 
+            activation.Cancel();
+            await ObservationTask(lifetime)!.WaitAsync(TimeSpan.FromSeconds(3));
             await lifetime.DisposeAsync();
             Assert.True(ObservationTask(lifetime)!.IsCompletedSuccessfully);
             Assert.False(IsOwnerStreamAvailable(lifetime));

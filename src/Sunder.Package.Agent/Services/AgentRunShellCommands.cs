@@ -7,7 +7,6 @@ using Sunder.Package.Agent.Shared.Execution;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -27,13 +26,13 @@ public sealed partial class AgentRunShellCommands(
         Func<AgentServices.IExecutionCommandsService, AgentCommandTicket, CancellationToken, ValueTask<AgentToolResult?>> startInWorkspace,
         CancellationToken token)
     {
-        var command = JsonSerializer.Deserialize<AgentShellCommandReservation>(reply.PresentationPayloadJson ?? "null");
+        var command = JsonSerializer.Deserialize<AgentShellCommandReservation>(
+            reply.PresentationPayloadJson ?? "null", ShellCommandRecords.ReadOptions);
         var target = invocation.ExecutionTargetProvider;
-        if (command is null || target is null || command.TicketId == Guid.Empty
+        if (command is null || target is null || !IsValidReservation(command)
             || command.SessionId != context.SessionId || command.RunId != context.RunId || command.RunRevision != context.RunRevision
             || command.ToolCallId != context.ToolCallId || command.WorkspaceId != context.Workspace?.WorkspaceId
-            || command.CommandId != AgentShellCommandReservation.IdFor(command.SessionId, command.RunId, command.RunRevision, command.ToolCallId)
-            || command.BindingId != context.ExecutionBinding?.BindingId || command.ForegroundWaitSeconds is < 0 or > 60
+            || command.BindingId != context.ExecutionBinding?.BindingId
             || command.PackageId != target.PackageId || command.PackageVersion != target.PackageVersion
             || command.ProviderId != target.ProviderId + ".commands" || command.ActivationId != target.ActivationId
             || command.SessionGeneration != target.SessionGeneration)
@@ -150,6 +149,16 @@ public sealed partial class AgentRunShellCommands(
             ErrorCode: result.TimedOut ? AgentToolResultErrorCodes.ShellTimeout : result.ExitCode == 0 ? null : AgentToolResultErrorCodes.ShellNonZeroExit,
             BackendId: backend) { RequiresPromptContextRefresh = true };
     }
+
+    private static bool IsValidReservation(AgentShellCommandReservation command)
+        => command.TicketId != Guid.Empty && command.SessionId != Guid.Empty && command.RunId != Guid.Empty
+           && command.RunRevision > 0 && command.ForegroundWaitSeconds is >= 0 and <= 60
+           && !string.IsNullOrWhiteSpace(command.WorkspaceId) && !string.IsNullOrWhiteSpace(command.BindingId)
+           && !string.IsNullOrWhiteSpace(command.ToolCallId)
+           && ShellCommandRecords.IsValidIssuer(command.PackageId, command.PackageVersion, command.ProviderId,
+               command.ActivationId, command.ActivationEpoch, command.SessionGeneration)
+           && command.CommandId == AgentShellCommandReservation.IdFor(
+               command.SessionId, command.RunId, command.RunRevision, command.ToolCallId);
 
     private static ServiceProvider<AgentServices.IExecutionCommandsService>? FindIssuer(AgentShellCommandReservation command,
         ServiceProviderCatalog<AgentServices.IExecutionCommandsService> catalog)

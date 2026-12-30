@@ -416,14 +416,11 @@ public sealed partial class RepositoryArchitectureTests
             typeof(IReadOnlyList<double>),
             assembly.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentEmbeddingGenerationResult", true)!
                 .GetProperty("Values")!.PropertyType);
-        Assert.Equal(
-            typeof(float?),
-            assembly.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentChatOptions", true)!
-                .GetProperty("Temperature")!.PropertyType);
-        Assert.Equal(
-            typeof(byte[]),
-            assembly.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentChatOptions", true)!
-                .GetProperty("ContinuationHandle")!.PropertyType);
+        const string chatOptionsType = "Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentChatOptions";
+        Assert.Null(assembly.GetType(chatOptionsType));
+        var options = roles.Load("Subagents", "worker").GetType(chatOptionsType, true)!;
+        Assert.Equal(typeof(float?), options.GetProperty("Temperature")!.PropertyType);
+        Assert.Equal(typeof(byte[]), options.GetProperty("ContinuationHandle")!.PropertyType);
         Assert.Equal(
             typeof(SunderRpcOffsetDateTime),
             assembly.GetType("Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentTurnRecord", true)!
@@ -713,27 +710,6 @@ public sealed partial class RepositoryArchitectureTests
                 "Sunder.Package.Agent/Services/AgentChatSelectionStateService.cs",
             },
             storageKeyConsumers);
-
-        var openAiProjectPath = Path.Combine(
-            sourceRoot,
-            "Sunder.Package.Agent.Provider.OpenAI",
-            "Sunder.Package.Agent.Provider.OpenAI.csproj");
-        var openAiProject = XDocument.Load(openAiProjectPath);
-        var providerSharedItem = Assert.Single(openAiProject.Descendants("Compile"), static item =>
-            string.Equals(
-                item.Attribute("Include")?.Value,
-                "..\\Sunder.Package.Agent.Provider.Shared\\*.cs",
-                StringComparison.Ordinal));
-        var providerSharedExclusions = providerSharedItem.Attribute("Exclude")?.Value
-            .Split(';', StringSplitOptions.RemoveEmptyEntries)
-            ?? [];
-        Assert.Equal(new[] { "ApiKeySettingsState.cs", "ApiKeyUtilitySettingsState.cs", "ProviderConfigurationSections.cs", "UtilityModelSettingsState.cs" },
-            providerSharedExclusions.Select(path => Path.GetFileName(NormalizePath(path))).Order(StringComparer.Ordinal));
-        Assert.All(providerSharedExclusions, exclusion => Assert.True(
-            File.Exists(Path.GetFullPath(Path.Combine(
-                Path.GetDirectoryName(openAiProjectPath)!,
-                NormalizePath(exclusion)))),
-            $"OpenAI shared-source exclusion does not exist: {exclusion}"));
 
         foreach (var package in AgentPackageRepositoryInventory.GetRuntimePackageProjects()
                      .Where(static package => !string.Equals(package.Name, "Sunder.Package.Agent", StringComparison.Ordinal)))

@@ -11,16 +11,11 @@
     <SunderTestPackageMode>false</SunderTestPackageMode>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="global,AgentWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="LocalWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="DockerWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=worker" Aliases="BrowserWorker" />
-    <ProjectReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj"
-                      Targets="GetSunderPackageRoleReference" AdditionalProperties="SunderPackageReferenceRole=app" Aliases="BrowserApp" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent/Sunder.Package.Agent.csproj" Role="worker" Aliases="global,AgentWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Execution.Local/Sunder.Package.Agent.Execution.Local.csproj" Role="worker" Aliases="LocalWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Execution.Docker/Sunder.Package.Agent.Execution.Docker.csproj" Role="worker" Aliases="DockerWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj" Role="worker" Aliases="BrowserWorker" />
+    <SunderPackageReference Include="../../src/Sunder.Package.Agent.Tools.Browser/Sunder.Package.Agent.Tools.Browser.csproj" Role="app" Aliases="BrowserApp" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport/Sunder.Package.Agent.TestSupport.csproj" />
     <ProjectReference Include="../Sunder.Package.Agent.TestSupport.Avalonia/Sunder.Package.Agent.TestSupport.Avalonia.csproj" />
     <Compile Include="../Shared/Composition/GeneratedPackageCompositionFixture.cs;../Shared/Repository/*.cs" Link="TestSupport/%(Filename)%(Extension)" />
@@ -40,4 +35,5 @@
           Link="browser-surface.rpc.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="../RegressionTestHarness.props" />
+  <Import Project="TestReferences.targets" Sdk="Sunder.Package.Build" />
 </Project>

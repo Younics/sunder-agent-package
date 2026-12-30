@@ -34,6 +34,38 @@ public sealed class OperationCreatedParentTests : IDisposable
     }
 
     [Fact]
+    public void CancellationDuringDirectoryGrantIssuance_ReleasesOnlyTheUnreturnedGrant()
+    {
+        Directory.CreateDirectory(_root);
+        var config = new LocalExecutionRuntimeConfig([_root], _root);
+        using var caller = new CancellationTokenSource();
+        var cancelAtIssue = false;
+        using var references = new LocalResourceReference(utcNow: () =>
+        {
+            if (cancelAtIssue) caller.Cancel();
+            return DateTimeOffset.UtcNow;
+        });
+        using var first = LocalResourceAuthorityTestContext.Approve(config, "new/a.txt", "files.mutate", resourceReferences: references);
+        using var original = references.BorrowDirectoryOperation(first.Context)!;
+        var authority = original.Authority;
+        var planning = first.Context with
+        {
+            ResourceOperation = first.Context.ResourceOperation! with { ResourceIndex = 1, CanIssueOutsideAuthority = true },
+            ApprovedResourceCapabilities = [],
+            ApprovedResourceClaims = [],
+            ApprovedResourceReferences = [],
+        };
+        cancelAtIssue = true;
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            LocalResourceResolver.ResolveFileResource(config, "new/b.txt", true, planning, references, caller.Token));
+        Assert.Equal(caller.Token, error.CancellationToken);
+        original.Dispose();
+        Assert.False(authority.IsDisposed);
+        Assert.True(references.Revoke(Assert.Single(first.Context.ApprovedResourceCapabilities)));
+        Assert.True(authority.IsDisposed);
+    }
+
+    [Fact]
     public async Task PostMutationReceipt_KeepsOwnedParentsBorrowableAfterPlanningAuthorityIsReleased()
     {
         Directory.CreateDirectory(_root);

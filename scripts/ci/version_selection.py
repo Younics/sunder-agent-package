@@ -127,7 +127,11 @@ def transcript_packages(source, authored, known, path):
             continue
         includes = {item.attrib["Include"].replace("$(MSBuildThisFileDirectory)", TRANSCRIPT_SOURCES).replace("\\", "/")
                     for item in group if item.tag in ("Compile", "AvaloniaResource")}
-        if path in includes:
+        # The shared transcript glob covers direct children only. Match the
+        # changed path even for deletions, without expanding the working tree.
+        if path in includes or (TRANSCRIPT_SOURCES + "PackageViews/Transcript*.cs" in includes
+                                and str(PurePosixPath(path).parent) == TRANSCRIPT_SOURCES + "PackageViews"
+                                and PurePosixPath(path).match("Transcript*.cs")):
             return {owner for project, owner in known.items()
                     if authored[project].findtext("./PropertyGroup/SunderAgentSharedTranscript") == "true"}
     return set()
@@ -162,16 +166,29 @@ def consumer_graph(source, known, owners, authored, changed_public, reasons):
                 consumers[dependency].add(package_id)
         imported = {(item["packageId"], item["contractId"]) for item in lock.get("providerImports", {}).values()}
         imported.update((owner, contract) for owner, entry in lock.get("packageImports", {}).items()
-                        for contract in entry["requiredContracts"])
+                        for contract in entry.get("selectedContracts", entry["requiredContracts"]))
         if imported & changed_public:
             reasons[package_id].add("imports a changed public contract")
     for project, tree in authored.items():
-        for reference in tree.findall("./ItemGroup/ProjectReference"):
+        for reference in tree.findall("./ItemGroup/ProjectReference") + tree.findall("./ItemGroup/SunderPackageReference"):
             path = posixpath.normpath(posixpath.join(posixpath.dirname(project),
                 reference.get("Include", "").replace("\\", "/")))
             if path in known:
                 consumers[known[path]].add(owners[project])
     return consumers
+
+
+def versioned_scope(source, base):
+    """Apply the main push threshold before expanding tests for a PR or merge group."""
+    import agent_selection
+    ensure_commit(source, base)
+    increased = agent_selection.increased_versions(source, r.inventory(source)["packages"], base)
+    if not increased:
+        return {}, set(), False
+    reasons, cases, checks = changed_scope(source, base)
+    r.require(checks and all(row["packageId"] in reasons for row in increased),
+              "Validation scope omitted an increased package")
+    return reasons, cases, checks
 
 
 def changed_scope(source, base):
@@ -287,7 +304,7 @@ def write_outputs(selected, reasons, cases, checks, *, matrix=False):
         if checks:
             notes.append("- Repository preflight checks")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write("## Validation scope\n\n" + ("\n".join(notes) if notes else "No executable changes.") + "\n")
+            stream.write("## Validation scope\n\n" + ("\n".join(notes) if notes else "No checks selected.") + "\n")
             if matrix:
                 stream.write(f"\n{value['behavior_jobs']} native behavior jobs.\n")
     print(json.dumps(value))
@@ -298,13 +315,17 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT)
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--changed-since", metavar="BASE_SHA")
+    choice.add_argument("--increased-since", metavar="BASE_SHA", help="Select affected checks only after a version increase")
     choice.add_argument("--all", action="store_true")
     choice.add_argument("--packages", help="JSON package IDs from the release planner")
     choice.add_argument("--manual", help="Comma-separated package IDs, or all")
     parser.add_argument("--verify-versions", action="store_true", help="Evaluate selected versions after SDK setup")
     parser.add_argument("--matrix", action="store_true", help="Write Actions targets with the selection")
     args = parser.parse_args()
-    if args.changed_since is not None:
+    if args.increased_since is not None:
+        reasons, cases, checks = versioned_scope(args.source, args.increased_since)
+        selected = sorted(reasons)
+    elif args.changed_since is not None:
         reasons, cases, checks = changed_scope(args.source, args.changed_since)
         selected = sorted(reasons)
     else:

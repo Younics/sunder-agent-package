@@ -1,23 +1,11 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
     <Version>2.5.0</Version>
-    <SunderPackageProject>true</SunderPackageProject>
-    <SunderSdkWorkerReference>true</SunderSdkWorkerReference>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
-    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <SelfContained>false</SelfContained>
-    <UseAppHost>false</UseAppHost>
-    <PublishSingleFile>false</PublishSingleFile>
-    <PublishTrimmed>false</PublishTrimmed>
-    <EnableRuntimePackDownload>false</EnableRuntimePackDownload>
-    <EnableAppHostPackDownload>false</EnableAppHostPackDownload>
-    <RuntimeIdentifiers>win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
-    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <SunderAgentSharedTranscript>true</SunderAgentSharedTranscript>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
-    <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,6 +23,8 @@
   <ItemGroup>
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentExecutionFacetIds.cs"
              Link="Models\AgentExecutionFacetIds.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentProviderAvailability.cs" Link="Services\AgentProviderAvailability.cs" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentResourceAuthority.cs" Link="Services\AgentResourceAuthority.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs" Link="Runtime\AgentServiceOwnedTask.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentToolMedia.cs" Link="Services\AgentToolMedia.cs" />
     <Compile Include="..\Sunder.Package.Agent.Shared\Storage\SqliteWalCheckpointMaintenance.cs"

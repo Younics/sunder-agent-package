@@ -1,3 +1,5 @@
+using Sunder.Sdk.Rpc;
+
 namespace Sunder.Package.Agent.Provider.TestSupport;
 
 public enum ProviderFailureClassification
@@ -8,7 +10,7 @@ public enum ProviderFailureClassification
 
 public sealed record ProviderFailureConformanceAdapter(
     string ProviderName,
-    Func<Exception, ProviderFailureClassification> Classify);
+    Func<Exception, (bool ContextWindowExceeded, string? ErrorCode, string Diagnostic)> Map);
 
 public sealed record ProviderConformanceAdapter(
     string ProviderName,
@@ -84,25 +86,35 @@ public static class ProviderConformanceHarness
 
         Require(
             adapter.ProviderName,
-            adapter.Classify(new InvalidOperationException(explicitFailure))
-                == ProviderFailureClassification.ContextWindowExceeded,
+            adapter.Map(new InvalidOperationException(explicitFailure)).ContextWindowExceeded,
             "explicit context-window overflow was not normalized");
         Require(
             adapter.ProviderName,
-            adapter.Classify(new InvalidOperationException(
+            adapter.Map(new InvalidOperationException(
                 "outer provider failure",
-                new InvalidOperationException(explicitFailure)))
-                == ProviderFailureClassification.ContextWindowExceeded,
+                new InvalidOperationException(explicitFailure))).ContextWindowExceeded,
             "nested context-window overflow was not normalized");
 
         foreach (var ambiguousFailure in ProviderFailureInputs.AmbiguousFailures)
         {
             Require(
                 adapter.ProviderName,
-                adapter.Classify(new InvalidOperationException(ambiguousFailure))
-                    == ProviderFailureClassification.Unknown,
+                !adapter.Map(new InvalidOperationException(ambiguousFailure)).ContextWindowExceeded,
                 $"ambiguous failure was over-classified: {ambiguousFailure}");
         }
+
+        var nested = new SunderRpcException(new(SunderRpcErrorKind.Unavailable, "test.other-operation", "timeout"));
+        var mapped = adapter.Map(new InvalidOperationException("Connection timed out", nested));
+        Require(adapter.ProviderName, mapped.ErrorCode == "rpc.worker.unsafe-dispatch",
+            "a text classification discarded the nested RPC retry restriction");
+
+        var rejected = adapter.Map(new InvalidOperationException(explicitFailure + " " + ProviderFailureInputs.RequestCanary,
+            new HttpRequestException(ProviderFailureInputs.SecretCanary, null, System.Net.HttpStatusCode.Unauthorized)));
+        Require(adapter.ProviderName, !rejected.ContextWindowExceeded,
+            "a wrapped authentication rejection allowed compaction");
+        Require(adapter.ProviderName, !rejected.Diagnostic.Contains(ProviderFailureInputs.RequestCanary, StringComparison.Ordinal)
+            && !rejected.Diagnostic.Contains(ProviderFailureInputs.SecretCanary, StringComparison.Ordinal),
+            "a provider failure exposed the SDK message or exception tree");
     }
 
     public static void VerifyPrematureEof(string providerName, string? errorCode)
@@ -329,5 +341,6 @@ public static class ProviderFailureInputs
         "The output length limit was reached",
         "Insufficient quota",
         "Request payload is too large",
+        """{"error":{"message":"backend rejected request"},"output":"The user mentioned context_length_exceeded."}""",
     ];
 }

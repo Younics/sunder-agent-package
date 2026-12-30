@@ -256,6 +256,7 @@ internal sealed partial class AgentBehaviorLoopHost(
             advertisedDescriptor: advertisedDescriptor,
             advertisedOwnerPackageId: preparedExecution.OwnerPackageId,
             advertisedInvocation: preparedInvocation,
+            prepareExecutionId: preparedExecution.ExecutionId,
             expectedExecutionBinding: _executionBinding,
             enforceExpectedExecutionContext: true,
             cancellationToken: cancellationToken);
@@ -267,6 +268,7 @@ internal sealed partial class AgentBehaviorLoopHost(
                 AgentToolSecurityErrorCodes.NotAdvertised,
                 cancellationToken);
         }
+        var permissionRequest = permissionResolution.PermissionRequest;
         if (!_toolService.IsCurrentWorkspaceExecutionContext(_workspace, _executionBinding))
         {
             return await RecordSecurityDenialAsync(
@@ -285,7 +287,6 @@ internal sealed partial class AgentBehaviorLoopHost(
                 cancellationToken);
         }
 
-        var permissionRequest = permissionResolution.PermissionRequest;
         if (_session.AgentKind == AgentDelegationProtocol.BackgroundChild && permissionRequest is { IsMutation: true })
             return await RecordSecurityDenialAsync(toolCall, "A background child cannot request a workspace mutation.",
                 AgentToolSecurityErrorCodes.PermissionContextInsufficient, cancellationToken);
@@ -336,10 +337,6 @@ internal sealed partial class AgentBehaviorLoopHost(
             });
         if (permissionRequest is not null)
         {
-            await _toolService.BindPreparedResourceCapabilitiesAsync(
-                preparedExecution.ExecutionId,
-                permissionRequest,
-                preparedInvocation).ConfigureAwait(false);
             var permissionEvaluation = await _permissionService.EvaluateAsync(
                 _session.SessionId, permissionRequest, cancellationToken).ConfigureAwait(false);
             _allowOutsideConfiguredScopeByCallId[toolCall.CallId] =
@@ -462,24 +459,13 @@ internal sealed partial class AgentBehaviorLoopHost(
                     ToolExecutionId = GetToolExecution(toolCall.CallId).ExecutionId,
                     ResourceClaims = GetResourceClaims(permissionRequest),
                 };
-                try
-                {
-                    var suspension = _sessionService.SavePendingPermissionRequestAndSuspendRun(
-                        pendingRequest,
-                        _runLease);
-                    if (suspension is null)
-                    {
-                        throw new InvalidOperationException("The run changed before its permission suspension could be persisted.");
-                    }
-                    return new AgentToolCallOutcome(
-                        AgentToolCallOutcomeKind.WaitingForApproval,
-                        suspension.Checkpoint);
-                }
-                catch
-                {
-                    await _toolService.ReleasePreparedInvocationAsync(preparedExecution.ExecutionId).ConfigureAwait(false);
-                    throw;
-                }
+                _sessionService.PreparedTools.Suspend(preparedExecution.ExecutionId, _runLease.Key, pendingRequest.UserTurnId);
+                var suspension = _sessionService.SavePendingPermissionRequestAndSuspendRun(pendingRequest, _runLease)
+                    ?? throw new InvalidOperationException("The run changed before its permission suspension could be persisted.");
+                // Approval/denial now owns the exact invocation and temporary
+                // capabilities until the request is resolved.
+                _toolExecutionsByCallId.Remove(toolCall.CallId);
+                return new AgentToolCallOutcome(AgentToolCallOutcomeKind.WaitingForApproval, suspension.Checkpoint);
             }
         }
 
@@ -583,7 +569,7 @@ internal sealed partial class AgentBehaviorLoopHost(
             preparedExecution.OwnerPackageId,
             preparedInvocation,
             cancellationToken,
-            issueOutsideResourceAuthority: false,
+            retainedCapabilities: _toolService.GetPreparedResourceCapabilities(preparedExecution.ExecutionId),
             expectedExecutionBinding: _executionBinding,
             enforceExpectedExecutionContext: true,
             requireReadiness: false);
@@ -631,19 +617,17 @@ internal sealed partial class AgentBehaviorLoopHost(
             StringComparison.OrdinalIgnoreCase);
         var approvedResourceReferences = GetResourceReferences(permissionResolution.PermissionRequest);
         var approvedResourceClaims = GetResourceClaims(permissionResolution.PermissionRequest);
-        IReadOnlyList<string> approvedResourceCapabilities = [];
-        if (allowOutsideConfiguredScope)
+        // Configured mutations can also retain a directory lease. Reuse it
+        // without granting permission to leave the configured workspace.
+        var approvedResourceCapabilities = _toolService.GetPreparedResourceCapabilities(
+            preparedExecution.ExecutionId) ?? [];
+        if (allowOutsideConfiguredScope && (approvedResourceClaims.Count == 0 || approvedResourceCapabilities.Count == 0))
         {
-            approvedResourceCapabilities = _toolService.GetPreparedResourceCapabilities(
-                preparedExecution.ExecutionId) ?? [];
-            if (approvedResourceClaims.Count == 0 || approvedResourceCapabilities.Count == 0)
-            {
-                return await RecordApprovedSecurityDenialAsync(
-                    pending,
-                    "Outside-scope resource authority is no longer available in this process; explicit reapproval is required.",
-                    AgentToolResultErrorCodes.PermissionReapprovalRequired,
-                    cancellationToken);
-            }
+            return await RecordApprovedSecurityDenialAsync(
+                pending,
+                "Outside-scope resource authority is no longer available in this process; explicit reapproval is required.",
+                AgentToolResultErrorCodes.PermissionReapprovalRequired,
+                cancellationToken);
         }
         var preflightResult = await _toolService.PreflightExecutionAsync(
             pending.ToolId ?? string.Empty,

@@ -1,5 +1,4 @@
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
-using IBehaviorLoopService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Behavior_Loop.IBehaviorLoopService;
 using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Subagents.Services;

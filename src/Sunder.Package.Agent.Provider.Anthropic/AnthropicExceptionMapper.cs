@@ -44,38 +44,17 @@ internal static class AnthropicExceptionMapper
             "anthropic-unsupported-reasoning-tool-choice");
 
     internal static AgentChatProviderException ProviderTimeout(OperationCanceledException exception)
-        => new(
-            "The Anthropic request timed out.",
-            "### Anthropic request timed out\n\nThe provider canceled the request before the caller requested cancellation.",
-            "anthropic-timeout",
-            exception);
+        => ProviderStreamFailureClassifier.RequestFailure("Anthropic", "anthropic-timeout",
+            AgentChatProviderFailureKind.Timeout, exception);
 
     internal static AgentChatProviderException Map(Exception exception, long? retryAfterMilliseconds = null)
-        => exception is AgentChatProviderException existing ? AgentProviderFailureClassifier.Normalize(existing, retryAfterMilliseconds) : new(
-            exception.Message,
-            $"### Anthropic request failed\n\n{exception.Message}",
-            "anthropic-http-error",
-            exception)
-        {
-            FailureKind = IsContextWindowExceeded(exception)
-                ? AgentChatProviderFailureKind.ContextWindowExceeded
-                : AgentProviderFailureClassifier.Classify(ProviderErrorDiagnosticExtractor.Extract(exception.Message),
-                    exception is AnthropicApiException api ? (int)api.StatusCode : null),
-            StatusCode = exception is AnthropicApiException http ? (int)http.StatusCode : null,
-            RetryAfterMilliseconds = retryAfterMilliseconds,
-        };
-
-    private static bool IsContextWindowExceeded(Exception exception)
     {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (ProviderContextWindowFailureClassifier.IsAnthropic(
-                    ProviderErrorDiagnosticExtractor.Extract(current.Message)))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        if (exception is AgentChatProviderException existing)
+            return AgentProviderFailureClassifier.Normalize(existing, retryAfterMilliseconds);
+        int? status = exception is AnthropicApiException api ? (int)api.StatusCode : null;
+        var kind = AgentProviderFailureClassifier.Classify(exception.Message, status,
+            ProviderContextWindowFailureClassifier.IsAnthropic(exception));
+        return ProviderStreamFailureClassifier.RequestFailure("Anthropic", "anthropic-http-error",
+            kind, exception, status, retryAfterMilliseconds);
     }
 }

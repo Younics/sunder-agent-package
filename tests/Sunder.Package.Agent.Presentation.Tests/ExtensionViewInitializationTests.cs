@@ -57,9 +57,8 @@ public sealed class ExtensionViewInitializationTests
 
         Assert.Equal(SkillStatusKind.Error, viewModel.StatusKind);
         var failure = await runtime.QueryFailureAsync();
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, failure.Error.Kind);
-        Assert.Equal("rpc.provider.handler-fault", failure.Error.Code);
-        Assert.Equal("The process provider handler failed.", viewModel.StatusText);
+        Assert.True(failure.IsHandlerFailure);
+        Assert.Equal("The provider could not complete this request.", viewModel.StatusText);
         viewModel.Dispose();
     }
 

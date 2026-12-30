@@ -200,12 +200,64 @@ public sealed class AgentActiveRunRegistry
         }
     }
 
-    internal void CancelEndedChildren(IReadOnlyList<Models.AgentRunTransitionResult> children)
+    // A replacement can already be current while the ended run is unwinding.
+    // Revoke only the matching grant, and signal the exact in-flight handle.
+    private AgentActiveRunHandle? Retire(Models.AgentDurableRunKey key)
     {
-        foreach (var child in children)
+        lock (_syncRoot)
         {
-            var key = child.Run.Key;
-            GetCurrent(key.SessionId, key.RunId, key.RunRevision)?.RequestCancellation();
+            if (!_inFlightRuns.TryGetValue(key.SessionId, out var runs)
+                || !runs.TryGetValue(key.RunId, out var handle) || handle.RunRevision != key.RunRevision)
+                return null;
+            TryCleanupCurrent(key.SessionId, key.RunId, key.RunRevision);
+            return handle;
+        }
+    }
+
+    // Capture under the transition gate, then signal every run outside it
+    // before awaiting any callback. An explicit Stop reports callback failures
+    // after the command journal has been processed.
+    internal sealed class CancellationBatch(AgentActiveRunRegistry registry)
+    {
+        private readonly HashSet<AgentActiveRunHandle> _handles = new(ReferenceEqualityComparer.Instance);
+        private List<Exception>? _failures;
+
+        internal void Add(AgentActiveRunHandle? handle)
+        {
+            if (handle is not null) _handles.Add(handle);
+        }
+
+        internal void Retire(Models.AgentDurableRunKey key) => Add(registry.Retire(key));
+
+        internal void RetireChildren(IReadOnlyList<Models.AgentRunTransitionResult> children)
+        {
+            foreach (var child in children) Retire(child.Run.Key);
+        }
+
+        internal async Task SignalAsync()
+        {
+            var pending = new List<Task>(_handles.Count);
+            foreach (var handle in _handles)
+            {
+                try { pending.Add(handle.Cancellation.CancelAsync()); }
+                catch (ObjectDisposedException error)
+                {
+                    if (!handle.Completion.IsCompleted) (_failures ??= []).Add(error);
+                }
+            }
+            foreach (var task in pending)
+            {
+                try { await task.ConfigureAwait(false); }
+                catch (AggregateException error) when (!AgentServiceExceptionPolicy.IsFatal(error))
+                {
+                    (_failures ??= []).AddRange(error.InnerExceptions);
+                }
+            }
+        }
+
+        internal void ThrowIfFailed()
+        {
+            if (_failures is not null) throw new AggregateException(_failures);
         }
     }
 
@@ -284,19 +336,23 @@ public sealed record AgentActiveRunHandle(
 
     internal Sunder.Package.Agent.Models.AgentDurableRunLease? DurableLease { get; init; }
     internal bool IsCallerOwned { get; init; }
+    internal AgentRuntimeWorkerCancellation Cancellation { get; } = new(CancellationTokenSource);
 
     internal Task Completion => _completion.Task;
 
-    internal void RequestCancellation()
+    // The new activation already owns the run. A callback on the displaced
+    // handle cannot undo that transition. Call only outside session gates.
+    internal async Task CancelDisplacedAsync()
     {
         try
         {
-            CancellationTokenSource.Cancel();
+            await Cancellation.CancelAsync().ConfigureAwait(false);
         }
         catch (ObjectDisposedException) when (Completion.IsCompleted)
         {
             // Execution drained and disposed its source after this handle was removed.
         }
+        catch (AggregateException error) when (!AgentServiceExceptionPolicy.IsFatal(error)) { }
     }
 
     internal void MarkCompleted() => _completion.TrySetResult();

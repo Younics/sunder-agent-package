@@ -3,7 +3,6 @@ using System.Text;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -29,8 +28,7 @@ public sealed class AgentSystemPromptComposer(IServiceProviders<AgentServices.IS
         {
             catalog = await providers.ListAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.Error.Kind == SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException exception) when (AgentProviderAvailability.IsCatalogUnavailable(exception, cancellationToken))
         {
             catalog = null;
         }
@@ -44,8 +42,7 @@ public sealed class AgentSystemPromptComposer(IServiceProviders<AgentServices.IS
                 var descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
                 contributors.Add((provider, descriptor.DisplayName));
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 // Optional contributors may retire between discovery and description.
             }
@@ -58,18 +55,11 @@ public sealed class AgentSystemPromptComposer(IServiceProviders<AgentServices.IS
                 var contribution = await contributor.Provider.Service.ContributeAsync(request, cancellationToken).ConfigureAwait(false);
                 blocks.AddRange(contribution ?? []);
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-            {
-                // Retired optional contributors are omitted from this prompt.
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch
+            catch (Exception error) when (!AgentServiceExceptionPolicy.IsFatal(error)
+                && error is not OperationCanceledException and not SunderRpcException { IsAppStopping: true })
             {
                 // Optional prompt contributors must not block the base chat flow.
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
 

@@ -27,7 +27,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
     private readonly LatestRequestCoordinator _requests = new();
     private readonly KeyedAdaptiveListDetailState<string, InstalledSkillItemViewModel> _listDetail;
     private readonly SerializedRefreshLoop _runtimeRefresh;
-    private readonly Task _initialization;
+    private readonly Lazy<Task> _initialization;
     private bool _disposed;
 
     internal static IReadOnlyCollection<string> OwnedConfigurationKeys { get; } = [];
@@ -63,7 +63,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         {
             _ownerAvailability.OwnerStreamAvailabilityChanged += OnOwnerStreamAvailabilityChanged;
         }
-        _initialization = InitializeCoreAsync();
+        _initialization = new(InitializeCoreAsync);
     }
 
     public ObservableCollection<InstalledSkillItemViewModel> Skills { get; } = [];
@@ -183,13 +183,14 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
 
     public bool IsStatusError => StatusKind == SkillStatusKind.Error;
 
-    public Task InitializeAsync() => _initialization;
+    public Task InitializeAsync() => _initialization.Value;
 
     public async ValueTask<bool> PrepareNavigationAsync(
         PackageViewNavigationContext context,
         CancellationToken cancellationToken = default)
     {
-        await _initialization.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await InitializeAsync().WaitAsync(cancellationToken);
         return true;
     }
 
@@ -359,7 +360,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
             }, request.CancellationToken);
         }
         catch (OperationCanceledException) when (request.CancellationToken.IsCancellationRequested) { }
-        catch (Exception ex) when (!SkillRuntimeExceptionPolicy.IsFatal(ex))
+        catch (Exception ex) when (!AgentServiceExceptionPolicy.IsFatal(ex))
         {
             if (!_disposed && _requests.IsCurrent(request)) SetStatus(ex.Message, SkillStatusKind.Error);
         }
@@ -445,10 +446,23 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
 
     private async Task RefreshListAsync(CancellationToken cancellationToken)
     {
+        if (_disposed) return;
         var request = _requests.Begin(ListRefreshChannel, cancellationToken);
         try
         {
-            var skills = await _gateway.ListAsync(request.CancellationToken);
+            IReadOnlyList<InstalledSkillRecord> skills;
+            try
+            {
+                skills = await _gateway.ListAsync(request.CancellationToken);
+            }
+            catch (Exception exception) when (!PresentationExceptionPolicy.IsFatal(exception))
+            {
+                await PublishOnUiThreadAsync(() =>
+                {
+                    if (_requests.IsCurrent(request)) SetStatus(exception.Message, SkillStatusKind.Error);
+                }, request.CancellationToken);
+                return;
+            }
             await PublishOnUiThreadAsync(() =>
             {
                 if (_requests.IsCurrent(request))
@@ -469,15 +483,10 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
 
     private async Task InitializeCoreAsync()
     {
-        try
-        {
-            await RefreshListAsync(CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            SetStatus(ex.Message, SkillStatusKind.Error);
-        }
-
+        await RefreshListAsync(CancellationToken.None);
+        // The initial stream notification can supersede the first snapshot.
+        // Navigation must see the replacement list or its published error.
+        await _runtimeRefresh.WhenIdle;
     }
 
     private void OnSkillsChanged()

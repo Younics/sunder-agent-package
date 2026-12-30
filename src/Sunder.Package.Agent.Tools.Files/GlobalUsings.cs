@@ -1,1 +1,3 @@
 global using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
+global using FileExecutionTarget = Sunder.Package.Agent.Shared.Execution.BoundExecutionTarget;
+global using IExecutionTargetService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService;

@@ -66,7 +66,7 @@ public sealed partial class AgentPublicSourceMigrationTests
             Assert.Equal("Done 漢字", events[1].GetProperty("result").GetProperty("summary").GetString());
             fixture.Probe.Streams["ExecuteAsync"] = ["{\"kind\":\"unknown\"}"];
             var invalid = await Assert.ThrowsAsync<SunderRpcException>(() => ReadGeneratedStream(fixture.Client, CancellationToken.None, null, "ExecuteAsync", invocation));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, invalid.Error.Kind);
+            Assert.True(invalid.IsHandlerFailure);
             fixture.Probe.Streams["ExecuteAsync"] = ["{\"kind\":\"dispatched\"}"];
             fixture.Probe.WaitAfterEvent = true;
             using var cancellation = new CancellationTokenSource();

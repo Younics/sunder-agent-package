@@ -125,7 +125,7 @@ public sealed class MemoryAppSourceMigrationTests
             Assert.Equal("memory.semantic.operation-failed", declared.Error.Code);
             state.FailNextResponseContentRegistration(new IOException("private App content fault"));
             var fault = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ListMemoriesAsync(sessionId));
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, fault.Error.Kind);
+            Assert.True(fault.IsHandlerFailure);
             Assert.DoesNotContain("private App content fault", fault.Message, StringComparison.Ordinal);
             var largeContent = "00000:" + new string('m', 4_090);
             var largeMemory = store.UpsertMemory(new(sessionId, "fact", largeContent, largeContent, "Evidence", Guid.NewGuid(), false, 0.8f, 0.9f));

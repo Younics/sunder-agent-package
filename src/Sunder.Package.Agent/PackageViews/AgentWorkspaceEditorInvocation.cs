@@ -4,7 +4,6 @@ using Sunder.Package.Agent.Protocol;
 using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.PackageViews;
 
@@ -54,9 +53,12 @@ internal sealed record AgentEditorInvocationFailure(
         => new(
             packageId,
             AgentEditorInvocationFailureKind.Runtime,
-            operation == AgentEditorInvocationOperation.Save
-                ? "Runtime could not save these workspace settings. Retry the affected section."
-                : "Runtime could not load these workspace settings. Retry when Runtime is available.",
+            (operation, exception.IsHandlerFailure) switch
+            {
+                (AgentEditorInvocationOperation.Save, _) => "Saving these workspace settings could not be confirmed. Check the current settings before retrying.",
+                (_, true) => "The package could not load these workspace settings. Retry the affected section.",
+                _ => "Runtime could not load these workspace settings. Retry when Runtime is available.",
+            },
             exception.Error.Code);
 
     public static AgentEditorInvocationFailure Unavailable(
@@ -149,7 +151,7 @@ internal static class AgentWorkspaceEditorInvocation
         AgentEditorInvocationOperation operation, Exception exception, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable })
+        if (exception is SunderRpcException failure && AgentProviderAvailability.IsUnavailable(failure, cancellationToken))
             return AgentEditorInvocationFailure.Unavailable(selected.PackageId, operation);
         if (exception is SunderRpcException rpc && rpc.Error.Kind != SunderRpcErrorKind.Validation)
             return AgentEditorInvocationFailure.Runtime(selected.PackageId, operation, rpc);

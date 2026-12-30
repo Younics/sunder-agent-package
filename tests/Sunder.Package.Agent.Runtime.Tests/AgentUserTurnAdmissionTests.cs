@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using static Sunder.Package.Agent.Tests.DurableRunTestScope;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Runtime;
@@ -475,17 +476,6 @@ public sealed class AgentUserTurnAdmissionTests
         return Directory.Exists(root)
             ? Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Count()
             : 0;
-    }
-
-    private static SqliteConnection OpenDatabase(string databasePath)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Pooling = false,
-        }.ToString());
-        connection.Open();
-        return connection;
     }
 
     private sealed class AdmissionFixture : IDisposable

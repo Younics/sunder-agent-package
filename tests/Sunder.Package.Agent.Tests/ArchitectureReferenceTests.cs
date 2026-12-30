@@ -277,8 +277,7 @@ public sealed class ArchitectureReferenceTests
     {
         var sourceRoot = Path.Combine(AgentPackageRepositoryInventory.RepositoryRoot.FullName, "src");
         var packageDefaults = XDocument.Load(Path.Combine(AgentPackageRepositoryInventory.RepositoryRoot.FullName, "Directory.Build.targets"));
-        var defaultBindings = Assert.Single(packageDefaults.Descendants("AvaloniaUseCompiledBindingsByDefault"));
-        Assert.Equal("'$(SunderPackageProject)' == 'true'", defaultBindings.Parent!.Attribute("Condition")?.Value);
+        var defaultBindings = Assert.Single(packageDefaults.Descendants("AvaloniaUseCompiledBindingsByDefault")).Value;
         var providerSettings = XDocument.Load(Path.Combine(sourceRoot, "Sunder.Package.Agent.Provider.Shared/ProviderSettingsSources.props"));
         Assert.Contains(providerSettings.Descendants("AvaloniaResource"), item => item.Attribute("Include")?.Value.Replace('\\', '/')
             .EndsWith("Sunder.Package.Agent.Shared/Presentation/PresentationStyles.axaml", StringComparison.Ordinal) == true);
@@ -309,10 +308,8 @@ public sealed class ArchitectureReferenceTests
                 .SingleOrDefault();
             if (compiledBindings is null)
             {
-                if (project.Root!.Attribute("Sdk")?.Value != "Sunder.Package.Build")
-                    Assert.Contains(project.Descendants("Import"), item => item.Attribute("Project")?.Value.Replace('\\', '/')
-                        .EndsWith("/Sunder.Agent.Worker.props", StringComparison.Ordinal) == true);
-                compiledBindings = defaultBindings.Value;
+                Assert.Equal("Sunder.Package.Build", project.Root!.Attribute("Sdk")?.Value);
+                compiledBindings = defaultBindings;
             }
 
             var projectName = Path.GetFileNameWithoutExtension(projectPath);
@@ -517,6 +514,7 @@ public sealed class ArchitectureReferenceTests
     private static readonly IReadOnlySet<string> ExecutionCommonDomainSources = new HashSet<string>(StringComparer.Ordinal)
     {
         "src/Sunder.Package.Agent.Shared/Execution/AgentToolMedia.cs",
+        "src/Sunder.Package.Agent.Shared/Execution/HostLinkResolution.cs",
         "src/Sunder.Package.Agent/Models/AgentWorkspaceRecord.cs",
         "src/Sunder.Package.Agent/Models/Execution/AgentWorkspaceBindingRecord.cs",
         "src/Sunder.Package.Agent/Models/Execution/AgentExecutionTargetContext.cs",

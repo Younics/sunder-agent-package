@@ -79,40 +79,32 @@ internal static class CodexResponsesStreamParser
             JsonDocument document;
             try
             {
-                document = JsonDocument.Parse(payload, new JsonDocumentOptions
+                document = JsonDocument.Parse(payload, ProviderErrorDiagnosticExtractor.ErrorOptions with
                 {
                     MaxDepth = AgentPayloadLimits.MaxToolArgumentJsonDepth,
                 });
             }
-            catch (JsonException ex)
+            catch (Exception error) when (error is JsonException or InvalidOperationException)
             {
                 throw CreateTerminalException(
                     "openai-stream-malformed-event",
                     "OpenAI stream contained malformed JSON.",
                     partialTextCharacters,
-                    emittedToolCalls,
-                    innerException: ex);
+                    emittedToolCalls);
             }
 
             using (document)
             {
                 var root = document.RootElement;
+                if (!TryGetStringProperty(root, "type", out var eventType))
+                    throw CreateTerminalException("openai-stream-malformed-event", "Expected an OpenAI event with a valid type.",
+                        partialTextCharacters, emittedToolCalls);
                 if (TryGetResponseId(root) is { Length: > 0 } observedResponseId)
                 {
                     currentResponseId = observedResponseId;
                     responseIdObserver?.Invoke(observedResponseId);
                 }
 
-                if (!root.TryGetProperty("type", out var typeElement) || typeElement.ValueKind != JsonValueKind.String)
-                {
-                    await new ProviderStreamTelemetry(context).UnsupportedResponseAsync(
-                        "OpenAI",
-                        ["MissingEventType"],
-                        cancellationToken);
-                    continue;
-                }
-
-                var eventType = typeElement.GetString();
                 if (IsReasoningSummaryDeltaEvent(eventType) && TryExtractReasoningDelta(root, out var reasoningDelta))
                 {
                     partialTextCharacters += reasoningDelta.Length;
@@ -180,12 +172,7 @@ internal static class CodexResponsesStreamParser
 
                     case "response.failed":
                         if (chatGptPlan) throw ChatGptPlanTransport.Failure(response, root);
-                        throw CreateTerminalException(
-                            "openai-stream-failed",
-                            BuildTerminalMessage("OpenAI response failed.", root),
-                            partialTextCharacters,
-                            emittedToolCalls,
-                            failureKind: ClassifyFailure(root));
+                        throw ProviderFailure("openai-stream-failed", root);
 
                     case "response.incomplete":
                         if (!chatGptPlan && root.TryGetProperty("response", out var incompleteResponse)
@@ -199,32 +186,31 @@ internal static class CodexResponsesStreamParser
                                 Array.Empty<AIContent>(), ChatFinishReason.Length);
                             yield break;
                         }
-                        throw CreateTerminalException(
-                            "openai-stream-incomplete",
-                            BuildTerminalMessage("OpenAI response was incomplete.", root),
-                            partialTextCharacters,
-                            emittedToolCalls,
-                            failureKind: ClassifyFailure(root));
+                        throw ProviderFailure("openai-stream-incomplete", root);
 
                     case "error":
                         if (chatGptPlan) throw ChatGptPlanTransport.Failure(response, root);
-                        throw CreateTerminalException(
-                            "openai-stream-error",
-                            BuildTerminalMessage("OpenAI stream ended with an error event.", root),
-                            partialTextCharacters,
-                            emittedToolCalls,
-                            failureKind: ClassifyFailure(root));
+                        throw ProviderFailure("openai-stream-error", root);
                     default:
                         if (!IsKnownInformationalEvent(eventType))
                         {
                             await new ProviderStreamTelemetry(context).UnsupportedResponseAsync(
                                 "OpenAI",
-                                [eventType ?? "MissingEventType"],
+                                [eventType],
                                 cancellationToken);
                         }
                         break;
                 }
             }
+        }
+
+        AgentChatProviderException ProviderFailure(string code, JsonElement root)
+        {
+            var diagnostic = ProviderErrorDiagnosticExtractor.FromErrorFields(root);
+            var kind = AgentProviderFailureClassifier.ClassifyDiagnostic(diagnostic,
+                contextWindowExceeded: ProviderContextWindowFailureClassifier.IsOpenAi(diagnostic));
+            return CreateTerminalException(code, ProviderStreamFailureClassifier.RecoveryHint(kind),
+                partialTextCharacters, emittedToolCalls, kind, ProviderRetryMetadata.Read(response));
         }
     }
 
@@ -257,49 +243,21 @@ internal static class CodexResponsesStreamParser
         }
     }
 
-    private static string BuildTerminalMessage(string prefix, JsonElement root)
-    {
-        var detail = TryGetNestedString(root, "response", "error", "message")
-                     ?? TryGetNestedString(root, "response", "incomplete_details", "reason")
-                     ?? TryGetNestedString(root, "error", "message")
-                     ?? TryGetString(root, "message");
-        return string.IsNullOrWhiteSpace(detail) ? prefix : $"{prefix} {detail}";
-    }
-
     private static AgentChatProviderException CreateTerminalException(
         string errorCode,
         string message,
         int partialTextCharacters,
         int emittedToolCalls,
-        Exception? innerException = null,
-        AgentChatProviderFailureKind failureKind = AgentChatProviderFailureKind.Unknown)
+        AgentChatProviderFailureKind failureKind = AgentChatProviderFailureKind.Unknown,
+        long? retryAfterMilliseconds = null)
         => new(
             errorCode,
             $"### OpenAI stream did not complete\n\n{message}\n\nPartial output diagnostics: {partialTextCharacters} text characters and {emittedToolCalls} tool calls were emitted before termination.",
-            errorCode,
-            innerException)
+            errorCode)
         {
             FailureKind = failureKind,
+            RetryAfterMilliseconds = retryAfterMilliseconds,
         };
-
-    private static AgentChatProviderFailureKind ClassifyFailure(JsonElement root)
-    {
-        var diagnostic = string.Join(
-            ": ",
-            new[]
-            {
-                TryGetNestedString(root, "response", "error", "code"),
-                TryGetNestedString(root, "response", "error", "message"),
-                TryGetNestedString(root, "error", "code"),
-                TryGetNestedString(root, "error", "message"),
-                TryGetNestedString(root, "response", "incomplete_details", "reason"),
-                TryGetString(root, "code"),
-                TryGetString(root, "message"),
-            }.Where(value => !string.IsNullOrWhiteSpace(value)));
-        return ProviderContextWindowFailureClassifier.IsOpenAi(diagnostic)
-            ? AgentChatProviderFailureKind.ContextWindowExceeded
-            : AgentProviderFailureClassifier.Classify(diagnostic);
-    }
 
     private static bool IsReasoningSummaryDeltaEvent(string? eventType)
         => !string.IsNullOrWhiteSpace(eventType)
@@ -339,7 +297,7 @@ internal static class CodexResponsesStreamParser
     }
 
     private static long? GetInt64(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out var value) && value.TryGetInt64(out var parsed)
+        => element.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var parsed)
             ? parsed
             : null;
 
@@ -371,33 +329,27 @@ internal static class CodexResponsesStreamParser
 
     private static bool TryGetStringProperty(JsonElement element, string propertyName, out string value)
     {
-        value = string.Empty;
-        if (!element.TryGetProperty(propertyName, out var property) || property.ValueKind != JsonValueKind.String)
-        {
-            return false;
-        }
-
-        value = property.GetString() ?? string.Empty;
+        value = TryGetString(element, propertyName) ?? string.Empty;
         return !string.IsNullOrWhiteSpace(value);
     }
 
-    private static string? TryGetString(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.String
-            ? property.GetString()
-            : null;
+    internal static string? TryGetString(JsonElement element, string propertyName)
+    {
+        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(propertyName, out var property)
+            || property.ValueKind != JsonValueKind.String) return null;
+        // Decoding can still reject an unpaired surrogate after JSON parsing.
+        // Dropping a damaged delta would silently change the answer or a tool call.
+        try { return property.GetString(); }
+        catch (InvalidOperationException)
+        {
+            throw new AgentChatProviderException("Invalid OpenAI stream event.",
+                "OpenAI returned invalid Unicode in a stream event.", "openai-stream-malformed-event")
+            { FailureKind = AgentChatProviderFailureKind.InvalidRequest };
+        }
+    }
 
     private static string? TryGetNestedString(JsonElement element, params string[] path)
-    {
-        foreach (var segment in path)
-        {
-            if (!element.TryGetProperty(segment, out element) || element.ValueKind != JsonValueKind.Object && segment != path[^1])
-            {
-                return null;
-            }
-        }
-
-        return element.ValueKind == JsonValueKind.String ? element.GetString() : null;
-    }
+        => ProviderErrorDiagnosticExtractor.GetNestedString(element, path);
 
     private static string? TryGetResponseId(JsonElement root)
     {

@@ -70,7 +70,7 @@ internal sealed class AgentUserTurnAdmissionService(
             }
             else if (durability == AdmissionFailureDurability.Committed)
             {
-                TryCancelSupersededProcessRun(sessionId, userTurnId);
+                await TryCancelSupersededProcessRunAsync(sessionId, userTurnId).ConfigureAwait(false);
             }
             throw;
         }
@@ -141,7 +141,7 @@ internal sealed class AgentUserTurnAdmissionService(
             }
             else if (durability == AdmissionFailureDurability.Committed)
             {
-                TryCancelSupersededProcessRun(sessionId, userTurnId);
+                await TryCancelSupersededProcessRunAsync(sessionId, userTurnId).ConfigureAwait(false);
                 TryCompleteAdoption(transferService, adoption);
             }
             else
@@ -229,9 +229,10 @@ internal sealed class AgentUserTurnAdmissionService(
         var cleaners = admissionKind == AgentRunAdmissionKind.Rollback
             ? await _sessionService.SnapshotSessionDataCleanersAsync(cancellationToken).ConfigureAwait(false)
             : [];
-        AgentUserTurnAdmissionResult result;
-        using (await _transitionGate.EnterAsync(sessionId, cancellationToken).ConfigureAwait(false))
+        AgentUserTurnAdmissionResult? committed = null;
+        try
         {
+            using var gate = await _transitionGate.EnterAsync(sessionId, cancellationToken).ConfigureAwait(false);
             var session = _sessionService.GetSession(sessionId)
                 ?? throw new AgentUserTurnAdmissionException($"Session '{sessionId}' was deleted before admission.");
             if (_deletionFence.IsFenced(session))
@@ -246,16 +247,23 @@ internal sealed class AgentUserTurnAdmissionService(
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            result = _sessionService.AdmitUserTurn(request, cleaners);
-            if (!result.IsExisting)
+            return _sessionService.AdmitUserTurn(request, cleaners, admission => committed = admission);
+        }
+        finally
+        {
+            if (committed is not null)
             {
-                CancelSupersededProcessRun(sessionId, result.Run.Key);
-                _activeRunRegistry.CancelEndedChildren(result.EndedChildren);
+                // A process-local callback cannot undo a committed replacement
+                // or replace its original error. Rollback may already have
+                // removed the children's durable rows before the join ended.
+                var cancellations = new AgentActiveRunRegistry.CancellationBatch(_activeRunRegistry);
+                cancellations.Add(_activeRunRegistry.RemoveIfOlderThan(sessionId, committed.Run.Key.RunRevision));
+                cancellations.RetireChildren(committed.EndedChildren);
+                foreach (var deleted in committed.Rollback?.DeletedChildRuns ?? []) cancellations.Retire(deleted);
+                await cancellations.SignalAsync().ConfigureAwait(false);
+                await _sessionService.CompleteAdmissionCleanupAsync(committed).ConfigureAwait(false);
             }
         }
-
-        await _sessionService.CompleteAdmissionCleanupAsync(result).ConfigureAwait(false);
-        return result;
     }
 
     private void ValidateSessionBeforeAdoption(Guid sessionId)
@@ -268,33 +276,14 @@ internal sealed class AgentUserTurnAdmissionService(
         }
     }
 
-    private void CancelSupersededProcessRun(Guid sessionId, AgentDurableRunKey admittedRun)
-    {
-        var active = _activeRunRegistry.RemoveIfOlderThan(sessionId, admittedRun.RunRevision);
-        if (active is null)
-        {
-            return;
-        }
-
-        try
-        {
-            active.RequestCancellation();
-        }
-        catch
-        {
-            // Durable supersession is authoritative even if a process-local cancellation callback fails.
-        }
-    }
-
-    private void TryCancelSupersededProcessRun(Guid sessionId, Guid userTurnId)
+    private async Task TryCancelSupersededProcessRunAsync(Guid sessionId, Guid userTurnId)
     {
         try
         {
             var committedRun = _sessionService.Store.GetRunByUserTurnId(userTurnId);
-            if (committedRun?.Key.SessionId == sessionId)
-            {
-                CancelSupersededProcessRun(sessionId, committedRun.Key);
-            }
+            if (committedRun?.Key.SessionId == sessionId
+                && _activeRunRegistry.RemoveIfOlderThan(sessionId, committedRun.Key.RunRevision) is { } displaced)
+                await displaced.CancelDisplacedAsync().ConfigureAwait(false);
         }
         catch
         {

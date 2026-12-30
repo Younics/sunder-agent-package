@@ -25,7 +25,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
     private readonly HashSet<Guid> _dispatchingSessions = [];
     private readonly HashSet<Task> _activeTasks = [];
 
-    private CancellationTokenSource? _lifetime;
+    private AgentRuntimeWorkerCancellation? _lifetime;
     private Task? _worker;
     private bool _disposed;
 
@@ -55,11 +55,12 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         lock (_syncRoot)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_wakeSignal.IsDraining) throw new InvalidOperationException("The run dispatcher is stopping.");
             if (_worker is not null)
             {
                 return Task.CompletedTask;
             }
-            _lifetime = new CancellationTokenSource();
+            _lifetime = new();
             var lifetimeToken = _lifetime.Token;
             _worker = AgentServiceOwnedTask.Run(() => RunAsync(lifetimeToken));
         }
@@ -67,46 +68,19 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        Task? worker;
-        CancellationTokenSource? lifetime;
         lock (_syncRoot)
-        {
-            worker = _worker;
-            lifetime = _lifetime;
-            if (worker is null || lifetime is null)
-            {
-                return;
-            }
-            _worker = null;
-            _lifetime = null;
-        }
+            return _wakeSignal.StopAsync(ref _lifetime, ref _worker, cancellationToken, DrainRunsAsync);
 
-        await lifetime.CancelAsync().ConfigureAwait(false);
-        Signal();
-        try
+        Task DrainRunsAsync()
         {
-            await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
-            Task[] active;
             lock (_syncRoot)
-            {
-                active = _activeTasks.ToArray();
-            }
-            await Task.WhenAll(active).WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested
-                                                  && !cancellationToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            lifetime.Dispose();
+                return Task.WhenAll(_activeTasks.ToArray());
         }
     }
 
-    internal Task SignalStopAsync()
-        => AgentRuntimeWorkerCancellation.SignalAsync(Volatile.Read(ref _lifetime));
+    internal void SignalStop() => _ = Volatile.Read(ref _lifetime)?.CancelAsync();
 
     internal void Signal() => _wakeSignal.Wake();
 
@@ -169,21 +143,21 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        bool release;
         lock (_syncRoot)
         {
-            if (_disposed)
-            {
-                return;
-            }
+            release = !_disposed;
             _disposed = true;
         }
-        _wakeSignal.Dispose();
-        _concurrency.Dispose();
+        try { await StopAsync().ConfigureAwait(false); }
+        finally
+        {
+            if (release)
+            {
+                _wakeSignal.Dispose();
+                _concurrency.Dispose();
+            }
+        }
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -310,7 +284,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         {
             return FailPreparingRun(run, ex.Message);
         }
-        using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var runCancellation = new CancellationTokenSource();
         var runHandle = new AgentActiveRunHandle(
             run.Key.RunId,
             run.Key.RunRevision,
@@ -336,18 +310,12 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         {
             return await WaitForCurrentDispatchAsync(run, cancellationToken).ConfigureAwait(false);
         }
-        try
-        {
-            activation.DisplacedRun?.RequestCancellation();
-        }
-        catch
-        {
-            // The durable run ordering remains authoritative.
-        }
-
         CancellationTokenRegistration providerRetirementRegistration = default;
         try
         {
+            using var caller = runHandle.Cancellation.Link(cancellationToken);
+            if (activation.DisplacedRun is { } displaced)
+                await displaced.CancelDisplacedAsync().ConfigureAwait(false);
             var preparation = await _preparationService.PrepareAsync(
                 session,
                 run,
@@ -368,9 +336,7 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
             }
 
             var plan = ((AgentRunPrepared)preparation).Plan;
-            providerRetirementRegistration = plan.ProviderSelection.RetirementToken.Register(
-                static state => ((CancellationTokenSource)state!).Cancel(),
-                runCancellation);
+            providerRetirementRegistration = runHandle.Cancellation.Link(plan.ProviderSelection.RetirementToken);
             var start = await _startService.StartAdmittedAsync(
                 plan,
                 userTurn,
@@ -414,13 +380,8 @@ internal sealed class AgentRunDispatcher : IAsyncDisposable
         finally
         {
             providerRetirementRegistration.Dispose();
-            // Release the active handle and signal its completion together. A
-            // continuation may immediately activate the same run and revision.
-            _activeRunRegistry.Complete(run.Key.SessionId, run.Key.RunId, run.Key.RunRevision);
-            if (_sessionService.GetRun(run.Key.RunId)?.Status == AgentDurableRunStatus.WaitingForApproval)
-            {
-                _sessionService.PublishCommittedSessionChanged(run.Key.SessionId);
-            }
+            await _sessionService.CompleteActiveRunAsync(_activeRunRegistry, run.Key.SessionId, runHandle)
+                .ConfigureAwait(false);
         }
     }
 

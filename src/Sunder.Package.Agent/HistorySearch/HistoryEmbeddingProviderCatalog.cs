@@ -4,7 +4,6 @@ using System.Text;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.HistorySearch;
 
@@ -112,9 +111,7 @@ internal sealed class HistoryEmbeddingProviderCatalog(
         {
             snapshot = await embeddingProviders.ListAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (SunderRpcException exception) when (
-            !cancellationToken.IsCancellationRequested
-            && exception.Error.Kind == SunderRpcErrorKind.Unavailable)
+        catch (SunderRpcException exception) when (AgentProviderAvailability.IsCatalogUnavailable(exception, cancellationToken))
         {
             return [];
         }
@@ -133,9 +130,7 @@ internal sealed class HistoryEmbeddingProviderCatalog(
             {
                 descriptor = await provider.Service.DescribeAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (SunderRpcException exception) when (
-                !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 continue;
             }

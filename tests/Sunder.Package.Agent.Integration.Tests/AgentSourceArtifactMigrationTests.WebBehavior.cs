@@ -187,8 +187,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var searching = Execute("web_search", new { query = "stop" });
             await Task.WhenAll(stopFetch.Started.Task, stopSearch.Started.Task).WaitAsync(TimeSpan.FromSeconds(5));
             var shutdown = backend.DisposeAsync().AsTask();
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => fetching)).Error.Kind);
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => searching)).Error.Kind);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => fetching)).IsHandlerFailure);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => searching)).IsHandlerFailure);
             await shutdown.WaitAsync(TimeSpan.FromSeconds(5)); await backend.DisposeAsync();
             Assert.Equal(backend.FetchClients, backend.DisposedFetchClients); Assert.Equal(1, backend.DisposedSearchClients);
 
@@ -233,7 +233,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.False(shutdown.IsCompleted, "Generated composition must drain the in-flight source call before disposing its dependencies.");
         }
         finally { secrets.Release.TrySetResult(); }
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => pending)).Error.Kind);
+        Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => pending)).IsHandlerFailure);
         await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
         await stop(reason, CancellationToken.None);
     }

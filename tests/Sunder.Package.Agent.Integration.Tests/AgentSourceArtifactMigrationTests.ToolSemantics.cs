@@ -1,11 +1,22 @@
 using System.IO.Compression;
 using System.Reflection;
+using Sunder.Sdk.Rpc;
 using Xunit;
 
 namespace Sunder.Package.Agent.Tests;
 
 public sealed partial class AgentSourceArtifactMigrationTests
 {
+    // The enclosing tool call gets its own handler failure and dispatch evidence,
+    // including when the selected execution target threw before doing any work.
+    private static void AssertUnsafeHandlerFailure(SunderRpcException failure)
+    {
+        Assert.True(failure.IsHandlerFailure, failure.Error.Code);
+        Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, failure.Error.DispatchState);
+        Assert.Equal(SunderRpcRetrySafety.Unsafe, failure.Error.RetrySafety);
+        Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(failure));
+    }
+
     internal static void AssertExecutionToolSemanticOwnership(Assembly worker)
     {
         Assert.DoesNotContain(worker.GetReferencedAssemblies(), reference => reference.Name is "Sunder.Package.Agent.Protocol" or "Sunder.Agent.Execution.Common");

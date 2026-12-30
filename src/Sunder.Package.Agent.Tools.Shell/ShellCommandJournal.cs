@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Abstractions;
@@ -10,10 +11,27 @@ namespace Sunder.Package.Agent.Tools.Shell;
 internal sealed record ShellCommandRecord(
     ShellCommandListItem Item, Guid RunId, long Revision, string RequestHash, DateTimeOffset CreatedAt,
     Guid? TicketId = null, string? BindingId = null, string? TargetPackage = null, string? TargetProvider = null,
-    string? TargetVersion = null, Guid? TargetActivation = null, long TargetEpoch = 0, long TargetGeneration = 0,
+    string? TargetVersion = null, Guid? TargetActivation = null,
+    [property: JsonRequired] long TargetEpoch = 0, [property: JsonRequired] long TargetGeneration = 0,
     string Output = "", long NextOffset = 0, bool WasTruncated = false, bool HasCommandFile = false)
 {
     internal bool IsFinal => Item.State is "completed" or "failed" or "canceled" or "timed-out" or "unavailable";
+
+    internal bool IsValid(Guid id)
+    {
+        if (Item is null || id == Guid.Empty || Item.CommandId != id || Item.SessionId == Guid.Empty || string.IsNullOrWhiteSpace(Item.WorkspaceId)
+            || Item.Command is null || RunId == Guid.Empty || Revision <= 0 || RequestHash is not { Length: 64 }
+            || !RequestHash.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
+            || (Item.State is "completed" or "timed-out") != (Item.ExitCode is not null)
+            || Output is null || NextOffset < 0 || !IsFinal && Item.State is not ("starting" or "running" or "unconfirmed"))
+            return false;
+        // Legacy foreground executions have no ticket or live issuer.
+        return TicketId is { } ticket
+            ? ticket != Guid.Empty && !string.IsNullOrWhiteSpace(BindingId)
+                && ShellCommandRecords.IsValidIssuer(TargetPackage, TargetVersion, TargetProvider, TargetActivation, TargetEpoch, TargetGeneration)
+            : BindingId is null && TargetPackage is null && TargetProvider is null && TargetVersion is null
+                && TargetActivation is null && TargetEpoch == 0 && TargetGeneration == 0;
+    }
 }
 
 internal sealed class ShellCommandJournal(IPackageContext package)
@@ -23,6 +41,7 @@ internal sealed class ShellCommandJournal(IPackageContext package)
     private const int PendingLimit = 32;
     private const int InlineCommandLimit = 512;
     internal const int OutputLimit = 51_200;
+    private readonly ShellCommandRecords _records = new(package);
     private string CommandDirectory => package.Storage.RoleLocalWorkspace.GetLocalPath("shell-commands");
 
     internal static ShellCommandRecord Create(AgentToolExecutionContext context, string arguments, string command)
@@ -43,11 +62,19 @@ internal sealed class ShellCommandJournal(IPackageContext package)
     {
         var json = await package.Storage.State.GetValueAsync(Key(commandId), token).ConfigureAwait(false);
         if (json is null) return null;
-        return JsonSerializer.Deserialize<ShellCommandRecord>(json) is { } row && row.Item.CommandId == commandId
-            ? row : throw new InvalidDataException("Stored shell command identity is invalid.");
+        try
+        {
+            return JsonSerializer.Deserialize<ShellCommandRecord>(json, ShellCommandRecords.ReadOptions) is { } row && row.IsValid(commandId)
+                ? row : throw new InvalidDataException("Stored shell command identity is invalid.");
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            await _records.ReportDamageAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
-    internal async Task<(ShellCommandRecord Record, bool Added)> AdmitAsync(ShellCommandRecord request, CancellationToken token)
+    internal async Task<(ShellCommandRecord? Record, bool Added)> AdmitAsync(ShellCommandRecord request, CancellationToken token)
     {
         using var gate = await EnterAsync(token).ConfigureAwait(false);
         if (await FindAsync(request.Item.CommandId, token).ConfigureAwait(false) is { } existing)
@@ -56,13 +83,13 @@ internal sealed class ShellCommandJournal(IPackageContext package)
                 throw new InvalidOperationException("This shell call ID already has different arguments or workspace ownership.");
             return (existing, false);
         }
-        var rows = await RowsAsync(token).ConfigureAwait(false);
-        if (rows.Count(row => !row.IsFinal) >= PendingLimit)
-            throw new InvalidOperationException("There are too many commands without a confirmed outcome.");
-        var expired = rows.Where(row => row.IsFinal).OrderByDescending(row => row.CreatedAt).Skip(FinishedLimit - 1).ToArray();
+        var snapshot = await ReadAsync(token).ConfigureAwait(false);
+        if (snapshot.IsFull) return (null, false);
+        var expired = snapshot.Rows.Where(row => row.IsFinal).OrderByDescending(row => row.CreatedAt).Skip(FinishedLimit - 1).ToArray();
         foreach (var old in expired)
             await package.Storage.State.DeleteValueAsync(Key(old.Item.CommandId), token).ConfigureAwait(false);
-        PruneCommandFiles(rows.Except(expired).Where(row => row.HasCommandFile).Select(row => row.Item.CommandId).ToHashSet());
+        var retained = snapshot.Rows.Except(expired).Where(row => row.HasCommandFile).Select(row => row.Item.CommandId);
+        PruneCommandFiles(retained.Concat(snapshot.Damaged).ToHashSet());
         if (request.Item.Command.Length > InlineCommandLimit)
         {
             // Commit the text before publishing the row. Large commands must
@@ -118,16 +145,36 @@ internal sealed class ShellCommandJournal(IPackageContext package)
         return next;
     }
 
-    internal async Task<List<ShellCommandRecord>> RowsAsync(CancellationToken token)
+    internal sealed class Snapshot
+    {
+        internal List<ShellCommandRecord> Rows { get; } = [];
+        internal HashSet<Guid> Damaged { get; } = [];
+        internal bool IsFull => Damaged.Count + Rows.Count(row => !row.IsFinal) >= PendingLimit;
+    }
+
+    internal async Task<Snapshot> ReadAsync(CancellationToken token)
     {
         var keys = await package.Storage.State.ListKeysAsync(Prefix, token).ConfigureAwait(false);
-        var rows = new List<ShellCommandRecord>();
+        var snapshot = new Snapshot();
         foreach (var key in keys)
         {
-            if (!Guid.TryParseExact(key[Prefix.Length..], "N", out var id)) throw new InvalidDataException("Invalid shell command key.");
-            if (await FindAsync(id, token).ConfigureAwait(false) is { } row) rows.Add(row);
+            if (!Guid.TryParseExact(key.AsSpan(Prefix.Length), "N", out var id) || key != Key(id))
+            {
+                await _records.ReportDamageAsync().ConfigureAwait(false);
+                continue;
+            }
+            try
+            {
+                if (await FindAsync(id, token).ConfigureAwait(false) is { } row) snapshot.Rows.Add(row);
+            }
+            catch (Exception error) when (error is JsonException or InvalidDataException)
+            {
+                // Only enumeration may skip a bad record. Lookup by call ID
+                // stays strict, and pruning must preserve its command file.
+                snapshot.Damaged.Add(id);
+            }
         }
-        return rows;
+        return snapshot;
     }
 
     // The host atomically commits each row. The stable worker-local file lock

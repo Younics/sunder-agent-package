@@ -3,6 +3,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Sunder.Package.Format;
 using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
@@ -114,7 +115,8 @@ internal static class BuilderDotnetMetadata
                 // Replace only syntax names in the three owned generated namespaces, never CLR namespaces or strings.
                 foreach (var area in new[] { "Services", "Models", "Internal" })
                 {
-                    var before = GeneratedNamespace(expected.PackageId, area); var after = GeneratedNamespace(id, area);
+                    var before = SunderPackageNames.GeneratedNamespace(expected.PackageId, area);
+                    var after = SunderPackageNames.GeneratedNamespace(id, area);
                     foreach (var node in file.Tree.DescendantNodes().OfType<NameSyntax>().Where(node => node.ToString() == before || node.ToString() == "global::" + before))
                         edits.Add(new(node.SpanStart, node.Span.Length, node.ToString().StartsWith("global::", StringComparison.Ordinal) ? "global::" + after : after));
                 }
@@ -154,11 +156,6 @@ internal static class BuilderDotnetMetadata
     }
     private static string? NamedLiteral(AttributeSyntax attribute, string key) => attribute.ArgumentList?.Arguments.SingleOrDefault(argument => argument.NameEquals?.Name.Identifier.ValueText == key)?.Expression is LiteralExpressionSyntax literal
         && literal.IsKind(SyntaxKind.StringLiteralExpression) ? literal.Token.ValueText : null;
-    internal static string GeneratedNamespace(string id, string area)
-    {
-        var stem = string.Join("_", id.Split('.').Select(segment => char.ToUpperInvariant(segment[0]) + segment[1..]));
-        return "Sunder.Generated.Packages." + (char.IsDigit(stem[0]) ? "_" : "") + stem + "_" + area;
-    }
     internal static XDocument ReadXml(string text)
     {
         using var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4 * 1024 * 1024 });

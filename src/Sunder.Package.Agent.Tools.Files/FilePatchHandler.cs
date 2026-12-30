@@ -2,6 +2,7 @@ using Sunder.Agent.Execution.Common;
 using System.Text;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
+using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Tools.Files;
@@ -12,6 +13,7 @@ internal static class FilePatchHandler
         FileExecutionTarget target,
         AgentExecutionTargetContext context,
         AgentToolRequest request,
+        IPackageEventLogger events,
         CancellationToken cancellationToken)
     {
         if (!FileToolArguments.TryParsePatch(request.ArgumentsJson, out var args, out var error))
@@ -26,7 +28,7 @@ internal static class FilePatchHandler
             operations = FilePatchParser.Parse(args.PatchText);
             plan = await FilePatchPlanner.PreflightAsync(target, context, operations, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !AgentServiceExceptionPolicy.IsFatal(ex))
         {
             return FileToolResult.Error(request.ToolId, $"Patch preflight failed. No files were changed. {ex.Message}", "patch-preflight-failed");
         }
@@ -41,7 +43,7 @@ internal static class FilePatchHandler
         }
         finally
         {
-            await ReleasePostMutationAuthorityAsync(target, plan).ConfigureAwait(false);
+            await ReleasePostMutationAuthorityAsync(target, plan, events).ConfigureAwait(false);
         }
     }
 
@@ -442,7 +444,8 @@ internal static class FilePatchHandler
 
     private static async ValueTask ReleasePostMutationAuthorityAsync(
         FileExecutionTarget target,
-        FilePatchPlan plan)
+        FilePatchPlan plan,
+        IPackageEventLogger events)
     {
         if (!FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.ResourceAuthority))
         {
@@ -456,25 +459,7 @@ internal static class FilePatchHandler
             .Where(static capability => !string.IsNullOrWhiteSpace(capability))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        if (capabilities.Length > 0)
-        {
-            if (target.Reference.RetirementToken.IsCancellationRequested)
-            {
-                return;
-            }
-            try
-            {
-                await target.Service.ReleaseResourceAuthorityAsync(capabilities, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (SunderRpcException exception) when (exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-            {
-                // Retired authority is revoked; retain the original patch failure and its dispatch metadata.
-            }
-            catch (OperationCanceledException) when (target.Reference.RetirementToken.IsCancellationRequested)
-            {
-                // The exact activation's authority is already revoked.
-            }
-        }
+        await AgentResourceAuthority.ReleaseAsync(target.Reference, capabilities, events).ConfigureAwait(false);
     }
 
     private static async Task<string?> ReadCurrentContentAsync(

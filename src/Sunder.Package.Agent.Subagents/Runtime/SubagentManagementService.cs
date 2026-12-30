@@ -1,7 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using IChatProviderService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Chat_Provider.IChatProviderService;
-using IRuntimeCatalogService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Runtime_Catalog.IRuntimeCatalogService;
 using Sunder.Package.Agent.Subagents.Services;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Sdk.Rpc;
@@ -175,7 +173,7 @@ internal sealed partial class SubagentManagementService(SubagentService service,
             await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
             return result;
         }
-        catch (Exception error) when (SubagentCatalogSelection.IsUnavailable(error, provider.RetirementToken, token))
+        catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, provider.RetirementToken, token))
         { throw new SubagentOwnerOperationException("The Agent runtime catalog became unavailable.", error); }
     }
     private ValueTask<SunderContent> Mutate(Func<Models.SubagentRecord?> mutate, CancellationToken token)

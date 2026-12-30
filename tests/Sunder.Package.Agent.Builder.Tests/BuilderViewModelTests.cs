@@ -1410,7 +1410,7 @@ internal sealed class BuilderUiFixture : IAsyncDisposable
     {
         var folder = Path.Combine(Path.GetTempPath(), "builder-ui-tests", name);
         return new() { Kind = kind, ProjectFolder = folder, EntryPoint = Path.Combine(folder, kind == BuilderProjectKind.Dotnet ? "Package.csproj" : "package.json"),
-            PackageId = "local." + name, DisplayName = name, SourceRevision = "initial", CanEditDisplayName = true, CanEditPackageId = true };
+            PackageId = "local." + name.Replace('-', '.'), DisplayName = name, SourceRevision = "initial", CanEditDisplayName = true, CanEditPackageId = true };
     }
     public static BuilderProjectRecord Record(BuilderProjectInspection project) => new(Guid.NewGuid().ToString("N"), project.DisplayName,
         project.PackageId, project.ProjectFolder, project.EntryPoint, project.Kind, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);

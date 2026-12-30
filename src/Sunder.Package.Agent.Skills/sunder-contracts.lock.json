@@ -275,7 +275,17 @@
       ],
       "consumerRoles": [
         "runtime"
-      ]
+      ],
+      "selectedContracts": {
+        "younics.ai.agent.execution.target": [
+          "discover",
+          "invoke"
+        ],
+        "younics.ai.agent.runtime.catalog": [
+          "discover",
+          "invoke"
+        ]
+      }
     }
   },
   "providerImports": {

@@ -163,7 +163,7 @@ public sealed class ExtensionOwnerRpcTests
     }
 
     [Fact]
-    public async Task SubagentsOwnerRpc_OtherContentRegistrationFailuresStillProviderFault()
+    public async Task SubagentsOwnerRpc_OtherContentRegistrationFailuresEndOnlyTheStream()
     {
         const string canary = "subagents-content-registration-secret-canary";
         using var boundary = new SubagentOwnerBoundary();
@@ -174,8 +174,10 @@ public sealed class ExtensionOwnerRpcTests
         var exception = await Assert.ThrowsAsync<SunderRpcException>(async () =>
             _ = await subscription.MoveNextAsync());
 
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, exception.Error.Kind);
-        Assert.Equal("rpc.provider.handler-fault", exception.Error.Code);
+        Assert.True(exception.IsHandlerFailure);
+        Assert.Equal(SunderRpcDispatchState.PossiblyDispatched, exception.Error.DispatchState);
+        Assert.Equal(SunderRpcRetrySafety.Unsafe, exception.Error.RetrySafety);
+        Assert.False(SunderRpcException.HasTrustedNoDispatchEvidence(exception));
         Assert.DoesNotContain(canary, exception.Error.Message, StringComparison.Ordinal);
         Assert.Empty((await ReadSubagentProjectionAsync(boundary.Client.ManagementAsync())).Subagents ?? []);
     }

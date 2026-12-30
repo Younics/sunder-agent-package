@@ -1,27 +1,41 @@
-using System.Reflection;
 using System.Text.Json;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Tests;
 
 internal sealed partial class RegressionTestRpcState
 {
-    private static readonly Func<SunderRpcException, bool> IsHostAuthenticated = typeof(SunderRpcException)
-        .GetProperty("IsHostAuthenticated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetMethod!
-        .CreateDelegate<Func<SunderRpcException, bool>>();
-    private static readonly Func<SunderRpcInvocationContext, bool> RequiredReferenceRetired = typeof(SunderRpcInvocationContext)
-        .GetProperty("RequiredReferenceRetired", BindingFlags.Instance | BindingFlags.NonPublic)!.GetMethod!
-        .CreateDelegate<Func<SunderRpcInvocationContext, bool>>();
+    private void FaultProvider(Entry entry, string code)
+    {
+        lock (_gate)
+        {
+            if (!entry.Active) return;
+            entry.Active = false;
+            entry.Retirement.Cancel();
+            var snapshot = entry.Snapshot with
+            {
+                CatalogRevision = ++_revision,
+                State = SunderRpcProviderState.Faulted,
+                FaultCode = code,
+            };
+            Publish(new SunderRpcCatalogEvent(_revision, ++_sequence, SunderRpcCatalogEventKind.Faulted, snapshot));
+            if (entry.ActiveCalls == 0) entry.Drained.TrySetResult();
+        }
+    }
 
     private void ValidateProviderOutput(Entry entry, string serviceId, string methodId, JsonElement payload)
     {
         try { ValidatePayload(entry, serviceId, methodId, payload, output: true); }
-        catch (Exception exception)
+        catch (SunderRpcException exception)
         {
             Volatile.Write(ref _lastInvocationFailure, exception);
-            var projected = ProjectProviderFailure(entry, serviceId, methodId, exception);
-            if (ReferenceEquals(projected, exception)) throw;
-            throw projected;
+            if (!_workerStyleProviderBoundary) throw;
+            // A malformed success frame is an actual protocol violation.
+            const string code = "rpc.provider.invalid-output";
+            FaultProvider(entry, code);
+            throw TestRpcInvocation.Dispatched(entry.Descriptor.FindService(serviceId)!.FindMethod(methodId)!,
+                new(SunderRpcErrorKind.ProviderFaulted, code, "The provider returned output that violates its contract."));
         }
     }
 
@@ -30,36 +44,10 @@ internal sealed partial class RegressionTestRpcState
         string serviceId,
         string methodId,
         Exception exception,
-        SunderRpcInvocationContext? context = null)
-    {
-        if (!_workerStyleProviderBoundary
-            || exception is SunderRpcException
-            {
-                Error.Kind: SunderRpcErrorKind.Domain,
-            } rpcException
-            && !IsHostAuthenticated(rpcException)
-            && entry.Descriptor.FindService(serviceId)?.FindMethod(methodId)?.Errors.Contains(
-                rpcException.Error.Code,
-                StringComparer.Ordinal) == true)
-        {
-            return exception;
-        }
-
-        // Match the negotiated Worker outcome only for this invocation. A
-        // provider throwing its own cancellation still crosses the fault boundary.
-        if (exception is OperationCanceledException && context is not null && RequiredReferenceRetired(context))
-        {
-            return new SunderRpcException(new SunderRpcError(
-                SunderRpcErrorKind.Unavailable, "rpc.provider.unavailable",
-                "The provider could not complete the RPC operation because a required service is unavailable.",
-                SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
-        }
-
-        return new SunderRpcException(new SunderRpcError(
-            SunderRpcErrorKind.ProviderFaulted,
-            "rpc.provider.handler-fault",
-            "The process provider handler failed."));
-    }
+        SunderRpcInvocationContext context)
+        => _workerStyleProviderBoundary
+            ? TestRpcInvocation.ProjectFailure(entry.Descriptor.FindService(serviceId)!.FindMethod(methodId)!, context, exception)
+            : exception;
 
     private static void ValidatePayload(
         Entry entry,

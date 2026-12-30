@@ -62,6 +62,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
             var (run, loop) = Start("Steer a shell command", cancel, callerOwned: false);
             var prefix = $"run.shell-command.v1.{run.SessionId:N}.";
+            var damaged = prefix + Guid.Empty.ToString("N");
             var initialStarts = Starts;
             var gate = target.BlockCommandStart = new FilesCallGate();
             target.LoseCommandStartReply = true;
@@ -90,12 +91,16 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 _active.Complete(run.SessionId, run.RunId, run.RunRevision);
 
                 await VerifyStopAcrossCatalogGapAsync(owner, state, run.SessionId, prefix, commandId);
+                var key = prefix + commandId.ToString("N");
+                var saved = JsonSerializer.Deserialize<AgentRunShellCommands.Ownership>((await owner.Storage.State.GetValueAsync(key, token))!)!;
                 target.UnretainedCommand = uncertainTicket;
                 var reopened = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(state, owner.PackageId));
                 await using var lifetime = reopened.Lifetime;
                 // Recovery must honor the saved Stop without a second user request.
                 var before = target.Calls.Count;
-                Assert.True(await reopened.Services.GetRequiredService<AgentRunShellCommands>().ReconcileAsync(token));
+                await owner.Storage.State.SetValueAsync(damaged, "{", token);
+                var commands = reopened.Services.GetRequiredService<AgentRunShellCommands>();
+                Assert.True(await commands.ReconcileAsync(token));
                 var stopsSent = target.Calls.Skip(before).Where(call => call.Method == "cancel-command")
                     .Select(call => call.Request.GetProperty("ticketId").GetGuid()).ToArray();
                 Assert.Equal(3, stopsSent.Length);
@@ -108,6 +113,32 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 Assert.Equal("Final status unavailable", CommandDetail(run.SessionId, uncertain.Id).ResultSummary);
                 Assert.Equal("Shell command canceled", CommandDetail(run.SessionId, queued.Id).ResultSummary);
                 await VerifyUnavailableCommandAsync(state, uncertain.Id, uncertainTicket);
+                // Retain the damaged entry for diagnosis without waking every
+                // five seconds once the three real tickets have been settled.
+                Assert.False(await commands.ReconcileAsync(token));
+                Assert.Equal("{", await owner.Storage.State.GetValueAsync(damaged, token));
+                await owner.Storage.State.DeleteValueAsync(damaged, token);
+                // A structurally readable record with an impossible or missing
+                // issuer is damage, distinct from an absent but valid issuer.
+                var settled = target.Calls.Count;
+                foreach (var invalid in new[]
+                {
+                    saved.Command with { ActivationId = Guid.Empty },
+                    saved.Command with { ActivationEpoch = -1 },
+                    saved.Command with { SessionGeneration = long.MaxValue },
+                })
+                {
+                    var json = JsonSerializer.Serialize(saved with { Command = invalid });
+                    await owner.Storage.State.SetValueAsync(key, json, token);
+                    Assert.False(await commands.ReconcileAsync(token));
+                    Assert.Equal(json, await owner.Storage.State.GetValueAsync(key, token));
+                }
+                var incomplete = JsonSerializer.Serialize(new { saved.Command, saved.ToolId });
+                await owner.Storage.State.SetValueAsync(key, incomplete, token);
+                Assert.False(await commands.ReconcileAsync(token));
+                Assert.Equal(incomplete, await owner.Storage.State.GetValueAsync(key, token));
+                Assert.Equal(settled, target.Calls.Count);
+                await owner.Storage.State.DeleteValueAsync(key, token);
                 Assert.Empty(await owner.Storage.State.ListKeysAsync(prefix, token));
                 var stops = reopened.Services.GetRequiredService<AgentRunStopCoordinator>();
                 Assert.Equal(AgentRunStatus.Completed, (await stops.StopAsync(run.SessionId))!.Status);
@@ -120,6 +151,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 target.BlockCommandStart = null;
                 target.LoseCommandStartReply = false;
                 target.UnretainedCommand = null;
+                await owner.Storage.State.DeleteValueAsync(damaged, CancellationToken.None);
                 await StopAsync(run);
             }
         }
@@ -290,9 +322,21 @@ public sealed partial class AgentSourceArtifactMigrationTests
             using var gap = new RegressionTestRpcState(workerStyleProviderBoundary: true);
             var worker = CreateGeneratedWorker(typeof(AgentSessionService).Assembly, owner, new RegressionTestRpcClient(gap, owner.PackageId));
             await using var workerLifetime = worker.Lifetime;
-            var stopped = await worker.Services.GetRequiredService<AgentRunStopCoordinator>().StopAsync(sessionId);
-            Assert.Equal(AgentRunStatus.Completed, stopped!.Status);
-            Assert.Equal(3, (await owner.Storage.State.ListKeysAsync(prefix, token)).Count);
+            var stops = worker.Services.GetRequiredService<AgentRunStopCoordinator>();
+            // An unreadable row sorts before the three valid tickets. Their
+            // durable stop must still survive the catalog gap and a restart.
+            var damaged = prefix + Guid.Empty.ToString("N");
+            await owner.Storage.State.SetValueAsync(damaged, "{", token);
+            await Assert.ThrowsAnyAsync<JsonException>(() => stops.StopAsync(sessionId));
+            await owner.Storage.State.DeleteValueAsync(damaged, token);
+            var keys = await owner.Storage.State.ListKeysAsync(prefix, token);
+            Assert.Equal(3, keys.Count);
+            foreach (var key in keys)
+            {
+                var json = await owner.Storage.State.GetValueAsync(key, token);
+                Assert.True(JsonSerializer.Deserialize<AgentRunShellCommands.Ownership>(json!)!.IsStopping);
+            }
+            Assert.Equal(AgentRunStatus.Completed, _sessions.GetLatestCheckpoint(sessionId)!.Status);
             var issuer = Assert.Single(state.Discover("younics.ai.agent.execution.commands").Providers);
             var replacement = new FilesTargetProbe(target);
             gap.Add(issuer.PackageId, CurrentPublicRpcDescriptors.Get(issuer.ContractId), replacement, replacement,

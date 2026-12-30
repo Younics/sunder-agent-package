@@ -109,7 +109,7 @@ public sealed class MemoryInspectorSourceMigrationTests
 
         state.FailNextResponseContentRegistration(new IOException("private memory content failure"));
         var contentFault = await Assert.ThrowsAsync<SunderRpcException>(() => ReadAsync(service.MemoriesAsync(sessionId, null, false)).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, contentFault.Error.Kind);
+        Assert.True(contentFault.IsHandlerFailure);
         Assert.DoesNotContain("private memory content failure", contentFault.Message, StringComparison.Ordinal);
         var large = "00000:" + new string('m', 4_090);
         var largeMemory = store.UpsertMemory(new(sessionId, "preference", large, large, "Evidence", Guid.NewGuid(), false, 0.8f, 0.9f));

@@ -97,13 +97,14 @@ internal static class CurrentPackagePolicyAssertions
             Assert.Equal(package.PackageId == "younics.sunder.package.maker" ? "optional" : "required", Text(dependency, "presence"));
         }
         var apiImports = Items(manifest, "packageApiImports");
-        if (package.PackageApi)
+        if (package.SelectedContracts.Count != 0)
         {
             var api = Assert.Single(apiImports);
             Assert.Equal(CurrentContractInventory.AgentId, Text(api, "packageId"));
+            Assert.Equal("contracts", Text(api, "selection"));
             Assert.Equal(package.PackageId == "younics.sunder.package.maker" ? "optional" : "required", Text(api, "presence"));
             foreach (var field in new[] { "bundleRefs", "useRefs" })
-                Assert.Equal(publicIds.Order(StringComparer.Ordinal), api.GetProperty(field).EnumerateArray().Select(value => Text(value, "contractId")).Order(StringComparer.Ordinal));
+                Assert.Equal(package.SelectedContracts.Keys.Order(StringComparer.Ordinal), api.GetProperty(field).EnumerateArray().Select(value => Text(value, "contractId")));
             Assert.All(api.GetProperty("useRefs").EnumerateArray(), value => Assert.Equal("runtime", Text(value, "role")));
         }
         else Assert.Empty(apiImports);
@@ -134,6 +135,8 @@ internal static class CurrentPackagePolicyAssertions
         Assert.All(targets, target =>
         {
             var role = Text(target, "role");
+            Assert.Equal(package.SelectedContracts.Count != 0 && role == "runtime",
+                target.GetProperty("requiredHostCapabilities").EnumerateArray().Any(value => value.GetString() == "package-api.selection.v1"));
             Assert.Equal(System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, Text(target, "rid"));
             Assert.Equal(role == "app" ? "avalonia" : "worker", Text(target, "kind"));
             if (role == "runtime")

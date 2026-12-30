@@ -13,11 +13,8 @@ internal static class GeminiExceptionMapper
             "missing-api-key");
 
     public static AgentChatProviderException ClientInitialization(Exception exception)
-        => new(
-            exception.Message,
-            $"### Gemini client setup failed\n\n{exception.Message}",
-            "gemini-client-init",
-            exception);
+        => ProviderStreamFailureClassifier.RequestFailure("Gemini", "gemini-client-init",
+            AgentChatProviderFailureKind.InvalidRequest, exception);
 
     public static AgentChatProviderException Request(Exception exception, long? retryAfterMilliseconds = null)
     {
@@ -26,19 +23,11 @@ internal static class GeminiExceptionMapper
             return AgentProviderFailureClassifier.Normalize(providerException, retryAfterMilliseconds);
         }
 
-        return new AgentChatProviderException(
-            exception.Message,
-            $"### Gemini request failed\n\n{exception.Message}",
-            "gemini-http-error",
-            exception)
-        {
-            FailureKind = ProviderContextWindowFailureClassifier.IsGemini(exception)
-                ? AgentChatProviderFailureKind.ContextWindowExceeded
-                : AgentProviderFailureClassifier.Classify(ProviderErrorDiagnosticExtractor.Extract(exception.Message),
-                    exception is Google.GenAI.ApiException api ? api.StatusCode : null),
-            StatusCode = exception is Google.GenAI.ApiException http ? http.StatusCode : null,
-            RetryAfterMilliseconds = retryAfterMilliseconds,
-        };
+        int? status = exception is Google.GenAI.ApiException api ? api.StatusCode : null;
+        var kind = AgentProviderFailureClassifier.Classify(exception.Message, status,
+            ProviderContextWindowFailureClassifier.IsGemini(exception));
+        return ProviderStreamFailureClassifier.RequestFailure("Gemini", "gemini-http-error",
+            kind, exception, status, retryAfterMilliseconds);
     }
 
     public static AgentChatProviderException MultipleToolCalls()
@@ -103,9 +92,6 @@ internal static class GeminiExceptionMapper
             "gemini-unsupported-response");
 
     public static AgentChatProviderException ProviderTimeout(OperationCanceledException exception)
-        => new(
-            "The Gemini request timed out.",
-            "### Gemini request timed out\n\nThe provider canceled the request before the caller requested cancellation.",
-            "gemini-timeout",
-            exception);
+        => ProviderStreamFailureClassifier.RequestFailure("Gemini", "gemini-timeout",
+            AgentChatProviderFailureKind.Timeout, exception);
 }

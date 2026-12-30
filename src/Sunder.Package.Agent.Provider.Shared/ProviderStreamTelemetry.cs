@@ -13,6 +13,52 @@ internal enum ProviderStreamFailureKind
 
 internal static class ProviderStreamFailureClassifier
 {
+    // Only a provider's explicit decision can allow recovery with a nested
+    // RPC fault. An inferred category (e.g. "timeout") has no such authority.
+    // Resolve the original tree before dropping all private SDK diagnostics.
+    internal static AgentChatProviderException RequestFailure(
+        string provider, string code, AgentChatProviderFailureKind kind, Exception? cause = null,
+        int? status = null, long? retryAfterMilliseconds = null, string? contextCode = null)
+    {
+        if (cause is not null)
+        {
+            code = AgentProviderFailureClassifier.RpcRecoveryBlock(cause) ?? code;
+            var resolved = AgentProviderFailureClassifier.Normalize(new("Provider request failed.", "", code, cause)
+            {
+                FailureKind = kind,
+                StatusCode = status,
+            });
+            kind = resolved.FailureKind;
+            status = resolved.StatusCode;
+        }
+
+        var overflow = kind == AgentChatProviderFailureKind.ContextWindowExceeded;
+        var title = overflow ? $"{provider} context window exceeded" : $"{provider} request failed";
+        if (status is not null) title += $" (HTTP {status})";
+        if (overflow && contextCode is not null && !AgentProviderFailureClassifier.IsRecoveryBlocked(code))
+            code = contextCode;
+        return new(title, $"### {title}\n\n{RecoveryHint(kind)}", code)
+        {
+            FailureKind = kind,
+            StatusCode = status,
+            RetryAfterMilliseconds = retryAfterMilliseconds,
+        };
+    }
+
+    internal static string RecoveryHint(AgentChatProviderFailureKind kind) => kind switch
+    {
+        AgentChatProviderFailureKind.Authentication => "Check your provider credentials and workspace access.",
+        AgentChatProviderFailureKind.QuotaExceeded => "Check the usage limits for your account.",
+        AgentChatProviderFailureKind.ContentPolicy => "Review the request against the provider's content policy.",
+        AgentChatProviderFailureKind.InvalidRequest => "Check the model, input and selected options.",
+        AgentChatProviderFailureKind.ContextWindowExceeded => "The request exceeded the selected model's context window.",
+        AgentChatProviderFailureKind.RateLimited => "The request rate limit was reached.",
+        AgentChatProviderFailureKind.Overloaded => "The provider is currently overloaded.",
+        AgentChatProviderFailureKind.Timeout => "The request timed out.",
+        AgentChatProviderFailureKind.Transient => "The provider request was interrupted.",
+        _ => "The provider could not complete this request.",
+    };
+
     public static ProviderStreamFailureKind Classify(
         Exception exception,
         CancellationToken cancellationToken,
@@ -132,9 +178,9 @@ internal sealed class ProviderStreamTelemetry(AgentChatClientContext context)
         => WriteAsync(
             PackageLogLevel.Error,
             "provider.stream.failed",
-            exception.Message,
+            "Provider stream failed.",
             ElapsedMilliseconds,
-            exception: exception,
+            new Dictionary<string, object?> { ["exception.type"] = exception.GetType().FullName },
             cancellationToken: CancellationToken.None);
 
     public ValueTask UnsupportedResponseAsync(
@@ -159,7 +205,6 @@ internal sealed class ProviderStreamTelemetry(AgentChatClientContext context)
         string? message = null,
         long? elapsedMilliseconds = null,
         IReadOnlyDictionary<string, object?>? attributes = null,
-        Exception? exception = null,
         CancellationToken cancellationToken = default)
         => context.LogProviderEventAsync(
             level,
@@ -167,6 +212,5 @@ internal sealed class ProviderStreamTelemetry(AgentChatClientContext context)
             message ?? eventName,
             elapsedMilliseconds,
             attributes,
-            exception,
-            cancellationToken);
+            cancellationToken: cancellationToken);
 }

@@ -1,5 +1,4 @@
 using System.Net.Http;
-using System.Runtime.InteropServices;
 using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Shared.Presentation;
@@ -8,24 +7,7 @@ namespace Sunder.Package.Agent.Shared.Presentation;
 internal static class PresentationExceptionPolicy
 {
     public static bool IsFatal(Exception exception)
-    {
-        ArgumentNullException.ThrowIfNull(exception);
-        if (exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or SEHException)
-        {
-            return true;
-        }
-
-        if (exception is AggregateException aggregate
-            && aggregate.InnerExceptions.Any(IsFatal))
-        {
-            return true;
-        }
-
-        return exception.InnerException is { } inner && IsFatal(inner);
-    }
+        => AgentServiceExceptionPolicy.IsFatal(exception);
 
     public static bool IsExpectedOperationFailure(Exception exception)
     {

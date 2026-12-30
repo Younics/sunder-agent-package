@@ -3,6 +3,7 @@ namespace Sunder.Package.Agent.HistorySearch;
 internal sealed partial class HistorySearchIndexingService
 {
     private Task _preparation = Task.CompletedTask;
+    private Task? _drain;
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -30,7 +31,7 @@ internal sealed partial class HistorySearchIndexingService
             if (_lifetime.IsCancellationRequested)
             {
                 _lifetime.Dispose();
-                _lifetime = new CancellationTokenSource();
+                _lifetime = new();
                 _signal = CreateSignalChannel();
             }
 
@@ -95,10 +96,13 @@ internal sealed partial class HistorySearchIndexingService
             _sessions.SessionChanged -= OnSessionChanged;
             _workspaces.WorkspacesChanged -= OnWorkspacesChanged;
             _started = false;
-            await DrainCurrentWorkerAsync(CancellationToken.None).ConfigureAwait(false);
-            _operationGate.Dispose();
-            _semanticChangeGate.Dispose();
-            _lifetime.Dispose();
+            try { await DrainCurrentWorkerAsync(CancellationToken.None).ConfigureAwait(false); }
+            finally
+            {
+                _operationGate.Dispose();
+                _semanticChangeGate.Dispose();
+                _lifetime.Dispose();
+            }
         }
         finally
         {
@@ -187,18 +191,17 @@ internal sealed partial class HistorySearchIndexingService
             return;
         }
 
-        var lifetime = _lifetime;
-        var signal = _signal;
-        await lifetime.CancelAsync().ConfigureAwait(false);
-        signal.Writer.TryComplete();
+        var drain = _drain ??= Task.WhenAll(_lifetime.CancelAsync(), worker);
+        _signal.Writer.TryComplete();
         try
         {
-            await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await drain.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested
-                                                  && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (drain.IsCanceled && !cancellationToken.IsCancellationRequested)
         {
         }
-        _worker = null;
+        // A cancelled waiter leaves the drain joinable. A failed shutdown
+        // must also remain visible to later stop, restart and disposal calls.
+        _drain = _worker = null;
     }
 }

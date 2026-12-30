@@ -14,41 +14,26 @@ using Sunder.Generated.Packages.Younics_Ai_Agent_Skills_Services;
 
 namespace Sunder.Package.Agent.Skills.Runtime;
 
-[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
-internal static class SkillRuntimeExceptionPolicy
-{
-    public static bool IsFatal(Exception exception)
-        => exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or System.Runtime.InteropServices.SEHException
-           || exception is AggregateException aggregate && aggregate.InnerExceptions.Any(IsFatal)
-           || exception.InnerException is { } inner && IsFatal(inner);
-}
-
 internal sealed partial class SkillAppRuntimeGateway :
     ISkillManagementGateway,
     IOwnerStreamAvailability,
+    IPackageAppActivationService,
     IDisposable,
     IAsyncDisposable
 {
     private readonly ISkillsManagementService _client;
     private readonly IPackageContext _context;
     private readonly ILogger<SkillAppRuntimeGateway> _logger;
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly OwnerStreamObserver _observer;
-    private readonly Task _observationTask;
-    private int _disposed;
-    private int _lifetimeDisposed;
 
     public SkillAppRuntimeGateway(ISkillsManagementService client, IPackageContext context)
     {
         _client = client;
         _context = context;
         _logger = context.Logging.LoggerFactory.CreateLogger<SkillAppRuntimeGateway>();
-        _pendingTransferCleanupTask = CleanupPendingTransfersAsync();
+        _pendingTransferCleanupTask = new(() => _lifetime.RunAsync(CleanupPendingTransfersAsync));
         _observer = new OwnerStreamObserver(LogObservationRetry);
-        _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
     }
 
     public event Action? SkillsChanged;
@@ -59,10 +44,22 @@ internal sealed partial class SkillAppRuntimeGateway :
         remove => _observer.AvailabilityChanged -= value;
     }
 
-    internal Task ObservationTask => _observationTask;
+    internal Task ObservationTask => _observer.Completion;
+
+    public void Start(CancellationToken activationCancellationToken)
+    {
+        _lifetime.StopOnActivationEnd(activationCancellationToken);
+        _ = PendingTransferCleanup;
+    }
+
+    internal Task ObserveAsync(CancellationToken token)
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, token);
 
     public async Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default)
-        => (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
+    {
+        await ObserveAsync(cancellationToken).ConfigureAwait(false);
+        return (await SkillProjectionContent.ReadAsync(_client.QueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false)).Skills;
+    }
 
     public Task<ImportPreview> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default)
         => ReadPreviewAsync(_client.PreviewGitHubAsync(url, cancellationToken), cancellationToken);
@@ -81,7 +78,8 @@ internal sealed partial class SkillAppRuntimeGateway :
         var cleanupRegistered = false;
         try
         {
-            await _pendingTransferCleanupTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await PendingTransferCleanup.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _lifetime.CancellationToken.ThrowIfCancellationRequested();
             await RegisterTransferCleanupAsync(transferId, cancellationToken).ConfigureAwait(false);
             cleanupRegistered = true;
             Directory.CreateDirectory(Path.GetDirectoryName(temporaryArchive)!);
@@ -191,39 +189,12 @@ internal sealed partial class SkillAppRuntimeGateway :
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
     }
 
-    public void Dispose()
-    {
-        StopObservation();
-        DisposeLifetime();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
     public async ValueTask DisposeAsync()
     {
-        StopObservation();
-        try
-        {
-            await Task.WhenAll(_observationTask, _pendingTransferCleanupTask).ConfigureAwait(false);
-        }
-        finally
-        {
-            DisposeLifetime();
-        }
-    }
-
-    private void StopObservation()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _lifetime.Cancel();
-        }
-    }
-
-    private void DisposeLifetime()
-    {
-        if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
-        {
-            _lifetime.Dispose();
-        }
+        await _lifetime.DisposeAsync().ConfigureAwait(false);
+        await Task.WhenAll(ObservationTask, PendingTransferCleanup).ConfigureAwait(false);
     }
 }
 

@@ -14,18 +14,16 @@ namespace Sunder.Package.Agent.Mcp.Runtime;
 internal sealed partial class McpAppRuntimeGateway :
     IMcpManagementGateway,
     IOwnerStreamAvailability,
+    IPackageAppActivationService,
     IDisposable,
     IAsyncDisposable
 {
     private readonly IManagementService _client;
     private readonly PackageCallbackFlowRunner _callbackFlow;
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly ILogger<McpAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
-    private readonly Task _observationTask;
     private IReadOnlyList<McpCatalogDiagnostic> _diagnostics = [];
-    private int _disposed;
-    private int _lifetimeDisposed;
 
     internal McpAppRuntimeGateway(
         IManagementService client,
@@ -36,7 +34,6 @@ internal sealed partial class McpAppRuntimeGateway :
         _callbackFlow = new PackageCallbackFlowRunner(callbacks);
         _logger = loggerFactory?.CreateLogger<McpAppRuntimeGateway>();
         _observer = new OwnerStreamObserver(LogObservationRetry);
-        _observationTask = _observer.RunAsync(ObserveChangesOnceAsync, _lifetime.Token);
     }
 
     public event Action? ServersChanged;
@@ -49,11 +46,18 @@ internal sealed partial class McpAppRuntimeGateway :
         remove => _observer.AvailabilityChanged -= value;
     }
 
-    internal Task ObservationTask => _observationTask;
+    internal Task ObservationTask => _observer.Completion;
+
+    public void Start(CancellationToken activationCancellationToken)
+        => _lifetime.StopOnActivationEnd(activationCancellationToken);
+
+    internal Task ObserveAsync(CancellationToken token)
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, token);
 
     public async Task<IReadOnlyList<McpServerSummary>> ListAsync(
         CancellationToken cancellationToken = default)
     {
+        await ObserveAsync(cancellationToken).ConfigureAwait(false);
         var result = await McpManagementContent.ReadResponseAsync<McpProjection>(_client.CatalogAsync(cancellationToken), cancellationToken);
         _diagnostics = result.Diagnostics ?? [];
         return result.Servers ?? [];
@@ -79,7 +83,10 @@ internal sealed partial class McpAppRuntimeGateway :
 
     public async Task<McpConfigurationImportResult> InitializeAsync(
         CancellationToken cancellationToken = default)
-        => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.InitializeAsync(cancellationToken), cancellationToken)).ImportResult!;
+    {
+        await ObserveAsync(cancellationToken).ConfigureAwait(false);
+        return (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.InitializeAsync(cancellationToken), cancellationToken)).ImportResult!;
+    }
 
     public Task<ImportPreview> PreviewCommonAsync(
         CancellationToken cancellationToken = default)
@@ -186,38 +193,7 @@ internal sealed partial class McpAppRuntimeGateway :
             retryDelay.TotalMilliseconds,
             exception.GetType().Name);
 
-    public void Dispose()
-    {
-        StopObservation();
-        DisposeLifetime();
-    }
+    public void Dispose() => _lifetime.Dispose();
 
-    public async ValueTask DisposeAsync()
-    {
-        StopObservation();
-        try
-        {
-            await _observationTask.ConfigureAwait(false);
-        }
-        finally
-        {
-            DisposeLifetime();
-        }
-    }
-
-    private void StopObservation()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _lifetime.Cancel();
-        }
-    }
-
-    private void DisposeLifetime()
-    {
-        if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
-        {
-            _lifetime.Dispose();
-        }
-    }
+    public ValueTask DisposeAsync() => _observer.DrainAsync(_lifetime);
 }

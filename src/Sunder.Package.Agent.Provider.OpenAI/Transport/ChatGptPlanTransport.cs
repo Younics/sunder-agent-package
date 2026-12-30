@@ -155,7 +155,7 @@ internal sealed partial class ChatGptPlanTransport(Func<HttpClient> createClient
         try
         {
             var body = await CodexOAuthClient.ReadTokenPayloadAsync(response.Content, token);
-            using var document = JsonDocument.Parse(body);
+            using var document = JsonDocument.Parse(body, ProviderErrorDiagnosticExtractor.ErrorOptions);
             throw Failure(response, document.RootElement);
         }
         catch (Exception error) when (error is JsonException or InvalidDataException or System.Text.DecoderFallbackException
@@ -163,47 +163,57 @@ internal sealed partial class ChatGptPlanTransport(Func<HttpClient> createClient
         {
             // A broken error body must not discard the status or Retry-After header.
             token.ThrowIfCancellationRequested();
-            throw Failure(response, default);
+            throw Failure(response, default, error);
         }
     }
 
-    internal static AgentChatProviderException Failure(HttpResponseMessage response, JsonElement root)
+    internal static AgentChatProviderException Failure(HttpResponseMessage response, JsonElement root, Exception? readError = null)
     {
         var shape = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("response", out var result) ? result : root;
         var structured = shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("error", out _);
         var fields = structured ? shape.GetProperty("error") : shape;
-        var code = SafeIdentifier(ChatGptOAuthClient.Text(fields, "code")) ?? "openai-plan-error";
-        var parameter = SafeIdentifier(ChatGptOAuthClient.Text(fields, "param"));
+        var code = SafeIdentifier(ProviderErrorDiagnosticExtractor.GetNestedString(fields, "code")) ?? "openai-plan-error";
+        var type = SafeIdentifier(ProviderErrorDiagnosticExtractor.GetNestedString(fields, "type"));
+        var parameter = SafeIdentifier(ProviderErrorDiagnosticExtractor.GetNestedString(fields, "param"));
         var status = (int)response.StatusCode;
         var requestId = response.Headers.TryGetValues("x-request-id", out var ids) ? SafeIdentifier(ids.FirstOrDefault()) : null;
+        var classification = AgentProviderFailureClassifier.ClassifyDiagnostic($"{type}: {code}", status,
+            ProviderContextWindowFailureClassifier.IsOpenAi(code));
         var kind = code switch
         {
             "subscription_sharing_usage_limit_exceeded" => AgentChatProviderFailureKind.QuotaExceeded,
-            "subscription_sharing_usage_unavailable" or "subscription_sharing_user_unavailable" => AgentChatProviderFailureKind.Transient,
+            "subscription_sharing_usage_unavailable" or "subscription_sharing_user_unavailable"
+                when !AgentProviderFailureClassifier.IsTerminal(classification) => AgentChatProviderFailureKind.Transient,
             "subscription_sharing_unsupported_capability" or "subscription_sharing_route_not_supported" => AgentChatProviderFailureKind.InvalidRequest,
             "subscription_sharing_user_not_eligible" => AgentChatProviderFailureKind.ContentPolicy,
             "subscription_sharing_invalid_user" or "chatpass_v2_scope_not_authorized" or "chatpass_v2_invalid_authorization_context"
                 => AgentChatProviderFailureKind.Authentication,
-            _ => AgentProviderFailureClassifier.Classify(code, status),
+            _ => classification,
         };
+        if (readError is not null)
+        {
+            // Retain the response headers and any stricter decision, without
+            // sending the transport exception or its private details to chat.
+            code = AgentProviderFailureClassifier.RpcRecoveryBlock(readError) ?? code;
+            kind = OpenAiExceptionMapper.ClassifyUnreadableResponse(status, readError);
+        }
         var recovery = code == "subscription_sharing_route_not_supported" ? "Check the configured ChatGPT endpoint and HTTP method." : kind switch
         {
             AgentChatProviderFailureKind.QuotaExceeded => "Review your app limit in [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).",
             AgentChatProviderFailureKind.Authentication => "Check the selected ChatGPT registration and its granted permissions.",
             AgentChatProviderFailureKind.Transient => "ChatGPT is temporarily unavailable. Your credentials have been retained.",
+            AgentChatProviderFailureKind.ContextWindowExceeded => "The request exceeded the selected model's context window.",
             AgentChatProviderFailureKind.InvalidRequest => "Review the selected model and unsupported request option.",
             _ => "Check this ChatGPT account’s plan permissions and workspace policy.",
         };
-        var bodyShape = structured ? "error" : ChatGptOAuthClient.Text(shape, "detail") is null ? "unstructured" : "detail";
+        var bodyShape = structured ? "error" : ProviderErrorDiagnosticExtractor.GetNestedString(shape, "detail") is null ? "unstructured" : "detail";
         var summary = $"ChatGPT plan request failed (HTTP {status}; {bodyShape}; {code}"
             + (parameter is null ? "" : $"; parameter {parameter}") + (requestId is null ? "" : $"; request {requestId}") + ").";
         return new(summary, summary + "\n\n" + recovery, code)
         {
             FailureKind = kind,
             StatusCode = status,
-            RetryAfterMilliseconds = AgentProviderFailureClassifier.RetryAfter(
-                response.Headers.TryGetValues("retry-after-ms", out var ms) ? ms.FirstOrDefault() : null,
-                response.Headers.RetryAfter?.ToString(), DateTimeOffset.UtcNow),
+            RetryAfterMilliseconds = ProviderRetryMetadata.Read(response),
         };
     }
 

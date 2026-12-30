@@ -125,7 +125,7 @@ public sealed partial class AgentPublicSourceMigrationTests
         Assert.True(cleaner.Completed);
         cleaner.Fail = true;
         var rejected = await Assert.ThrowsAsync<SunderRpcException>(() => client.DeleteSessionAsync(Guid.NewGuid()).AsTask());
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, rejected.Error.Kind);
+        Assert.True(rejected.IsHandlerFailure);
         Assert.DoesNotContain("private cleanup backend detail", rejected.Message, StringComparison.Ordinal);
     }
 

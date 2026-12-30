@@ -103,9 +103,10 @@ public sealed partial class AgentPublicSourceMigrationTests
 
         var count = sessions.ListSessions().Count;
         var missingParentProfile = ChildProfile(profile, "child.missing-parent");
-        var missing = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.Run(request with { ParentSessionId = Guid.NewGuid(), ChildProfile = missingParentProfile }));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, missing.Error.Kind);
-        Assert.DoesNotContain("Parent session", missing.Message, StringComparison.Ordinal);
+        var missing = await fixture.Run(request with { ParentSessionId = Guid.NewGuid(), ChildProfile = missingParentProfile });
+        Assert.Equal(AgentRunStatus.Failed, missing.Status);
+        Assert.Equal(Guid.Empty, missing.SessionId);
+        Assert.False(string.IsNullOrWhiteSpace(missing.Summary));
         Assert.Equal(count, sessions.ListSessions().Count);
         Assert.Null(profiles.GetProfile(missingParentProfile.ProfileId));
 
@@ -124,12 +125,16 @@ public sealed partial class AgentPublicSourceMigrationTests
         Assert.Equal(10, provider.Clients.Count);
 
         var wrongWorkspace = workspaces.CreateWorkspace("Other workspace");
-        var workspaceError = await Assert.ThrowsAsync<SunderRpcException>(() => fixture.Run(request with { TaskId = "wrong-workspace", WorkspaceId = wrongWorkspace.WorkspaceId }));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, workspaceError.Error.Kind);
-        var rejectedChild = Assert.Single(sessions.ListSessions(), value => value.TaskId == "wrong-workspace");
-        Assert.Equal(workspace.WorkspaceId, rejectedChild.WorkspaceId);
-        Assert.Empty(sessions.ListTurns(rejectedChild.SessionId));
-        Assert.Null(sessions.GetLatestRun(rejectedChild.SessionId));
+        var rejectedProfile = ChildProfile(profile, "child.wrong-workspace");
+        count = sessions.ListSessions().Count;
+        var workspaceError = await fixture.Run(request with
+        {
+            ChildProfile = rejectedProfile, TaskId = "wrong-workspace", WorkspaceId = wrongWorkspace.WorkspaceId,
+        });
+        Assert.Equal(missing, workspaceError);
+        Assert.Equal(count, sessions.ListSessions().Count);
+        Assert.Null(profiles.GetProfile(rejectedProfile.ProfileId));
+        Assert.Equal(10, provider.Clients.Count);
         Assert.Equal(workspace.WorkspaceId, sessions.GetSession(parent.SessionId)!.WorkspaceId);
 
         await VerifyChildRunCancellationAsync(fixture, sessions, profiles, services.GetRequiredService<AgentActiveRunRegistry>(), provider, request);

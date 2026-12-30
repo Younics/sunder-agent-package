@@ -11,8 +11,8 @@ public sealed partial class AgentLocalStore
     // RequestId binds the notification to one child run, even after session reuse.
     internal const string BackgroundResultCaller = ":background-child";
     private const string ReadyInputPredicate = """
-        (i.Caller != $background OR EXISTS (
-            SELECT 1 FROM AgentRuns child WHERE child.RunId = i.RequestId AND child.FinishedAtUtc IS NOT NULL))
+        (i.Caller != $background OR NOT EXISTS (
+            SELECT 1 FROM AgentRuns child WHERE child.RunId = i.RequestId AND child.FinishedAtUtc IS NULL))
         """;
 
     private static bool HasBackgroundOptIn(SqliteConnection connection, SqliteTransaction transaction, AgentToolExecutionRecord execution)
@@ -34,9 +34,10 @@ public sealed partial class AgentLocalStore
         command.Parameters.AddWithValue("$caller", BackgroundResultCaller);
         command.Parameters.AddWithValue("$count", count);
         command.CommandText = """
-            SELECT COUNT(*) + $count <= 32 AND COUNT(CASE WHEN Caller = $caller THEN 1 END) + $count <= 3
+            SELECT COUNT(*) + $count <= $capacity AND COUNT(CASE WHEN Caller = $caller THEN 1 END) + $count <= 3
             FROM AgentSessionInputs WHERE SessionId = $parent AND State = 'Pending';
             """;
+        command.Parameters.AddWithValue("$capacity", MaxPendingInputs);
         if ((long)command.ExecuteScalar()! == 0)
             throw new InvalidOperationException("This session has no room for the background results.");
 
@@ -47,10 +48,8 @@ public sealed partial class AgentLocalStore
             var child = GetRunByUserTurnId(connection, transaction, ChildAdmissionTurnId(execution.ExecutionId, slot));
             if (child is not { Status: AgentDurableRunStatus.AwaitingParent } || child.WorkspaceId != workspace)
                 throw new InvalidOperationException("A background child receipt is missing or no longer current.");
-            var session = GetSession(connection, transaction, child.Key.SessionId);
-            if (session is not { AgentKind: AgentDelegationProtocol.BackgroundChild }
-                || session.ParentRunId != parent.Key.RunId || session.ParentRunRevision != parent.Key.RunRevision
-                || session.ParentSessionId != execution.SessionId || session.ParentToolCallId != execution.CallId)
+            var session = GetDelegatedSession(connection, transaction, execution, child);
+            if (session is not { AgentKind: AgentDelegationProtocol.BackgroundChild })
                 throw new InvalidOperationException("A background child does not belong to this delegation.");
 
             using var reserve = connection.CreateCommand();
@@ -74,15 +73,55 @@ public sealed partial class AgentLocalStore
         }
     }
 
-    private static string RenderInput(SqliteConnection connection, SqliteTransaction transaction, string caller, Guid requestId, string body)
+    // The child can be reused before its result is delivered. Check the original
+    // admission against the reserved parent revision, not the latest call on the session.
+    private static bool OwnsBackgroundResult(SqliteConnection connection, SqliteTransaction transaction,
+        Guid turnId, AgentDurableRunRecord child)
     {
-        if (caller == HumanCaller) return body;
-        if (caller == ChildSteerCaller) return $"Follow-up from the parent task:\n\n{body}";
-        if (caller != BackgroundResultCaller) return $"Request from package {caller}:\n\n{body}";
+        if (child.UserTurnId is not { } receipt || child.WorkspaceId is null) return false;
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT e.ExecutionId FROM AgentSessionInputs i
+            JOIN AgentSessions parent ON parent.SessionId = i.SessionId AND parent.WorkspaceId = i.WorkspaceId
+            JOIN AgentSessions child ON child.ParentSessionId = parent.SessionId AND child.WorkspaceId = i.WorkspaceId
+            JOIN AgentRuns r ON r.SessionId = i.SessionId AND r.RunRevision = i.ExpectedRunRevision
+                AND r.WorkspaceId = i.WorkspaceId AND r.ProfileId = i.ProfileId
+            JOIN AgentToolExecutions e ON e.SessionId = r.SessionId AND e.RunId = r.RunId AND e.RunRevision = r.RunRevision
+            WHERE i.TurnId = $turn AND i.WorkspaceId = $workspace AND child.SessionId = $child
+                AND e.InvocationFingerprint = i.Fingerprint AND e.OwnerPackageId = $owner
+                AND e.ToolId = 'delegate_tasks' AND e.IsReadOnly = 1 AND e.Status = 'Completed';
+            """;
+        command.Parameters.AddWithValue("$turn", turnId.ToString());
+        command.Parameters.AddWithValue("$workspace", child.WorkspaceId);
+        command.Parameters.AddWithValue("$child", child.Key.SessionId.ToString());
+        command.Parameters.AddWithValue("$owner", AgentDelegationProtocol.SubagentsPackage);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var execution = Guid.Parse(reader.GetString(0));
+            for (var slot = 0; slot < AgentDelegationProtocol.MaxBatchSize; slot++)
+                if (ChildAdmissionTurnId(execution, slot) == receipt) return true;
+        }
+        return false;
+    }
+
+    private static string? RenderInput(SqliteConnection connection, SqliteTransaction transaction,
+        StoredSessionInput input, AgentDurableRunRecord? recipient = null)
+    {
+        if (!input.HasValidIdentity || input.Body is not { } body) return null;
+        if (input.Caller == HumanCaller) return body;
+        var requestId = input.Receipt.RequestId;
+        if (input.Caller == ChildSteerCaller)
+            return recipient is not null && GetToolExecution(connection, transaction, requestId) is { } execution
+                && OwnsChildSteer(connection, transaction, execution, input, recipient)
+                ? $"Follow-up from the parent task:\n\n{body}" : null;
+        if (input.Caller != BackgroundResultCaller)
+            return IsSubmissionPackageId(input.Caller) ? $"Request from package {input.Caller}:\n\n{body}" : null;
 
         var child = GetRun(connection, transaction, requestId);
-        if (child is not { FinishedAtUtc: not null })
-            throw new InvalidOperationException("The background result is not ready.");
+        if (child is not { FinishedAtUtc: not null } || !OwnsBackgroundResult(connection, transaction, input.TurnId, child))
+            return null;
         var response = child.Status == AgentDurableRunStatus.Completed
             ? ReadChildResponse(connection, transaction, child.Key.SessionId, child.Key.RunRevision)
             : null;

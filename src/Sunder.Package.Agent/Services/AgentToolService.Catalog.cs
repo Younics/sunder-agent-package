@@ -3,7 +3,6 @@ using Sunder.Package.Agent.Models;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -38,8 +37,7 @@ public sealed partial class AgentToolService
                 readiness = await GetReadinessAsync(candidate, context, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 continue;
             }
@@ -159,8 +157,7 @@ public sealed partial class AgentToolService
                 readiness = await GetReadinessAsync(candidate, context, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 throw new AgentPackageUnavailableException(candidate.Invocation.OwnerPackageId, exception);
             }
@@ -322,8 +319,8 @@ public sealed partial class AgentToolService
             {
                 sources.Add((source, await source.Service.DescribeAsync(cancellationToken).ConfigureAwait(false)));
             }
-            catch (SunderRpcException exception) when ((omitUnavailableSources || mapUnavailableSources) && !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when ((omitUnavailableSources || mapUnavailableSources)
+                && AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 if (mapUnavailableSources)
                 {
@@ -342,8 +339,7 @@ public sealed partial class AgentToolService
             {
                 observedExecutions.Add((execution, await execution.Service.DescribeAsync(cancellationToken).ConfigureAwait(false)));
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 // Observation is optional; exact owner/source matching below decides its use.
             }
@@ -357,8 +353,8 @@ public sealed partial class AgentToolService
             {
                 tools = await provider.Service.ListToolsAsync(descriptorContext, cancellationToken).ConfigureAwait(false);
             }
-            catch (SunderRpcException exception) when ((omitUnavailableSources || mapUnavailableSources) && !cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when ((omitUnavailableSources || mapUnavailableSources)
+                && AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 if (mapUnavailableSources)
                 {

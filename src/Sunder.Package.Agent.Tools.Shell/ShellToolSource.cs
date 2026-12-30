@@ -1,14 +1,13 @@
 using System.Text;
 using Sunder.Agent.Execution.Common;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Models;
-using IExecutionTargetService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Execution_Target.IExecutionTargetService;
 using IPermissionSurfaceService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Permission_Surface.IPermissionSurfaceService;
 using IPromptContextContributorService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Prompt_Context_Contributor.IPromptContextContributorService;
 using IToolSourceService = Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Tool_Source.IToolSourceService;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Protocol;
 using Sunder.Package.Agent.Shared.Presentation;
-using Sunder.Sdk.Rpc;
+using static Sunder.Package.Agent.Shared.Execution.BoundExecutionTarget;
 using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Tools.Shell;
@@ -128,7 +127,7 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
             return [Descriptor];
 
         var live = await InvokeTargetAsync(target, token,
-            async (_, _, invocationToken) => await commands.FindLiveIssuerAsync(target.Reference, invocationToken).ConfigureAwait(false) is not null,
+            async (selected, invocationToken) => await commands.FindLiveIssuerAsync(selected.Reference, invocationToken).ConfigureAwait(false) is not null,
             static () => false).ConfigureAwait(false);
         if (!live) return [Descriptor];
         return [SupportsServer(target.Descriptor) ? ServerDescriptor : LiveDescriptor];
@@ -161,10 +160,10 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         return await InvokeTargetAsync(
             targetLease,
             cancellationToken,
-            async (target, _, invocationToken) =>
+            async (target, invocationToken) =>
             {
-                var shell = await target.ShellAsync(
-                    TargetContext(request.Session.SessionId, request.Profile?.ProfileId, request.Workspace, request.ExecutionBinding),
+                var shell = await target.Service.ShellAsync(
+                    Context(request.Session.SessionId, request.Profile?.ProfileId, request.Workspace, request.ExecutionBinding),
                     invocationToken);
                 return new AgentPromptContextContribution
                 {
@@ -211,15 +210,15 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         return await InvokeTargetAsync(
             targetLease,
             cancellationToken,
-            async (target, descriptor, invocationToken) =>
+            async (target, invocationToken) =>
             {
-                var readiness = await target.ReadinessAsync(
-                    TargetContext(context.SessionId, context.Profile?.ProfileId, context.Workspace, context.ExecutionBinding) with
+                var readiness = await target.Service.ReadinessAsync(
+                    Context(context.SessionId, context.Profile?.ProfileId, context.Workspace, context.ExecutionBinding) with
                     {
                         ExpectedConfigurationGeneration = context.ExecutionTargetConfigurationGeneration,
                     },
                     invocationToken);
-                var ready = readiness.Status == AgentExecutionTargetReadinessStatus.Ready && descriptor.SupportsShell;
+                var ready = readiness.Status == AgentExecutionTargetReadinessStatus.Ready && target.Descriptor.SupportsShell;
                 return new AgentToolReadiness { ToolId = toolId, Status = ready ? AgentToolReadinessStatus.Ready : AgentToolReadinessStatus.Failed,
                     Message = ready ? "Workspace shell is ready." : readiness.Message };
             },
@@ -259,13 +258,14 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
         return await InvokeTargetAsync(
             targetLease,
             cancellationToken,
-            async (target, descriptor, invocationToken) =>
+            async (target, invocationToken) =>
             {
+                var descriptor = target.Descriptor;
                 var commands = ShellCommandRuns.HasRunIdentity(context) ? _commands : null;
                 if (args.Server is not null && (commands is null || !SupportsServer(descriptor)
                     || context.ResourceOperation?.ActionId != AgentShellCommandReservation.ReserveAction))
                     return Error(request.ToolId, "The selected target has no managed static server for this run.", "shell-live-unavailable");
-                var targetContext = TargetContext(context.SessionId, context.ProfileId, context.Workspace, context.ExecutionBinding) with
+                var targetContext = Context(context.SessionId, context.ProfileId, context.Workspace, context.ExecutionBinding) with
                     {
                         AllowOutsideConfiguredScope = context.AllowOutsideConfiguredScope,
                         ApprovedResourceReferences = context.ApprovedResourceReferences,
@@ -276,11 +276,11 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
                     };
                 var command = new AgentShellCommandRequest { Command = args.Command, WorkingDirectory = args.WorkingDirectory, TimeoutSeconds = args.TimeoutSeconds };
                 if (commands is not null)
-                    return await commands.ExecuteAsync(context, request, targetLease.Reference, descriptor, targetContext, command,
+                    return await commands.ExecuteAsync(context, request, target.Reference, descriptor, targetContext, command,
                         args.ForegroundWaitSeconds, invocationToken).ConfigureAwait(false);
                 if (args.ForegroundWaitSeconds is not null)
                     return Error(request.ToolId, "A foreground wait requires a live command target and a durable Agent run.", "shell-live-unavailable");
-                var result = await target.ExecuteShellAsync(new() { Context = targetContext, Request = command }, invocationToken);
+                var result = await target.Service.ExecuteShellAsync(new() { Context = targetContext, Request = command }, invocationToken);
                 return Completed(request.ToolId, descriptor, result);
             },
             () => Error(
@@ -344,111 +344,6 @@ public sealed partial class ShellToolSource : IToolSourceService, IPermissionSur
 
     public ValueTask AcknowledgeAsync(AgentPromptContextReceipt request, CancellationToken token = default)
     { token.ThrowIfCancellationRequested(); return ValueTask.CompletedTask; }
-
-    private static async ValueTask<ShellTarget?> AcquireTargetAsync(
-        ServiceReference<IExecutionTargetService>? selectedReference,
-        AgentWorkspaceBindingRecord binding,
-        CancellationToken cancellationToken)
-    {
-        if (selectedReference is null)
-        {
-            return null;
-        }
-
-        var retirementToken = selectedReference.RetirementToken;
-        using var invocation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            retirementToken);
-        try
-        {
-            await selectedReference.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-            var descriptor = await selectedReference.Service.DescribeAsync(invocation.Token).ConfigureAwait(false);
-            if (retirementToken.IsCancellationRequested || !IsBindingMatch(descriptor, binding))
-            {
-                return null;
-            }
-
-            return new(selectedReference, descriptor);
-        }
-        catch (Exception exception) when (IsTargetUnavailable(
-            exception,
-            retirementToken,
-            cancellationToken))
-        {
-            return null;
-        }
-    }
-
-    private static bool IsBindingMatch(
-        AgentExecutionTargetDescriptor descriptor,
-        AgentWorkspaceBindingRecord binding)
-        => string.Equals(descriptor.TargetId, binding.ContributionId, StringComparison.OrdinalIgnoreCase)
-           || string.Equals(descriptor.TargetKind, binding.ContributionId, StringComparison.OrdinalIgnoreCase);
-
-    private static async ValueTask<TResult> InvokeTargetAsync<TResult>(
-        ShellTarget target,
-        CancellationToken cancellationToken,
-        Func<IExecutionTargetService, AgentExecutionTargetDescriptor, CancellationToken, ValueTask<TResult>> callback,
-        Func<TResult> unavailableResult,
-        bool preserveDispatchFailure = false)
-    {
-            var retirementToken = target.Reference.RetirementToken;
-            using var invocation = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
-                retirementToken);
-            var callbackCompleted = false;
-            try
-            {
-                var result = await callback(target.Reference.Service, target.Descriptor, invocation.Token).ConfigureAwait(false);
-                callbackCompleted = true;
-                cancellationToken.ThrowIfCancellationRequested();
-                await target.Reference.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
-                if (retirementToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                {
-                    if (preserveDispatchFailure)
-                    {
-                        retirementToken.ThrowIfCancellationRequested();
-                    }
-                    return unavailableResult();
-                }
-                return result;
-            }
-            catch (Exception exception) when (IsTargetUnavailable(
-                exception,
-                retirementToken,
-                cancellationToken)
-                && (!preserveDispatchFailure || !callbackCompleted && exception is SunderRpcException
-                {
-                    Error.DispatchState: SunderRpcDispatchState.NotDispatched,
-                    Error.RetrySafety: SunderRpcRetrySafety.Safe,
-                }))
-            {
-                // Mutating calls must preserve uncertain dispatch for Agent's ambiguity boundary.
-                return unavailableResult();
-            }
-    }
-
-    private sealed record ShellTarget(ServiceReference<IExecutionTargetService> Reference, AgentExecutionTargetDescriptor Descriptor);
-
-    private static AgentExecutionTargetContext TargetContext(Guid? sessionId, string? profileId, AgentWorkspaceRecord workspace, AgentWorkspaceBindingRecord binding) => new()
-    {
-        SessionId = sessionId, ProfileId = profileId, Workspace = workspace, Binding = binding,
-        AllowOutsideConfiguredScope = false, ApprovedResourceReferences = [], ApprovedResourceClaims = [], ApprovedResourceCapabilities = [],
-        ResourceOperation = null, CapturePostMutationResource = false, ExpectedConfigurationGeneration = null,
-    };
-
-    private static bool IsTargetUnavailable(
-        Exception exception,
-        CancellationToken retirementToken,
-        CancellationToken callerCancellationToken)
-        => !callerCancellationToken.IsCancellationRequested
-           && (exception is SunderRpcException
-               {
-                   Error.Kind: SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable,
-               }
-               || retirementToken.IsCancellationRequested
-               && (exception is OperationCanceledException
-                   || exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled }));
 
     private static bool IsShellToolId(string toolId)
         => string.Equals(toolId, Descriptor.ToolId, StringComparison.OrdinalIgnoreCase)

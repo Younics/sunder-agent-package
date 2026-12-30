@@ -136,7 +136,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Empty((await Rpc("embedding", "generate-batch", new { modelId = "openai/text-embedding-3-small", texts = Array.Empty<string>() })).EnumerateArray());
             Assert.Equal(count, backend.Requests.Count);
             backend.BadEmbeddingIndexes = true;
-            Assert.Equal(SunderRpcErrorKind.ProviderFaulted, (await Assert.ThrowsAsync<SunderRpcException>(() => Rpc("embedding", "generate-batch", new { modelId = "openai/text-embedding-3-small", texts = new[] { "first", "second" } }))).Error.Kind);
+            Assert.True((await Assert.ThrowsAsync<SunderRpcException>(() => Rpc("embedding", "generate-batch", new { modelId = "openai/text-embedding-3-small", texts = new[] { "first", "second" } }))).IsHandlerFailure);
             backend.BadEmbeddingIndexes = false;
             var updates = await Read([new(ChatRole.User, [new TextContent("Inspect"), new DataContent(new byte[] { 1, 2, 3 }, "image/png") { Name = "fixture.png" }])],
                 new() { Instructions = "Be precise.", MaxOutputTokens = 321, Reasoning = new() { Effort = ReasoningEffort.High },

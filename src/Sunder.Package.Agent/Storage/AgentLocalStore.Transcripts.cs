@@ -147,7 +147,8 @@ public sealed partial class AgentLocalStore
             throw new InvalidOperationException("Rollback can only start from a user message turn.");
         }
 
-        var session = ListSessions(connection, transaction).FirstOrDefault(item => item.SessionId == sessionId)
+        var sessions = ListSessions(connection, transaction);
+        var session = sessions.FirstOrDefault(item => item.SessionId == sessionId)
             ?? throw new InvalidOperationException($"Session '{sessionId}' was not found.");
 
         var deletedTurnIds = ListRollbackTurnIds(connection, transaction, sessionId, anchorTurn);
@@ -157,11 +158,15 @@ public sealed partial class AgentLocalStore
         }
 
         var deletedToolCallIds = ListRollbackToolCallIds(connection, transaction, sessionId, anchorTurn);
-        var deletedSessions = ResolveSessionsForParentToolCalls(connection, transaction, sessionId, deletedToolCallIds);
+        var deletedSessions = deletedToolCallIds.Count == 0 ? [] :
+            WalkSessionTree(session, GroupChildren(sessions.OrderBy(item => item.CreatedAtUtc)), deletedToolCallIds);
         var deletedSessionIds = deletedSessions.Select(session => session.SessionId).ToArray();
+        var deletedChildRuns = new List<AgentDurableRunKey>();
 
         foreach (var deletedSession in deletedSessions.Reverse())
         {
+            if (GetLatestRun(connection, transaction, deletedSession.SessionId) is { } run)
+                deletedChildRuns.Add(run.Key);
             DeleteSession(connection, transaction, deletedSession.SessionId.ToString());
         }
 
@@ -189,6 +194,7 @@ public sealed partial class AgentLocalStore
             DateTimeOffset.UtcNow);
         return result with
         {
+            DeletedChildRuns = deletedChildRuns,
             MemoryConsistencyBarrier = EnqueueRollbackLifecycleEvent(
                 connection,
                 transaction,
@@ -449,55 +455,6 @@ public sealed partial class AgentLocalStore
         }
 
         return callIds;
-    }
-
-    private static IReadOnlyList<AgentSessionRecord> ResolveSessionsForParentToolCalls(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
-        Guid parentSessionId,
-        IReadOnlySet<string> toolCallIds)
-    {
-        if (toolCallIds.Count == 0)
-        {
-            return [];
-        }
-
-        var sessions = ListSessions(connection, transaction);
-        var descendantsByParent = sessions
-            .Where(session => session.ParentSessionId is not null)
-            .GroupBy(session => session.ParentSessionId!.Value)
-            .ToDictionary(group => group.Key, group => group.ToArray());
-        var roots = sessions
-            .Where(session => session.ParentSessionId == parentSessionId
-                              && !string.IsNullOrWhiteSpace(session.ParentToolCallId)
-                              && toolCallIds.Contains(session.ParentToolCallId))
-            .OrderBy(session => session.CreatedAtUtc)
-            .ToArray();
-
-        var ordered = new List<AgentSessionRecord>();
-        var visited = new HashSet<Guid>();
-        var queue = new Queue<AgentSessionRecord>(roots);
-        while (queue.Count > 0)
-        {
-            var session = queue.Dequeue();
-            if (!visited.Add(session.SessionId))
-            {
-                continue;
-            }
-
-            ordered.Add(session);
-            if (!descendantsByParent.TryGetValue(session.SessionId, out var children))
-            {
-                continue;
-            }
-
-            foreach (var child in children.OrderBy(child => child.CreatedAtUtc))
-            {
-                queue.Enqueue(child);
-            }
-        }
-
-        return ordered;
     }
 
     private static void DeleteAffectedPendingPermissionRequests(

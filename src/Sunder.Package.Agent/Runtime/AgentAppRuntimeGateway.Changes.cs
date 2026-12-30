@@ -27,11 +27,12 @@ internal sealed partial class AgentAppRuntimeGateway
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _observationCancellation = cancellation;
             var generation = ++_observationGeneration;
+            var token = cancellation.Token;
 
             var observation = Task.Run(() => ObserveChangesAsync(
                 generation,
                 startReason,
-                cancellation.Token));
+                token));
             lock (_producerTaskLock)
             {
                 RetainProducerTaskCore(observation);
@@ -110,6 +111,7 @@ internal sealed partial class AgentAppRuntimeGateway
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+            catch (SunderRpcException error) when (error.IsAppStopping) { return; }
             catch (Exception exception) when (IsRuntimeAvailabilityFailure(exception, cancellationToken)
                 || (!cancellationToken.IsCancellationRequested
                     && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }))

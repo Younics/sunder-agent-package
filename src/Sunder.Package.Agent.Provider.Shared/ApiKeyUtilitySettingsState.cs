@@ -4,6 +4,11 @@ namespace Sunder.Package.Agent.Provider.Shared;
 
 internal sealed class ApiKeyUtilitySettingsState : IDisposable
 {
+    private readonly object _gate = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private Task? _initialization;
+    private bool _disposed;
+
     public ApiKeyUtilitySettingsState(
         IPackageContext packageContext,
         Func<CancellationToken, ValueTask<bool>> getStatus,
@@ -33,7 +38,18 @@ internal sealed class ApiKeyUtilitySettingsState : IDisposable
 
     public UtilityModelSettingsState UtilityModel { get; }
 
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    public Task InitializeAsync(CancellationToken cancellationToken)
+    {
+        Task initialization;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            initialization = _initialization ??= LoadAsync(_lifetime.Token);
+        }
+        return initialization.WaitAsync(cancellationToken);
+    }
+
+    private async Task LoadAsync(CancellationToken cancellationToken)
     {
         await ApiKey.RefreshCredentialStatusAsync(cancellationToken);
         await UtilityModel.InitializeAsync(cancellationToken);
@@ -47,7 +63,17 @@ internal sealed class ApiKeyUtilitySettingsState : IDisposable
 
     public void Dispose()
     {
-        ApiKey.Dispose();
-        UtilityModel.Dispose();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
+        try { _lifetime.Cancel(); }
+        finally
+        {
+            ApiKey.Dispose();
+            UtilityModel.Dispose();
+            _lifetime.Dispose();
+        }
     }
 }

@@ -70,12 +70,18 @@ public sealed class SkillsWorkerTopologyTests
         gateway.SkillsChanged += () => changed.TrySetResult();
         try
         {
+            using var activation = new CancellationTokenSource();
+            gateway.Start(activation.Token);
+            Assert.Equal(0, client.SubscriptionCount);
+            await gateway.ObserveAsync(CancellationToken.None);
             await client.SecondSubscriptionStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
             Assert.True(gateway.IsOwnerStreamAvailable);
             Assert.Equal(2, client.SubscriptionCount);
 
+            activation.Cancel();
+            await gateway.ObservationTask.WaitAsync(TimeSpan.FromSeconds(3));
             await gateway.DisposeAsync();
             Assert.True(gateway.ObservationTask.IsCompletedSuccessfully);
             Assert.False(gateway.IsOwnerStreamAvailable);

@@ -17,6 +17,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal Action<JsonElement>? BeforeWrite;
         internal Action? AfterReserve;
         internal FilesCallGate? BlockRead;
+        internal FilesCallGate? BlockResolutionReply;
         internal FilesCallGate? BlockCommandStart;
         internal FilesCallGate? BlockNextCancel;
         internal bool LoseCommandStartReply;
@@ -55,6 +56,11 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 value = JsonSerializer.SerializeToElement(rewritten);
             }
             Calls.Enqueue((methodId, request.Clone(), value.Clone()));
+            if (methodId == "resolve-file" && BlockResolutionReply is { } reply)
+            {
+                reply.Started.TrySetResult();
+                await reply.Release.Task.WaitAsync(token);
+            }
             if (methodId == "start-command" && LoseCommandStartReply)
                 throw new IOException("The target accepted Start but its reply was lost.");
             return value;

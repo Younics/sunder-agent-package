@@ -88,11 +88,11 @@ public sealed partial class AgentPublicSourceMigrationTests
         fixture.Probe.TypedStreams.Remove("StreamChatAsync");
         fixture.Probe.Streams["StreamChatAsync"] = ["{\"kind\":\"unknown\"}"];
         var invalidVariant = await Assert.ThrowsAsync<SunderRpcException>(() => ReadStream<AgentChatStreamEvent>(client.StreamChatAsync(request), default, null));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, invalidVariant.Error.Kind);
+        Assert.True(invalidVariant.IsHandlerFailure);
         fixture.Probe.Streams.Remove("StreamChatAsync");
         fixture.Probe.TypedStreams["StreamChatAsync"] = [update with { ContentItems = [update.ContentItems![0] with { Kind = "unknown" }] }];
         var invalidContent = await Assert.ThrowsAsync<SunderRpcException>(() => ReadStream<AgentChatStreamEvent>(client.StreamChatAsync(request), default, null));
-        Assert.Equal(SunderRpcErrorKind.ProviderFaulted, invalidContent.Error.Kind);
+        Assert.True(invalidContent.IsHandlerFailure);
         fixture.Probe.TypedStreams["StreamChatAsync"] = [update];
         fixture.Probe.WaitAfterEvent = true;
         using var cancellation = new CancellationTokenSource();

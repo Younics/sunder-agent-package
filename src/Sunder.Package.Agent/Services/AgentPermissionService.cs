@@ -5,7 +5,6 @@ using Sunder.Package.Agent.Storage;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Sdk.Rpc;
 using Sunder.Sdk.Services;
-using AgentServices = Sunder.Generated.Packages.Younics_Ai_Agent_Services;
 
 namespace Sunder.Package.Agent.Services;
 
@@ -62,8 +61,7 @@ public sealed class AgentPermissionService(
                     Boundaries = action.Boundaries.ToArray(),
                 }));
             }
-            catch (SunderRpcException exception) when (!cancellationToken.IsCancellationRequested
-                && exception.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
+            catch (SunderRpcException exception) when (AgentProviderAvailability.IsUnavailable(exception, cancellationToken))
             {
                 // A withdrawn surface contributes no defaults to this decision.
             }
@@ -365,16 +363,15 @@ public sealed class AgentPermissionService(
 
     private IEnumerable<Guid> EnumerateSessionHierarchy(Guid sessionId)
     {
-        var visited = new HashSet<Guid>();
-        Guid? currentSessionId = sessionId;
-
-        while (currentSessionId is { } id && visited.Add(id))
+        yield return sessionId;
+        var session = _store.GetSession(sessionId);
+        if (session?.WorkspaceId is not { } workspaceId) yield break;
+        var visited = new HashSet<Guid> { sessionId };
+        while (session.ParentSessionId is { } parentId && visited.Add(parentId))
         {
-            yield return id;
-
-            var session = _store.GetSession(id);
-            currentSessionId = session?.ParentSessionId
-                               ?? (session?.RootSessionId is { } rootSessionId && rootSessionId != id ? rootSessionId : null);
+            session = _store.GetSession(parentId);
+            if (session is null || session.WorkspaceId != workspaceId) yield break;
+            yield return parentId;
         }
     }
 

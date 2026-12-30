@@ -41,7 +41,10 @@ public sealed class McpManagementContentTests
 
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.AsTask());
         Assert.Equal(caller.Token, error.CancellationToken);
-        Assert.IsType<ObjectDisposedException>(error.InnerException);
+        // The SDK checks the caller token before opening delivered content.
+        // Preserve a real transport failure only when the transfer itself failed.
+        if (duringTransfer) Assert.IsType<ObjectDisposedException>(error.InnerException);
+        else Assert.Null(error.InnerException);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => McpManagementContent
             .ReadResponseAsync<McpProjection>(new(pending.Task), CancellationToken.None).AsTask());
     }

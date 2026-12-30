@@ -584,12 +584,15 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
         Assert.Empty(permission.ResourceCapabilities);
     }
 
-    [Fact]
-    public async Task ApplyPatchPermission_LaterResolutionFailure_ReleasesEarlierAuthority()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyPatchPermission_LaterResolutionFailure_ReleasesEarlierAuthority(bool invalidResponse)
     {
         var target = new TrackingPlanningExecutionTarget
         {
-            ThrowOnResolveCall = 2,
+            ThrowOnResolveCall = invalidResponse ? null : 2,
+            InvalidOnResolveCall = invalidResponse ? 2 : null,
             CapabilitiesPerResource = 2,
         };
         var (source, context) = CreateSourceForTarget(target);
@@ -598,25 +601,38 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
         var permission = await source.BuildPermissionRequestAsync(context, request);
 
         Assert.NotNull(permission);
-        Assert.Equal(AgentPermissionBoundaryIds.Unknown, permission!.BoundaryId);
-        Assert.Equal(["cap-1-0", "cap-1-1"], target.ReleasedCapabilities);
+        Assert.Equal(invalidResponse ? AgentFileReadErrorCodes.PathCanonicalizationFailed : AgentPermissionBoundaryIds.Unknown,
+            permission!.BoundaryId);
+        string[] expected = invalidResponse ? ["cap-1-0", "cap-1-1", "cap-2-0", "cap-2-1"] : ["cap-1-0", "cap-1-1"];
+        Assert.Equal(expected, target.ReleasedCapabilities);
         Assert.Empty(permission.ResourceCapabilities);
     }
 
-    [Fact]
-    public async Task ApplyPatchPermission_Cancellation_ReleasesEarlierAuthority()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyPatchPermission_Cancellation_ReleasesEarlierAuthority(bool cancelOnReturn)
     {
+        using var caller = new CancellationTokenSource();
         var target = new TrackingPlanningExecutionTarget
         {
-            CancelOnResolveCall = 2,
+            CancelOnResolveCall = cancelOnReturn ? null : 2,
+            CancelAfterResolution = cancelOnReturn ? caller : null,
             CapabilitiesPerResource = 2,
+            FailRelease = true,
         };
         var (source, context) = CreateSourceForTarget(target);
+        context = context with { ResourceOperation = PatchPlanningOperation() };
         var request = new AgentToolRequest("apply_patch", PatchArguments(BuildAddPatch(2)));
 
-        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
-            await source.BuildPermissionRequestAsync(context, request));
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await source.BuildPermissionRequestAsync(context, request, caller.Token));
 
+        if (cancelOnReturn)
+        {
+            Assert.Equal(caller.Token, error.CancellationToken);
+            Assert.Equal(1, target.ResolveCallCount);
+        }
         Assert.Equal(["cap-1-0", "cap-1-1"], target.ReleasedCapabilities);
     }
 
@@ -642,6 +658,33 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ApplyPatchPermission_OnlyGrantIssuanceCanDelayCancellation(bool mayIssue)
+    {
+        using var caller = new CancellationTokenSource();
+        var observed = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target = new TrackingPlanningExecutionTarget { BlockResolution = observed };
+        var (source, context) = CreateSourceForTarget(target);
+        context = context with { ResourceOperation = PatchPlanningOperation() with { CanIssueOutsideAuthority = mayIssue } };
+        var request = new AgentToolRequest("apply_patch", PatchArguments(BuildAddPatch(1)));
+        var planning = source.BuildPermissionRequestAsync(context, request, caller.Token);
+        var resolution = await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        caller.Cancel();
+        Assert.Equal(!mayIssue, resolution.IsCancellationRequested);
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await planning.AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(caller.Token, error.CancellationToken);
+        Assert.True(resolution.IsCancellationRequested);
+        Assert.Equal(1, target.ResolveCallCount);
+    }
+
+    private static AgentResourceOperationContext PatchPlanningOperation()
+        => new(Guid.NewGuid(), 1, "patch-call", "files.mutate", ResourceIndex: -1,
+            "workspace-generation", "binding-generation", "test.tools.files", "test.execution.target",
+            Guid.NewGuid().ToString("N"), CanIssueOutsideAuthority: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ApplyPatchPermission_AtPathLimit_RequestsAtMost128Capabilities(bool moves)
     {
         var target = new TrackingPlanningExecutionTarget
@@ -649,21 +692,7 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
             CapabilitiesPerResource = 2,
         };
         var (source, context) = CreateSourceForTarget(target);
-        context = context with
-        {
-            ResourceOperation = new AgentResourceOperationContext(
-                Guid.NewGuid(),
-                1,
-                "patch-limit-call",
-                "files.mutate",
-                ResourceIndex: -1,
-                "workspace-generation",
-                "binding-generation",
-                "test.tools.files",
-                "test.execution.target",
-                Guid.NewGuid().ToString("N"),
-                CanIssueOutsideAuthority: true),
-        };
+        context = context with { ResourceOperation = PatchPlanningOperation() };
         var patch = moves ? "*** Begin Patch\n" + string.Concat(Enumerable.Range(0, 32)
             .Select(index => $"*** Update File: old-{index}.txt\n*** Move to: new-{index}.txt\n")) + "*** End Patch" : BuildAddPatch(64);
         var request = new AgentToolRequest("apply_patch", PatchArguments(patch));
@@ -677,10 +706,12 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
         target.ReleaseResourceAuthority(permission.ResourceCapabilities);
     }
 
-    [Fact]
-    public async Task ApplyPatch_Success_ReleasesUnusedPostMutationAuthority()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyPatch_Success_ReleasesUnusedPostMutationAuthority(bool failRelease)
     {
-        var target = new ReceiptMemoryExecutionTarget();
+        var target = new ReceiptMemoryExecutionTarget { FailRelease = failRelease };
         var (source, _, context) = CreateSource(target);
         var request = new AgentToolRequest("apply_patch", PatchArguments("""
             *** Begin Patch
@@ -689,7 +720,7 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
             *** End Patch
             """));
 
-        var result = await source.ExecuteAsync(context, request);
+        var result = await source.ExecuteAsync(context with { ApprovedResourceCapabilities = ["agent-owned"] }, request);
 
         Assert.False(result.IsError, result.Content);
         Assert.Equal(["post-mutation-capability"], target.ReleasedCapabilities);
@@ -1463,6 +1494,7 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
     private sealed class ReceiptMemoryExecutionTarget
         : MemoryExecutionTarget, IAgentResourceAuthorityExecutionTarget
     {
+        public bool FailRelease { get; init; }
         public List<string> ReleasedCapabilities { get; } = [];
 
         public override async ValueTask<AgentFileMutationResult> WriteFileAsync(
@@ -1493,7 +1525,10 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
             => ValueTask.FromResult(new AgentResourceAuthorityValidation(true));
 
         public void ReleaseResourceAuthority(IReadOnlyList<string> resourceCapabilities)
-            => ReleasedCapabilities.AddRange(resourceCapabilities);
+        {
+            ReleasedCapabilities.AddRange(resourceCapabilities);
+            if (FailRelease) throw new InvalidOperationException("Release failed after mutation.");
+        }
     }
 
     private sealed class StructuredReadErrorTarget : MemoryExecutionTarget
@@ -1978,8 +2013,12 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
         public int ResolveCallCount { get; private set; }
 
         public int? ThrowOnResolveCall { get; init; }
+        public int? InvalidOnResolveCall { get; init; }
 
         public int? CancelOnResolveCall { get; init; }
+        public CancellationTokenSource? CancelAfterResolution { get; init; }
+        public TaskCompletionSource<CancellationToken>? BlockResolution { get; init; }
+        public bool FailRelease { get; init; }
 
         public int CapabilitiesPerResource { get; init; }
 
@@ -2017,6 +2056,11 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             ResolveCallCount++;
             RequestedAuthorityUseCounts.Add(context.ResourceOperation?.AuthorityUseCount);
+            if (BlockResolution is not null)
+            {
+                BlockResolution.SetResult(cancellationToken);
+                return new(new TaskCompletionSource<AgentResolvedResource>().Task.WaitAsync(cancellationToken));
+            }
             if (ResolveCallCount == CancelOnResolveCall)
             {
                 throw new OperationCanceledException(cancellationToken);
@@ -2026,11 +2070,13 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
                 throw new InvalidOperationException("Scripted resource-resolution failure.");
             }
 
+            CancelAfterResolution?.Cancel();
             return ValueTask.FromResult(new AgentResolvedResource(
                 "file",
                 path,
                 path,
-                AgentPermissionBoundaryIds.ConfiguredScope,
+                ResolveCallCount == InvalidOnResolveCall
+                    ? AgentFileReadErrorCodes.PathCanonicalizationFailed : AgentPermissionBoundaryIds.ConfiguredScope,
                 Exists: false)
             {
                 AuthorityReferences = Enumerable.Range(0, CapabilitiesPerResource)
@@ -2069,6 +2115,9 @@ public sealed partial class FilesToolSourceRefactorTests : IDisposable
             => ValueTask.FromResult(new AgentResourceAuthorityValidation(true));
 
         public void ReleaseResourceAuthority(IReadOnlyList<string> resourceCapabilities)
-            => ReleasedCapabilities.AddRange(resourceCapabilities);
+        {
+            ReleasedCapabilities.AddRange(resourceCapabilities);
+            if (FailRelease) throw new InvalidOperationException("Release failed during planning.");
+        }
     }
 }

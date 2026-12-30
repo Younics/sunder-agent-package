@@ -125,7 +125,7 @@ internal static class ProviderChatStream
             {
                 await writer.WriteAsync(new AgentChatErrorEvent
                 {
-                    ErrorCode = AgentProviderFailureClassifier.RpcRecoveryBlock(error) ?? normalized.ErrorCode ?? "provider-error",
+                    ErrorCode = normalized.ErrorCode ?? "provider-error",
                     ErrorMessage = normalized.Message,
                     ErrorContent = normalized.Content,
                     ErrorFailureKind = Enum.Parse<AgentChatProviderFailureKind>(normalized.FailureKind.ToString()),

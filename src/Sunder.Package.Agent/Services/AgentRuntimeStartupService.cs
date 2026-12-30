@@ -18,6 +18,7 @@ internal sealed partial class AgentRuntimeStartupService(
     HistorySearchIndexingService historySearch,
     AgentRuntimeGenerationOptions generationOptions,
     IPackageContext packageContext,
+    AgentSessionService sessions,
     AgentRunShellCommands? shellCommands = null)
     : IAsyncDisposable
 {
@@ -354,80 +355,41 @@ internal sealed partial class AgentRuntimeStartupService(
         bool suppressErrors)
     {
         var failures = new List<Exception>();
-        var stops = new (bool Required, Func<Task> Signal, Func<Task> Stop)[]
+        var stops = new (bool Required, Action Signal, Func<Task> Stop)[]
         {
-            (stopHistory, historySearch.SignalStopAsync, () => historySearch.StopAsync(CancellationToken.None)),
-            (stopDispatcher, runDispatcher.SignalStopAsync, () => runDispatcher.StopAsync(CancellationToken.None)),
-            (stopLifecycle, lifecycleDispatcher.SignalStopAsync, () => lifecycleDispatcher.StopAsync(CancellationToken.None)),
-            (stopCleanup, sessionCleanup.SignalStopAsync, () => sessionCleanup.StopAsync(CancellationToken.None)),
-            (stopBackground, backgroundWork.SignalStopAsync, () => backgroundWork.StopAsync(CancellationToken.None)),
+            (stopHistory, historySearch.SignalStop, () => historySearch.StopAsync()),
+            (stopDispatcher, runDispatcher.SignalStop, () => runDispatcher.StopAsync()),
+            (stopLifecycle, lifecycleDispatcher.SignalStop, () => lifecycleDispatcher.StopAsync()),
+            (stopCleanup, sessionCleanup.SignalStop, () => sessionCleanup.StopAsync()),
+            (stopBackground, backgroundWork.SignalStop, () => backgroundWork.StopAsync()),
         };
-        var signals = new Task?[stops.Length];
-        var drains = new Task?[stops.Length];
-        for (var index = 0; index < stops.Length; index++)
+        // Signal without acquiring worker gates. Stop joins each original
+        // cancellation task, including callback faults, exactly once.
+        var drains = new List<Task>();
+        foreach (var stop in stops)
         {
-            var stop = stops[index];
-            if (!stop.Required)
-            {
-                continue;
-            }
-
-            try
-            {
-                signals[index] = stop.Signal();
-            }
-            catch (Exception ex)
-            {
-                failures.Add(ex);
-            }
+            if (!stop.Required) continue;
+            try { stop.Signal(); }
+            catch (Exception ex) { failures.Add(ex); }
         }
 
-        for (var index = 0; index < stops.Length; index++)
+        foreach (var stop in stops)
         {
-            var stop = stops[index];
-            if (!stop.Required)
-            {
-                continue;
-            }
-
-            try
-            {
-                drains[index] = Task.Run(stop.Stop, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                failures.Add(ex);
-            }
+            if (!stop.Required) continue;
+            try { drains.Add(Task.Run(stop.Stop, CancellationToken.None)); }
+            catch (Exception ex) { failures.Add(ex); }
         }
 
-        for (var index = 0; index < drains.Length; index++)
+        foreach (var drain in drains)
         {
-            if (signals[index] is { } signal)
-            {
-                try
-                {
-                    await signal.ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    failures.Add(ex);
-                }
-            }
-
-            if (drains[index] is not { } drain)
-            {
-                continue;
-            }
-
-            try
-            {
-                await drain.ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                failures.Add(ex);
-            }
+            try { await drain.ConfigureAwait(false); }
+            catch (Exception ex) { failures.Add(ex); }
         }
+
+        // Only claims survive a restart. Drain transient access after the last
+        // dispatcher and approval continuation has relinquished its invocation.
+        if (stopDispatcher)
+            await sessions.PreparedTools.ReleaseSuspensionsAsync(static _ => true).ConfigureAwait(false);
 
         if (!suppressErrors && failures.Count > 0)
         {

@@ -39,7 +39,7 @@ public sealed partial class McpSunderConfigurationSyncService(
                 {
                     result.Add(await _importer.ImportSunderConfigurationFileAsync(path, cancellationToken).ConfigureAwait(false));
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException && !AgentServiceExceptionPolicy.IsFatal(ex))
                 {
                     result.Skipped++;
                     result.Warnings.Add($"Skipped Sunder MCP config '{Path.GetFileName(path)}': {ex.Message}");
@@ -141,36 +141,38 @@ public sealed partial class McpSunderConfigurationSyncService(
     {
         try
         {
-            var catalog = await _workspaceCatalog.ListAsync(cancellationToken).ConfigureAwait(false);
+            ServiceProviderCatalog<IRuntimeCatalogService> catalog;
+            try { catalog = await _workspaceCatalog.ListAsync(cancellationToken).ConfigureAwait(false); }
+            catch (SunderRpcException error) when (AgentProviderAvailability.IsCatalogUnavailable(error, cancellationToken))
+            { return []; }
             var result = new List<AgentWorkspaceRecord>();
             foreach (var provider in catalog.Providers)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (provider.State != ServiceProviderState.Active || !await IsCurrentAsync(provider, cancellationToken).ConfigureAwait(false)) continue;
-                IReadOnlyList<AgentWorkspaceRecord> workspaces;
+                if (provider.State != ServiceProviderState.Active) continue;
                 using var invocation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, provider.RetirementToken);
-                try { workspaces = await provider.Service.ListWorkspacesAsync(invocation.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch
+                try
                 {
-                    // Optional-provider failure does not discard the other workspace catalogs.
-                    cancellationToken.ThrowIfCancellationRequested();
-                    continue;
+                    await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
+                    var workspaces = await provider.Service.ListWorkspacesAsync(invocation.Token).ConfigureAwait(false);
+                    await provider.EnsureCurrentAsync(invocation.Token).ConfigureAwait(false);
+                    invocation.Token.ThrowIfCancellationRequested();
+                    result.AddRange(workspaces);
                 }
-                cancellationToken.ThrowIfCancellationRequested();
-                if (await IsCurrentAsync(provider, cancellationToken).ConfigureAwait(false)) result.AddRange(workspaces);
+                catch (Exception error) when (AgentProviderAvailability.IsUnavailable(error, provider.RetirementToken, cancellationToken))
+                {
+                    // Skip only a missing optional entry. A handler failure must
+                    // leave initialization retryable, even for Unavailable.
+                }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return result;
         }
-        catch (SunderRpcException error) when (!cancellationToken.IsCancellationRequested && error.Error.Kind == SunderRpcErrorKind.Unavailable)
-        { return []; }
-    }
-
-    private static async ValueTask<bool> IsCurrentAsync(ServiceProvider<IRuntimeCatalogService> provider, CancellationToken token)
-    {
-        try { await provider.EnsureCurrentAsync(token).ConfigureAwait(false); return true; }
-        catch (SunderRpcException error) when (error.Error.Kind is SunderRpcErrorKind.StaleEndpoint or SunderRpcErrorKind.Unavailable)
-        { token.ThrowIfCancellationRequested(); return false; }
+        catch (Exception error) when (cancellationToken.IsCancellationRequested && !AgentServiceExceptionPolicy.IsFatal(error))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
     }
 
     private static IEnumerable<string> EnumerateWorkspaceConfigurationPaths(AgentWorkspaceRecord workspace)

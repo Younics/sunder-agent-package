@@ -2,7 +2,7 @@
 import copy
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import subprocess
 import sys
@@ -38,6 +38,15 @@ class VersionSelectionTests(unittest.TestCase):
     def selected(self, base, source=None):
         return sorted(selection.changed_scope(source or self.source, base)[0])
 
+    def test_automatic_workflows_cover_the_same_project_versions(self):
+        projects = [row["projectPath"] for row in selection.r.inventory(selection.ROOT)["packages"]]
+        for workflow in ("sunder-package-smoke.yml", "sunder-package-release.yml"):
+            text = (selection.ROOT / ".github/workflows" / workflow).read_text()
+            paths = text.split("    paths:\n")[1].split("  workflow_dispatch:", 1)[0]
+            patterns = [line.removeprefix("      - ") for line in paths.splitlines() if line.startswith("      - ")]
+            for path in ["packages.json", *projects]:
+                self.assertTrue(any(PurePosixPath(path).match(pattern) for pattern in patterns), (workflow, path))
+
     def test_shallow_event_base_selects_unbumped_package_without_sdk_or_registry(self):
         base = self.initialize()
         changed = self.rows[2]
@@ -49,11 +58,35 @@ class VersionSelectionTests(unittest.TestCase):
         self.assertNotEqual(0, subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], cwd=checkout,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
         self.assertEqual([changed["packageId"]], self.selected(base, checkout))
+        self.assertEqual(({}, set(), False), selection.versioned_scope(checkout, base))
         self.assertEqual([], self.selected(self.git("rev-parse", "HEAD", cwd=checkout), checkout))
         with self.assertRaises(selection.r.Invalid):
             self.selected("main", checkout)
         with self.assertRaises(subprocess.CalledProcessError):
             self.selected("f" * 40, checkout)
+
+    def test_automatic_matrix_needs_an_increase_then_includes_affected_owners(self):
+        base = self.initialize()
+        changed, other = self.rows[2:4]
+        project = self.source / changed["projectPath"]
+        original = project.read_text()
+        (self.source / other["projectPath"]).with_name("Provider.cs").write_text("// affected")
+        for version in ("2.0.0", "1.9.9", "2.0.1"):
+            project.write_text(original.replace("<Version>2.0.0", "<Version>" + version)
+                               .replace("</PropertyGroup>", "<Description>Revised</Description></PropertyGroup>"))
+            self.commit()
+            output = self.root / ("outputs-" + version)
+            with self.subTest(version=version), patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "PATH": os.environ["PATH"]}, clear=True), \
+                 patch.object(sys, "argv", ["version_selection.py", "--source", str(self.source),
+                                             "--matrix", "--increased-since", base]):
+                selection.main()
+            planned = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            expected = sorted([changed["packageId"], other["packageId"]]) if version == "2.0.1" else []
+            self.assertEqual(expected, json.loads(planned["packages"]))
+            self.assertEqual(bool(expected), json.loads(planned["checks"]))
+            self.assertEqual(bool(expected), int(planned["behavior_jobs"]) > 0)
+        with self.assertRaises(selection.r.Invalid):
+            selection.versioned_scope(self.source, "main")
 
     def test_docs_only_can_skip_but_workflow_only_and_unowned_source_cannot(self):
         base = self.initialize()
@@ -74,8 +107,8 @@ class VersionSelectionTests(unittest.TestCase):
         package, consumer, other = self.rows[2:5]
         project = self.source / "tests/Owned/Owned.csproj"
         project.parent.mkdir(parents=True)
-        project.write_text(f'<Project><PropertyGroup><SunderTestOwner>{other["packageId"]}</SunderTestOwner>'
-                           '</PropertyGroup></Project>')
+        project.write_text(f'<Project><PropertyGroup><SunderTestOwner>{other["packageId"]}</SunderTestOwner></PropertyGroup>'
+                           f'<ItemGroup><SunderPackageReference Include="../../{consumer["projectPath"]}" Role="worker" /></ItemGroup></Project>')
         (self.source / "Sunder.AgentPackage.slnx").write_text('<Solution><Project Path="tests/Owned/Owned.csproj" /></Solution>')
         test = project.with_name("Behavior.cs")
         test.write_text("// First location.")
@@ -93,6 +126,10 @@ class VersionSelectionTests(unittest.TestCase):
         self.commit()
         self.assertEqual(sorted([package["packageId"], consumer["packageId"], other["packageId"]]),
                          self.selected(base))
+        base = self.git("rev-parse", "HEAD")
+        (self.source / consumer["projectPath"]).with_name("Engine.cs").write_text("// Also exercises the owning test's role reference.")
+        self.commit()
+        self.assertEqual(sorted([consumer["packageId"], other["packageId"]]), self.selected(base))
 
     def test_private_contracts_version_labels_and_transcript_compile_owners_do_not_expand_old_locks(self):
         owner_projects = {row["packageId"]: self.source / row["projectPath"] for row in self.rows}
@@ -104,9 +141,10 @@ class VersionSelectionTests(unittest.TestCase):
         shared.mkdir()
         (shared / "Sunder.Package.Agent.Shared.props").write_text("""
 <Project><ItemGroup Condition="'$(SunderAgentSharedTranscript)' == 'true'">
-<Compile Include="$(MSBuildThisFileDirectory)PackageViews\\Transcript.cs" />
+<Compile Include="$(MSBuildThisFileDirectory)PackageViews\\Transcript*.cs" />
+<Compile Include="$(MSBuildThisFileDirectory)PackageViews\\StableMarkdownRenderer.cs" />
 </ItemGroup></Project>""")
-        source = shared / "PackageViews/Transcript.cs"
+        source = shared / "PackageViews/TranscriptToolExpansion.cs"
         source.parent.mkdir()
         source.write_text("// baseline")
         records = self.source / "compatibility/agent-current-contracts.json"
@@ -123,6 +161,13 @@ class VersionSelectionTests(unittest.TestCase):
         self.assertEqual({selection.AGENT, selection.SUBAGENTS}, cases)
         self.assertTrue(checks)
         self.assertIn("compiles the shared transcript sources", reasons[selection.SUBAGENTS])
+        known = {row["projectPath"]: row["packageId"] for row in self.rows}
+        _, authored, _ = selection.project_owners(self.source, known)
+        for name in ["TranscriptRetired.cs", "StableMarkdownRenderer.cs", "Nested/TranscriptOther.cs", "Transcript.md"]:
+            with self.subTest(name=name):
+                self.assertEqual({selection.AGENT, selection.SUBAGENTS} if name.endswith(".cs") and "/" not in name else set(),
+                    selection.transcript_packages(self.source, authored, known,
+                        selection.TRANSCRIPT_SOURCES + "PackageViews/" + name))
 
     def test_public_contract_source_selects_its_declared_consumers(self):
         owner = next(row for row in self.rows if row["packageId"] == selection.AGENT)

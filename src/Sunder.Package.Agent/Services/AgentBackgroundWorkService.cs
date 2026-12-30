@@ -10,10 +10,10 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
 
     private readonly object _syncRoot = new();
     private readonly HashSet<Task> _activeTasks = [];
-    private CancellationTokenSource _lifetime = new();
+    private AgentRuntimeWorkerCancellation _lifetime = new();
     private Channel<Func<CancellationToken, Task>> _queue = CreateQueue();
     private Task? _worker;
-    private bool _stopping;
+    private Task? _drain;
     private bool _disposed;
 
     internal bool IsRunning
@@ -22,7 +22,7 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
         {
             lock (_syncRoot)
             {
-                return !_stopping && _worker is { IsCompleted: false };
+                return !_lifetime.IsCancellationRequested && _worker is { IsCompleted: false };
             }
         }
     }
@@ -33,12 +33,14 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
         lock (_syncRoot)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_stopping)
+            if (_drain is not null)
             {
+                if (!_drain.IsCompleted) throw new InvalidOperationException("Background work is stopping.");
                 _lifetime.Dispose();
-                _lifetime = new CancellationTokenSource();
+                _lifetime = new();
                 _queue = CreateQueue();
-                _stopping = false;
+                _worker = null;
+                _drain = null;
             }
             var lifetimeToken = _lifetime.Token;
             _worker ??= AgentServiceOwnedTask.Run(() => ProcessQueueAsync(lifetimeToken));
@@ -46,76 +48,30 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        Task[] tasks;
-        CancellationTokenSource lifetime;
-        var cancelLifetime = false;
         lock (_syncRoot)
         {
-            lifetime = _lifetime;
-            if (_stopping)
+            if (_drain is null)
             {
                 var pending = _activeTasks.ToList();
-                if (_worker is not null)
-                {
-                    pending.Add(_worker);
-                }
-                tasks = pending.ToArray();
-            }
-            else
-            {
-                _stopping = true;
+                if (_worker is not null) pending.Add(_worker);
+                pending.Add(_lifetime.CancelAsync());
                 _queue.Writer.TryComplete();
-                cancelLifetime = true;
-                var pending = _activeTasks.ToList();
-                if (_worker is not null)
-                {
-                    pending.Add(_worker);
-                }
-                tasks = pending.ToArray();
+                _drain = Task.WhenAll(pending);
             }
-        }
-
-        if (cancelLifetime)
-        {
-            await lifetime.CancelAsync().ConfigureAwait(false);
-        }
-
-        if (tasks.Length == 0)
-        {
-            return;
-        }
-
-        try
-        {
-            await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested
-                                                  && !cancellationToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            lock (_syncRoot)
-            {
-                if (ReferenceEquals(lifetime, _lifetime))
-                {
-                    _worker = null;
-                }
-            }
+            return _drain.WaitAsync(cancellationToken);
         }
     }
 
-    internal Task SignalStopAsync()
-        => AgentRuntimeWorkerCancellation.SignalAsync(Volatile.Read(ref _lifetime));
+    internal void SignalStop() => _ = Volatile.Read(ref _lifetime).CancelAsync();
 
     internal bool TryQueue(Func<CancellationToken, Task> work)
     {
         ArgumentNullException.ThrowIfNull(work);
         lock (_syncRoot)
         {
-            return !_stopping && !_disposed && _queue.Writer.TryWrite(work);
+            return !_lifetime.IsCancellationRequested && !_disposed && _queue.Writer.TryWrite(work);
         }
     }
 
@@ -131,7 +87,7 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
         lock (_syncRoot)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_stopping)
+            if (_lifetime.IsCancellationRequested)
             {
                 throw new OperationCanceledException("Agent background work is stopping.", _lifetime.Token);
             }
@@ -151,21 +107,14 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        bool release;
         lock (_syncRoot)
         {
-            if (_disposed)
-            {
-                return;
-            }
+            release = !_disposed;
             _disposed = true;
         }
-        _lifetime.Dispose();
+        try { await StopAsync().ConfigureAwait(false); }
+        finally { if (release) _lifetime.Dispose(); }
     }
 
     private static Channel<Func<CancellationToken, Task>> CreateQueue()
@@ -213,6 +162,7 @@ public sealed class AgentBackgroundWorkService : IAsyncDisposable
         {
             await foreach (var work in _queue.Reader.ReadAllAsync(cancellationToken))
             {
+                if (cancellationToken.IsCancellationRequested) return;
                 try
                 {
                     await work(cancellationToken).ConfigureAwait(false);

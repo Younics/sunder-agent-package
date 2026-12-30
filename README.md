@@ -11,7 +11,8 @@ the desktop shell, local Host, CLI and package tooling.
 
 ## Install
 
-Use Sunder `1.3.0` or later for these .NET 11 packages. Preview each install
+Use Sunder App and CLI `1.4.0` or later for packages built from this branch.
+The Host needs to support the managed RPC helpers and scoped service permissions. Preview each install
 through your configured Registry, then replace `--dry-run` with `--yes` to
 apply it. Install Agent before its extensions.
 
@@ -171,7 +172,9 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 ## 2.x Compatibility Policy
 
 Agent and its 2.x extensions move to .NET 11 at `2.4.0`, and Browser at `0.3.0`.
-Use App `1.3.0` or later and update all installed Agent packages together.
+The first .NET 11 packages require App `1.3.0` or later. Update the App and CLI to
+`1.4.0` or later before upgrading to packages that use scoped service permissions.
+Update all installed Agent packages together.
 Earlier .NET 10 Workers cannot run on the new Host. Keep your existing package
 data when updating.
 

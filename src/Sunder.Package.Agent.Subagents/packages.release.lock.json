@@ -46,12 +46,6 @@
         "resolved": "11.0.1",
         "contentHash": "jP60yZEsYAVbGHSGHF8oi/QBdDo+X1D0iH21/19Wv5BcUxhCILwjNS3qMAn+IDLiAceN9wXCvBx1VWUaT6Z4YQ=="
       },
-      "Sunder.Package.Build": {
-        "type": "Direct",
-        "requested": "[1.4.0, )",
-        "resolved": "1.4.0",
-        "contentHash": "pP9fgJm+dWL+eIXquDpMPxBFDoRMEXznVsXxzuTFYX3tt4L73+bUEoHgJcTAXmYYXF8qcikuqNkMWdeJNoiVtQ=="
-      },
       "Sunder.Sdk": {
         "type": "Direct",
         "requested": "[1.4.0, )",

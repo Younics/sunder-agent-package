@@ -725,19 +725,8 @@ public sealed class BuilderLocalNuGetTests
                 && !request.Arguments.Any(argument => argument.StartsWith("-t:", StringComparison.Ordinal)))
             {
                 var root = Path.Combine(Property("SunderPackageComposedOutputRoot"), "sunder-dev");
-                var rid = BuilderToolchainPlatform.Current.DotnetRid;
-                Directory.CreateDirectory(Path.Combine(root, "manifest")); Directory.CreateDirectory(Path.Combine(root, "payload/runtime", rid));
-                await File.WriteAllTextAsync(Path.Combine(root, "payload/runtime", rid, "worker.js"), "worker", cancellationToken);
-                await File.WriteAllTextAsync(Path.Combine(root, "manifest/sunder-package.json"), JsonSerializer.Serialize(new
-                {
-                    archiveFormatVersion = 1, manifestVersion = 1, id = "sample.local", version = "1.0.0",
-                    targets = new[] { new { role = "runtime", rid, kind = "worker", entryPoint = "worker.js", targetFramework = "net11.0" } },
-                }), cancellationToken);
-                var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != "content-index.json").Select(path => new
-                {
-                    path = Path.GetRelativePath(root, path).Replace('\\', '/'), size = new FileInfo(path).Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
-                });
-                await File.WriteAllTextAsync(Path.Combine(root, "manifest/content-index.json"), JsonSerializer.Serialize(new { schemaVersion = 1, files }), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                await BuilderTestDevelopmentOutput.WritePackageAsync(root, "sample.local", "net11.0");
                 return new(0, "", "");
             }
             throw new InvalidOperationException("Captured process boundary; fixture does not launch build tools.");

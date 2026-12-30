@@ -1,5 +1,5 @@
 using System.Threading.Channels;
-using System.Runtime.InteropServices;
+using static Sunder.Package.Agent.AgentServiceExceptionPolicy;
 using Sunder.Package.Agent.Contracts;
 using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
@@ -569,14 +569,6 @@ public sealed partial class SemanticMemoryIndexingBackgroundService : ISunderWor
             SingleReader = true,
             SingleWriter = false,
         });
-
-    private static bool IsFatal(Exception exception)
-        => exception is OutOfMemoryException
-            or StackOverflowException
-            or AccessViolationException
-            or SEHException
-           || exception is AggregateException aggregate && aggregate.InnerExceptions.Any(IsFatal)
-           || exception.InnerException is { } inner && IsFatal(inner);
 
 }
 

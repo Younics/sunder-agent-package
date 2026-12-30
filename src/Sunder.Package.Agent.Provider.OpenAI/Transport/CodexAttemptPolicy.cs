@@ -1,5 +1,7 @@
 using System.Net;
+using System.Text.Json;
 using Sunder.Package.Agent.Provider.OpenAI.Auth;
+using Sunder.Package.Agent.Provider.Shared;
 
 namespace Sunder.Package.Agent.Provider.OpenAI.Transport;
 
@@ -15,17 +17,18 @@ internal sealed class CodexAttemptPolicy(OpenAiCodexSession session)
     public CodexAttemptAction Decide(
         CodexResponsesRequest request,
         HttpStatusCode statusCode,
-        string responseContent)
+        CodexHttpError error)
     {
         if (!_continuationFallbackAttempted
             && request.HasPreviousResponseId
-            && IsContinuationFailure(statusCode, responseContent))
+            && statusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.Conflict
+            && error.RejectedContinuation)
         {
             _continuationFallbackAttempted = true;
             return CodexAttemptAction.RetryWithoutContinuation;
         }
 
-        if (IsAuthenticationFailure(statusCode, responseContent))
+        if (statusCode == HttpStatusCode.Unauthorized || statusCode == HttpStatusCode.Forbidden && error.RejectedToken)
         {
             if (_authenticationRefreshAttempted)
             {
@@ -58,18 +61,54 @@ internal sealed class CodexAttemptPolicy(OpenAiCodexSession session)
             ? $"{requestKind} failed after auth refresh"
             : $"{requestKind} failed";
     }
+}
 
-    private static bool IsContinuationFailure(HttpStatusCode statusCode, string responseContent)
-        => statusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.Conflict
-           && responseContent.Contains("previous_response", StringComparison.OrdinalIgnoreCase);
+// Only explicit error fields can authorize a second request. A response may
+// also contain echoed user input, model output or unrelated token limits.
+internal readonly record struct CodexHttpError(string? Code, string? Type, string? Parameter, string? Message)
+{
+    internal bool RejectedContinuation
+        => Type is (null or "invalid_request_error" or "not_found_error")
+            && Parameter is (null or "previous_response_id")
+            && (Code is "previous_response_not_found" or "previous_response_id_not_found" or "invalid_previous_response_id"
+                || Parameter == "previous_response_id" && Code is (null or "invalid_request_error" or "invalid_value" or "unsupported_parameter"));
 
-    private static bool IsAuthenticationFailure(HttpStatusCode statusCode, string responseContent)
-        => statusCode == HttpStatusCode.Unauthorized
-           || statusCode == HttpStatusCode.Forbidden
-           && (responseContent.Contains("token", StringComparison.OrdinalIgnoreCase)
-               || responseContent.Contains("auth", StringComparison.OrdinalIgnoreCase)
-               || responseContent.Contains("expired", StringComparison.OrdinalIgnoreCase)
-               || responseContent.Contains("unauthorized", StringComparison.OrdinalIgnoreCase));
+    internal bool RejectedToken
+        => Type is (null or "authentication_error")
+            && (Code is "token_expired" or "invalid_token" or "access_token_expired" or "invalid_access_token" or "authentication_error"
+                || Code is null && Type == "authentication_error");
+
+    internal bool ModelUnavailable
+        => Parameter == "model" || Message?.Contains("model not found", StringComparison.OrdinalIgnoreCase) == true;
+
+    internal string Diagnostic => $"{Code}: {Type}: {ProviderErrorDiagnosticExtractor.Extract(Message)}";
+
+    internal static CodexHttpError Parse(string payload)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(payload, ProviderErrorDiagnosticExtractor.ErrorOptions);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return default;
+            var fields = root.TryGetProperty("error", out var error) ? error : root;
+            if (fields.ValueKind == JsonValueKind.String) return new(null, null, null, fields.GetString());
+            if (fields.ValueKind != JsonValueKind.Object) return default;
+            // A malformed code or type must invalidate the decision, not look
+            // like a missing optional field next to a matching parameter.
+            string? Field(string name) => fields.TryGetProperty(name, out var field) ? field.GetString() : null;
+            return new(Field("code"), Field("type"), Field("param"), Field("message") ?? Field("detail"));
+        }
+        catch (JsonException)
+        {
+            // Do not try to recover instructions from truncated structured data.
+            return new(null, null, null, ProviderErrorDiagnosticExtractor.Extract(payload));
+        }
+        catch (InvalidOperationException)
+        {
+            // Non-string fields and invalid Unicode cannot supply fallback evidence.
+            return default;
+        }
+    }
 }
 
 internal enum CodexAttemptAction

@@ -1406,7 +1406,7 @@ public sealed class HistorySearchHardeningTests
         await indexer.StartAsync();
         await WaitForIndexerIdleAsync(projection, operationGate, expectedDocumentCount: 1);
         var oldWorker = Assert.IsAssignableFrom<Task>(workerField.GetValue(indexer));
-        var oldLifetime = Assert.IsType<CancellationTokenSource>(lifetimeField.GetValue(indexer));
+        var oldLifetime = Assert.IsType<AgentRuntimeWorkerCancellation>(lifetimeField.GetValue(indexer));
         var oldSignal = signalField.GetValue(indexer);
         Assert.NotNull(oldSignal);
 
@@ -1438,7 +1438,7 @@ public sealed class HistorySearchHardeningTests
 
         await WaitForIndexerIdleAsync(projection, operationGate, expectedDocumentCount: 2);
         var replacementWorker = Assert.IsAssignableFrom<Task>(workerField.GetValue(indexer));
-        var replacementLifetime = Assert.IsType<CancellationTokenSource>(lifetimeField.GetValue(indexer));
+        var replacementLifetime = Assert.IsType<AgentRuntimeWorkerCancellation>(lifetimeField.GetValue(indexer));
         Assert.NotSame(oldWorker, replacementWorker);
         Assert.NotSame(oldLifetime, replacementLifetime);
         Assert.NotSame(oldSignal, signalField.GetValue(indexer));
@@ -2211,7 +2211,7 @@ public sealed class HistorySearchHardeningTests
 
     private static async Task AssertStopCancellationWhileWorkerBlockedAsync(
         HistorySearchIndexingService indexer,
-        CancellationTokenSource workerLifetime,
+        AgentRuntimeWorkerCancellation workerLifetime,
         string workerDescription)
     {
         Assert.False(workerLifetime.IsCancellationRequested);

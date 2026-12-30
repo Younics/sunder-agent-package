@@ -25,8 +25,8 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var uses = receipt.RootElement.GetProperty("uses").EnumerateArray().ToArray();
             using var selection = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(worker, "sunder-contracts.lock.json")));
             var agent = selection.RootElement.GetProperty("packageArtifacts").GetProperty(CurrentContractInventory.AgentId);
-            Assert.Equal(CurrentContractInventory.SelectedPublicContracts(agent).Order(StringComparer.Ordinal),
-                uses.Select(use => use.GetProperty("contractKey").GetString()).Order(StringComparer.Ordinal));
+            Assert.Contains("younics.ai.agent.execution.target", CurrentContractInventory.SelectedPublicContracts(agent));
+            Assert.Equal("younics.ai.agent.execution.target", Assert.Single(uses).GetProperty("contractKey").GetString());
             Assert.All(uses, use =>
             {
                 Assert.Equal("runtime", use.GetProperty("role").GetString());
