@@ -11,7 +11,7 @@ using Sunder.Sdk.Abstractions;
 namespace Sunder.Package.Agent.PackageViews;
 
 [Sunder.Sdk.Packaging.SunderPackageView(AgentProfilesView.ViewId, "Agents",
-    IconPath = "Assets/profile-icon.png", DefaultPlacement = PackageViewPlacement.RightTop)]
+    IconPath = "assets/profile-icon.png", DefaultPlacement = PackageViewPlacement.RightTop)]
 public partial class AgentProfilesView : UserControl, IDisposable, IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {
     internal const string ViewId = "younics.ai.agent.profiles";

@@ -15,7 +15,7 @@ using Sunder.Sdk.Abstractions;
 namespace Sunder.Package.Agent.PackageViews;
 
 [Sunder.Sdk.Packaging.SunderPackageView("younics.ai.agent.workspaces", "Workspaces",
-    IconPath = "Assets/workspace-icon.png", DefaultPlacement = PackageViewPlacement.LeftTop)]
+    IconPath = "assets/workspace-icon.png", DefaultPlacement = PackageViewPlacement.LeftTop)]
 public partial class AgentWorkspacesView : UserControl, IDisposable, IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {
     private readonly InlineRenameFocusCoordinator<AgentWorkspacePathItemViewModel> _pathFocus;

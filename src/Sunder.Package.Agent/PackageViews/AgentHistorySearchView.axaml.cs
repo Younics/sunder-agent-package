@@ -11,7 +11,7 @@ using Sunder.Sdk.Abstractions;
 namespace Sunder.Package.Agent.PackageViews;
 
 [Sunder.Sdk.Packaging.SunderPackageView("younics.ai.agent.history", "History",
-    IconPath = "Assets/session-icon.png", DefaultPlacement = PackageViewPlacement.LeftTop)]
+    IconPath = "assets/session-icon.png", DefaultPlacement = PackageViewPlacement.LeftTop)]
 public partial class AgentHistorySearchView : UserControl, IDisposable,
     IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {

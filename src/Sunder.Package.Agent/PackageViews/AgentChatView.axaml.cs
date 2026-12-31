@@ -22,7 +22,7 @@ using Sunder.Sdk.Notifications;
 namespace Sunder.Package.Agent.PackageViews;
 
 [Sunder.Sdk.Packaging.SunderPackageView("younics.ai.agent.chat", "Agent Chat",
-    IconPath = "Assets/chat-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
+    IconPath = "assets/chat-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
 public partial class AgentChatView : UserControl,
     IDisposable,
     IPackageViewNavigationTarget,

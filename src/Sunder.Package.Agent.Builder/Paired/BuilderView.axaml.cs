@@ -22,7 +22,7 @@ internal sealed record PairedProjectRow(BuilderPairedProject Project)
 }
 
 [SunderPackageView("younics.sunder.package.maker.projects", "Sunder Package Maker",
-    IconPath = "Assets/builder-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
+    IconPath = "assets/builder-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
 public sealed partial class BuilderView : UserControl, IDisposable
 {
     private readonly IBuilderRuntimeService? _runtime;

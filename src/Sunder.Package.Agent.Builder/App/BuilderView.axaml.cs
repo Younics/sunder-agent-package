@@ -10,7 +10,7 @@ using Sunder.Sdk.Notifications;
 namespace Sunder.Package.Agent.Builder;
 
 [Sunder.Sdk.Packaging.SunderPackageView("younics.sunder.package.maker.projects", "Sunder Package Maker",
-    IconPath = "Assets/builder-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
+    IconPath = "assets/builder-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
 public partial class BuilderView : UserControl, IDisposable, IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {
     private readonly AdaptiveMasterDetail _adaptiveLayout;

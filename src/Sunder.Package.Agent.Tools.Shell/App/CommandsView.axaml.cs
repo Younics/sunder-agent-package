@@ -30,7 +30,7 @@ internal sealed record CommandPreview(ShellCommandListItem Item)
     }) + (Item.ExitCode is { } exit ? $" · exit {exit}" : "");
 }
 
-[SunderPackageView("younics.ai.agent.tools.shell.commands", "Commands", IconPath = "Assets/commands-icon.png", DefaultPlacement = PackageViewPlacement.LeftBottom)]
+[SunderPackageView("younics.ai.agent.tools.shell.commands", "Commands", IconPath = "assets/commands-icon.png", DefaultPlacement = PackageViewPlacement.LeftBottom)]
 public sealed partial class CommandsView : UserControl, IPackageViewNavigationTarget, IDisposable
 {
     private readonly ICommandsService? _commands;
