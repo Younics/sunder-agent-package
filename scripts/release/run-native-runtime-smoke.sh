@@ -111,7 +111,11 @@ test_filter=''
 while IFS= read -r name; do
   test_filter+="${test_filter:+|}FullyQualifiedName=$name"
 done <<< "$expected"
-discovered="$(dotnet test "$test_project" "${test_artifacts[@]}" -c Release --no-restore --settings "$test_settings" --list-tests --filter "$test_filter" | sed $'s/\r$//')"
+discovered="$(dotnet test "$test_project" "${test_artifacts[@]}" -c Release --no-restore --settings "$test_settings" --list-tests --filter "$test_filter" | sed $'s/\r$//')" || {
+  status=$?
+  printf '%s\n' "$discovered" >&2
+  exit "$status"
+}
 while IFS= read -r name; do
   grep -Fqx "    $name" <<< "$discovered" || { printf 'Missing native test: %s\n' "$name" >&2; exit 1; }
 done <<< "$expected"

@@ -166,6 +166,30 @@ class AgentCiTests(unittest.TestCase):
                     self.assertEqual(args.work.parent / "app" / "published app", args.published_app)
                 self.assertFalse(args.work.parent.exists())
 
+    def test_native_qualification_checks_the_mac_host_launcher_and_the_staged_guardian(self):
+        project = SCRIPTS.parent / "tests/fixtures/NativeQualification/Sunder.Runtime.Host.Tests.csproj"
+        app = self.root / "Sunder.app/Contents/Resources"
+        host = app / "RuntimeHost/Sunder Supervisor.app/Contents/Resources/RuntimeHost/Sunder Runtime.app/Contents/Resources"
+        host.mkdir(parents=True)
+        launcher = host.parent / "MacOS/Sunder.Runtime.Host"
+        launcher.parent.mkdir()
+        guardian = host / "Sunder.Host.Guardian"
+        required = (app / "Sunder.App.dll", host / "Sunder.Runtime.Host.dll", launcher, guardian)
+        for path in required:
+            path.touch()
+        command = ["dotnet", "msbuild", str(project), "-nologo", "-t:RequirePublishedQualification",
+                   "-p:_QualifiedExecutableExtension=", "-p:SunderPublishedAppDirectory=" + app.as_posix(),
+                   "-p:SunderPublishedHostDirectory=" + host.as_posix()]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        for path in required:
+            with self.subTest(missing=path.name):
+                path.unlink()
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(path.name, result.stdout + result.stderr)
+                path.touch()
+
     def test_native_smoke_passes_exact_preparation_arguments_under_bash_nounset(self):
         launcher = (SCRIPTS / "release/run-native-runtime-smoke.sh").read_text()
         self.assertIn("\nset -euo pipefail\n", launcher)
