@@ -158,6 +158,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("chat.provider", delegated.ChildProfile.ChatProviderId);
             Assert.True(delegated.ChildProfile.IsInternal);
             Assert.Equal(AgentBehaviorLoopIds.Default, delegated.ChildProfile.BehaviorLoopId);
+            var childId = Guid.ParseExact(executed.BackendId!, "N");
+            runtimeCatalog.Sessions.Add(new AgentSessionRecord(childId, delegated.Title, AgentSessionState.Completed, now, now,
+                ParentSessionId: delegated.ParentSessionId, RootSessionId: delegated.ParentSessionId,
+                ParentRunId: delegated.ParentRunId, ParentRunRevision: delegated.ParentRunRevision, ParentToolCallId: delegated.ParentToolCallId,
+                TaskId: delegated.TaskId, ProfileId: delegated.ChildProfile.ProfileId, AgentKind: delegated.AgentKind, WorkspaceId: delegated.WorkspaceId));
+            runtimeCatalog.Sessions.Add(runtimeCatalog.Session with { SessionId = Guid.NewGuid(), Title = "Unrelated root" });
             var view = await toolClient.PresentationAsync(new AgentToolPresentationRequest("task", arguments, "Done", "Child artifact result",
                 executed.StructuredPayloadJson, null, false, null, null));
             Assert.Contains("Saved λ", view!.HeaderText!, StringComparison.Ordinal);
@@ -185,10 +191,12 @@ public sealed partial class AgentSourceArtifactMigrationTests
             await available.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var sessions = (await Call("ListSessionsAsync", CancellationToken.None))!;
             Assert.Same(presentation, sessions.GetType().Assembly);
-            var session = Assert.Single(((IEnumerable)sessions.GetType().GetProperty("Sessions")!.GetValue(sessions)!).Cast<object>());
-            Assert.Same(presentation, session.GetType().Assembly);
-            Assert.Equal(runtimeCatalog.Session.SessionId, (Guid)session.GetType().GetProperty("SessionId")!.GetValue(session)!);
-            var transcript = (await Call("ListRecentTurnsAsync", runtimeCatalog.Session.SessionId, 10, CancellationToken.None))!;
+            var rows = ((IEnumerable)sessions.GetType().GetProperty("Sessions")!.GetValue(sessions)!).Cast<object>().ToArray();
+            Assert.All(rows, row => Assert.Same(presentation, row.GetType().Assembly));
+            Assert.Equal([runtimeCatalog.Session.SessionId, childId], rows.Select(row => (Guid)row.GetType().GetProperty("SessionId")!.GetValue(row)!));
+            Assert.Equal(runtimeCatalog.Session.Title, rows[0].GetType().GetProperty("Title")!.GetValue(rows[0]));
+            Assert.Equal(runtimeCatalog.Session.SessionId, rows[1].GetType().GetProperty("ParentSessionId")!.GetValue(rows[1]));
+            var transcript = (await Call("ListRecentTurnsAsync", childId, 10, CancellationToken.None))!;
             Assert.Same(presentation, transcript.GetType().Assembly);
             Assert.Empty((IEnumerable)transcript.GetType().GetProperty("Turns")!.GetValue(transcript)!);
             var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

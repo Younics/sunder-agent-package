@@ -108,6 +108,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         private Action<Guid>? _sessionChanged;
         public AgentProfileRecord Profile { get; }
         public AgentSessionRecord Session { get; }
+        internal List<AgentSessionRecord> Sessions { get; }
         internal int SessionSubscriberCount;
         internal TaskCompletionSource Subscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource WatchStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -116,6 +117,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         {
             Profile = profile ?? new("profile.generated", "Generated", null, null, null, null, "embedding", "embedding/model", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
             Session = new(Guid.NewGuid(), "Session", AgentSessionState.Active, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, ProfileId: Profile.ProfileId);
+            Sessions = [Session];
         }
         public event Action<Guid>? SessionChanged
         {
@@ -129,10 +131,10 @@ public sealed partial class AgentSourceArtifactMigrationTests
         internal void NotifyReset() => ResetRequired?.Invoke();
         internal void NotifyTurn(AgentTurnRecord turn) => TurnChanged?.Invoke(turn.SessionId, turn);
         internal void NotifyProfile() => ProfileChanged?.Invoke(Profile.ProfileId);
-        public IReadOnlyList<AgentSessionRecord> ListSessions() => [Session];
-        public IReadOnlyList<AgentSessionRecord> ListSessionsForProfile(string profileId) => profileId == Profile.ProfileId ? [Session] : [];
-        public IReadOnlyList<AgentSessionRecord> ListSessionsForWorkspace(string workspaceId) => [];
-        public AgentSessionRecord? GetSession(Guid sessionId) => sessionId == Session.SessionId ? Session : null;
+        public IReadOnlyList<AgentSessionRecord> ListSessions() => Sessions.ToArray();
+        public IReadOnlyList<AgentSessionRecord> ListSessionsForProfile(string profileId) => Sessions.Where(s => s.ProfileId == profileId).ToArray();
+        public IReadOnlyList<AgentSessionRecord> ListSessionsForWorkspace(string workspaceId) => Sessions.Where(s => s.WorkspaceId == workspaceId).ToArray();
+        public AgentSessionRecord? GetSession(Guid sessionId) => Sessions.SingleOrDefault(s => s.SessionId == sessionId);
         public virtual ValueTask<IReadOnlyList<AgentWorkspaceRecord>> ListWorkspacesAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult<IReadOnlyList<AgentWorkspaceRecord>>([]);
         public ValueTask<AgentWorkspaceRecord?> GetWorkspaceAsync(string workspaceId, CancellationToken cancellationToken = default) => ValueTask.FromResult<AgentWorkspaceRecord?>(null);
         public AgentProfileRecord? GetSessionProfile(Guid sessionId) => sessionId == Session.SessionId ? Profile : null;
