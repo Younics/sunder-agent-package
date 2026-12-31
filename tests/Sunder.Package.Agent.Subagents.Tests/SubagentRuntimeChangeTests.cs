@@ -88,16 +88,25 @@ public sealed class SubagentRuntimeChangeTests
     public async Task ChangeStream_CoalescesCatalogStartupButRetainsChangesWhileDisconnected()
     {
         using var scope = RegressionTestPackageScope.Create();
-        using var state = new RegressionTestRpcState();
-        using var catalog = new RegressionTestExtensionCatalog(new RegressionTestRpcClient(state, "younics.ai.agent.subagents"));
+        using var catalog = new RegressionTestExtensionCatalog();
         var service = new SubagentService(new SubagentStore(scope.Context));
         await using var management = await catalog.CreateSubagentRuntimeManagementAsync(service);
         var stream = management.Changes;
+
+        // A broker reset can also interrupt Runtime discovery and require a
+        // resnapshot. Exercise just the editor catalog with two real changes.
+        async Task RegisterAndRetireToolsAsync()
+        {
+            var tools = catalog.CreateSubagentFeature(service);
+            catalog.AddProvider(RegressionTestBindings.ToolSources, tools, SubagentConstants.PackageId);
+            await catalog.RetireProviderAsync(tools);
+        }
+
+        await WaitUntilAsync(() => stream.Revision >= 1);
         var notices = 0;
         management.Capabilities.Changed += () => Interlocked.Increment(ref notices);
-        // The metadata watchers all invalidate the same editor catalog.
-        state.ResetCatalogReplay();
-        await WaitUntilAsync(() => Volatile.Read(ref notices) >= 3);
+        await RegisterAndRetireToolsAsync();
+        await WaitUntilAsync(() => Volatile.Read(ref notices) >= 2);
 
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await using (var initial = stream.SubscribeAsync(0, stop.Token).GetAsyncEnumerator())
@@ -108,7 +117,7 @@ public sealed class SubagentRuntimeChangeTests
             Assert.Equal((SubagentChangeKind.Connected, 1L), (initial.Current.Kind, initial.Current.Revision));
         }
 
-        state.ResetCatalogReplay();
+        await RegisterAndRetireToolsAsync();
         await WaitUntilAsync(() => stream.Revision >= 3);
         // A new view takes a full snapshot after the subscription is registered.
         // A returning view still needs the backlog, including revision zero.
@@ -116,7 +125,7 @@ public sealed class SubagentRuntimeChangeTests
         Assert.True(await fresh.MoveNextAsync());
         var connected = fresh.Current;
         Assert.Equal(SubagentChangeKind.Connected, connected.Kind);
-        Assert.InRange(connected.Revision, 3, stream.Revision);
+        Assert.Equal(3, connected.Revision);
         service.NotifySubagentsImported();
         var live = await ReadUntilAsync(fresh, item => item.Kind == SubagentChangeKind.Subagents);
         Assert.True(live.Revision > connected.Revision);
@@ -255,7 +264,8 @@ public sealed class SubagentRuntimeChangeTests
     public async Task ChangeStream_RuntimeCatalogResetRequiresResnapshot()
     {
         using var scope = RegressionTestPackageScope.Create();
-        using var catalog = new RegressionTestExtensionCatalog();
+        using var state = new RegressionTestRpcState();
+        using var catalog = new RegressionTestExtensionCatalog(new RegressionTestRpcClient(state, SubagentConstants.PackageId));
         var service = new SubagentService(new SubagentStore(scope.Context));
         await using var management = await catalog.CreateSubagentRuntimeManagementAsync(service);
         var stream = management.Changes;
@@ -267,14 +277,26 @@ public sealed class SubagentRuntimeChangeTests
         var runtime = new TestRuntimeCatalog();
         catalog.AddRuntimeCatalog(runtime);
         await runtime.SessionSubscription.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        _ = await ReadUntilAsync(subscription, change => change.Kind == SubagentChangeKind.Catalog);
+
+        // Drain the initial reset through a known live item so it cannot
+        // satisfy either of the subsequent recovery assertions.
+        var sessionId = Guid.NewGuid();
+        runtime.RaiseSessionChanged(sessionId);
+        var live = await ReadUntilAsync(subscription,
+            change => change.Kind == SubagentChangeKind.Session && change.SessionId == sessionId);
 
         runtime.RaiseResetRequired();
 
         var reset = await ReadUntilAsync(
             subscription,
             change => change.Kind == SubagentChangeKind.ResnapshotRequired);
-        Assert.Equal(SubagentChangeKind.ResnapshotRequired, reset.Kind);
+        Assert.True(reset.Revision > live.Revision);
+
+        state.ResetCatalogReplay();
+        var brokerReset = await ReadUntilAsync(
+            subscription,
+            change => change.Kind == SubagentChangeKind.ResnapshotRequired);
+        Assert.True(brokerReset.Revision > reset.Revision);
     }
 
     [Theory]
