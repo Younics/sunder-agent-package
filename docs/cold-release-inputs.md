@@ -69,7 +69,9 @@ also need PowerShell 7. `release_inputs.py prepare`:
 5. Hydrates exact selected candidates/catalog through `RestoreSunderContracts`,
    without add/update/select/bind, Accept/Freeze or origin overrides.
 6. Records `cold-state.json`. `exec` rechecks inputs before/after each command and
-   uses the same evaluated properties, cache and denied-network boundary.
+   uses the same evaluated properties, cache and denied-network boundary. It gives
+   nested restores an empty local source. This lets NuGet resolve the prepared
+   Browser packages without querying a remote feed for lower transitive versions.
 
 Workspace `workspace_ci.py prepare`, `build` and full E2E consume this explicit
 profile. Artifact builds are denied network; real Host/Docker lifecycle tests retain

@@ -599,7 +599,13 @@ def execute(state_path, command):
             require("--no-restore" in command, "Offline build/test must use the explicitly restored dependency graph")
         command += state["properties"]
     try:
-        return run([*prefix, *command], env, state["source"]).returncode
+        # The SDK publishes generated Browser projects with their own restore.
+        # NuGet may probe lower transitive versions before resolving the cached
+        # graph. Keep those probes local even on a machine with no HTTP cache.
+        with tempfile.TemporaryDirectory(dir=state["home"]) as empty:
+            require(not any(c in empty for c in "%;\r\n"), "Ambiguous offline NuGet source path")
+            env["RestoreSources"] = empty
+            return run([*prefix, *command], env, state["source"]).returncode
     finally:
         bind_build_sdk(state["source"], state["buildSdk"], env)
         require(source_snapshot(state["source"]) == state["sourceInputs"], "Offline command changed reviewed lock/baseline bytes")

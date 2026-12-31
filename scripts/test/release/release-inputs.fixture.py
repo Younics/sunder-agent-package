@@ -337,19 +337,28 @@ class ColdInputsTests(unittest.TestCase):
 
     def test_offline_build_and_fanin_inherit_identical_cache_and_properties(self):
         self.prepare()
+        self.assertTrue(all("RestoreSources" not in env for _, env in self.calls))
         executed = []
+        sources = []
         def capture(command, env, cwd, capture=False):
             executed.append(command)
+            source = Path(env["RestoreSources"])
+            self.assertEqual(self.work / "sunder-home", source.parent)
+            self.assertEqual([], list(source.iterdir()))
+            sources.append(source)
             self.assertEqual("Release", env["Configuration"])
             self.assertNotIn("SunderAgentVersion", env)
             self.assertEqual("true", env["ContinuousIntegrationBuild"])
             self.assertEqual(str(self.work / "sunder-home/contracts/v1/sha256"), env["SunderContractCacheRoot"])
             self.assertNotIn("GH_TOKEN", env)
             return subprocess.CompletedProcess(command, 0)
-        with patch.object(inputs, "clean_source"), patch.object(inputs, "offline_prefix", return_value=["deny-network", "--"]), \
+        with patch.dict(os.environ, {"RestoreSources": "https://example.invalid/"}), \
+                patch.object(inputs, "clean_source"), patch.object(inputs, "offline_prefix", return_value=["deny-network", "--"]), \
                 patch.object(inputs, "verify_network_denial"), patch.object(inputs, "run", side_effect=capture):
             inputs.execute(self.work / "cold-state.json", ["dotnet", "build", "P0.csproj", "--no-restore"])
             inputs.execute(self.work / "cold-state.json", ["python3", "-B", "scripts/release/native-family.py", "assemble"])
+        self.assertEqual(2, len(set(sources)))
+        self.assertFalse(any(path.exists() for path in sources))
         self.assertTrue(all(command[:2] == ["deny-network", "--"] for command in executed))
         self.assertIn("-p:Configuration=Release", executed[0])
         self.assertFalse(any(arg.startswith("-p:SunderAgentVersion=") for arg in executed[0]))
