@@ -18,6 +18,10 @@ internal sealed class EditableDocumentState<T> : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    // Keep the revision the draft was based on when a list refresh replaces
+    // the selected item. An unsaved draft must never inherit newer file bytes.
+    public string? SourceRevision { get; set; }
+
     public T Value
     {
         get => _value;

@@ -144,6 +144,14 @@ write_projection() {
     runtime)
       payload_relative="payload/runtime/$rid/lib/worker.dll"
       ;;
+    app)
+      payload_relative="payload/app/shared/lib/app.dll"
+      if [[ "$identity_mode" == leak ]]; then
+        identity_mode=v1
+      elif [[ "$rid" == browser-wasm ]]; then
+        payload_relative="payload/app/browser-wasm/index.html"
+      fi
+      ;;
     *)
       printf 'Unsupported fixture projection kind: %s\n' "$kind" >&2
       return 1
@@ -451,6 +459,10 @@ case "$url" in
   https://artifacts.test/runtime-linux-x64.sunderpkg)
     printf 'PROJECTION runtime/linux-x64\n' >> "$MOCK_REGISTRY_CALLS"
     cp "$MOCK_RUNTIME_PROJECTION" "$output"
+    ;;
+  https://artifacts.test/app-linux-x64.sunderpkg|https://artifacts.test/app-browser-wasm.sunderpkg)
+    printf 'PROJECTION %s\n' "${url##*/}" >> "$MOCK_REGISTRY_CALLS"
+    cp "$MOCK_APP_DIR/${url##*/}" "$output"
     ;;
   *)
     printf 'Unsupported mock Registry URL: %s\n' "$url" >&2
@@ -921,5 +933,99 @@ if PATH="$mock_bin:$PATH" bash "$publisher" --expected-publication "$artifact_ex
   exit 1
 fi
 [[ ! -s "$MOCK_REGISTRY_CALLS" && "$before" == "$(hash_file "$observed")" ]]
+
+# Manifest V2 keeps the native App's shared library out of app/browser-wasm.
+export MOCK_APP_DIR="$fixture_dir"
+app_file='payload/app/shared/lib/app.dll'
+browser_file='payload/app/browser-wasm/index.html'
+mkdir -p "$canonical_root/payload/app/shared/lib" "$canonical_root/payload/app/browser-wasm"
+printf 'native App\n' > "$canonical_root/$app_file"
+printf 'Browser entry\n' > "$canonical_root/$browser_file"
+jq -c '.manifestVersion = 2 | .targets += [
+  {role:"app", kind:"avalonia", rid:"linux-x64", entryPoint:"lib/app.dll", targetFramework:"net11.0",
+    sdkVersion:"1.4.0", avaloniaVersion:"12.2.2", requiredHostCapabilities:["app-bridge.v1"]},
+  {role:"app", kind:"browser", rid:"browser-wasm", entryPoint:"index.html", sdkVersion:"1.4.0",
+    requiredHostCapabilities:["browser-bridge.v1"], views:[{viewId:"home",displayName:"Home",route:"/home"}],
+    browserAccess:{rpcMethods:[],settings:[]}}]' "$canonical_root/manifest/sunder-package.json" > "$fixture_dir/v2.json"
+mv "$fixture_dir/v2.json" "$canonical_root/manifest/sunder-package.json"
+manifest_sha="$(hash_file "$canonical_root/manifest/sunder-package.json")"
+for path in manifest/sunder-package.json "$app_file" "$browser_file"; do
+  jq -c --arg path "$path" --arg sha "$(hash_file "$canonical_root/$path")" --argjson size "$(file_size "$canonical_root/$path")" \
+    '.files |= (map(select(.path != $path)) + [{path:$path,sha256:$sha,size:$size}] | sort_by(.path))' \
+    "$canonical_root/manifest/content-index.json" > "$fixture_dir/index.json"
+  mv "$fixture_dir/index.json" "$canonical_root/manifest/content-index.json"
+done
+(
+  cd "$canonical_root"
+  zip -q -X "$archive" manifest/content-index.json manifest/sunder-package.json "$app_file" "$browser_file"
+)
+canonical_sha="$(hash_file "$archive")"
+write_projection "$projection_shared" shared '' 'shared projection bytes'
+write_projection "$projection_runtime" runtime linux-x64 'runtime projection bytes'
+shared_identity="$(unzip -p "$projection_shared" manifest/sunder-projection.json | jq -r '.projectionSha256')"
+runtime_identity="$(unzip -p "$projection_runtime" manifest/sunder-projection.json | jq -r '.projectionSha256')"
+write_projection "$fixture_dir/app-linux-x64.sunderpkg" app linux-x64 'native App'
+write_projection "$fixture_dir/app-browser-wasm.sunderpkg" app browser-wasm 'Browser entry'
+for mode in valid missing leak; do
+  reset_fixture published
+  if [[ "$mode" == leak ]]; then
+    write_projection "$fixture_dir/leaked.sunderpkg" app browser-wasm 'native App' 'native App' leak
+    mv "$fixture_dir/leaked.sunderpkg" "$fixture_dir/app-browser-wasm.sunderpkg"
+  fi
+  for rid in browser-wasm linux-x64; do
+    if [[ "$mode" == missing && "$rid" == browser-wasm ]]; then continue; fi
+    file="$fixture_dir/app-$rid.sunderpkg"
+    jq --arg rid "$rid" --arg sha "$(hash_file "$file")" --argjson size "$(file_size "$file")" \
+      --arg identity "$(unzip -p "$file" manifest/sunder-projection.json | jq -r '.projectionSha256')" \
+      '.projections += [.projections[1] + {kind:"app",rid:$rid,sha256:$sha,size:$size,
+        downloadUrl:("https://artifacts.test/app-" + $rid + ".sunderpkg"),projectionContentIdentity:$identity}]' \
+      "$MOCK_REGISTRY_DETAILS" > "$MOCK_REGISTRY_DETAILS.next"
+    mv "$MOCK_REGISTRY_DETAILS.next" "$MOCK_REGISTRY_DETAILS"
+  done
+  log="$fixture_dir/browser-$mode.log"
+  if [[ "$mode" == valid ]]; then
+    run_verifier > "$log"
+    [[ "$(grep -c '^PROJECTION ' "$MOCK_REGISTRY_CALLS")" -eq 4 ]]
+  elif run_verifier > "$log" 2>&1; then
+    printf 'Registry accepted invalid Browser projection: %s.\n' "$mode" >&2; exit 1
+  elif [[ "$mode" == missing ]]; then
+    grep -Fq 'projection inventory differs' "$log"
+  else
+    grep -Fq "projection 'app/browser-wasm' has an invalid projection content index" "$log"
+  fi
+  assert_no_publication
+done
+
+# Reject a shared-only view icon and an unsafe unreferenced Browser asset
+# before querying Hub, even when the index matches the altered manifest.
+cp "$canonical_root/manifest/sunder-package.json" "$fixture_dir/browser-original.json"
+cp "$canonical_root/manifest/content-index.json" "$fixture_dir/browser-index.json"
+for mode in shared-icon invalid-path; do
+  reset_fixture published
+  jq -c --arg mode "$mode" '
+    if $mode == "shared-icon" then .targets[-1].views[0].icon = "content.txt" else . end
+  ' "$fixture_dir/browser-original.json" > "$canonical_root/manifest/sunder-package.json"
+  jq -c --arg mode "$mode" --arg sha "$(hash_file "$canonical_root/manifest/sunder-package.json")" \
+    --argjson size "$(file_size "$canonical_root/manifest/sunder-package.json")" '
+      (.files[] | select(.path == "manifest/sunder-package.json")) |= (.sha256 = $sha | .size = $size)
+      | if $mode == "invalid-path" then
+          .files += [.files[] | select(.path == "payload/app/browser-wasm/index.html") | .path = "payload/app/browser-wasm/z%20.js"]
+          | .files |= sort_by(.path)
+        else . end
+    ' "$fixture_dir/browser-index.json" > "$canonical_root/manifest/content-index.json"
+  (
+    cd "$canonical_root"
+    zip -q -X "$archive" manifest/content-index.json manifest/sunder-package.json
+    if [[ "$mode" == invalid-path ]]; then
+      cp "$browser_file" payload/app/browser-wasm/z%20.js
+      zip -q -X "$archive" payload/app/browser-wasm/z%20.js
+    fi
+  )
+  if run_verifier > "$fixture_dir/$mode.log" 2>&1; then
+    printf 'Registry verification accepted %s.\n' "$mode" >&2; exit 1
+  fi
+  grep -Fq 'Local canonical content index' "$fixture_dir/$mode.log"
+  [[ ! -s "$MOCK_REGISTRY_CALLS" ]]
+done
 
 printf 'Registry publication fixture passed: canonical/projection/security checks, artifact-only first publication, Registry-derived ownership, retained-owner drift rejection, bounded conflict diagnostics, lost-response recovery and immutable retries; no implicit promotion.\n'

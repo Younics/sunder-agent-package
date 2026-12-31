@@ -15,10 +15,56 @@ namespace Sunder.Package.Agent.Provider.LMStudio.Tests;
 
 public sealed class LMStudioConnectionTests
 {
+    [Fact]
+    public async Task PairedSettings_ShowTheWorkerEndpointAndKeepTheStoredKeyOnItsOriginalServer()
+    {
+        var host = CreateContext();
+        const string url = "https://server.test/api/v1/";
+        await host.Settings.SetValueAsync(LMStudioProviderConfiguration.BaseUrlKey, url);
+        await host.Secrets.SetSecretAsync(LMStudioProviderConfiguration.ApiKeyKey, "existing-key");
+        var client = new ProviderTestPackageContext("younics.ai.agent.provider.lmstudio");
+        using var view = new LMStudioSettingsViewModel(client, new CredentialOwnerClientFake(host)) { CanChangeEndpoint = false };
+        await view.InitializeAsync();
+        Assert.True(view.IsReady);
+        Assert.Equal("https://server.test/api/v1", view.BaseUrl);
+        Assert.True(view.ApiKeySettings.HasStoredCredential);
+        Assert.False(view.SaveConnectionCommand.CanExecute(null));
+
+        view.BaseUrl = "https://different.test/v1";
+        await view.SaveConnectionCommand.ExecuteAsync(null);
+        view.UtilityModelId = "example";
+        await view.SaveSettingsCommand.ExecuteAsync(null);
+        Assert.Null(await client.Settings.GetStoredValueAsync(LMStudioProviderConfiguration.BaseUrlKey));
+        Assert.Equal(url, await host.Settings.GetStoredValueAsync(LMStudioProviderConfiguration.BaseUrlKey));
+        Assert.Equal("existing-key", await host.Secrets.GetSecretAsync(LMStudioProviderConfiguration.ApiKeyKey));
+        Assert.Equal("lmstudio/example", await client.Settings.GetStoredValueAsync(LMStudioProviderConfiguration.UtilityModelKey));
+
+        await host.Settings.SetValueAsync(LMStudioProviderConfiguration.BaseUrlKey, "https://server.test/v1?secret=value");
+        await view.PrepareNavigationAsync(CreateNavigationContext());
+        Assert.Empty(view.BaseUrl);
+        Assert.False(view.IsConnectionConfigured);
+        Assert.Equal("Invalid", view.ConnectionStatusLabel);
+    }
+
+    [Theory]
+    [InlineData('a', 2048, true)]
+    [InlineData('a', 2049, false)]
+    [InlineData('é', 512, false)]
+    public async Task PairedEndpoint_OnlyReturnsTheCompleteBoundedDestination(char segment, int length, bool visible)
+    {
+        var context = CreateContext();
+        const string origin = "https://server.test/";
+        var url = origin + new string(segment, length - origin.Length);
+        await context.Settings.SetValueAsync(LMStudioProviderConfiguration.BaseUrlKey, url);
+        Assert.Equal(visible ? url : null, await new CredentialOwnerClientFake(context).GetEndpointAsync());
+        Assert.Equal(url, await context.Settings.GetStoredValueAsync(LMStudioProviderConfiguration.BaseUrlKey));
+    }
+
     [Theory]
     [InlineData("not-a-url")]
     [InlineData("file:///tmp/lmstudio")]
     [InlineData("http://localhost:1234/v1?tenant=a")]
+    [InlineData("https://server.test/v1#private")]
     [InlineData("http://user:password@localhost:1234/v1")]
     public async Task InvalidUri_IsRejectedAtSettingsAndReadinessBoundaries(string invalidUrl)
     {
@@ -40,6 +86,7 @@ public sealed class LMStudioConnectionTests
             await context.Settings.GetStoredValueAsync(LMStudioProviderConfiguration.BaseUrlKey));
 
         await context.Settings.SetValueAsync(LMStudioProviderConfiguration.BaseUrlKey, invalidUrl);
+        Assert.Null(await new CredentialOwnerClientFake(context).GetEndpointAsync());
         using var provider = new LMStudioAgentProvider(context);
         var readiness = await provider.GetReadinessAsync();
 
@@ -119,7 +166,7 @@ public sealed class LMStudioConnectionTests
                 [LMStudioProviderConfiguration.ApiKeyKey] = "local-key",
             });
         var credentials = new ProviderCredentialAccessor(context.Secrets, LMStudioProviderConfiguration.ApiKeyKey);
-        using var settings = new LMStudioSettingsViewModel(context, new CredentialOwnerClientFake(credentials));
+        using var settings = CreateSettings(context);
         using var connection = new LMStudioConnection(
             context,
             credentials,
@@ -319,16 +366,16 @@ public sealed class LMStudioConnectionTests
             });
 
     private static LMStudioSettingsViewModel CreateSettings(ProviderTestPackageContext context)
-        => new(
-            context,
-            new CredentialOwnerClientFake(new ProviderCredentialAccessor(
-                context.Secrets,
-                LMStudioProviderConfiguration.ApiKeyKey)));
+        => new(context, new CredentialOwnerClientFake(context));
 
-    private sealed class CredentialOwnerClientFake(ProviderCredentialAccessor credentials)
+    private sealed class CredentialOwnerClientFake(ProviderTestPackageContext context)
         : ICredentialSettingsService
     {
-        private readonly CredentialSettingsService _provider = new(credentials);
+        private readonly CredentialSettingsService _provider = new(
+            new ProviderCredentialAccessor(context.Secrets, LMStudioProviderConfiguration.ApiKeyKey), context.Settings);
+
+        public ValueTask<string?> GetEndpointAsync(CancellationToken cancellationToken = default)
+            => _provider.GetEndpointAsync(cancellationToken);
 
         public ValueTask<bool> GetStatusAsync(
             CancellationToken cancellationToken = default)

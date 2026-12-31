@@ -10,7 +10,9 @@ namespace Sunder.Package.Agent.Runtime;
 
 internal sealed class AgentRuntimeChangeHub : IDisposable
 {
-    private const int ReplayCapacity = 256;
+    // A replay is emitted in a burst. Leave room in the 32-item Worker
+    // stream queue for Connected and changes arriving during handoff.
+    private const int ReplayCapacity = 16;
     private const int SubscriberCapacity = 64;
     private readonly AgentProfileService _profiles;
     private readonly AgentWorkspaceService _workspaces;
@@ -18,7 +20,7 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
     private readonly AgentRuntimeTransportBudgetState _transportBudgets;
     private readonly object _gate = new();
     private readonly Dictionary<long, Subscriber> _subscribers = [];
-    private readonly Queue<QueuedChange> _replay = new(ReplayCapacity);
+    private readonly Queue<ReplayEntry> _replay = new(ReplayCapacity);
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
     private long _replayBytes;
     private long _revision;
@@ -47,6 +49,13 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
 
     public string InstanceId => _instanceId;
 
+    internal void NotifyWorkspaceSelectionChanged() => _profiles.NotifyWorkspaceSelectionChanged();
+
+    internal void NotifyChatPreferencesChanged(AgentChatPreferences? preferences)
+        => Publish(preferences is null
+            ? new AgentRuntimeChange(0, AgentRuntimeChangeKind.ResnapshotRequired)
+            : new AgentRuntimeChange(0, AgentRuntimeChangeKind.ChatPreferences, Preferences: preferences));
+
     public void NotifyPermissionChanged(Guid? sessionId)
         => Publish(new AgentRuntimeChange(
             0, AgentRuntimeChangeKind.Permission, SessionId: sessionId));
@@ -55,6 +64,11 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
         AgentChangeSubscription request,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        var profile = _transportBudgets.ForSubscription(request.EventValueBytes);
+        var maximumBytes = AgentRuntimePayloadLimits.GetEventPayloadBytes(profile);
+        if (AgentRuntimePayloadLimits.GetSerializedByteCount(new AgentRuntimeChange(
+                long.MaxValue, AgentRuntimeChangeKind.ResnapshotRequired, RuntimeInstanceId: _instanceId)) > maximumBytes)
+            throw new AgentOwnerOperationException("The event limit cannot carry a replay cursor.");
         var subscriber = new Subscriber(
             Channel.CreateBounded<QueuedChange>(new BoundedChannelOptions(SubscriberCapacity)
             {
@@ -62,44 +76,36 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
                 SingleWriter = false,
                 FullMode = BoundedChannelFullMode.Wait,
             }),
-            request.SupportsTurnMutations);
-        AgentRuntimeChange[] replay;
-        AgentRuntimeChange? reset = null;
+            request.SupportsTurnMutations, maximumBytes, AgentRuntimePayloadLimits.GetStreamQueueBytes(profile));
+        ReplayEntry[] replay;
+        bool reset;
         long subscribedRevision;
         var id = Interlocked.Increment(ref _subscriberId);
         lock (_gate)
         {
             var revision = Revision;
             subscribedRevision = revision;
-            var oldestRevision = _replay.Count == 0 ? revision + 1 : _replay.Peek().Change.Revision;
-            if (request.AfterRevision > revision || request.AfterRevision < oldestRevision - 1)
-            {
-                replay = [];
-                reset = new AgentRuntimeChange(
-                    revision,
-                    AgentRuntimeChangeKind.ResnapshotRequired,
-                    RuntimeInstanceId: _instanceId);
-            }
-            else
-            {
-                replay = _replay
-                    .Select(static item => item.Change)
-                    .Where(change => change.Revision > request.AfterRevision)
-                    .ToArray();
-            }
+            var oldestRevision = _replay.Count == 0 ? revision + 1 : _replay.Peek().Revision;
+            reset = request.AfterRevision > revision || request.AfterRevision < oldestRevision - 1;
+            replay = reset ? [] : _replay.Where(item => item.Revision > request.AfterRevision).ToArray();
             _subscribers[id] = subscriber;
         }
         try
         {
-            if (reset is not null)
+            // Bound the whole burst, including when every item individually
+            // fits. The subscriber is already registered for later revisions.
+            var batch = replay.Select(subscriber.Project).ToArray();
+            if (reset || batch.Sum(item => (long)item.Bytes) > maximumBytes)
             {
-                yield return reset;
+                yield return new AgentRuntimeChange(subscribedRevision,
+                    AgentRuntimeChangeKind.ResnapshotRequired, RuntimeInstanceId: _instanceId);
             }
             else
             {
-                foreach (var change in replay)
+                foreach (var entry in batch)
                 {
-                    yield return ProjectForSubscriber(change, subscriber.SupportsTurnMutations);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return entry.Change;
                 }
                 yield return new AgentRuntimeChange(
                     subscribedRevision,
@@ -193,16 +199,18 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
                 RuntimeInstanceId = _instanceId,
             };
             change = AgentRuntimePayloadLimits.ProjectChange(change);
-            var profile = _transportBudgets.Current;
+            // Retain both wire representations once, under Worker policy.
+            // Each subscriber independently chooses a representation and may
+            // need a reset even when the other devices can consume the event.
+            var profile = _transportBudgets.WorkerProfile;
             var maximumEventBytes = AgentRuntimePayloadLimits.GetEventPayloadBytes(profile);
-            change = AgentRuntimePayloadLimits.ReplaceWithResnapshotIfOversized(
-                change,
-                maximumEventBytes,
-                ProjectForSubscriber(change, supportsTurnMutations: true),
-                ProjectForSubscriber(change, supportsTurnMutations: false));
-            var changeBytes = AgentRuntimePayloadLimits.GetSerializedByteCount(change);
-            _replay.Enqueue(new QueuedChange(change, changeBytes));
-            _replayBytes += changeBytes;
+            var entry = new ReplayEntry(
+                QueuedChange.Measure(ProjectForSubscriber(change, true)).Fit(maximumEventBytes),
+                change.Kind == AgentRuntimeChangeKind.TurnMutation
+                    ? QueuedChange.Measure(ProjectForSubscriber(change, false)).Fit(maximumEventBytes)
+                    : null);
+            _replay.Enqueue(entry);
+            _replayBytes += entry.Bytes;
             var maximumReplayBytes = AgentRuntimePayloadLimits.GetReplayQueueBytes(profile);
             while (_replay.Count > ReplayCapacity || _replayBytes > maximumReplayBytes)
             {
@@ -210,16 +218,14 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
             }
             foreach (var subscriber in _subscribers.Values)
             {
-                var projected = ProjectForSubscriber(change, subscriber.SupportsTurnMutations);
-                var bytes = AgentRuntimePayloadLimits.GetSerializedByteCount(projected);
-                var reserved = subscriber.TryReserve(
-                    bytes,
-                    AgentRuntimePayloadLimits.GetStreamQueueBytes(profile));
-                if (!reserved || !subscriber.Channel.Writer.TryWrite(new QueuedChange(projected, bytes)))
+                if (subscriber.Overflowed) continue;
+                var projected = subscriber.Project(entry);
+                var reserved = subscriber.TryReserve(projected.Bytes);
+                if (!reserved || !subscriber.Channel.Writer.TryWrite(projected))
                 {
                     if (reserved)
                     {
-                        subscriber.Release(bytes);
+                        subscriber.Release(projected.Bytes);
                     }
                     subscriber.Overflowed = true;
                     subscriber.Channel.Writer.TryComplete();
@@ -267,20 +273,22 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
 
     private sealed class Subscriber(
         Channel<QueuedChange> channel,
-        bool supportsTurnMutations)
+        bool supportsTurnMutations, int maximumEventBytes, long maximumQueueBytes)
     {
         private long _pendingBytes;
 
         public Channel<QueuedChange> Channel { get; } = channel;
-        public bool SupportsTurnMutations { get; } = supportsTurnMutations;
         public bool Overflowed { get; set; }
 
-        public bool TryReserve(int bytes, long maximumBytes)
+        public QueuedChange Project(ReplayEntry entry)
+            => (supportsTurnMutations ? entry.Current : entry.Legacy ?? entry.Current).Fit(maximumEventBytes);
+
+        public bool TryReserve(int bytes)
         {
             while (true)
             {
                 var pending = Volatile.Read(ref _pendingBytes);
-                if (bytes > maximumBytes - pending)
+                if (bytes > maximumQueueBytes - pending)
                 {
                     return false;
                 }
@@ -295,7 +303,23 @@ internal sealed class AgentRuntimeChangeHub : IDisposable
             => Interlocked.Add(ref _pendingBytes, -bytes);
     }
 
-    private readonly record struct QueuedChange(AgentRuntimeChange Change, int Bytes);
+    private readonly record struct ReplayEntry(QueuedChange Current, QueuedChange? Legacy)
+    {
+        internal long Revision => Current.Change.Revision;
+        internal long Bytes => (long)Current.Bytes + (Legacy?.Bytes ?? 0);
+    }
+
+    private readonly record struct QueuedChange(AgentRuntimeChange Change, int Bytes)
+    {
+        internal static QueuedChange Measure(AgentRuntimeChange change)
+            => new(change, AgentRuntimePayloadLimits.GetSerializedByteCount(change));
+
+        internal QueuedChange Fit(int maximumBytes)
+        {
+            var bounded = AgentRuntimePayloadLimits.ReplaceWithResnapshotIfOversized(Change, maximumBytes, Bytes);
+            return ReferenceEquals(bounded, Change) ? this : Measure(bounded);
+        }
+    }
 }
 
 internal sealed class AgentDashboardHandler(
@@ -323,6 +347,13 @@ internal sealed class AgentChatSnapshotHandler(
     AgentRuntimeChangeHub changes,
     AgentRuntimeTransportBudgetState? transportBudgets = null)
 {
+    private readonly AgentChatPreferencesHandler? _preferences;
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    internal AgentChatSnapshotHandler(AgentLocalStore store, AgentRuntimeChangeHub changes,
+        AgentRuntimeTransportBudgetState transportBudgets, AgentChatPreferencesHandler preferences)
+        : this(store, changes, transportBudgets) => _preferences = preferences;
+
     private readonly AgentRuntimeTransportBudgetState _transportBudgets =
         transportBudgets ?? new AgentRuntimeTransportBudgetState();
     private readonly object _cacheGate = new();
@@ -333,7 +364,7 @@ internal sealed class AgentChatSnapshotHandler(
         CancellationToken cancellationToken = default)
     {
         var revision = changes.Revision;
-        var maximumBytes = AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current);
+        var maximumBytes = AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.ForResponse(request.ResponseValueBytes));
         var key = new ChatSnapshotCacheKey(revision, request, maximumBytes);
         ChatSnapshotCacheEntry? cached;
         lock (_cacheGate) cached = _cache;
@@ -344,12 +375,31 @@ internal sealed class AgentChatSnapshotHandler(
             && changes.Revision == revision)
             return cached.Snapshot;
 
+        // Capture the replay cursor before resolving preferences. A concurrent
+        // selection is then either included here or observed after handoff.
+        AgentChatPreferences? preferences = null;
+        if (_preferences is not null)
+        {
+            preferences = await _preferences.ReadAsync(new(), cancellationToken).ConfigureAwait(false);
+            var current = preferences.Selection;
+            var workspaceId = request.PreferredWorkspaceId ?? current.WorkspaceId;
+            var sessionId = request.PreferredSessionId;
+            if (sessionId is null && workspaceId is not null)
+                sessionId = workspaceId == current.WorkspaceId ? current.SessionId
+                    : (await _preferences.ReadAsync(new(workspaceId), cancellationToken).ConfigureAwait(false)).Selection.SessionId;
+            request = request with
+            {
+                PreferredProfileId = request.PreferredProfileId ?? current.ProfileId,
+                PreferredWorkspaceId = workspaceId,
+                PreferredSessionId = sessionId,
+            };
+        }
         var snapshot = await store.ReadChatSnapshotAsync(
             revision,
             request,
             maximumBytes,
             cancellationToken).ConfigureAwait(false);
-        snapshot = snapshot with { RuntimeInstanceId = changes.InstanceId };
+        snapshot = snapshot with { RuntimeInstanceId = changes.InstanceId, Preferences = preferences };
         var sessionItems = snapshot.WorkspaceSessions.Select(item => item with
         {
             Activity = changes.GetRunActivity(item.Session.SessionId),
@@ -416,7 +466,7 @@ internal sealed partial class AgentTranscriptPageHandler(
         return ValueTask.FromResult(AgentRuntimePayloadLimits.FitTranscriptPage(
             new AgentTranscriptPage(changes.Revision, pageTurns, hasMore),
             request.Direction,
-            maximumBytes: AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current)));
+            maximumBytes: AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.ForResponse(request.ResponseValueBytes))));
     }
 }
 
@@ -429,7 +479,7 @@ internal sealed class AgentTranscriptToolDetailHandler(
 
     public ValueTask<AgentTranscriptToolDetailResult> HandleAsync(
         AgentTranscriptToolDetailRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int? responseValueBytes = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var detail = sessions.GetTranscriptToolDetail(request);
@@ -439,7 +489,7 @@ internal sealed class AgentTranscriptToolDetailHandler(
                 ? null
                 : AgentRuntimePayloadLimits.FitToolDetail(
                     detail,
-                    AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.Current))));
+                    AgentRuntimePayloadLimits.GetResponsePayloadBytes(_transportBudgets.ForResponse(responseValueBytes)))));
     }
 }
 
@@ -510,7 +560,7 @@ internal sealed class AgentProfileCommandHandler(
                         request.EmbeddingProviderId, request.EmbeddingModelId, request.Assignments,
                         request.BehaviorLoopId, request.BehaviorLoopSourceId,
                         request.BehaviorLoopSettingsJson, request.ChatModelSettingsJson);
-                    profile = profiles.GetProfile(profileId);
+                    profile = profiles.GetProfile(WorkspaceProfileId.Canonical(profileId));
                     break;
                 case AgentProfileCommandKind.Delete:
                     profiles.DeleteProfile(Require(request.ProfileId, "Profile id"));
@@ -553,8 +603,9 @@ internal sealed class AgentWorkspaceCommandHandler(
                 case AgentWorkspaceCommandKind.Save:
                     var workspaceId = Require(request.WorkspaceId);
                     ThrowIfWorkspaceFenced(workspaceId);
+                    cancellationToken.ThrowIfCancellationRequested();
                     workspaces.SaveWorkspaceAggregate(workspaceId, request.DisplayName ?? "Unnamed Workspace",
-                        request.Description, request.Paths ?? [], request.Documents ?? [], request.ExecutionTargetId);
+                        request.Description, request.Paths ?? [], request.Documents ?? [], request.ExecutionTargetId, fromApp: true);
                     workspace = workspaces.GetWorkspace(workspaceId);
                     break;
                 case AgentWorkspaceCommandKind.Delete:

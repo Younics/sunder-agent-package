@@ -111,10 +111,8 @@ public sealed partial class AgentChatViewModel
         }
         await InvokeOnUiThreadAsync(() =>
         {
-            ScheduleChatSnapshotRequest(
-                SelectedProfile?.ProfileId,
-                SelectedWorkspace?.WorkspaceId,
-                updated.SessionId);
+            if (_selectionState is { UsesOwner: true }) ScheduleChatRefresh();
+            else ScheduleChatSnapshotRequest(SelectedProfile?.ProfileId, SelectedWorkspace?.WorkspaceId, updated.SessionId);
             session.CancelRename();
         }).ConfigureAwait(false);
     }
@@ -151,14 +149,7 @@ public sealed partial class AgentChatViewModel
                 cancellationToken).ConfigureAwait(false);
         }
 
-        session.CancelRename();
-        if (finalSessionDeletion is { } authority)
-        {
-            await ApplySuccessfulFinalSessionDeletionAsync(
-                authority,
-                cancellationToken).ConfigureAwait(false);
-        }
-
+        await ApplySuccessfulDeletionAsync(session, finalSessionDeletion, cancellationToken).ConfigureAwait(false);
         await ReconcileChatSnapshotAsync(cancellationToken).ConfigureAwait(false);
     }
 

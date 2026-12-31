@@ -8,6 +8,7 @@
              x:DataType="vm:AgentMcpSettingsViewModel"
              Classes="agent-page">
   <UserControl.Styles>
+    <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
     <Style Selector="TextBlock.mcp-help">
       <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
@@ -35,6 +36,18 @@
     <Style Selector="TextBlock.mcp-status.error">
       <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Danger}" />
     </Style>
+    <Style Selector="Ellipse#ServerStatusDot">
+      <Setter Property="Fill" Value="{DynamicResource Sunder.Brush.Foreground.Muted}" />
+    </Style>
+    <Style Selector="Ellipse#ServerStatusDot.success">
+      <Setter Property="Fill" Value="{DynamicResource Sunder.Brush.Success}" />
+    </Style>
+    <Style Selector="Ellipse#ServerStatusDot.warning">
+      <Setter Property="Fill" Value="{DynamicResource Sunder.Brush.Warning}" />
+    </Style>
+    <Style Selector="Ellipse#ServerStatusDot.error">
+      <Setter Property="Fill" Value="{DynamicResource Sunder.Brush.Danger}" />
+    </Style>
     <Style Selector="WrapPanel.actions > Button">
       <Setter Property="Margin" Value="0,0,8,6" />
     </Style>
@@ -47,8 +60,8 @@
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
           <StackPanel Spacing="8">
             <p:SectionHeader Title="MCP servers" IsPageTitle="True" />
-            <TextBlock Classes="mcp-help" Text="Add a tool server, check its connection, then select it on an agent profile." />
-            <Button Content="Add server" Classes="primary-action" Command="{Binding CreateServerCommand}" />
+            <TextBlock Classes="mcp-help" Text="{Binding OverviewHelp}" />
+            <Button Content="{Binding AddLabel}" Classes="primary-action" Command="{Binding CreateServerCommand}" />
             <TextBlock Classes="mcp-help warning" Text="{Binding StatusText}" IsVisible="{Binding ShowListNotice}" />
           </StackPanel>
           <Grid Grid.Row="1">
@@ -59,13 +72,13 @@
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:McpServerRow">
                   <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" AutomationProperties.Name="{Binding AccessibleName}" ToolTip.Tip="{Binding AccessibleName}">
-                    <TextBlock x:Name="ServerStatusDot" Text="●" Classes="mcp-status" VerticalAlignment="Center"
-                               Classes.success="{Binding Connected}" Classes.warning="{Binding Processing}" Classes.error="{Binding Failed}" />
+                    <Ellipse x:Name="ServerStatusDot" Width="8" Height="8" VerticalAlignment="Center"
+                             Classes.success="{Binding Connected}" Classes.warning="{Binding Processing}" Classes.error="{Binding Failed}" />
                     <StackPanel Grid.Column="1" Spacing="3">
                       <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
                       <TextBlock Text="{Binding Status}" Classes="mcp-help mcp-status"
                                  Classes.success="{Binding Connected}" Classes.warning="{Binding Processing}" Classes.error="{Binding Failed}" />
-                      <TextBlock Classes="mcp-help" Text="Disabled" IsVisible="{Binding !IsEnabled}" />
+                      <TextBlock Classes="mcp-help" Text="{Binding DisabledLabel}" IsVisible="{Binding !IsEnabled}" />
                     </StackPanel>
                   </Grid>
                 </DataTemplate>
@@ -73,12 +86,16 @@
             </ListBox>
           </Grid>
           <Expander Grid.Row="2" x:Name="ImportOptions" Header="Import servers">
-            <WrapPanel Classes="actions">
-              <Button x:Name="ImportConfigFileButton" Content="From file…" Classes="secondary-action compact-action"
-                      IsEnabled="{Binding CanImport}" Click="OnImportConfigFileClick" />
-              <Button x:Name="ImportCommonConfigsButton" Content="From other apps" Classes="secondary-action compact-action"
-                      Command="{Binding ImportCommonConfigurationsCommand}" />
-            </WrapPanel>
+            <StackPanel Spacing="8">
+              <TextBlock Classes="mcp-help" IsVisible="{Binding IsPaired}"
+                         Text="Choose JSON or JSONC up to 1 MiB. Only new HTTPS servers are imported, disabled for Host review." />
+              <WrapPanel Classes="actions">
+                <Button x:Name="ImportConfigFileButton" Content="From file…" Classes="secondary-action compact-action"
+                        IsEnabled="{Binding CanImport}" Click="OnImportConfigFileClick" />
+                <Button x:Name="ImportCommonConfigsButton" Content="From other apps" Classes="secondary-action compact-action"
+                        IsVisible="{Binding !IsPaired}" Command="{Binding ImportCommonConfigurationsCommand}" />
+              </WrapPanel>
+            </StackPanel>
           </Expander>
         </Grid>
       </Border>
@@ -97,8 +114,12 @@
                 <TextBlock Text="{Binding SelectedServer.Status}" Classes="mcp-status" FontWeight="SemiBold"
                            Classes.success="{Binding SelectedServer.Connected}" Classes.warning="{Binding SelectedServer.Processing}"
                            Classes.error="{Binding SelectedServer.Failed}" />
-                <TextBlock Classes="mcp-help warning" Text="Save your changes before testing the connection." IsVisible="{Binding HasUnsavedChanges}" />
-                <WrapPanel Classes="actions">
+                <TextBlock Classes="mcp-help warning" Text="{Binding UnsavedHelp}" IsVisible="{Binding HasUnsavedChanges}" />
+                <TextBlock Classes="mcp-help" IsVisible="{Binding IsHostManaged}"
+                           Text="Open Sunder on the Host to edit this server, manage credentials or change its connection." />
+                <TextBlock Classes="mcp-help warning" IsVisible="{Binding ShowHostReview}"
+                           Text="A paired device created this draft. Check the URL and headers before setting enabled to true. Saving here ends remote editing." />
+                <WrapPanel Classes="actions" IsVisible="{Binding !IsPaired}">
                   <Button Content="{Binding ConnectLabel}" Classes="primary-action" IsVisible="{Binding ShowConnect}"
                           Command="{Binding ReconnectMcpServerCommand}" />
                   <Button Content="Auth" Classes="primary-action" IsVisible="{Binding NeedsSignIn}"
@@ -110,7 +131,7 @@
                 </WrapPanel>
               </StackPanel>
 
-              <Expander x:Name="ConnectedTools" Header="{Binding ToolsHeader}" IsVisible="{Binding IsConnectionStatusSuccess}"
+              <Expander x:Name="ConnectedTools" Header="{Binding ToolsHeader}" IsVisible="{Binding ShowTools}"
                         IsExpanded="{Binding IsToolsExpanded, Mode=TwoWay}">
                 <StackPanel Spacing="4">
                   <TextBlock Classes="mcp-help" Text="This server exposes no tools." IsVisible="{Binding !HasTools}" />
@@ -122,13 +143,15 @@
                 </StackPanel>
               </Expander>
 
-              <Expander Header="Server configuration" IsExpanded="{Binding IsConfigurationExpanded, Mode=TwoWay}">
+              <TextBlock Classes="mcp-help" IsVisible="{Binding ShowDraftHelp}"
+                         Text="Drafts stay disabled until reviewed on the Host. Use HTTPS without a query or fragment. Put credentials in headers." />
+              <Expander Header="Server configuration" IsVisible="{Binding !IsHostManaged}" IsExpanded="{Binding IsConfigurationExpanded, Mode=TwoWay}">
                 <StackPanel Spacing="8">
                   <TextBlock Text="Server name" FontWeight="SemiBold" />
                   <TextBox AutomationProperties.Name="Server name" Text="{Binding Name, Mode=TwoWay}"
                            IsEnabled="{Binding IsDocumentReady}" PlaceholderText="e.g. design_tools" />
-                  <TextBlock Classes="mcp-help" Text="Paste a server’s JSON, or start with a local command or remote URL." IsVisible="{Binding IsNewServer}" />
-                  <WrapPanel Classes="actions" IsVisible="{Binding IsNewServer}">
+                  <TextBlock Classes="mcp-help" Text="Paste a server’s JSON, or start with a local command or remote URL." IsVisible="{Binding ShowTemplates}" />
+                  <WrapPanel Classes="actions" IsVisible="{Binding ShowTemplates}">
                     <Button Content="Local command" Classes="secondary-action compact-action" Command="{Binding LoadLocalTemplateCommand}" />
                     <Button Content="Remote URL" Classes="secondary-action compact-action" Command="{Binding LoadRemoteTemplateCommand}" />
                   </WrapPanel>
@@ -138,24 +161,24 @@
                                    IsReadOnly="{Binding IsEditorReadOnly}" ShowLineNumbers="True"
                                    Background="{DynamicResource Sunder.Brush.Surface.Code}" Foreground="{DynamicResource Sunder.Brush.Foreground.Code}"
                                    FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" FontSize="{DynamicResource Sunder.FontSize.Body}"
-                                   Height="220" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+                                   Height="220" WordWrap="{Binding IsCompactLayout}" VerticalScrollBarVisibility="Auto" />
                   </Border>
                   <TextBlock Classes="mcp-help" IsVisible="{Binding HasSelectedServer}"
                              Text="*** means a value is saved. Type between the quotes to replace it, or remove the entry to delete it. An empty value keeps an existing secret." />
                   <TextBlock x:Name="EditorNotice" Classes="mcp-help warning" Classes.error="{Binding IsStatusError}"
                              Text="{Binding StatusText}" IsVisible="{Binding HasStatus}" />
                   <WrapPanel Classes="actions">
-                    <Button Content="Save" Classes="primary-action" Command="{Binding SaveCommand}" />
+                    <Button Content="{Binding SaveLabel}" Classes="primary-action" Command="{Binding SaveCommand}" />
                     <Button Content="Format JSON" Classes="secondary-action compact-action" Command="{Binding FormatCommand}" />
                   </WrapPanel>
                 </StackPanel>
               </Expander>
 
-              <Expander Header="Diagnostics" IsVisible="{Binding HasSelectedServer}">
+              <Expander Header="Diagnostics" IsVisible="{Binding ShowDiagnostics}">
                 <SelectableTextBlock Text="{Binding ConnectionDiagnosticsText}" TextWrapping="Wrap"
                                      FontFamily="{DynamicResource Sunder.Agent.FontFamily.Code}" FontSize="{DynamicResource Sunder.FontSize.Caption}" />
               </Expander>
-              <Expander Header="Manage server" IsVisible="{Binding HasSelectedServer}">
+              <Expander Header="Manage server" IsVisible="{Binding ShowManagement}">
                 <StackPanel Spacing="8">
                   <WrapPanel Classes="actions" IsVisible="{Binding HasAuthorization}">
                     <Button Content="Sign in again" Classes="secondary-action compact-action" Command="{Binding AuthorizeMcpServerCommand}" />

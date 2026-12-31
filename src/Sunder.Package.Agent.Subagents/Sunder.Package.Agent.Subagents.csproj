@@ -1,7 +1,7 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentSharedTranscript>true</SunderAgentSharedTranscript>
@@ -10,6 +10,28 @@
   </PropertyGroup>
 
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
+
+  <ItemGroup>
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserStackProvider Include="subagents.stack" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:activity-members" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:around-turn" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:change-workspace" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:changes" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:compact-transcript" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:create" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:delete" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:editor" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:management" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:provider-models" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:recent-turns" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:runtime-catalog" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:save" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:tool-detail" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:turns-after" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.subagents.owner:subagents-management:turns-before" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />

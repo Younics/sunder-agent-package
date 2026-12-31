@@ -276,7 +276,7 @@ internal static class AgentSessionContinuitySummaryBuilder
                         (item.IsError ? "Tool error: " : "Tool result: ")
                         + BoundEntry(item.TextContent
                                      ?? item.ResultSummary
-                                     ?? item.StructuredPayloadJson
+                                     ?? AgentToolService.ToolPayloadFallback(item.StructuredPayloadJson)
                                      ?? "recorded"));
                     break;
                 case AgentTurnItemKind.Attachment:

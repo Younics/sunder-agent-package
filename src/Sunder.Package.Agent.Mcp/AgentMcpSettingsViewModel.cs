@@ -26,10 +26,12 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     private readonly KeyedAdaptiveListDetailState<string, McpServerRow> _listDetail;
     private readonly SerializedRefreshLoop _runtimeRefresh;
     private readonly Lazy<Task> _initialization;
+    private volatile bool _awaitingInitialCatalog;
     private bool _suppressEditorTracking;
     private bool _disposed;
     private long _editorRevision;
     private long _loadedEditorRevision;
+    private long _pickerRevision;
     internal McpEditorDocument? LoadedDocument { get; private set; }
     internal McpEditorSecretMask.Submission? PendingSubmission { get; set; }
     private bool _suppressDocumentLoad;
@@ -61,13 +63,14 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         _runtimeRefresh = new SerializedRefreshLoop(RefreshRuntimeAsync);
         _operations = new(this, gateway, jobs);
         jobs.Changed += OnJobsChanged;
+        _awaitingInitialCatalog = gateway.IsPaired;
         _gateway.ServersChanged += OnServersChanged;
         _gateway.StatusChanged += OnServersChanged;
-        IsRuntimeAvailable = _ownerAvailability?.IsOwnerStreamAvailable ?? true;
         if (_ownerAvailability is not null)
         {
             _ownerAvailability.OwnerStreamAvailabilityChanged += OnOwnerStreamAvailabilityChanged;
         }
+        IsRuntimeAvailable = _ownerAvailability?.IsOwnerStreamAvailable ?? true;
         _initialization = new(() => InitializeCoreAsync(_lifetimeCancellation.Token));
     }
 
@@ -89,7 +92,17 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     {
         try
         {
-            await _gateway.InitializeAsync(token).WaitAsync(token);
+            if (IsPaired)
+            {
+                // Drain the initial availability update before scheduling the first paired read.
+                // Subsequent invalidations, including those during the read, enter the refresh loop.
+                await _gateway.WaitForInitialCatalogAsync(token);
+                await RunOnUiAsync(() => _awaitingInitialCatalog = false);
+            }
+            else
+            {
+                await _gateway.InitializeAsync(token).WaitAsync(token);
+            }
             await RefreshCatalogAsync().WaitAsync(token);
             if (CatalogDiagnostics.Count > 0)
                 await RunOnUiAsync(() => PresentNotice($"{CatalogDiagnostics.Count} malformed catalog entries skipped.", McpStatusKind.Warning));
@@ -116,8 +129,22 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     }
 
     public bool HasSelectedServer => SelectedServer is not null;
+    public bool IsPaired => _gateway.IsPaired;
+    public bool IsHostManaged => IsPaired && SelectedServer is { Server.SourceKind: not McpDraftKey.Source };
+    public bool ShowHostReview => !IsPaired && SelectedServer?.Server.SourceKind == McpDraftKey.Source;
+    public bool ShowDraftHelp => IsPaired && !IsHostManaged;
+    public bool ShowTemplates => !IsPaired && IsNewServer;
+    public bool ShowTools => !IsPaired && IsConnectionStatusSuccess;
+    public bool ShowDiagnostics => !IsPaired && HasSelectedServer;
+    public bool ShowManagement => HasSelectedServer && !IsHostManaged;
+    public string AddLabel => IsPaired ? "Add HTTPS draft" : "Add server";
+    public string SaveLabel => IsPaired ? "Save draft" : "Save";
+    public string OverviewHelp => IsPaired
+        ? "Check server status or prepare a disabled HTTPS draft. Review and enable it on the Host."
+        : "Add a tool server, check its connection, then select it on an agent profile.";
     public bool IsNewServer => _listDetail.IsNewDetail;
-    public string DetailTitle => SelectedServer?.DisplayName ?? "Add MCP server";
+    public string DetailTitle => SelectedServer?.DisplayName ?? (IsPaired ? "Add HTTPS draft" : "Add MCP server");
+    public string UnsavedHelp => IsPaired ? "This draft has unsaved changes." : "Save your changes before testing the connection.";
     public bool IsListActive => _listDetail.IsList;
     public bool ShowCompactList => IsCompactLayout && IsListActive;
     public bool ShowCompactEditor => IsCompactLayout && IsEditorActive;
@@ -138,11 +165,11 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     public bool IsDocumentLoading => _listDetail.DetailPhase == AdaptiveDetailPhase.Loading;
     public bool IsDocumentReady => _listDetail.IsNewDetail
         || _listDetail.DetailPhase == AdaptiveDetailPhase.Ready;
-    public bool IsEditorReadOnly => !IsDocumentReady;
+    public bool IsEditorReadOnly => IsHostManaged || !IsDocumentReady;
     public bool IsDiscovering => _operations.IsDiscovering;
     public bool CanCancelConnection => _operations.CanCancelConnection;
     public bool HasUnsavedChanges => HasSelectedServer && _loadedEditorRevision != _editorRevision;
-    public bool ShowConnect => SelectedServer?.IsEnabled == true && !NeedsSignIn && !IsDiscovering;
+    public bool ShowConnect => !IsPaired && SelectedServer?.IsEnabled == true && !NeedsSignIn && !IsDiscovering;
     public string ConnectLabel => IsConnectionStatusSuccess ? "Reconnect" : "Connect";
     public bool NeedsSignIn => SelectedServer?.Server is { IsEnabled: true, OAuthEnabled: true } && !HasAuthorization;
     public bool IsRuntimeAvailable { get; private set; }
@@ -252,7 +279,8 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         _ = Review?.CancelAsync();
         _operations.NewDraft();
         _listDetail.ShowNewDetail();
-        ApplyEditorDocument(string.Empty, McpConfigurationDocument.CreateLocalTemplate(), null);
+        ApplyEditorDocument(string.Empty, IsPaired ? McpConfigurationDocument.CreateRemoteTemplate(enabled: false)
+            : McpConfigurationDocument.CreateLocalTemplate(), null);
         IsConfigurationExpanded = true;
         ClearNotice();
     }
@@ -375,6 +403,9 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
 
     internal void RefreshConnectionStatus(ConfiguredMcpServerRecord? server)
     {
+        // The paired catalog already includes live status. Native diagnostics
+        // and tool discovery can contain process output and stay on the Host.
+        if (IsPaired) return;
         if (server is null)
         {
             _requests.Invalidate(ConnectionStatusChannel);
@@ -489,6 +520,10 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
             SetLoadedDocument(document);
             PresentNotice("New edits remain unsaved.", McpStatusKind.Warning);
         }
+
+        // The cancelled read may have been the only notification of another
+        // device's changes. The save response describes just this one server.
+        _ = RefreshCatalogAsync();
     }
 
     internal void ValidateSecretEntries(ParsedMcpServerConfiguration parsed)
@@ -566,7 +601,10 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
     }
 
     internal Task RefreshCatalogAsync() => _runtimeRefresh.MarkDirty();
-    private void OnServersChanged() => _ = RefreshCatalogAsync();
+    private void OnServersChanged()
+    {
+        if (!_awaitingInitialCatalog) _ = RefreshCatalogAsync();
+    }
 
     private async Task RefreshRuntimeAsync(CancellationToken token)
     {
@@ -597,6 +635,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         if (row?.Connected != true) ToolNames = [];
         else if (!wasConnected) IsToolsExpanded = true;
         OnPropertyChanged(nameof(IsConnectionStatusSuccess));
+        OnPropertyChanged(nameof(ShowTools));
         OnPropertyChanged(nameof(ConnectLabel));
     }
 
@@ -680,30 +719,17 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         {
             OnPropertyChanged(nameof(SelectedServer));
             OnPropertyChanged(nameof(HasSelectedServer));
+            OnPropertyChanged(nameof(IsHostManaged));
+            OnPropertyChanged(nameof(ShowHostReview));
+            OnPropertyChanged(nameof(ShowDraftHelp));
+            OnPropertyChanged(nameof(ShowManagement));
+            OnPropertyChanged(nameof(ShowDiagnostics));
             OnPropertyChanged(nameof(DetailTitle));
             OnPropertyChanged(nameof(NeedsSignIn));
             OnPropertyChanged(nameof(ShowConnect));
             if (_listDetail.IsExistingDetail && SelectedServer is { } selected)
             {
-                var sameServer = string.Equals(LoadedDocument?.Server.ServerId, selected.ServerId, StringComparison.OrdinalIgnoreCase);
-                if (!sameServer && !_suppressDocumentLoad)
-                {
-                    IsConfigurationExpanded = false;
-                    ApplyEditorDocument(selected.Server.Name, string.Empty, null);
-                }
-                if (!SameCatalogVersion(LoadedDocument?.Server, selected.Server)) RefreshConnectionStatus(null);
-                UpdateSelectedStatus();
-                if (IsRuntimeAvailable) RefreshConnectionStatus(selected.Server);
-                if (_suppressDocumentLoad)
-                {
-                    var ticket = _listDetail.BeginDetailLoad(_lifetimeCancellation.Token);
-                    _listDetail.TrySetDetailReady(ticket);
-                    _currentDocumentLoad = Task.CompletedTask;
-                }
-                else if (!sameServer || !HasUnsavedChanges)
-                {
-                    _currentDocumentLoad = LoadSelectedServerAsync(selected.Server, _lifetimeCancellation.Token);
-                }
+                RefreshSelectedDocument(selected);
             }
             else if (_listDetail.IsList)
             {
@@ -715,6 +741,7 @@ public sealed partial class AgentMcpSettingsViewModel : ObservableObject,
         if (e.PropertyName is nameof(_listDetail.Route) or nameof(_listDetail.Layout))
         {
             OnPropertyChanged(nameof(IsNewServer));
+            OnPropertyChanged(nameof(ShowTemplates));
             OnPropertyChanged(nameof(IsCompactLayout));
             OnPropertyChanged(nameof(IsEditorActive));
             NotifyLayout();

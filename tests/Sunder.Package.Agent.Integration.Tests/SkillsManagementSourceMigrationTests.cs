@@ -41,6 +41,14 @@ public sealed class SkillsManagementSourceMigrationTests
         Assert.Equal(0, changes.Current);
 
         var archive = CreateArchive("SKILL.md", "---\nname: Source Skill\n---\nSource transport import.");
+        await using (var file = Sunder.Sdk.Services.SunderContent.FromBytes(archive, "application/zip", "client.zip"))
+        {
+            var review = (await ReadProjectionAsync(client.PreviewFileAsync(file))).Preview!;
+            Assert.Equal("Source Skill", Assert.Single(review.Items).Name);
+            Assert.Empty(store.ListSkills());
+            await client.DiscardImportAsync(review.Id);
+            Assert.Empty(Directory.GetFileSystemEntries(store.ImportStagingRootPath));
+        }
         var transferId = await Upload(archive);
         var next = changes.MoveNextAsync().AsTask();
         SkillProjection imported;

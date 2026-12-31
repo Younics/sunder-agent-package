@@ -16,6 +16,8 @@ internal interface ISkillManagementGateway
     Task<ImportPreview> PreviewLocalAsync(
         string folderPath,
         CancellationToken cancellationToken = default);
+    Task<ImportPreview> PreviewFileAsync(string name, Stream source, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This connection does not support file imports.");
     Task<IReadOnlyList<InstalledSkillRecord>> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default);
     Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default);
     Task DeleteAsync(string skillId, CancellationToken cancellationToken = default);

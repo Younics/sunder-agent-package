@@ -3,6 +3,7 @@ extern alias AgentApp;
 using System.Text.Json;
 using AgentApp::Sunder.Package.Agent.HistorySearch;
 using AgentApp::Sunder.Package.Agent.PackageViews;
+using AgentApp::Sunder.Package.Agent.Runtime;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -13,6 +14,7 @@ using Avalonia.VisualTree;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
 using Xunit;
@@ -23,6 +25,75 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class HistorySearchRenderedViewTests
 {
+    [AvaloniaTheory]
+    [InlineData(1, Key.Enter, PhysicalKey.Enter, "\r")]
+    [InlineData(1, Key.Space, PhysicalKey.Space, " ")]
+    [InlineData(2, Key.Enter, PhysicalKey.Enter, "\r")]
+    [InlineData(2, Key.Space, PhysicalKey.Space, " ")]
+    public async Task HistorySearchView_KeyboardOpensCurrentResultAfterNarrowingSearch(
+        int remaining, Key key, PhysicalKey physicalKey, string symbol)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var runtime = new HistoryRuntimeClient { ResultCount = 4 };
+        var services = CreateHistoryAppServices(scope, runtime);
+        var shell = new CapturingHistoryShellViewService();
+        services.AddSingleton<IPackageShellViewService>(shell);
+        await using var provider = services.BuildServiceProvider();
+        using var view = provider.GetRequiredService<AgentHistorySearchView>();
+        var window = new Window { Width = 600, Height = 900, Content = view };
+        window.Show();
+        try
+        {
+            await view.WarmupAsync();
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            var model = Assert.IsType<AgentHistorySearchViewModel>(view.DataContext);
+            var results = view.FindControl<ItemsRepeater>("HistoryResultsRepeater")!;
+            Assert.Equal(4, model.Results.Count);
+            Assert.NotNull(results.TryGetElement(1));
+            // A second query can reuse different buttons while the first one
+            // remains in the repeater's pool.
+            foreach (var (query, count) in new[] { ("narrow", 1), ("another result", remaining) })
+            {
+                runtime.ResultCount = count;
+                model.QueryText = query;
+                await model.SearchNowCommand.ExecuteAsync(null);
+                await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+                Assert.Equal(count, model.Results.Count);
+            }
+            var advanced = view.FindControl<ToggleButton>("HistoryAdvancedToggle")!;
+            Assert.True(advanced.Focus());
+            void TabTo(Control target, RawInputModifiers modifiers = RawInputModifiers.None)
+            {
+                window.KeyPress(Key.Tab, modifiers, PhysicalKey.Tab, "\t");
+                window.KeyRelease(Key.Tab, modifiers, PhysicalKey.Tab, "\t");
+                Assert.True(target.IsFocused);
+            }
+            var first = Assert.IsType<Button>(results.TryGetElement(0));
+            TabTo(first);
+            TabTo(advanced, RawInputModifiers.Shift);
+            TabTo(first);
+            if (remaining > 1)
+            {
+                TabTo(Assert.IsType<Button>(results.TryGetElement(1)));
+                TabTo(first, RawInputModifiers.Shift);
+            }
+            var item = model.Results[0];
+            Assert.Same(item, first.DataContext);
+            Assert.Null(shell.OpenedViewId);
+            window.KeyPress(key, RawInputModifiers.None, physicalKey, symbol);
+            window.KeyRelease(key, RawInputModifiers.None, physicalKey, symbol);
+            await WaitUntilAsync(() => shell.OpenedViewId is not null);
+            Assert.Equal("younics.ai.agent.chat", shell.OpenedViewId);
+            Assert.Equal(item.Hit.SessionId.ToString("D"), shell.Parameters!["sessionId"]);
+            Assert.Equal(item.Hit.TurnId.ToString("D"), shell.Parameters["turnId"]);
+            Assert.Equal(item.Hit.ItemId.ToString("D"), shell.Parameters["itemId"]);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public async Task HistorySearchView_UsesLockedBreakpointsWithoutHorizontalOverflow()
     {
@@ -145,6 +216,7 @@ public sealed class HistorySearchRenderedViewTests
     {
         private int _searchCount;
 
+        internal int ResultCount { get; set; } = 1;
         internal int SearchCount => Volatile.Read(ref _searchCount);
 
         public override ValueTask<TResponse> RespondAsync<TRequest, TResponse>(
@@ -154,6 +226,11 @@ public sealed class HistorySearchRenderedViewTests
             where TResponse : class
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request is AgentChatPreferencesRequest)
+            {
+                var preferences = new AgentChatPreferences("presentation-runtime", 0, new(null, null, null), true);
+                return ValueTask.FromResult((TResponse)(object)preferences);
+            }
             if (request is HistorySearchRequest)
             {
                 return new ValueTask<TResponse>(CreateSearchResponse<TResponse>());
@@ -187,8 +264,7 @@ public sealed class HistorySearchRenderedViewTests
             Interlocked.Increment(ref _searchCount);
             return CreateResponse<TResponse>(new
             {
-                Results = new[]
-                {
+                Results = Enumerable.Range(0, ResultCount).Select(_ =>
                     new
                     {
                         DocumentId = Guid.NewGuid().ToString("N"),
@@ -213,8 +289,7 @@ public sealed class HistorySearchRenderedViewTests
                         ItemId = Guid.NewGuid(),
                         CallId = (string?)null,
                         AnchorKind = 0,
-                    },
-                },
+                    }).ToArray(),
                 Continuation = (string?)null,
                 IsPartial = false,
                 Status = CreateStatus(),

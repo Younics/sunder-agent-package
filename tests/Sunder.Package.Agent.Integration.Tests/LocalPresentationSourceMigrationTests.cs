@@ -34,6 +34,7 @@ public sealed class LocalPresentationSourceMigrationTests
         var initial = await InvokeAsync("GetSettingsAsync", CancellationToken.None);
         Assert.True(initial.GetProperty("success").GetBoolean());
         Assert.Equal("300", initial.GetProperty("timeoutSeconds").GetString());
+        Assert.Equal(300, await ReadTimeoutAsync());
         Assert.Empty(initial.GetProperty("customShells").EnumerateArray());
         var saved = await InvokeAsync("SaveSettingsAsync", "41", CancellationToken.None);
         Assert.Equal("41", saved.GetProperty("timeoutSeconds").GetString());
@@ -54,6 +55,7 @@ public sealed class LocalPresentationSourceMigrationTests
         Assert.Equal("local.shell-catalog.conflict", conflict.GetProperty("error").GetProperty("code").GetString());
         Assert.True(conflict.GetProperty("error").GetProperty("isTransient").GetBoolean());
         Assert.Equal("source-shell", Assert.Single(await catalog.ListCustomShellsAsync()).ShellId);
+        Assert.Equal(41, await ReadTimeoutAsync());
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel();
@@ -63,6 +65,9 @@ public sealed class LocalPresentationSourceMigrationTests
         await state.RetireAsync(registration.Handler);
         var unavailable = await Assert.ThrowsAsync<SunderRpcException>(() => InvokeAsync("GetSettingsAsync", CancellationToken.None).AsTask());
         Assert.Equal("rpc.provider-not-found", unavailable.Error.Code);
+
+        async ValueTask<int> ReadTimeoutAsync()
+            => Assert.IsType<int>(await AgentRoleBoundary.Await(AgentRoleBoundary.Call(client, "GetTimeoutAsync", CancellationToken.None)!));
 
         async ValueTask<JsonElement> InvokeAsync(string method, params object?[] arguments)
         {

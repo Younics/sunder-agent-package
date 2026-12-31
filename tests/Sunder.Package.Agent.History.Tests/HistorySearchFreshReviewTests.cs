@@ -133,9 +133,11 @@ public sealed class HistorySearchFreshReviewTests
         {
             await indexer.StartAsync();
             await WaitUntilAsync(
-                () => projection.GetSnapshot().DocumentCount == 104,
+                () => runtimeState.Current is { Availability: HistorySearchAvailability.Ready, IndexedDocuments: 104 },
                 TimeSpan.FromMinutes(2));
-            var oldGeneration = projection.GetSnapshot().ActiveTextGenerationId;
+            var initial = projection.GetSnapshot();
+            Assert.Equal(104, initial.DocumentCount);
+            Assert.NotNull(initial.ActiveTextGenerationId);
             indexer.AfterSessionScanAsync = async (completed, token) =>
             {
                 if (completed == 2)
@@ -181,11 +183,21 @@ public sealed class HistorySearchFreshReviewTests
 
             phase = "reconciling overflow";
             const int expectedDocuments = 4_199;
+            // Observe one published status while the writer replaces the projection.
+            // Opening readers during the large commit can hit SQLite's busy timeout.
             await WaitUntilAsync(
-                () => projection.GetSnapshot().ActiveTextGenerationId != oldGeneration
-                      && projection.GetSnapshot().DocumentCount == expectedDocuments
-                      && runtimeState.Current.PendingChanges == 0,
+                () => runtimeState.Current is
+                {
+                    Availability: HistorySearchAvailability.Ready,
+                    TextGeneration: { } generation,
+                    IndexedDocuments: expectedDocuments,
+                    PendingChanges: 0,
+                } && generation != initial.ActiveTextGenerationId,
                 TimeSpan.FromMinutes(10));
+            var replacement = projection.GetSnapshot();
+            Assert.NotNull(replacement.ActiveTextGenerationId);
+            Assert.NotEqual(initial.ActiveTextGenerationId, replacement.ActiveTextGenerationId);
+            Assert.Equal(expectedDocuments, replacement.DocumentCount);
 
             Assert.Single((await search.SearchAsync(new HistorySearchRequest("overflowunique4096"))).Results);
             Assert.Single((await search.SearchAsync(new HistorySearchRequest("overflownewmarker"))).Results);

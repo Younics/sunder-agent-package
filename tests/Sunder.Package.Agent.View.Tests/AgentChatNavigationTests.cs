@@ -738,6 +738,8 @@ public sealed class AgentChatNavigationTests
         private int _aroundLoadCount;
         private int _chatSnapshotLoadCount;
         private int _transcriptPageLoadCount;
+        private AppRuntime.AgentChatPreferences _preferences = new(
+            "history-navigation-test", 0, new(null, null, null), true);
 
         public int AroundLoadCount => Volatile.Read(ref _aroundLoadCount);
 
@@ -764,6 +766,21 @@ public sealed class AgentChatNavigationTests
             where TResponse : class
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request is AppRuntime.AgentChatPreferencesUpdate update)
+            {
+                Assert.Equal(_preferences.RuntimeInstanceId, update.ExpectedRuntimeInstanceId);
+                Assert.Equal(_preferences.Revision, update.ExpectedRevision);
+                _preferences = _preferences with
+                {
+                    Revision = update.ExpectedRevision + 1,
+                    Selection = Assert.IsType<AppRuntime.AgentChatSelection>(update.Selection),
+                };
+                return ValueTask.FromResult((TResponse)(object)_preferences);
+            }
+            if (request is AppRuntime.AgentChatPreferencesRequest)
+            {
+                return ValueTask.FromResult((TResponse)(object)_preferences);
+            }
             if (request is AppRuntime.AgentChatSnapshotRequest)
             {
                 return new ValueTask<TResponse>(CreateChatSnapshot<TRequest, TResponse>(request));
@@ -848,6 +865,7 @@ public sealed class AgentChatNavigationTests
                     PendingRequests = Array.Empty<object>(),
                 },
                 RuntimeInstanceId = "history-navigation-test",
+                Preferences = _preferences,
             });
         }
 

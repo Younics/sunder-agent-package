@@ -11,10 +11,11 @@ the desktop shell, local Host, CLI and package tooling.
 
 ## Install
 
-Use Sunder App and CLI `1.4.0` or later for packages built from this branch.
-The Host needs to support the managed RPC helpers and scoped service permissions. Preview each install
-through your configured Registry, then replace `--dry-run` with `--yes` to
-apply it. Install Agent before its extensions.
+Before installing Agent `2.6.0`, update Sunder App and Host to `1.5.1` or
+later and the CLI to `1.5.0` or later. Host `1.5.1` can restart Skills
+and Subagents after Agent recovers from a temporary failure.
+Preview each install through your configured Registry, then replace `--dry-run`
+with `--yes` to apply it. Install Agent before its extensions.
 
 ```sh
 sunder package install younics.ai.agent --dry-run
@@ -24,12 +25,30 @@ sunder package install younics.ai.agent.tools.files --dry-run
 ```
 
 Upgrading an existing installation? In **Packages**, use **Update All** for
-packages following `latest`. For pinned packages, update Agent to `2.4.0`
-first, then update each extension (`0.3.0` for Browser, `2.4.0` for the others).
+packages following `latest`. For pinned packages, select Agent `2.6.0`
+first, then `2.6.0` for each installed extension, including Browser.
 Older .NET 10 packages stay installed and inactive until you update them.
+If **Skills** or **Subagents** still shows **Failed** after Agent starts,
+see [Recover Skills and Subagents](docs/release-compatibility-troubleshooting.md#recover-skills-and-subagents).
 
 For unpublished development, build archives or load the generated `sunder-dev`
 folders. Local API selection uses exact candidates and a Core catalog without a Registry.
+
+## Use the same Host from another device
+
+Local Desktop works offline with remote access off. To connect a paired
+Desktop or the Browser app, open **Devices → Remote access** on the computer
+running Agent and follow the [pairing guide](https://github.com/Younics/sunder-core/blob/main/docs/COMPANION-RELAY.md#pair-and-disconnect).
+Choose the Host on the other device. The Host runs the tools and keeps your
+conversations, workspaces and credentials. Each device prepares the views
+for that Host and can reuse verified files on its next connection.
+
+In **Settings → Packages**, expand **AI Agent** to find **LM Studio** and
+other extensions. To allow installs and updates from a paired device,
+grant **Package permissions** on the Host and reconnect. Stack management
+and access to individual settings have separate permissions. Native Browser
+tabs and [Package Maker build approval](docs/package-maker.md#request-a-build-from-a-paired-device-experimental)
+stay on local Desktop.
 
 ## Documentation
 
@@ -78,39 +97,38 @@ retained implementation library.
 ## Sending a message during a run
 
 Choose the Agent beside the send controls on the right of the chat toolbar.
-While a run is active, choose how to deliver the next message, then press
-**Send** or Enter.
+Start typing while a run is active to see the delivery options. Choose how
+to deliver the next message, then press **Send** or Enter.
 
 - **Steer** adds the message at the next model request in the current run.
 - **Queue** starts a later turn. Queued messages run in order.
 - **Replace** stops the current run and starts with this message. Select it
   explicitly each time.
 
-Changing the selector sends nothing. Between queued turns only **Queue** is
-available. During a run the button shows **Stop** while the prompt is empty.
+Changing the selector sends nothing. Between queued turns, sending a message
+queues it automatically. During a run the button shows **Stop** while the prompt is empty.
 Type a message to switch it to **Send**. Clear the prompt to bring back **Stop**,
 or choose **Stop session work** from the session menu to keep your draft.
 
 ## Workspace agents and subagents
 
-Open **Agents** with a workspace selected. **+ Workspace** saves an agent
-in `.sunder/agents` in the workspace's default folder. **+ Global** creates
+Open **Agents** with a workspace selected. **New → Workspace agent** saves an agent
+in `.sunder/agents` in the workspace's default folder. **New → Global agent** creates
 one for use in any workspace. Both **Agents** and the agent picker in chat
 show **Workspace** above **Global**. In **Agents**, you can collapse each group
-independently. Chat keeps both groups open and lists only enabled agents.
-With no enabled workspace agents, the picker shows a single list of global agents.
+independently. Chat keeps both groups open. With no workspace agents,
+the picker shows a single list of global agents.
 
-Workspace and global agents share the same settings editor. An agent file added
-or changed outside Sunder needs review. Select the entry marked **Review required**,
-review the settings and choose **Save** only if you trust them. Saving enables
-the agent for this workspace.
+Workspace and global agents share the same settings editor. Valid workspace
+files are available immediately. Use **Refresh** beside **Agents** or
+**Subagents** to see changes made outside Sunder.
 
-Use **Subagents → + Workspace** for a project-specific helper in
+Use **Subagents → New → Workspace subagent** for a project-specific helper in
 `.sunder/subagents`. The Subagents editor lists workspace helpers first,
 then global ones. Assign helpers to a parent agent for delegation. The chat
 picker continues to list agents only.
 See [workspace agents and subagents](docs/workspace-agents.md)
-for the JSON format, scope and approval rules.
+for the JSON format, workspace scope and permissions.
 
 ## Agent settings
 
@@ -172,9 +190,11 @@ is not a complete OS sandbox. See [execution security](docs/execution-targets.md
 ## 2.x Compatibility Policy
 
 Agent and its 2.x extensions move to .NET 11 at `2.4.0`, and Browser at `0.3.0`.
-The first .NET 11 packages require App `1.3.0` or later. Update the App and CLI to
-`1.4.0` or later before upgrading to packages that use scoped service permissions.
-Update all installed Agent packages together.
+The first .NET 11 packages require App `1.3.0` or later. App and CLI `1.4.0`
+added scoped service permissions. Agent `2.6.0` packages with views include
+Browser presentations. Even on local Desktop, the Host must understand
+manifest V2, introduced in `1.5.0`. Follow the [upgrade order](#install)
+to get the Host recovery fix and update all installed Agent packages.
 Earlier .NET 10 Workers cannot run on the new Host. Keep your existing package
 data when updating.
 
@@ -194,9 +214,23 @@ approved document. Some pages ignore synthetic input. When a screenshot is
 unavailable, the Agent can still read the same tab and check the visible text,
 controls and positions of numbers.
 
+To compare images or PDFs with Files, ask for them together. For a model
+that supports the file type, Agent includes up to eight distinct attachments
+(8 MiB total) from the newest media batch in the current run. Each file can
+be up to 2 MiB. Duplicate results point to one copy in the request. Your
+current uploads take priority if the combined request would exceed 32 MiB
+after encoding. Agent reports omitted files so you can review just those
+in a smaller batch.
+
+Each read still checks permissions and reads the current file. Within a
+session, Agent stores identical file content once and keeps changed versions
+separately. Tool attachments and package screenshots share a limit of 64
+files or 32 MiB per session. Older copies stay available and count toward
+that limit. If a new attachment would exceed it, start a new session.
+
 Browser screenshots stay in memory. Agent keeps up to four per session and
-16 across the Worker (32 MiB maximum). Only the latest tool image from the
-current run goes to a model that accepts images. The transcript keeps the
+16 across the Worker (32 MiB maximum). When a screenshot is the newest
+media result, only that screenshot goes to an image-capable model. The transcript keeps the
 dimensions and up to 160 characters from the last read of that document.
 This excerpt can miss changes since the read and details drawn on a canvas.
 After a restart the text remains; request another screenshot for a fresh view.
@@ -219,12 +253,21 @@ oracles remain inert history, outside normal test/build/release inputs. See the
 
 ## Build From Source
 
-Agent targets .NET 11 and builds against released SDK and Build packages on NuGet.org. You do not
-need a Core checkout. For unpublished imports, supply the exact Agent archive
+Agent targets .NET 11. The `2.6.0` source uses `Sunder.Package.Build` and
+`Sunder.Sdk.Worker` `1.5.0` with `Sunder.Sdk`, `Sunder.Sdk.Avalonia` and
+`Sunder.Sdk.Stacks` `1.4.0` from NuGet.org. Keep these independent versions.
+You do not need a Core checkout. For unpublished imports, supply the exact Agent archive
 selected by the contract locks and the matching platform catalog from the
 public Sunder Registry.
 
+The 14 projects with an Avalonia App include the native UI and Browser
+presentation in one `.sunderpkg`. Files and Web are Worker-only packages.
+Install the WebAssembly workload from the repository root using the pinned
+SDK. The [native release guide](docs/native-release-inputs.md) explains how
+the six platform builds share one presentation.
+
 ```sh
+dotnet workload install wasm-tools --skip-manifest-update
 python3 -B scripts/ci/agent_ci.py prepare --work /tmp/agent-public-build \
   --catalog /path/to/selected-catalog.json --candidate /path/to/exact-agent-archive.sunderpkg
 python3 -B scripts/ci/agent_ci.py run --state /tmp/agent-public-build/ci-state.json -- \

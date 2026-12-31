@@ -88,6 +88,7 @@ public sealed partial class SubagentsViewModel
         if (wasDirty != document.IsDirty)
         {
             OnPropertyChanged(nameof(IsDirty));
+            NotifyDescriptionStateChanged();
         }
     }
 

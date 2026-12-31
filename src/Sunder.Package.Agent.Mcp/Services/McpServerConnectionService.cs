@@ -18,6 +18,8 @@ public sealed class McpServerConnectionService(
         bool reconnect,
         CancellationToken cancellationToken)
     {
+        if (!server.IsEnabled)
+            throw new McpManagementOperationException("Review and enable this server before connecting.");
         if (reconnect)
         {
             await connections.ReconnectServerAsync(server.ServerId).ConfigureAwait(false);

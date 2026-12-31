@@ -166,6 +166,30 @@ class AgentCiTests(unittest.TestCase):
                     self.assertEqual(args.work.parent / "app" / "published app", args.published_app)
                 self.assertFalse(args.work.parent.exists())
 
+    def test_native_qualification_checks_the_mac_host_launcher_and_the_staged_guardian(self):
+        project = SCRIPTS.parent / "tests/fixtures/NativeQualification/Sunder.Runtime.Host.Tests.csproj"
+        app = self.root / "Sunder.app/Contents/Resources"
+        host = app / "RuntimeHost/Sunder Supervisor.app/Contents/Resources/RuntimeHost/Sunder Runtime.app/Contents/Resources"
+        host.mkdir(parents=True)
+        launcher = host.parent / "MacOS/Sunder.Runtime.Host"
+        launcher.parent.mkdir()
+        guardian = host / "Sunder.Host.Guardian"
+        required = (app / "Sunder.App.dll", host / "Sunder.Runtime.Host.dll", launcher, guardian)
+        for path in required:
+            path.touch()
+        command = ["dotnet", "msbuild", str(project), "-nologo", "-t:RequirePublishedQualification",
+                   "-p:_QualifiedExecutableExtension=", "-p:SunderPublishedAppDirectory=" + app.as_posix(),
+                   "-p:SunderPublishedHostDirectory=" + host.as_posix()]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        for path in required:
+            with self.subTest(missing=path.name):
+                path.unlink()
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(path.name, result.stdout + result.stderr)
+                path.touch()
+
     def test_native_smoke_passes_exact_preparation_arguments_under_bash_nounset(self):
         launcher = (SCRIPTS / "release/run-native-runtime-smoke.sh").read_text()
         self.assertIn("\nset -euo pipefail\n", launcher)
@@ -369,9 +393,11 @@ class AgentCiTests(unittest.TestCase):
         with patch.object(ci, "PORTABLE_GRAPH_SHA256", ci.inputs.sha(data)), \
              patch.object(ci, "head", return_value=self.source_sha), patch.object(ci.subprocess, "run", side_effect=run) as calls, \
              patch("sys.stdout", new_callable=io.StringIO):
-            for native, raw in ((True, data), (False, data.replace(b"\n", b"\r\n"))):
+            for native, rid in [(True, None), *[(mode, rid) for mode in (True, False) for rid in ci_platforms.RIDS]]:
+                raw = data if native else data.replace(b"\n", b"\r\n")
                 graph.write_bytes(raw)
-                args = argparse.Namespace(source=self.source, work=self.root / f"native-{native}", mode="source",
+                args = argparse.Namespace(source=self.source, work=self.root / f"native-{native}-{rid}", mode="source", rid=rid,
+                                          producer_rid=rid if native else None,
                                           packages=json.dumps([owner]), inputs=None, candidate=[], catalog=self.catalog_path,
                                           native=native, release_leaf=None if native else self.root / "leaf")
                 calls.reset_mock()
@@ -381,6 +407,10 @@ class AgentCiTests(unittest.TestCase):
                 staged = args.work.resolve() / graph.name
                 restore, = [c.args[0] for c in calls.call_args_list if c.args[0][:2] == ["dotnet", "restore"]]
                 self.assertIn("-p:RuntimeIdentifierGraphPath=" + str(staged), restore)
+                disabled = rid in ci_platforms.RIDS[1:]
+                self.assertEqual(disabled, "-p:SunderPackageBrowser=false" in restore)
+                self.assertEqual("false" if disabled else None, state["properties"].get("SunderPackageBrowser"))
+                self.assertEqual("false" if disabled else None, env.get("SunderPackageBrowser"))
                 self.assertEqual(str(staged), env["RuntimeIdentifierGraphPath"])
                 self.assertEqual(data, staged.read_bytes())
                 self.assertEqual(raw, graph.read_bytes())
@@ -560,7 +590,7 @@ class AgentCiTests(unittest.TestCase):
         self.assertIn("if: " + arm + " && steps.dotnet.outcome == 'failure'", retry)
         self.assertNotIn("continue-on-error", retry)
         self.assertEqual(primary.partition("      uses: ")[2].strip(), retry.partition("      uses: ")[2].strip())
-        self.assertIn("global-json-file: sunder-agent-package/global.json", retry)
+        self.assertIn("global-json-file: ${{ inputs.checkout }}/global.json", retry)
 
     def test_node_provisioning_retry_keeps_the_same_version_pin_and_fails_closed(self):
         setup = (SCRIPTS.parent / ".github/actions/setup/action.yml").read_text()
@@ -572,7 +602,7 @@ class AgentCiTests(unittest.TestCase):
         self.assertIn("if: inputs.node == 'true' && steps.node.outcome == 'failure'", retry)
         self.assertNotIn("continue-on-error", retry)
         self.assertEqual(primary.partition("      uses: ")[2].strip(), retry.partition("      uses: ")[2].strip())
-        self.assertIn("node-version-file: sunder-agent-package/.node-version", retry)
+        self.assertIn("node-version-file: ${{ inputs.checkout }}/.node-version", retry)
         self.assertIn('test "$(node --version)" = "v$node_version"', npm)
 
     def test_platform_matrices_preserve_native_coverage_and_validate_runner_overrides(self):
@@ -581,8 +611,43 @@ class AgentCiTests(unittest.TestCase):
         self.assertEqual(value["native"], value["behavior"])
         self.assertEqual(["self-hosted", "linux", "ARM64"], next(row["runner"] for row in value["native"]["include"] if row["rid"] == "linux-arm64"))
         self.assertTrue(all(row["runner"] == ["self-hosted", "linux", "ARM64"] for row in value["behavior"]["include"] if row["rid"] == "linux-arm64"))
+        self.assertEqual(ci_platforms.RIDS[0], value["native"]["include"][0]["rid"])
         for labels in ('[]', '"ubuntu-latest"', '["linux\\noutput=changed"]'):
             with self.assertRaises(ValueError): ci_platforms.matrices(variables={"SUNDER_AGENT_RUNNER_LINUX_ARM64": labels})
+
+    def test_wasm_workload_is_installed_for_source_and_only_the_browser_producer_at_release(self):
+        github = SCRIPTS.parent / ".github"
+        setup = (github / "actions/setup/action.yml").read_text()
+        self.assertIn("if: inputs.wasm == 'true'", setup)
+        self.assertIn("default: 'sunder-agent-package'", setup)
+        self.assertIn("working-directory: ${{ inputs.checkout }}\n      run: dotnet workload install wasm-tools --skip-manifest-update", setup)
+        for key, arg in (("ship", "platforms"), ("component", "matrix")):
+            workflow = (github / f"workflows/sunder-package-{key}.yml").read_text()
+            self.assertEqual(1, workflow.count("wasm:"))
+            self.assertIn("wasm: ${{ matrix.rid == fromJSON(inputs." + arg + ").include[0].rid }}", workflow.split("\n  compose:")[0])
+        smoke = (github / "workflows/sunder-package-smoke.yml").read_text()
+        self.assertIn("wasm: 'true'", smoke.split("\n  behavior:")[1])
+        build = (SCRIPTS / "release/build-native-family.ps1").read_text()
+        self.assertIn('"--native", "--producer-rid", $Rid', build)
+
+    def test_browser_producers_use_the_workspace_root_for_windows_wasm_opt(self):
+        workflows = SCRIPTS.parent / ".github/workflows"
+        for key, job in (("smoke", "behavior"), ("ship", "test"), ("component", "native")):
+            with self.subTest(workflow=key):
+                text = (workflows / f"sunder-package-{key}.yml").read_text()
+                body = re.split(r"^  [\w-]+:\s*$", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+                # The extra checkout directory takes wasm-opt past MAX_PATH
+                # for the provider projects on both Windows architectures.
+                checkout = body.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+                self.assertNotIn("path:", checkout)
+                self.assertIn("persist-credentials: false", checkout)
+                self.assertNotIn("sunder-agent-package/", body)
+                if key == "ship":
+                    self.assertIn("working-directory: .\n", body)
+                else:
+                    self.assertNotIn("working-directory:", body)
+                self.assertIn("uses: ./.github/actions/setup", body)
+                self.assertIn("checkout: '.'", body)
 
     def test_validation_runs_each_selected_suite_on_each_abi_once(self):
         package = "younics.ai.agent.execution.local"

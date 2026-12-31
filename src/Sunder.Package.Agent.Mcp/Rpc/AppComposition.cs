@@ -20,6 +20,10 @@ namespace Sunder.Package.Agent.Mcp.Runtime
     {
         [ActivatorUtilitiesConstructor]
         internal McpAppRuntimeGateway(IManagementService client, IPackageContext context)
+#if SUNDER_BROWSER
+            : this(client, context.Logging.LoggerFactory) { }
+#else
             : this(client, context.Callbacks, context.Logging.LoggerFactory) { }
+#endif
     }
 }

@@ -87,7 +87,7 @@ public sealed partial class AgentLocalStore
     private bool EnabledForInput(SqliteTransaction transaction, string profileId, string? workspaceId)
         => !WorkspaceProfileId.IsBound(profileId) || WorkspaceProfileId.Allows(profileId, workspaceId)
             && (WorkspaceProfileId.IsChild(profileId) ? CurrentWorkspaceChild(profileId, transaction)
-                : GetWorkspaceProfile(profileId, transaction) is not null);
+                : CurrentWorkspaceProfile(profileId, transaction));
 
     private static void RevokeWorkspaceGrants(SqliteTransaction transaction, string profileId)
     {

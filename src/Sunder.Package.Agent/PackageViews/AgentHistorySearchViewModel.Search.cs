@@ -9,13 +9,15 @@ public sealed partial class AgentHistorySearchViewModel
     {
         try
         {
-            _currentWorkspaceId = await _selectionState.GetSelectedWorkspaceIdAsync(cancellationToken)
-                .ConfigureAwait(false);
-            var state = await LoadPrimaryStateAsync(cancellationToken).ConfigureAwait(false);
-            await RunOnUiThreadAsync(() => ApplyPrimaryState(state, establishStatusBaseline: true))
-                .ConfigureAwait(false);
-            _isInitialized = true;
-            await SearchAsync(append: false, TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+            // Preparation can overlap several changes. Only search once the
+            // selected workspace and its metadata belong to the same read.
+            int generation;
+            do
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                generation = Volatile.Read(ref _stateGeneration);
+            } while (!await TryRefreshPrimaryStateAsync(generation, cancellationToken).ConfigureAwait(false));
+            await SearchAsync(append: false, TimeSpan.Zero, cancellationToken, generation).ConfigureAwait(false);
         }
         finally
         {
@@ -105,24 +107,23 @@ public sealed partial class AgentHistorySearchViewModel
             return;
         }
         _dateRangeSnapshot = null;
-        if (!_isInitialized
-            || Volatile.Read(ref _contextRefreshPending) != 0)
-        {
-            return;
-        }
         _ = SearchAsync(append: false, delay, _lifetimeToken);
     }
 
-    private async Task SearchAsync(bool append, TimeSpan delay, CancellationToken cancellationToken)
+    private async Task SearchAsync(bool append, TimeSpan delay, CancellationToken cancellationToken, int? stateGeneration = null)
     {
-        if (Volatile.Read(ref _contextRefreshPending) != 0)
+        int generation;
+        ReplacementCancellation current;
+        ReplacementCancellation? previous;
+        lock (_refreshLock)
         {
-            return;
+            if (_disposed || !_isInitialized || _contextRefreshPending
+                || stateGeneration.HasValue && stateGeneration != _stateGeneration) return;
+            current = ReplacementCancellation.CreateLinked(cancellationToken, _lifetimeToken);
+            previous = Interlocked.Exchange(ref _searchCancellation, current);
+            generation = Interlocked.Increment(ref _searchGeneration);
         }
-        var current = ReplacementCancellation.CreateLinked(cancellationToken, _lifetimeToken);
-        var previous = Interlocked.Exchange(ref _searchCancellation, current);
         CancelSafely(previous);
-        var generation = Interlocked.Increment(ref _searchGeneration);
         var token = current.Token;
         try
         {
@@ -142,13 +143,18 @@ public sealed partial class AgentHistorySearchViewModel
             }
 
             HistorySearchRequest? request = null;
-            await RunOnUiThreadAsync(() => request = CreateRequest(append ? _continuation : null))
-                .ConfigureAwait(false);
-            var response = await _gateway.SearchHistoryAsync(request!, token).ConfigureAwait(false);
+            await RunOnUiThreadAsync(() =>
+            {
+                if (generation == Volatile.Read(ref _searchGeneration))
+                    request = CreateRequest(append ? _continuation : null);
+            }).ConfigureAwait(false);
+            if (request is null) return;
+            token.ThrowIfCancellationRequested();
+            var response = await _gateway.SearchHistoryAsync(request, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             await RunOnUiThreadAsync(() =>
             {
-                if (generation != Volatile.Read(ref _searchGeneration))
+                if (generation != Volatile.Read(ref _searchGeneration) || token.IsCancellationRequested)
                 {
                     return;
                 }
@@ -173,7 +179,7 @@ public sealed partial class AgentHistorySearchViewModel
         {
             await RunOnUiThreadAsync(() =>
             {
-                if (generation == Volatile.Read(ref _searchGeneration))
+                if (generation == Volatile.Read(ref _searchGeneration) && !token.IsCancellationRequested)
                 {
                     SearchError = HasResults
                         ? "History search could not complete. Your previous results are still shown."
@@ -195,16 +201,6 @@ public sealed partial class AgentHistorySearchViewModel
             Interlocked.CompareExchange(ref _searchCancellation, null, current);
             current.Dispose();
         }
-    }
-
-    private void InvalidateOutstandingSearch()
-    {
-        Interlocked.Increment(ref _searchGeneration);
-        var cancellation = Interlocked.Exchange(ref _searchCancellation, null);
-        CancelSafely(cancellation);
-        _continuation = null;
-        IsSearching = false;
-        NotifyResultStateChanged();
     }
 
     private void NotifyQueryStateChanged()

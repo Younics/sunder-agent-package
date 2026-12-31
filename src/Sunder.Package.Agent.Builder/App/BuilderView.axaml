@@ -51,12 +51,17 @@
                         <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}" />
                         <TextBlock Text="{Binding ProjectFolder}" Classes="caption" TextWrapping="NoWrap" TextTrimming="LeadingCharacterEllipsis" ToolTip.Tip="{Binding ProjectFolder}" />
                         <TextBlock Text="{Binding StateText}" Classes="caption" />
+                        <TextBlock Text="{Binding RequestTitle}" IsVisible="{Binding HasRequest}" Foreground="{DynamicResource Sunder.Brush.Accent}" TextWrapping="Wrap" />
                     </StackPanel>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
             </Grid>
-            <Button Grid.Row="2" Content="Manage SDKs" Classes="secondary-action" Click="OnManageSdksClicked" HorizontalAlignment="Stretch" Margin="0,18,0,0" />
+            <StackPanel Grid.Row="2" Margin="0,12,0,0" Spacing="6">
+              <TextBlock Text="{Binding RequestStatus}" Classes="caption" />
+              <Button Content="Refresh device requests" Classes="secondary-action" Click="OnRequestsClicked" HorizontalAlignment="Stretch" />
+              <Button Content="Manage SDKs" Classes="secondary-action" Click="OnManageSdksClicked" HorizontalAlignment="Stretch" />
+            </StackPanel>
           </Grid>
         </Border>
         <Border x:Name="BuilderEditorPane" Grid.Column="1" IsVisible="{Binding ShowEditorPane}">
@@ -85,6 +90,17 @@
                       </Grid>
                       <ScrollViewer x:Name="ProjectContentScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
                       <StackPanel Spacing="{DynamicResource Sunder.Spacing.Large}" Margin="{DynamicResource Sunder.Padding.Panel}">
+                      <Border Classes="warning" IsVisible="{Binding HasRequest}">
+                        <StackPanel Spacing="8">
+                          <TextBlock Text="{Binding RequestTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                          <TextBlock Text="This will run project code on this computer. Check the source and folder before you approve." TextWrapping="Wrap" />
+                          <TextBlock Text="Resolve any edits or source changes, then refresh device requests." Classes="caption" IsVisible="{Binding !CanApprove}" />
+                          <WrapPanel ItemSpacing="8" LineSpacing="8">
+                            <Button Content="Decline" Classes="secondary-action" Click="OnDeclineClicked" IsEnabled="{Binding !IsBusy}" />
+                            <Button Content="{Binding RequestedAction}" Classes="primary-action" Click="OnApproveClicked" IsEnabled="{Binding CanApprove}" />
+                          </WrapPanel>
+                        </StackPanel>
+                      </Border>
                       <StackPanel x:Name="ProjectNotices" Spacing="{DynamicResource Sunder.Spacing.Small}" IsVisible="{Binding HasNotices}">
                       <Border Classes="warning" IsVisible="{Binding IsMissing}">
                         <StackPanel Spacing="10">

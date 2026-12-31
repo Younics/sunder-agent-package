@@ -1424,6 +1424,13 @@ internal sealed class BuilderUiFixture : IAsyncDisposable
 
 internal sealed class BuilderUiBackend : IBuilderBackend
 {
+    public BuilderPairedProjects? Catalog { get; set; }
+    public Func<CancellationToken, Task<BuilderPairedProjects>>? ReadCatalog { get; set; }
+    public Func<string, string, BuilderBuildRequest, bool, Task>? Review { get; set; }
+    public Task<BuilderPairedProjects> PairedProjectsAsync(CancellationToken token)
+        => ReadCatalog?.Invoke(token) ?? Task.FromResult(Catalog ?? new(BackendId, null, null, null, []));
+    public Task ResolveRequestAsync(string backendId, string key, BuilderBuildRequest request, bool approve, CancellationToken token)
+        => Review!(backendId, key, request, approve);
     public Task<IBuilderJobExecution> CaptureExecutionAsync(CancellationToken cancellationToken = default)
         => BuilderTestExecution.CaptureAsync(this, cancellationToken);
     public Task<BuilderRecordedJobRecovery?> RecoverRecordedJobAsync(BuilderJobReservation reservation,

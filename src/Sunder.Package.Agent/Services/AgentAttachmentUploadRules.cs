@@ -95,8 +95,30 @@ internal static class AgentAttachmentUploadRules
                 $"Attachment '{fileInfo.Name}' is too large. The limit is {FormatByteCount(MaxAttachmentBytes)}.");
         }
 
-        var content = await File.ReadAllBytesAsync(fullPath, cancellationToken).ConfigureAwait(false);
-        return new AgentAttachmentUploadRequest(fileInfo.Name, InferMediaType(fileInfo.Name, content), content);
+        await using var stream = File.OpenRead(fullPath);
+        return await LoadFromStreamAsync(fileInfo.Name, stream, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<AgentAttachmentUploadRequest> LoadFromStreamAsync(
+        string name, Stream source, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var fileName = NormalizeFileName(name);
+        using var output = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            // Do not rely on seekability, a reported size or a stable file.
+            var size = (int)Math.Min(buffer.Length, MaxAttachmentBytes - output.Length + 1);
+            var read = await source.ReadAsync(buffer.AsMemory(0, size), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (read == 0) break;
+            ValidateContentSize(fileName, (int)output.Length + read);
+            output.Write(buffer, 0, read);
+        }
+        var content = output.ToArray();
+        ValidateContentSize(fileName, content.Length);
+        return new(fileName, InferMediaType(fileName, content), content);
     }
 
     internal static AgentAttachmentInfo Inspect(AgentAttachmentUploadRequest upload)

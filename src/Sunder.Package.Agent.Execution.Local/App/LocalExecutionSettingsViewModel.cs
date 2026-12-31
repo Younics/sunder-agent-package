@@ -59,9 +59,17 @@ public sealed partial class LocalExecutionSettingsViewModel : ObservableObject,
 
     public bool CanMutate => IsReady && !IsBusy && !_disposed;
 
-    public bool CanAddShell => CanMutate;
+    public bool CanManageShells { get; internal init; } = !OperatingSystem.IsBrowser();
 
-    public bool CanSaveShells => CanMutate;
+    public bool ShowShellCatalog => CanManageShells && IsReady;
+
+    public string ExecutionHelp => CanManageShells
+        ? "Detected shells come from this host. Add a custom executable when it is not detected automatically, then select the shell in a workspace."
+        : "Change the command timeout here. To view or edit shell executables, open Sunder on the Host computer.";
+
+    public bool CanAddShell => CanManageShells && CanMutate;
+
+    public bool CanSaveShells => CanManageShells && CanMutate;
 
     public bool CanSaveExecutionSettings => CanMutate;
 
@@ -72,6 +80,7 @@ public sealed partial class LocalExecutionSettingsViewModel : ObservableObject,
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLoading))]
     [NotifyPropertyChangedFor(nameof(IsReady))]
+    [NotifyPropertyChangedFor(nameof(ShowShellCatalog))]
     [NotifyPropertyChangedFor(nameof(IsError))]
     [NotifyPropertyChangedFor(nameof(CanMutate))]
     private LocalSettingsLoadState _loadState;
@@ -236,6 +245,18 @@ public sealed partial class LocalExecutionSettingsViewModel : ObservableObject,
         var authority = CaptureShellAuthority();
         try
         {
+            if (!CanManageShells)
+            {
+                var timeout = await _presentationClient.GetTimeoutAsync(settingsRequest.CancellationToken)
+                    .AsTask()
+                    .WaitAsync(settingsRequest.CancellationToken);
+                if (_disposed || !_requests.IsCurrent(settingsRequest)) return;
+                ApplyTimeout(timeout.ToString(), timeoutRevision);
+                ClearRuntimeError();
+                SetStatus(string.Empty);
+                SetLoadState(LocalSettingsLoadState.Ready);
+                return;
+            }
             var response = await _presentationClient.GetSettingsAsync(settingsRequest.CancellationToken)
                 .AsTask()
                 .WaitAsync(settingsRequest.CancellationToken);
@@ -555,7 +576,7 @@ public sealed partial class LocalExecutionSettingsViewModel : ObservableObject,
     }
 
     private bool CanDeleteSelectedShell()
-        => CanMutate && SelectedShell is { IsDetected: false };
+        => CanSaveShells && SelectedShell is { IsDetected: false };
 
     partial void OnSelectedShellChanged(LocalShellRowViewModel? value)
     {

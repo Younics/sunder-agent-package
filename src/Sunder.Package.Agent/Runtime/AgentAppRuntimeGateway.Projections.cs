@@ -5,6 +5,7 @@ internal sealed partial class AgentAppRuntimeGateway
     public async Task<AgentDashboardProjection> LoadDashboardAsync(
         CancellationToken cancellationToken = default)
     {
+        _dashboardRequested = true;
         Task<AgentDashboardProjection> load;
         bool retryIfFaulted;
         lock (_cacheLock)

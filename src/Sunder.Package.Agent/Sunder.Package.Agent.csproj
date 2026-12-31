@@ -1,12 +1,54 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentSharedTranscript>true</SunderAgentSharedTranscript>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
   </PropertyGroup>
+
+  <ItemGroup>
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent:younics.ai.agent.profiles:profileId" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent:younics.ai.agent.chat:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+    <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.history:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />
+  </ItemGroup>
+
+  <!-- Refresh tells other views to reread the selected workspace. The older
+       approval operation stays outside the paired editor's method list. -->
+  <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:create-workspace-profile" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:invalidate-workspace-selection" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.agent.profile:agent-profile:list-workspace-profiles" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:activity-members" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-discard" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-download" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:attachment-upload" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:catalog" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:changes" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:chat-preferences" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:chat-snapshot" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:compact-transcript-page" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:dashboard" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-search" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-state" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:history-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:permission-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:profile-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:run-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:run-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:session-command" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:session-package-access" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:tool-presentation" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transcript-around" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transcript-page" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transcript-tool-detail" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:transport-profile" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:update-chat-preferences" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.owner.runtime:agent-runtime:workspace-command" />
+  </ItemGroup>
 
   <ItemGroup>
     <SunderSdkCapability Include="rpc.call-ownership.v1" />

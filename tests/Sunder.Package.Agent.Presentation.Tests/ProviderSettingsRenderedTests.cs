@@ -18,6 +18,8 @@ using DockerApp::Sunder.Package.Agent.Execution.Docker;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using OpenAiApp::Sunder.Package.Agent.Provider.OpenAI;
+using OpenAiApp::Sunder.Package.Agent.Shared.Presentation;
+using Sunder.Package.Agent.TestSupport;
 using Sunder.Package.Agent.Tests;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Notifications;
@@ -78,8 +80,8 @@ public sealed partial class ProviderSettingsRenderedTests
         services.AddSingleton<IPackageContext>(scope.Context);
         services.AddSingleton<IPackageNotificationService>(NullPackageNotificationService.Instance);
         services.AddSingleton<IBackgroundTaskQueue, NoOpBackgroundTaskQueue>();
-        services.AddTransient(provider => (DockerExecutionSettingsViewModel)AgentRoleBoundary.Create(
-            typeof(DockerExecutionSettingsViewModel), runtime.Service, provider.GetRequiredService<IBackgroundTaskQueue>(), null, null));
+        services.AddTransient(_ => (DockerExecutionSettingsViewModel)AgentRoleBoundary.Create(
+            typeof(DockerExecutionSettingsViewModel), runtime.Service, null, null));
         new DockerApp::Sunder.Generated.Package.AppModule()
             .ConfigureAppServices(services, scope.Context);
         await using var provider = services.BuildServiceProvider();
@@ -182,13 +184,46 @@ public sealed partial class ProviderSettingsRenderedTests
     }
 
     [AvaloniaFact]
+    public async Task OpenAiSettingsView_WithoutCallbacksOffersSavedAccountsAndApiKeyBilling()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var management = new ConnectedOpenAiManagementClient { Other = new("other", "Other", true, false) };
+        using var model = new OpenAiSettingsViewModel(scope.Context, management);
+        using var view = new OpenAiSettingsView(model);
+        await model.InitializeAsync();
+        var window = new Window { Content = view, Width = 360, Height = 680 };
+        window.Show();
+        try
+        {
+            await model.RefreshStatusCommand.ExecuteAsync(null);
+            window.UpdateLayout();
+            Assert.Equal("work", model.SelectedAccount?.ClientId);
+            Assert.DoesNotContain(view.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content is "Add new Account" or "Sign-in required");
+            Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsEffectivelyVisible && text.Text == "Sign-in required");
+            Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsEffectivelyVisible && text.Text?.Contains("Host computer", StringComparison.Ordinal) == true);
+            await model.ChooseBillingCommand.ExecuteAsync("api-key");
+            window.UpdateLayout();
+            Assert.Contains(view.GetVisualDescendants().OfType<TextBox>(),
+                input => input.IsEffectivelyVisible && input.Classes.Contains("secret-field"));
+        }
+        finally { window.Close(); }
+    }
+
+    private static OpenAiSettingsViewModel WithSignIn(IPackageContext context, IOpenAiManagementService management)
+        => new(context, management, new PackageCallbackFlowRunner(new FakePackageCallbackClient()),
+            PresentationOperationObserver.CreateUnreported("OpenAI settings test"));
+
+    [AvaloniaFact]
     public async Task OpenAiSettingsView_PresentsSavedPayerBeforeRuntimeAndKeepsFocusedDraftDuringDiscovery()
     {
         using var scope = RegressionTestPackageScope.Create();
         var management = new ConnectedOpenAiManagementClient { HoldCheck = true };
         await new OpenAiSettingsDisplay([ConnectedOpenAiManagementClient.Work with { NeedsCheck = true }], "work", true, null)
             .SaveAsync(scope.Context, default);
-        using var viewModel = new OpenAiSettingsViewModel(scope.Context, management);
+        using var viewModel = WithSignIn(scope.Context, management);
         using var view = new OpenAiSettingsView(viewModel);
         var lifecycle = Assert.IsAssignableFrom<IPackageViewNavigationPreparationTarget>(view.DataContext);
         var navigation = new PackageViewNavigationContext("settings:younics.ai.agent.provider.openai", new Dictionary<string, string?>());
@@ -241,7 +276,7 @@ public sealed partial class ProviderSettingsRenderedTests
         using var scope = RegressionTestPackageScope.Create();
         var missingConsent = new OpenAiChatGptAccountOption("other", "Other · alex@example.test", true, false);
         var management = new ConnectedOpenAiManagementClient { Other = missingConsent };
-        using var model = new OpenAiSettingsViewModel(scope.Context, management);
+        using var model = WithSignIn(scope.Context, management);
         using var view = new OpenAiSettingsView(model);
         await model.InitializeAsync();
         var window = new Window { Content = view, Width = 375, Height = 650 };
@@ -410,6 +445,7 @@ public sealed partial class ProviderSettingsRenderedTests
             protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? arguments)
             {
                 ArgumentNullException.ThrowIfNull(targetMethod);
+                if (targetMethod.Name == "WatchImagesAsync") return AsyncEnumerable.Empty<Guid>();
                 if (targetMethod.Name == "GetSettingsAsync")
                 {
                     var cancellationToken = arguments?.OfType<CancellationToken>().SingleOrDefault() ?? default;

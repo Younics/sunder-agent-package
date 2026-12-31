@@ -12,6 +12,10 @@ internal sealed partial class LocalExecutionPresentationService(IPackageContext 
     private const int MaximumPathLength = 1024;
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
+    public ValueTask<int> GetTimeoutAsync(CancellationToken cancellationToken = default)
+        => LocalExecutionConfiguration.ResolveDefaultTimeoutSecondsAsync(packageContext, cancellationToken);
+
+    [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
     public async ValueTask<LocalExecutionOperationResponse> GetSettingsAsync(CancellationToken cancellationToken = default)
     {
         try

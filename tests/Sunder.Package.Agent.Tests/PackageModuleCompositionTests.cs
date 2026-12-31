@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Avalonia;
@@ -21,7 +22,7 @@ public sealed class PackageModuleCompositionTests
             ],
             ["Sunder.Package.Agent.Builder"] =
             [
-                PackageView("younics.sunder.package.maker", "Sunder.Package.Agent.Builder.BuilderView"),
+                PackageView("younics.sunder.package.maker.projects", "Sunder.Package.Agent.Builder.BuilderView"),
                 SettingsView("Sunder.Package.Agent.Builder.BuilderSettingsView"),
             ],
             ["Sunder.Package.Agent.Execution.Docker"] =
@@ -63,11 +64,11 @@ public sealed class PackageModuleCompositionTests
             ["Sunder.Package.Agent.Subagents"] =
             [
                 PackageView("younics.ai.agent.subagents.sessions", "Sunder.Package.Agent.Subagents.PackageViews.SubsessionsView"),
-                PackageView("younics.ai.agent.subagents", "Sunder.Package.Agent.Subagents.PackageViews.SubagentsView"),
+                PackageView("younics.ai.agent.subagents.profiles", "Sunder.Package.Agent.Subagents.PackageViews.SubagentsView"),
             ],
             ["Sunder.Package.Agent.Tools.Browser"] =
             [
-                PackageView("younics.ai.agent.tools.browser", "Sunder.Package.Agent.Tools.Browser.BrowserView"),
+                PackageView("younics.ai.agent.tools.browser.tabs", "Sunder.Package.Agent.Tools.Browser.BrowserView"),
             ],
             ["Sunder.Package.Agent.Tools.Shell"] =
             [
@@ -104,7 +105,8 @@ public sealed class PackageModuleCompositionTests
         services.AddSingleton<IPackageAppStateUpdates, BuilderUiStateUpdates>();
         services.AddSingleton<IPackageWorkerExecutionObservations, CompositionWorkerExecutionObservations>();
 
-        var appModule = CreateAppPackageModule(roles, packageName);
+        var package = GetPackage(packageName);
+        var appModule = CreateAppPackageModule(roles, package);
         appModule.ConfigureAppServices(services, packageScope.Context);
 
         await using var serviceProvider = services.BuildServiceProvider(new ServiceProviderOptions
@@ -119,6 +121,15 @@ public sealed class PackageModuleCompositionTests
         Assert.Equal(
             ExpectedRegistrations[packageName].Order(StringComparer.Ordinal),
             registry.Registrations.Order(StringComparer.Ordinal));
+        if (registry.PackageViews.Count > 0)
+        {
+            // Compare the published spelling even when the local filesystem ignores case.
+            var indexPath = Path.Combine(Path.GetDirectoryName(package.ManifestPath)!, "content-index.json");
+            using var index = JsonDocument.Parse(File.ReadAllBytes(indexPath));
+            var paths = index.RootElement.GetProperty("files").EnumerateArray()
+                .Select(file => file.GetProperty("path").GetString()!).ToHashSet(StringComparer.Ordinal);
+            Assert.All(registry.PackageViews, view => Assert.Contains($"payload/shared/{view.IconAssetPath}", paths));
+        }
         if (packageName == "Sunder.Package.Agent.Builder")
         {
             var modelType = appModule.GetType().Assembly.GetType("Sunder.Package.Agent.Builder.BuilderViewModel", true)!;
@@ -135,7 +146,7 @@ public sealed class PackageModuleCompositionTests
         using var packageScope = RegressionTestPackageScope.Create();
         var services = new ServiceCollection();
 
-        CreateAppPackageModule(roles, packageName).ConfigureAppServices(services, packageScope.Context);
+        CreateAppPackageModule(roles, GetPackage(packageName)).ConfigureAppServices(services, packageScope.Context);
 
         Assert.DoesNotContain(
             services,
@@ -152,11 +163,13 @@ public sealed class PackageModuleCompositionTests
             ExpectedRegistrations.Keys.Order(StringComparer.Ordinal));
     }
 
-    private static ISunderAppPackageModule CreateAppPackageModule(CanonicalPackageRoles roles, string packageName)
-    {
-        var package = Assert.Single(
+    private static RuntimePackageProject GetPackage(string packageName)
+        => Assert.Single(
             AgentPackageRepositoryInventory.GetRuntimePackageProjects(),
             package => string.Equals(package.Name, packageName, StringComparison.Ordinal));
+
+    private static ISunderAppPackageModule CreateAppPackageModule(CanonicalPackageRoles roles, RuntimePackageProject package)
+    {
         Assert.NotNull(package.AppAssemblyName);
         var assembly = roles.Load(package, "app");
         var appTypes = assembly.GetTypes()

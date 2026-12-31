@@ -82,7 +82,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             var method = _client.GetType().GetMethod(Operations[route])!;
             var requestType = method.GetParameters()[0].ParameterType;
             var request = JsonSerializer.Deserialize(json, requestType, _json)!;
-            await PrepareAsync(requestType, request, token);
+            request = await PrepareAsync(requestType, request, token);
             return Serialize(await AgentRoleBoundary.Await(Invoke(_client, method, [request, token])));
         }
 
@@ -91,7 +91,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             var method = _client.GetType().GetMethod(Operations[route])!;
             var requestType = method.GetParameters()[0].ParameterType;
             var request = JsonSerializer.Deserialize(json, requestType, _json)!;
-            await PrepareAsync(requestType, request, token);
+            request = await PrepareAsync(requestType, request, token);
             var stream = Invoke(_client, method, [request, token]);
             var values = (IAsyncEnumerable<string>)typeof(AppClient).GetMethod(nameof(Events), BindingFlags.Instance | BindingFlags.NonPublic)!
                 .MakeGenericMethod(method.ReturnType.GenericTypeArguments[0]).Invoke(this, [stream, token])!;
@@ -127,11 +127,11 @@ public sealed partial class AgentOwnerSourceMigrationTests
             var method = _resources.GetType().GetMethod(name)!;
             return Invoke(_resources, method, [JsonSerializer.Deserialize(json, method.GetParameters()[0].ParameterType, _json), token]);
         }
-        private async Task PrepareAsync(Type requestType, object request, CancellationToken token)
+        private async Task<object> PrepareAsync(Type requestType, object request, CancellationToken token)
         {
             var method = _assembly.GetType("Sunder.Package.Agent.Runtime.IAgentOwnerResources", true)!
                 .GetMethod("PrepareAsync")!.MakeGenericMethod(requestType);
-            await AgentRoleBoundary.Await(Invoke(_resources, method, [request, token]));
+            return (await AgentRoleBoundary.Await(Invoke(_resources, method, [request, token])))!;
         }
         private static object Invoke(object target, MethodInfo method, object?[] arguments)
         {

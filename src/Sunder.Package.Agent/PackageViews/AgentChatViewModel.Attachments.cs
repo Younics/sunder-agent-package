@@ -15,6 +15,11 @@ public sealed partial class AgentChatViewModel
         => _composer.Attachments;
 
     public bool HasPendingAttachments => PendingAttachments.Count > 0;
+    public bool SupportsAttachments => _attachmentService?.SupportsAttachments == true;
+
+    // Returning to the same session must not restore an old picker or read.
+    private long _attachmentRevision;
+    internal (Guid? Session, long Revision) AttachmentTarget => (SelectedSession?.SessionId, _attachmentRevision);
 
     public string PendingAttachmentSummaryText => PendingAttachments.Count == 1
         ? "1 file attached"
@@ -37,33 +42,37 @@ public sealed partial class AgentChatViewModel
     partial void OnAttachmentPreviewImageChanged(Bitmap? value)
         => OnPropertyChanged(nameof(HasAttachmentPreviewImage));
 
-    public async Task AddAttachmentPathsAsync(
+    public Task AddAttachmentPathsAsync(
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken = default)
-    {
-        if (!CanAcceptAttachments())
-        {
-            return;
-        }
+        => AddFilesAsync(paths.Where(path => !string.IsNullOrWhiteSpace(path)),
+            (path, token) => _attachmentService!.LoadUploadRequestFromFileAsync(path, token), cancellationToken);
 
-        foreach (var path in paths.Where(path => !string.IsNullOrWhiteSpace(path)))
+    internal async Task AddFilesAsync<T>(IEnumerable<T> files,
+        Func<T, CancellationToken, Task<AgentAttachmentUploadRequest>> load, CancellationToken cancellationToken)
+    {
+        var target = AttachmentTarget;
+        bool IsCurrent() => !_disposed && AttachmentTarget == target;
+        foreach (var file in files)
         {
             try
             {
-                var upload = await _attachmentService!.LoadUploadRequestFromFileAsync(path, cancellationToken)
-                    .ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                var added = false;
-                await InvokeOnUiThreadAsync(() => added = TryAddAttachmentUpload(upload))
-                    .ConfigureAwait(false);
-                if (!added)
+                Task<AgentAttachmentUploadRequest>? read = null;
+                await _uiDispatcher.InvokeAsync(() =>
                 {
-                    return;
-                }
+                    if (IsCurrent() && CanAcceptAttachments() && HasAttachmentSpace())
+                        read = load(file, cancellationToken);
+                }, cancellationToken);
+                if (read is null) return;
+                var upload = await read;
+                await _uiDispatcher.InvokeAsync(() =>
+                {
+                    if (IsCurrent() && CanAcceptAttachments()) TryAddAttachmentUpload(upload);
+                }, cancellationToken);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
-                await InvokeOnUiThreadAsync(() => SetAttachmentStatus(ex.Message)).ConfigureAwait(false);
+                await _uiDispatcher.InvokeAsync(() => { if (IsCurrent()) SetAttachmentStatus(ex.Message); }, cancellationToken);
             }
         }
     }
@@ -88,9 +97,9 @@ public sealed partial class AgentChatViewModel
 
     private bool CanAcceptAttachments()
     {
-        if (_attachmentService is null)
+        if (!SupportsAttachments)
         {
-            SetAttachmentStatus("Attachment support is unavailable in this host.");
+            SetAttachmentStatus("Attachment transfer is unavailable on this connection.");
             return false;
         }
 
@@ -109,14 +118,16 @@ public sealed partial class AgentChatViewModel
         return true;
     }
 
+    private bool HasAttachmentSpace()
+    {
+        if (PendingAttachments.Count < AgentAttachmentUploadRules.MaxAttachmentsPerMessage) return true;
+        SetAttachmentStatus($"A message can include at most {AgentAttachmentUploadRules.MaxAttachmentsPerMessage} attachments.");
+        return false;
+    }
+
     private bool TryAddAttachmentUpload(AgentAttachmentUploadRequest upload)
     {
-        if (PendingAttachments.Count >= AgentAttachmentUploadRules.MaxAttachmentsPerMessage)
-        {
-            SetAttachmentStatus($"A message can include at most {AgentAttachmentUploadRules.MaxAttachmentsPerMessage} attachments.");
-            return false;
-        }
-
+        if (!HasAttachmentSpace()) return false;
         try
         {
             var info = _attachmentService!.InspectUpload(upload);
@@ -166,9 +177,9 @@ public sealed partial class AgentChatViewModel
             return;
         }
 
-        if (_attachmentService is null)
+        if (_attachmentService is not { SupportsAttachments: true })
         {
-            SetGlobalStatus("Attachment previews are unavailable in this host.");
+            SetGlobalStatus("Attachment previews are unavailable on this connection.");
             return;
         }
 
@@ -200,6 +211,7 @@ public sealed partial class AgentChatViewModel
 
     private void ClearPendingAttachments()
     {
+        _attachmentRevision++;
         if (PendingAttachments.Count > 0)
         {
             PendingAttachments.Clear();

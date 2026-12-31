@@ -38,18 +38,20 @@ public sealed class CredentialSourceMigrationTests
         var secretKey = family == "LMStudio" ? "connection.apiKey" : "auth.apiKey";
         var accessor = Activator.CreateInstance(worker.GetType("Sunder.Package.Agent.Provider.Shared.ProviderCredentialAccessor", true)!, secrets, secretKey)!;
         var type = worker.GetType($"Sunder.Package.Agent.Provider.{family}.Rpc.CredentialSettingsService", true)!;
-        var instance = Activator.CreateInstance(type, accessor)!;
+        var version = CurrentContractInventory.PackageVersionFor(packageId);
+        using var scope = RegressionTestPackageScope.Create();
+        var context = new TestPackageContext(packageId, scope.RootPath, version: version, storage: scope.Context.Storage);
+        var instance = family == "LMStudio"
+            ? Activator.CreateInstance(type, accessor, context.Settings)!
+            : Activator.CreateInstance(type, accessor)!;
         var registration = Assert.IsType<SunderWorkerProviderRegistration>(type.GetMethod("CreateSunderRpcProviderRegistration")!.Invoke(instance, null));
         Assert.Equal(family.ToLowerInvariant() + ".credentials", registration.ProviderId);
         Assert.Equal(descriptor.Sha256, registration.DescriptorSha256);
         Assert.Equal(descriptor.AbiSha256, registration.AbiSha256);
         using var state = new RegressionTestRpcState(workerStyleProviderBoundary: true);
         var rpc = new RegressionTestRpcClient(state, packageId);
-        var version = CurrentContractInventory.PackageVersionFor(packageId);
         state.Add(packageId, descriptor, instance, registration.Handler, Noop.Instance, registration.ProviderId, version);
         var endpoint = Assert.Single((await rpc.DiscoverAsync(descriptor.ContractId)).Providers).Endpoint;
-        using var scope = RegressionTestPackageScope.Create();
-        var context = new TestPackageContext(packageId, scope.RootPath, version: version, storage: scope.Context.Storage);
         await using var services = AgentSourceArtifactMigrationTests.CreateGeneratedApp(app, context, rpc);
         var serviceFamily = family == "LMStudio" ? "Lmstudio" : family;
         var api = app.GetType($"Sunder.Generated.Packages.Younics_Ai_Agent_Provider_{serviceFamily}_Services.ICredentialSettingsService", true)!;
@@ -61,6 +63,14 @@ public sealed class CredentialSourceMigrationTests
         Assert.True(await set("  isolated-credential-漢字  ", default));
         Assert.Equal("isolated-credential-漢字", secrets.Value);
         Assert.True(await query(default));
+        if (family == "LMStudio")
+        {
+            var read = api.GetMethod("GetEndpointAsync")!.CreateDelegate<Func<CancellationToken, ValueTask<string?>>>(client);
+            await context.Settings.SetValueAsync("connection.baseUrl", "https://example.test/api/v1/");
+            Assert.Equal("https://example.test/api/v1", await read(default));
+            await context.Settings.SetValueAsync("connection.baseUrl", "https://example.test/v1?key=private");
+            Assert.Null(await read(default));
+        }
         var status = await rpc.InvokeAsync(endpoint, "credential-settings", "get-status", JsonSerializer.SerializeToElement(new { }));
         Assert.DoesNotContain(secrets.Value!, status.GetRawText(), StringComparison.Ordinal);
         foreach (var blank in new[] { "", "   " })

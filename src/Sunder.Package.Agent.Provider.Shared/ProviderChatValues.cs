@@ -148,7 +148,7 @@ internal static class ProviderChatValues
             "tool-result" when content.Content is { } image => new FunctionResultContent(content.CallId ?? string.Empty,
                 new List<AIContent> { new TextContent(content.Json.TryGetValue(out var caption) && caption.ValueKind == JsonValueKind.String ? caption.GetString()! : "Untrusted tool image"),
                     new DataContent(references[image], image.MediaType) { Name = image.FileName } }),
-            "tool-result" => new FunctionResultContent(content.CallId ?? string.Empty, content.Json.TryGetValue(out var result) && result.ValueKind != JsonValueKind.Null ? result.Clone() : null),
+            "tool-result" => new FunctionResultContent(content.CallId ?? string.Empty, DeserializeToolResult(content.Json)),
             "usage" => ProviderResponseUpdates.CreateUsageContent(new(content.Usage?.InputTokens, content.Usage?.OutputTokens,
                 content.Usage?.TotalTokens, content.Usage?.CachedInputTokens, content.Usage?.ReasoningTokens), inferTotalTokenCount: false),
             "content-reference" when content.Content is { } reference => new DataContent(references[reference], reference.MediaType) { Name = reference.FileName },
@@ -161,6 +161,11 @@ internal static class ProviderChatValues
                 Details = content.Json.TryGetValue(out var details) && details.ValueKind != JsonValueKind.Null ? details.ValueKind == JsonValueKind.String ? details.GetString() : details.GetRawText() : null },
             _ => new ErrorContent("Unsupported Agent RPC chat content."),
         };
+
+    private static object? DeserializeToolResult(SunderRpcOptional<JsonElement> json)
+        => json.TryGetValue(out var value) && value.ValueKind != JsonValueKind.Null
+            ? value.ValueKind == JsonValueKind.String ? value.GetString() : value.Clone()
+            : null;
 
     private static object? AdditionalProperty(JsonElement value) => value.ValueKind switch
     {

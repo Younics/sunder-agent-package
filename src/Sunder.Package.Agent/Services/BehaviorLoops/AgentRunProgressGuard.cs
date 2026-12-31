@@ -16,6 +16,22 @@ internal sealed class AgentRunProgressGuard
 
     private string? _lastToolOutcomeSignature;
     private int _consecutiveIdenticalToolOutcomeCount;
+    private readonly Dictionary<string, string> _mediaReads = new(StringComparer.Ordinal);
+
+    // Compare fresh, host-adopted media, never a path alone. This is advice
+    // for the next provider turn; it cannot skip a dispatch or stop a run.
+    public bool RecordMediaRead(AgentToolCallRequest call, AgentToolResult? result)
+    {
+        if (call.ToolId != "read" || result is not { IsError: false }
+            || AgentToolService.ReadStoredToolImage(result.StructuredPayloadJson) is not { } media
+            || media.FileName == "package-view.png") return false;
+
+        var key = AgentToolInvocationFingerprint.Create(call.ToolId, call.ArgumentsJson);
+        if (_mediaReads.GetValueOrDefault(key) == media.Sha256) return true;
+        if (_mediaReads.Count >= 64 && !_mediaReads.ContainsKey(key)) _mediaReads.Clear();
+        _mediaReads[key] = media.Sha256;
+        return false;
+    }
 
     public bool RecordToolOutcome(
         AgentToolCallRequest toolCall,

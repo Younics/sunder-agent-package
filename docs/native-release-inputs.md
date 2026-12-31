@@ -31,6 +31,32 @@ freeze **all** owned baselines before the first native Build. The producer verif
 their frozen/published state; it does not refresh locks or freeze contracts. Keep
 source, locks and tools unchanged during the complete native operation.
 
+Projects with an Avalonia App include a Browser presentation. Install `wasm-tools`
+with the pinned SDK for local builds and source tests. Each standalone build
+produces its own presentation for the current RID. For a distributed build,
+only the first RID in `eng/ci/platforms.json` produces it. The other jobs
+set `SunderPackageBrowser=false` throughout restore, build and testing.
+The composer uses the same RID order to replay the qualified inputs.
+
+On Windows, keep the full checkout path short (roughly 50 characters or fewer). The pinned
+`wasm-opt` cannot open a generated `dotnet.native.wasm` path of 260 characters
+or more, even with Windows long paths enabled. The source and native producer
+jobs check out at the workspace root. If publication fails locally, run the
+build with `-v:normal` to see the failing command and full path.
+
+The Browser producer records `browserTargetSha256` for the complete target,
+including views and service access. Projects with a separate Browser compilation
+also retain Core's `browserApp` qualification. Only files in
+`payload/app/browser-wasm/` belong to that presentation. Composition checks
+those files against the producer and includes them once in the V2 archive.
+The six native installation plans and their measured footprints exclude the
+Browser projection. Worker-only packages keep manifest V1.
+
+The process census requires one Worker per package. Windows may start one
+system `conhost.exe` directly under a Worker. The fixture verifies its executable
+path and start time, tracks its retirement and includes it in the diagnostic
+tree. Any additional live or unreadable descendant fails the process budget.
+
 The package project SDK resolves through `global.json`. Its version must match
 the direct `Sunder.Package.Build` entry in the Integration test project's
 `packages.release.lock.json`. During preparation NuGet checks the cached

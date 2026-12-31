@@ -30,13 +30,34 @@ internal sealed record AgentTransportProfile(
         RuntimeReported: false);
 }
 
+internal sealed record AgentChatSelection(
+    [property: SunderValueConstraints(MaxLength = 4096)] string? ProfileId,
+    [property: SunderValueConstraints(MaxLength = 4096)] string? WorkspaceId,
+    Guid? SessionId);
+
+internal sealed record AgentChatPreferences(
+    string RuntimeInstanceId,
+    [property: SunderValueConstraints(Minimum = "0")] long Revision,
+    AgentChatSelection Selection,
+    bool SendOnEnter);
+
+internal sealed record AgentChatPreferencesRequest(
+    [property: SunderValueConstraints(MaxLength = 4096)] string? WorkspaceId = null);
+
+internal sealed record AgentChatPreferencesUpdate(
+    [property: SunderValueConstraints(MaxLength = 32)] string ExpectedRuntimeInstanceId,
+    [property: SunderValueConstraints(Minimum = "0")] long ExpectedRevision,
+    AgentChatSelection? Selection = null,
+    bool? SendOnEnter = null);
+
 internal sealed record AgentChatSnapshotRequest(
     [property: SunderValueConstraints(Minimum = "1", Maximum = "500")] int InitialTranscriptLimit = 60,
     string? PreferredProfileId = null,
     string? PreferredWorkspaceId = null,
     Guid? PreferredSessionId = null,
     bool IncludeInitialTranscript = true,
-    bool CompactTranscript = false);
+    bool CompactTranscript = false,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
 internal sealed record AgentChatPermissionProjection(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentSessionPermissionState? SessionState,
@@ -52,7 +73,8 @@ internal sealed record AgentChatSnapshotProjection(
     IReadOnlyList<AgentSessionSnapshot> WorkspaceSessions,
     AgentTranscriptPage InitialTranscript,
     AgentChatPermissionProjection Permissions,
-    string? RuntimeInstanceId = null);
+    string? RuntimeInstanceId = null,
+    AgentChatPreferences? Preferences = null);
 
 internal interface IAgentChatSnapshotGateway
 {
@@ -74,6 +96,7 @@ internal sealed record AgentDashboardProjection(
 
 internal interface IAgentDashboardLoader
 {
+    AgentChatSelectionStateService? Chat => null;
     event Action? DashboardInvalidated;
 
     Task<AgentDashboardProjection> LoadDashboardAsync(
@@ -100,7 +123,24 @@ internal sealed record AgentTranscriptPageRequest(
     AgentTranscriptPageDirection Direction,
     [property: SunderValueConstraints(Minimum = "1", Maximum = "500")] int Limit = 60,
     DateTimeOffset? AnchorCreatedAtUtc = null,
-    Guid? AnchorTurnId = null);
+    Guid? AnchorTurnId = null,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
+
+// Keep presentation limits on the private owner contract. These queries
+// are also used by the public runtime catalog or tool source.
+internal sealed record AgentOwnerCompactTranscriptRequest(
+    AgentCompactTranscriptRequest Query,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
+internal sealed record AgentOwnerActivityMembersRequest(
+    AgentTranscriptActivityMembersRequest Query,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
+internal sealed record AgentOwnerToolDetailRequest(
+    AgentTranscriptToolDetailRequest Query,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
+internal sealed record AgentOwnerToolPresentationRequest(
+    AgentToolPresentationRequest Query,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
+
 internal sealed record AgentTranscriptPage(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     IReadOnlyList<AgentTurnRecord> Turns,
@@ -345,7 +385,8 @@ internal sealed record AgentRunCommand(
     bool ApproveForSession = false,
     Guid? UserTurnId = null,
     [property: SunderValueConstraints(Minimum = "0")] long? ExpectedRunRevision = null,
-    Guid? QuestionId = null);
+    Guid? QuestionId = null,
+    [property: SunderValueConstraints(Minimum = "1")] int? ResponseValueBytes = null);
 internal sealed record AgentRunCommandResult(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
     AgentRunCheckpointRecord? Checkpoint,
@@ -410,7 +451,8 @@ internal sealed record AgentAttachmentContentDiscardResult(bool Discarded);
 
 internal sealed record AgentChangeSubscription(
     [property: SunderValueConstraints(Minimum = "0")] long AfterRevision = 0,
-    bool SupportsTurnMutations = false);
+    bool SupportsTurnMutations = false,
+    [property: SunderValueConstraints(Minimum = "1")] int? EventValueBytes = null);
 internal enum AgentRuntimeChangeKind
 {
     Connected = 0,
@@ -424,6 +466,7 @@ internal enum AgentRuntimeChangeKind
     RunActivity = 8,
     Permission = 9,
     TurnMutation = 10,
+    ChatPreferences = 11,
 }
 internal sealed record AgentRuntimeChange(
     [property: SunderValueConstraints(Minimum = "0")] long Revision,
@@ -437,4 +480,5 @@ internal sealed record AgentRuntimeChange(
     AgentTurnRecord? Turn = null,
     AgentTurnMutation? TurnMutation = null,
     AgentRunActivityUpdate? RunActivity = null,
-    string? RuntimeInstanceId = null);
+    string? RuntimeInstanceId = null,
+    AgentChatPreferences? Preferences = null);

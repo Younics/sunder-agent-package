@@ -14,6 +14,15 @@ public sealed partial class AgentToolService
     private const string BrowserFrameType = "sunder.browser-frame.v1";
     private const string BrowserPackage = "younics.ai.agent.tools.browser";
 
+    internal static bool HasCallBoundMedia(AgentToolResult result)
+        => IsHostMedia(result.StructuredPayloadJson);
+
+    private static bool IsHostMedia(string? payload)
+        => payload is not null
+           && (payload.StartsWith("{\"type\":\"" + StoredToolMediaType + "\",", StringComparison.Ordinal)
+            || payload.StartsWith("{\"type\":\"" + StoredToolImageType + "\",", StringComparison.Ordinal)
+            || payload.StartsWith("{\"type\":\"" + BrowserFrameType + "\",", StringComparison.Ordinal));
+
     internal static bool IsBrowserFrame(AgentTurnItemRecord item)
         => item is { Kind: AgentTurnItemKind.ToolResult, ToolId: "browser", ToolOwnerPackageId: null or BrowserPackage,
                 IsError: false, TextContent.Length: <= 300, StructuredPayloadJson.Length: <= 100 }
@@ -71,9 +80,16 @@ public sealed partial class AgentToolService
         if (!root.TryGetProperty("structuredContent", out var structured))
             throw new InvalidDataException("Invalid tool media envelope.");
         if (mediaType.GetString() == "image/png") ValidateToolPng(bytes);
-        var media = await _toolAttachmentStore.StoreToolMediaAsync(session, ToolImageOwner(run, context.ToolCallId),
+        var media = await _toolAttachmentStore.StoreToolMediaAsync(session, ToolImageOwner(run, context.ToolCallId), context.RunRevision,
             new(fileName, mediaType.GetString(), bytes), token).ConfigureAwait(false);
-        return result with { StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolMediaType, attachment = media.Metadata, structuredContent = structured }) };
+        var caption = string.IsNullOrWhiteSpace(result.Content) ? $"Tool returned {media.Metadata.MediaType}." : result.Content;
+        return result with
+        {
+            Content = media.Reused && result.ToolId == "read" && ownerPackageId == AgentPromptContextHostPolicy.ScopedInstructionPackageId
+                ? caption + "\nThe file matches content already stored in this session."
+                : caption,
+            StructuredPayloadJson = JsonSerializer.Serialize(new { type = StoredToolMediaType, attachment = media.Metadata, structuredContent = structured }),
+        };
     }
 
     internal static (int Width, int Height) ValidateToolPng(byte[] bytes)
@@ -129,6 +145,11 @@ public sealed partial class AgentToolService
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException) { return null; }
     }
 
+    internal static string? CompactToolMedia(string? payload)
+        => ReadStoredToolImage(payload) is { } attachment
+            ? JsonSerializer.Serialize(new { type = StoredToolMediaType, attachment, structuredContent = (object?)null })
+            : null;
+
     internal static string? GetStructuredResultText(string? payload, string? caption)
     {
         if (payload is not null && (payload.StartsWith("{\"type\":\"" + StoredToolMediaType + "\",", StringComparison.Ordinal)
@@ -146,6 +167,24 @@ public sealed partial class AgentToolService
             }
             catch (JsonException) { /* Render ordinary malformed tool output as text. */ }
         }
-        return string.IsNullOrWhiteSpace(caption) ? payload : caption;
+        return string.IsNullOrWhiteSpace(caption) ? ToolPayloadFallback(payload) : caption;
+    }
+
+    // A missing caption must never turn a storage locator into model text,
+    // including when a historical record has been reformatted.
+    internal static string? ToolPayloadFallback(string? payload)
+    {
+        if (payload is null || IsHostMedia(payload)) return null;
+        if (!payload.AsSpan().TrimStart().StartsWith("{", StringComparison.Ordinal)) return payload;
+        // Recognition must not depend on the attachment still being valid or
+        // small enough to hydrate. An unavailable file still has a private path.
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            if (document.RootElement.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+                && type.GetString() is StoredToolImageType or StoredToolMediaType or BrowserFrameType) return null;
+        }
+        catch (JsonException) { /* Preserve ordinary non-JSON tool text. */ }
+        return payload;
     }
 }

@@ -36,11 +36,12 @@ internal static class McpConfigurationDocument
             command = new[] { "npx", "-y", "@modelcontextprotocol/server-everything" },
         });
 
-    public static string CreateRemoteTemplate()
+    public static string CreateRemoteTemplate(bool? enabled = null)
         => Serialize(new
         {
             type = "remote",
             url = "https://example.com/mcp",
+            enabled,
         });
 
     public static string Format(string rawJson)

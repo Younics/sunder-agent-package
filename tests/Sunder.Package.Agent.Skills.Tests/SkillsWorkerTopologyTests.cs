@@ -59,6 +59,93 @@ public sealed class SkillsWorkerTopologyTests
     }
 
     [Fact]
+    public async Task InitialListWaitsForSubscriptionAndOnlySubsequentChangesInvalidateIt()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var client = new DelayedOwnerClient();
+            await using var gateway = new SkillAppRuntimeGateway(
+                client, new SkillRuntimeTransferTests.TestContext(root, NullFileStore.Instance));
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            gateway.SkillsChanged += () => changed.TrySetResult();
+            var read = gateway.ListAsync();
+            Assert.Equal(0, client.Queries);
+            using var stop = new CancellationTokenSource();
+            var cancelled = gateway.ListAsync(stop.Token);
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+
+            client.Subscribed.SetResult();
+            Assert.Empty(await read.WaitAsync(TimeSpan.FromSeconds(3)));
+            await client.WaitingForChange.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(1, client.Queries);
+            Assert.True(gateway.IsOwnerStreamAvailable);
+            Assert.False(changed.Task.IsCompleted);
+            client.Changed.SetResult();
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateSubscriptionRefreshesTheListReadWhileObservationWasUnavailable(bool failFirstAttempt)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var client = new DelayedOwnerClient(failFirstAttempt);
+            await using var gateway = new SkillAppRuntimeGateway(
+                client, new SkillRuntimeTransferTests.TestContext(root, NullFileStore.Instance));
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            gateway.SkillsChanged += () => changed.TrySetResult();
+            var read = gateway.ListAsync();
+            // Startup yields off the dispatcher. A failed first subscription
+            // must still release the read before the two-second replay timeout.
+            if (failFirstAttempt)
+            {
+                await client.Failed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await read.WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            Assert.Empty(await read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.False(gateway.IsOwnerStreamAvailable);
+            Assert.Equal(1, client.Queries);
+            client.Subscribed.SetResult();
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(gateway.IsOwnerStreamAvailable);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RetirementReleasesInitialReadersWithoutDispatchingQueries()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var client = new DelayedOwnerClient();
+            await using var gateway = new SkillAppRuntimeGateway(
+                client, new SkillRuntimeTransferTests.TestContext(root, NullFileStore.Instance));
+            var read = gateway.ListAsync();
+            await gateway.DisposeAsync();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => read);
+            Assert.Equal(0, client.Queries);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AppGateway_RetiredOwnerReconnectsAndShutsDownObservation()
     {
         var root = CreateTemporaryRoot();
@@ -128,7 +215,7 @@ public sealed class SkillsWorkerTopologyTests
         Assert.True(File.Exists(manifestPath), $"Composed manifest was not found: {manifestPath}");
         using var document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
         var root = document.RootElement;
-        var targets = root.GetProperty("targets").EnumerateArray().ToArray();
+        var targets = AgentPackageRepositoryInventory.NativeTargets(root);
         var app = Assert.Single(targets, static target => target.GetProperty("role").GetString() == "app");
         var worker = Assert.Single(targets, static target => target.GetProperty("role").GetString() == "runtime");
 
@@ -193,7 +280,7 @@ public sealed class SkillsWorkerTopologyTests
 
     private class NullOwnerClient : ISkillsManagementService
     {
-        public ValueTask<SunderContent> QueryAsync(CancellationToken cancellationToken = default)
+        public virtual ValueTask<SunderContent> QueryAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
         public ValueTask<SunderContent> PreviewGitHubAsync(string url, CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
@@ -201,6 +288,8 @@ public sealed class SkillsWorkerTopologyTests
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
         public ValueTask<SunderContent> PreviewTransferAsync(string transferId, CancellationToken cancellationToken = default)
             => ValueTask.FromException<SunderContent>(new InvalidOperationException("Runtime is unavailable."));
+        public ValueTask<SunderContent> PreviewFileAsync(SunderContent file, CancellationToken cancellationToken = default)
+            => QueryAsync(cancellationToken);
         public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
             => QueryAsync(cancellationToken);
         public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
@@ -212,6 +301,38 @@ public sealed class SkillsWorkerTopologyTests
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             yield break;
+        }
+    }
+
+    private sealed class DelayedOwnerClient(bool failFirstAttempt = false) : NullOwnerClient
+    {
+        internal TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Subscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource WaitingForChange { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Changed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Queries { get; private set; }
+
+        public override ValueTask<SunderContent> QueryAsync(CancellationToken cancellationToken = default)
+        {
+            ++Queries;
+            return ValueTask.FromResult(SkillProjectionContent.Create(new([], [])));
+        }
+
+        public override async IAsyncEnumerable<long> ChangesAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (failFirstAttempt)
+            {
+                failFirstAttempt = false;
+                Failed.SetResult();
+                throw new IOException("Injected initial subscription failure.");
+            }
+            await Subscribed.Task.WaitAsync(cancellationToken);
+            yield return 0;
+            WaitingForChange.SetResult();
+            await Changed.Task.WaitAsync(cancellationToken);
+            yield return 1;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
     }
 

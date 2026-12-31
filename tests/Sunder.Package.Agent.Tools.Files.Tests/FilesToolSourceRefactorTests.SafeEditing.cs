@@ -59,6 +59,9 @@ public sealed partial class FilesToolSourceRefactorTests
 
         var range = await source.ExecuteAsync(context, new("read", """{"path":"sample.bin","offset":1,"limit":3}"""));
         Assert.Equal(AgentFileReadErrorCodes.BinaryFile, range.ErrorCode);
+        var candidates = await source.ExecuteAsync(context, new("read", """{"path":"sample.bin","nearText":"body"}"""));
+        Assert.Equal(AgentFileReadErrorCodes.BinaryFile, candidates.ErrorCode);
+        Assert.Null(candidates.StructuredPayloadJson);
         var edit = await source.ExecuteAsync(context, new("edit", """{"path":"sample.bin","oldString":"body","newString":"modified"}"""));
         Assert.True(edit.IsError);
         Assert.Null(edit.StructuredPayloadJson);
@@ -162,15 +165,37 @@ public sealed partial class FilesToolSourceRefactorTests
         Assert.Equal(0, target.MutationCallCount);
 
         var read = new AgentToolRequest("read", """{"path":"file.txt","offset":2,"limit":3,"nearText":"switch light on"}""");
+        Assert.Null(await source.ValidateArgumentsAsync(read));
         var permission = Assert.IsType<AgentPermissionRequest>(await source.BuildPermissionRequestAsync(context, read));
         Assert.Equal("files.read", permission.ActionId);
         Assert.Equal("file.txt", permission.Path);
+        Assert.Null(await source.PreflightExecutionAsync(context, read));
         var result = await source.ExecuteAsync(context, read);
         Assert.False(result.IsError, result.Content);
         Assert.Contains("3: Switch   LIGHT on  // room A", result.Content);
         Assert.DoesNotContain("Outside this page", result.Content);
         Assert.DoesNotContain("ordinary line", result.Content);
         Assert.Equal(0, target.MutationCallCount);
+    }
+
+    [Fact]
+    public async Task ReadCandidateValidationRejectsUnknownKeysAndMalformedFragmentsBeforeAccess()
+    {
+        var (source, target, context) = CreateSource(new MemoryExecutionTarget());
+        foreach (var json in new[]
+        {
+            """{"path":"file.txt","near":"sample"}""",
+            """{"path":"file.txt","nearText":42}""",
+            """{"path":"file.txt","nearText":"  "}""",
+            """{"path":"file.txt","nearText":"first\nsecond"}""",
+            JsonSerializer.Serialize(new { path = "file.txt", nearText = new string('a', 161) }),
+        })
+        {
+            var read = new AgentToolRequest("read", json);
+            Assert.Equal("files-arguments-invalid", (await source.ValidateArgumentsAsync(read))?.ErrorCode);
+            Assert.Equal("files-arguments-invalid", (await source.PreflightExecutionAsync(context, read))?.ErrorCode);
+        }
+        Assert.Null(target.LastReadRequest);
     }
 
     [Fact]

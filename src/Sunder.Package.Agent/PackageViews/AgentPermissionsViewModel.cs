@@ -23,6 +23,9 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private readonly CancellationToken _lifetimeToken;
     private readonly IPresentationDispatcher _uiDispatcher;
     private readonly Lazy<Task> _initialization;
+    private volatile bool _awaitingInitialRead = true;
+    private long _permissionGeneration;
+    private long _appliedPermissionGeneration;
     private long _appliedPermissionRevision = -1;
     private long _reloadGeneration;
     private bool _disposed;
@@ -76,6 +79,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         {
             _globalPermissionGateway.GlobalPermissionsInvalidated += OnGlobalPermissionsInvalidated;
         }
+        if (_selection is not null) _selection.SendOnEnterChanged += OnSendOnEnterChanged;
         _initialization = new(() => _tasks.Track(_ => InitializeCoreAsync()));
     }
 
@@ -88,6 +92,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private bool _isUnrestrictedModeEnabled = true;
 
     private bool _savedUnrestrictedMode;
+    private bool _savedSendOnEnter = true;
     private bool _hasSettings;
 
     public bool CanEdit => _hasSettings && !IsBusy && !_disposed;
@@ -147,13 +152,15 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private async Task ApplyChangesAsync(bool reset, CancellationToken cancellationToken)
     {
         PermissionOverrideChange[]? changes = null;
-        bool sendOnEnter = false, unrestricted = false, modeChanged = false;
+        bool? sendOnEnter = null;
+        bool unrestricted = false, modeChanged = false;
         await _uiDispatcher.InvokeAsync(() =>
         {
             if (!CanEdit || reset && !CanResetPermissions()) return;
 
             IsBusy = true;
-            sendOnEnter = IsSendOnEnterEnabled;
+            if (!reset && IsSendOnEnterEnabled != _savedSendOnEnter)
+                sendOnEnter = IsSendOnEnterEnabled;
             unrestricted = IsUnrestrictedModeEnabled;
             modeChanged = !reset && unrestricted != _savedUnrestrictedMode;
             changes = unrestricted ? [] : Rows
@@ -169,8 +176,8 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
 
         try
         {
-            if (!reset && _selection is not null)
-                await _selection.SaveSendOnEnterAsync(sendOnEnter, cancellationToken).ConfigureAwait(false);
+            if (sendOnEnter is { } enabled && _selection is not null)
+                await _selection.SaveSendOnEnterAsync(enabled, cancellationToken).ConfigureAwait(false);
             if (modeChanged)
             {
                 if (_globalPermissionGateway is null)
@@ -226,11 +233,14 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
     private async Task<bool> ReloadCoreAsync(
         CancellationToken cancellationToken,
         long reloadGeneration,
-        string? statusText)
+        string? statusText,
+        bool automatic = false,
+        IAgentPresentationInitialization? observation = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var permissionGeneration = Volatile.Read(ref _permissionGeneration);
         if (_selection is not null)
-            await _selection.LoadSendOnEnterAsync(cancellationToken).ConfigureAwait(false);
+            await _selection.LoadPreferencesAsync(cancellationToken, observation).ConfigureAwait(false);
         var projection = _globalPermissionGateway is null
             ? new AgentPermissionProjection(
                 0,
@@ -247,13 +257,15 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
             if (_disposed
                 || cancellationToken.IsCancellationRequested
                 || reloadGeneration != Volatile.Read(ref _reloadGeneration)
-                || projection.Revision < _appliedPermissionRevision)
+                || permissionGeneration != Volatile.Read(ref _permissionGeneration)
+                || (permissionGeneration == _appliedPermissionGeneration && projection.Revision < _appliedPermissionRevision))
             {
                 return;
             }
 
+            _appliedPermissionGeneration = permissionGeneration;
             _appliedPermissionRevision = projection.Revision;
-            ApplyProjection(projection);
+            ApplyProjection(projection, automatic && _hasSettings && !IsBusy);
             if (statusText is not null
                 && reloadGeneration == Volatile.Read(ref _reloadGeneration))
             {
@@ -264,10 +276,14 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         return applied;
     }
 
-    private void ApplyProjection(AgentPermissionProjection projection)
+    private void ApplyProjection(AgentPermissionProjection projection, bool preserveEdits)
     {
-        IsSendOnEnterEnabled = _selection?.SendOnEnter ?? true;
-        IsUnrestrictedModeEnabled = _savedUnrestrictedMode = projection.SessionState?.IsUnrestrictedModeEnabled ?? true;
+        var keepEnter = preserveEdits && IsSendOnEnterEnabled != _savedSendOnEnter;
+        var keepMode = preserveEdits && IsUnrestrictedModeEnabled != _savedUnrestrictedMode;
+        _savedSendOnEnter = _selection?.SendOnEnter ?? true;
+        _savedUnrestrictedMode = projection.SessionState?.IsUnrestrictedModeEnabled ?? true;
+        if (!keepEnter) IsSendOnEnterEnabled = _savedSendOnEnter;
+        if (!keepMode) IsUnrestrictedModeEnabled = _savedUnrestrictedMode;
         if (!_hasSettings)
         {
             _hasSettings = true;
@@ -277,6 +293,8 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         }
         var overrides = projection.Overrides
             .ToDictionary(item => (item.ActionId, item.BoundaryId), item => item.Decision);
+        var edits = Rows.Where(row => preserveEdits && row.HasChanges)
+            .ToDictionary(row => (row.ActionId, row.BoundaryId), row => row.SelectedDecision);
         Rows.Clear();
         foreach (var action in projection.Actions)
         {
@@ -285,24 +303,30 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 var selected = overrides.TryGetValue((action.ActionId, boundary.BoundaryId), out var decision)
                     ? decision
                     : boundary.DefaultDecision;
-                Rows.Add(new PermissionBoundaryRowViewModel(
+                var row = new PermissionBoundaryRowViewModel(
                     action.ActionId,
                     action.DisplayName,
                     boundary.BoundaryId,
                     boundary.DisplayName,
                     boundary.Description,
                     boundary.DefaultDecision,
-                    selected));
+                    selected);
+                if (edits.TryGetValue((action.ActionId, boundary.BoundaryId), out var edit))
+                    row.SelectedDecision = edit;
+                Rows.Add(row);
             }
         }
     }
 
-    private async Task<bool> TryReloadAsync(CancellationToken cancellationToken = default)
+    // Automatic refreshes share the subscription that delivers preference
+    // changes. Explicit Save and recovery always read the owner via ReloadAsync.
+    private async Task<bool> TryReloadAsync(CancellationToken cancellationToken, bool allowReuse = true)
     {
         var reloadGeneration = Interlocked.Increment(ref _reloadGeneration);
         try
         {
-            return await ReloadCoreAsync(cancellationToken, reloadGeneration, string.Empty)
+            return await ReloadCoreAsync(cancellationToken, reloadGeneration, string.Empty,
+                    automatic: true, observation: allowReuse ? _permissionService as IAgentPresentationInitialization : null)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (
@@ -335,11 +359,12 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
         var cancellationToken = _lifetimeToken;
         try
         {
+            var initialSelection = _selection is { UsesOwner: true, CurrentSelection: null };
             if (_permissionService is IAgentPresentationInitialization initialization)
-            {
-                await initialization.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            }
-            _ = await TryReloadAsync(cancellationToken).ConfigureAwait(false);
+                await initialization.StartObservationAsync(cancellationToken).ConfigureAwait(false);
+            // This read covers the initial replay. Keep invalidations during the read live.
+            _awaitingInitialRead = false;
+            _ = await TryReloadAsync(cancellationToken, allowReuse: initialSelection).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (
             cancellationToken.IsCancellationRequested
@@ -359,10 +384,16 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 }
             }).ConfigureAwait(false);
         }
+        finally
+        {
+            _awaitingInitialRead = false;
+        }
     }
 
     private void OnRuntimeConnectionStateChanged(AgentRuntimeConnectionState state)
-        => _tasks.Run(async cancellationToken =>
+    {
+        if (state == AgentRuntimeConnectionState.Connected && _awaitingInitialRead) return;
+        _tasks.Run(async cancellationToken =>
         {
             if (state == AgentRuntimeConnectionState.Connected)
             {
@@ -380,21 +411,34 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
                 }).ConfigureAwait(false);
             }
         });
+    }
+
+    // A preference change must not reload or discard pending permission edits.
+    private void OnSendOnEnterChanged()
+        => _tasks.Run(token => _uiDispatcher.InvokeAsync(() =>
+        {
+            if (_disposed || _selection is null) return;
+            var edited = IsSendOnEnterEnabled != _savedSendOnEnter;
+            _savedSendOnEnter = _selection.SendOnEnter;
+            if (!edited) IsSendOnEnterEnabled = _savedSendOnEnter;
+        }, token));
 
     private void OnGlobalPermissionsInvalidated()
-        => _tasks.Run(async cancellationToken =>
+    {
+        if (_awaitingInitialRead) return;
+        // Fence the old read immediately. A replacement Runtime can start at revision zero.
+        Interlocked.Increment(ref _permissionGeneration);
+        Interlocked.Increment(ref _reloadGeneration);
+        // A late subscription can invalidate the snapshot just before Connected.
+        // Let that notification refresh once, with the new owner preferences available.
+        if (_permissionService is IAgentPresentationInitialization
+            && _runtimeAvailability?.ConnectionState is AgentRuntimeConnectionState.Connecting or AgentRuntimeConnectionState.Reconnecting)
+            return;
+        _tasks.Run(async cancellationToken =>
         {
-            Interlocked.Increment(ref _reloadGeneration);
-            await _uiDispatcher.InvokeAsync(() =>
-                {
-                    if (!_disposed)
-                    {
-                        _appliedPermissionRevision = -1;
-                    }
-                })
-                .ConfigureAwait(false);
             _ = await TryReloadAsync(cancellationToken).ConfigureAwait(false);
         });
+    }
 
     public void Dispose()
     {
@@ -403,6 +447,7 @@ public sealed partial class AgentPermissionsViewModel : ObservableObject,
             return;
         }
         _disposed = true;
+        if (_selection is not null) _selection.SendOnEnterChanged -= OnSendOnEnterChanged;
         Interlocked.Increment(ref _reloadGeneration);
         _operations.Dispose();
         _tasks.Dispose();

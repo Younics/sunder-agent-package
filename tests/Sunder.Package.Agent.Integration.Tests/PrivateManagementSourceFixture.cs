@@ -60,8 +60,7 @@ internal sealed class PrivateManagementSourceFixture : IDisposable
         Assert.Equal(contract.GetProperty("contractKey").GetString(), use.GetProperty("contractKey").GetString());
         Assert.Equal(oracle.ContractId, contract.GetProperty("contractId").GetString());
         Assert.Equal(oracle.GetCanonicalUtf8(), Encoding.UTF8.GetBytes(contract.GetProperty("canonicalDescriptor").GetString()!));
-        var expectedActions = family.StartsWith("Execution.", StringComparison.Ordinal)
-            ? new[] { "discover", "invoke" } : new[] { "discover", "invoke", "subscribe" };
+        var expectedActions = CurrentContractInventory.Find(oracle.ContractId).Actions;
         Assert.Equal(expectedActions, use.GetProperty("actions").EnumerateArray().Select(value => value.GetString()));
     }
 

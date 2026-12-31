@@ -219,6 +219,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
     public bool IsStatusError => StatusKind == SubagentStatusKind.Error;
 
     public bool CanSaveSelectedSubagent => SelectedSubagent is not null
+        && (!IsWorkspaceSubagent || IsDirty && !HasFileConflict)
         && !string.IsNullOrWhiteSpace(Description)
         && !IsBusy;
 
@@ -335,7 +336,8 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                     : CreatePersistedDraft(subagent);
                 if (!preserveDirtyDraft)
                 {
-                    document = new EditableDocumentState<SubagentEditorDraft>(draft, DraftComparer);
+                    document = new EditableDocumentState<SubagentEditorDraft>(draft, DraftComparer)
+                        { SourceRevision = subagent.WorkspaceDigest };
                     _drafts[subagent.SubagentId] = document;
                 }
 
@@ -392,9 +394,8 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                 var current = CaptureDraft();
                 if (!preserveDirtyDraft && _editRevision == startEditRevision)
                 {
-                    _drafts[subagent.SubagentId] = new EditableDocumentState<SubagentEditorDraft>(
-                        current,
-                        DraftComparer);
+                    _drafts[subagent.SubagentId] = new EditableDocumentState<SubagentEditorDraft>(current, DraftComparer)
+                        { SourceRevision = subagent.WorkspaceDigest };
                 }
                 else
                 {
@@ -402,6 +403,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
                 }
 
                 OnPropertyChanged(nameof(IsDirty));
+                OnPropertyChanged(nameof(HasFileConflict));
                 _listDetail.TrySetDetailReady(ticket);
             });
         }
@@ -558,6 +560,7 @@ public sealed partial class SubagentsViewModel : ObservableObject, IDisposable
         DeleteSubagentCommand.NotifyCanExecuteChanged();
         CreateSubagentCommand.NotifyCanExecuteChanged();
         CreateWorkspaceSubagentCommand.NotifyCanExecuteChanged();
+        RefreshSubagentsCommand.NotifyCanExecuteChanged();
         BackToSubagentListCommand.NotifyCanExecuteChanged();
     }
 

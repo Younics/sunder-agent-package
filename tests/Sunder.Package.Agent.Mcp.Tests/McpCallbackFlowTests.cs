@@ -137,6 +137,77 @@ public sealed class McpCallbackFlowTests
     }
 
     [Fact]
+    public async Task PairedCatalog_InitialSignalsPrecedeOneReadAndLaterChangesRefresh()
+    {
+        var client = new PairedCatalogClient();
+        await using var gateway = new McpAppRuntimeGateway(client, loggerFactory: null);
+        using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
+        using var viewModel = new AgentMcpSettingsViewModel(gateway, jobs);
+
+        var navigation = StartPairedNavigation(viewModel, client);
+        client.Subscribe.TrySetResult();
+        await client.ServersSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(client.ReadStarted.Task.IsCompleted);
+        Assert.False(navigation.IsCompleted);
+        client.SendStatus.TrySetResult();
+        await client.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(client.StatusSentBeforeRead);
+        client.FinishRead.TrySetResult();
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(viewModel.IsRuntimeAvailable);
+        Assert.Equal(1, client.ReadCount);
+
+        client.Change.TrySetResult();
+        await client.Refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(2, client.ReadCount);
+    }
+
+    [Fact]
+    public async Task PairedCatalog_ChangeDuringFirstReadIsReplayed()
+    {
+        var client = new PairedCatalogClient();
+        await using var gateway = new McpAppRuntimeGateway(client, loggerFactory: null);
+        using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
+        using var viewModel = new AgentMcpSettingsViewModel(gateway, jobs);
+        var navigation = StartPairedNavigation(viewModel, client);
+        client.Subscribe.TrySetResult();
+        client.SendStatus.TrySetResult();
+        await client.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        client.Change.TrySetResult();
+        await client.ChangeSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        client.FinishRead.TrySetResult();
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(2, client.ReadCount);
+    }
+
+    [Fact]
+    public async Task PairedCatalog_StalledStatusLetsReadProceedAndLateStatusRefreshes()
+    {
+        var client = new PairedCatalogClient();
+        await using var gateway = new McpAppRuntimeGateway(client, loggerFactory: null);
+        using var jobs = new McpSettingsJobs(new SettingsTaskQueueFixture());
+        using var viewModel = new AgentMcpSettingsViewModel(gateway, jobs);
+        var navigation = StartPairedNavigation(viewModel, client);
+        client.Subscribe.TrySetResult();
+        await client.ServersSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        client.FinishRead.TrySetResult();
+        Assert.True(await navigation.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, client.ReadCount);
+        Assert.False(client.StatusSentBeforeRead);
+
+        client.SendStatus.TrySetResult();
+        await client.Refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(2, client.ReadCount);
+    }
+
+    private static Task<bool> StartPairedNavigation(AgentMcpSettingsViewModel viewModel, PairedCatalogClient client)
+    {
+        Assert.Equal(0, client.Subscriptions);
+        Assert.Equal(0, client.ReadCount);
+        return viewModel.PrepareNavigationAsync(new("settings:younics.ai.agent.mcp", new Dictionary<string, string?>())).AsTask();
+    }
+
+    [Fact]
     public async Task AppGateway_MalformedChangeReconnectsAndShutsDownObservation()
     {
         var client = new ReconnectingManagementClient();
@@ -308,6 +379,13 @@ public sealed class McpCallbackFlowTests
 
     private class ManagementClientStub : McpAppManagementService
     {
+        public virtual ValueTask<SunderContent> PairedCatalogAsync(CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> SaveDraftAsync(SunderContent draft, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> DeleteDraftAsync(SunderContent draft, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> PreviewDraftsAsync(SunderContent document, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask<SunderContent> ApplyDraftsAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default) => Unavailable();
+        public ValueTask DiscardDraftsAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
         public virtual ValueTask<SunderContent> CatalogAsync(
             CancellationToken cancellationToken = default)
             => Unavailable();
@@ -377,6 +455,50 @@ public sealed class McpCallbackFlowTests
     }
 
     private sealed class IdleManagementClient : ManagementClientStub;
+
+    private sealed class PairedCatalogClient : ManagementClientStub
+    {
+        internal TaskCompletionSource Subscribe { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ServersSent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource SendStatus { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource FinishRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Change { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ChangeSent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Refreshed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _statusSent;
+        internal bool StatusSentBeforeRead;
+        internal int Subscriptions;
+        internal int ReadCount;
+
+        public override async IAsyncEnumerable<McpChanged> ChangesAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref Subscriptions);
+            await Subscribe.Task.WaitAsync(cancellationToken);
+            yield return new(McpChangeKind.Servers);
+            ServersSent.TrySetResult();
+            await SendStatus.Task.WaitAsync(cancellationToken);
+            _statusSent = true;
+            yield return new(McpChangeKind.Status);
+            await Change.Task.WaitAsync(cancellationToken);
+            yield return new(McpChangeKind.Status);
+            ChangeSent.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        public override async ValueTask<SunderContent> PairedCatalogAsync(CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref ReadCount) == 1)
+            {
+                StatusSentBeforeRead = _statusSent;
+                ReadStarted.TrySetResult();
+                await FinishRead.Task.WaitAsync(cancellationToken);
+            }
+            else Refreshed.TrySetResult();
+            return McpManagementContent.Create(new McpProjection(Servers: []), "mcp-projection.json");
+        }
+    }
 
     private sealed class ReconnectingManagementClient : ManagementClientStub
     {

@@ -13,8 +13,8 @@ public sealed partial class AgentChatViewModel
 
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
-        if (_selectionState is not null)
-            await _selectionState.LoadSendOnEnterAsync(cancellationToken).ConfigureAwait(false);
+        if (_selectionState is { UsesOwner: false })
+            await _selectionState.LoadPreferencesAsync(cancellationToken).ConfigureAwait(false);
 
         await InvokeOnUiThreadAsync(() =>
         {
@@ -175,18 +175,26 @@ public sealed partial class AgentChatViewModel
     private (int Generation, CancellationToken CancellationToken) BeginChatSnapshotRequest()
     {
         CancellationTokenSource? previous;
-        CancellationTokenSource current;
+        CancellationToken token;
         int generation;
         lock (_chatSnapshotRequestLock)
         {
+            if (_disposed) return (_chatSnapshotRequestGeneration, new CancellationToken(true));
             previous = _chatSnapshotRequestCancellation;
-            current = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
-            _chatSnapshotRequestCancellation = current;
+            _chatSnapshotRequestCancellation = new CancellationTokenSource();
+            token = _chatSnapshotRequestCancellation.Token;
             generation = ++_chatSnapshotRequestGeneration;
         }
-        previous?.Cancel();
-        previous?.Dispose();
-        return (generation, current.Token);
+        CancelSnapshotRequest(previous);
+        return (generation, token);
+    }
+
+    // Only the caller that removed the source under the request lock may cancel
+    // it. A callback can synchronously start another request or retire the view.
+    private static void CancelSnapshotRequest(CancellationTokenSource? source)
+    {
+        try { source?.Cancel(); }
+        finally { source?.Dispose(); }
     }
 
     private bool IsCurrentChatSnapshotRequest(int generation)
@@ -225,8 +233,10 @@ public sealed partial class AgentChatViewModel
             }).ConfigureAwait(false);
             if (applied)
             {
-                await PersistAppliedSelectionAsync(snapshot, generation, cancellationToken)
-                    .ConfigureAwait(false);
+                await PersistAppliedSelectionAsync(
+                    new(snapshot.SelectedProfile?.ProfileId, snapshot.SelectedWorkspace?.WorkspaceId,
+                        snapshot.SelectedSession?.Session.SessionId),
+                    snapshot.Preferences, generation, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -239,7 +249,7 @@ public sealed partial class AgentChatViewModel
         AgentChatSnapshotRequest request,
         CancellationToken cancellationToken)
     {
-        if (_selectionState is null)
+        if (_selectionState is null or { UsesOwner: true })
         {
             return request;
         }
@@ -265,21 +275,9 @@ public sealed partial class AgentChatViewModel
         };
     }
 
-    private async Task PersistAppliedSelectionAsync(
-        AgentChatSnapshotProjection snapshot,
-        int generation,
-        CancellationToken cancellationToken)
-        => await PersistAppliedSelectionAsync(
-            snapshot.SelectedProfile?.ProfileId,
-            snapshot.SelectedWorkspace?.WorkspaceId,
-            snapshot.SelectedSession?.Session.SessionId,
-            generation,
-            cancellationToken).ConfigureAwait(false);
-
-    private async Task PersistAppliedSelectionAsync(
-        string? profileId,
-        string? workspaceId,
-        Guid? sessionId,
+    internal async Task PersistAppliedSelectionAsync(
+        AgentChatSelection selection,
+        AgentChatPreferences? expected,
         int generation,
         CancellationToken cancellationToken)
     {
@@ -290,7 +288,7 @@ public sealed partial class AgentChatViewModel
 
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
-            _lifetimeCancellation.Token);
+            _lifetimeToken);
         var operationCancellation = linkedCancellation.Token;
         await _selectionPersistenceGate.WaitAsync(operationCancellation).ConfigureAwait(false);
         try
@@ -301,17 +299,9 @@ public sealed partial class AgentChatViewModel
                 return;
             }
 
-            await _selectionState.SaveSelectedProfileIdAsync(
-                profileId,
-                operationCancellation).ConfigureAwait(false);
-            operationCancellation.ThrowIfCancellationRequested();
-            await _selectionState.SaveSelectedWorkspaceIdAsync(
-                workspaceId,
-                operationCancellation).ConfigureAwait(false);
-            operationCancellation.ThrowIfCancellationRequested();
-            await _selectionState.SaveSelectedSessionIdAsync(
-                workspaceId,
-                sessionId,
+            if (_selectionState.UsesOwner && expected is null)
+                throw new InvalidDataException("Missing owner preferences in the chat snapshot.");
+            await _selectionState.SaveSelectionAsync(selection, _selectionState.UsesOwner ? expected : null,
                 operationCancellation).ConfigureAwait(false);
         }
         finally
@@ -433,6 +423,12 @@ public sealed partial class AgentChatViewModel
             return;
         }
 
+        if (_selectionState is { UsesOwner: true })
+        {
+            if (snapshot.Preferences is not { } preferences || preferences.RuntimeInstanceId != snapshot.RuntimeInstanceId)
+                throw new InvalidDataException("Chat preferences do not belong to this Runtime.");
+            _selectionState.Observe(preferences);
+        }
         var wasInitialized = _isInitialized;
         var previousWorkspaceId = SelectedWorkspace?.WorkspaceId;
         var previousSessionId = SelectedSession?.SessionId;
@@ -534,6 +530,7 @@ public sealed partial class AgentChatViewModel
 
         _isInitialized = true;
         ScheduleCompletedSubmissionReconciliation();
+        OnPropertyChanged(nameof(SupportsAttachments));
         OnPropertyChanged(nameof(DraftMessage));
         NotifyProfileStateChanged();
         NotifyWorkspaceStateChanged();

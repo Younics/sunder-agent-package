@@ -177,7 +177,9 @@ internal sealed partial class AgentBehaviorLoopHost
         }
 
         var primary = await primaryTask;
-        return primary.Result.IsError
+        // Never replay another call's media reference. Dispatch the independently
+        // authorized request and let storage share only the verified bytes.
+        return primary.Result.IsError || AgentToolService.HasCallBoundMedia(primary.Result)
             ? await ResolveToolResultAsync(toolCall, availableToolsById, cancellationToken)
             : new ResolvedToolResult(
                 CreateDuplicateReadOnlyToolResult(toolCall.ToolId, primary.Result),
@@ -355,7 +357,8 @@ internal sealed partial class AgentBehaviorLoopHost
         }
 
         var executed = await ExecuteToolAsync(call, availableToolsById[call.ToolId], cancellationToken);
-        if (!executed.IsError && !executed.RequiresPromptContextRefresh && !AgentToolSuspensionCompatibility.IsChildWait(executed.ErrorCode))
+        if (!executed.IsError && !executed.RequiresPromptContextRefresh && !AgentToolService.HasCallBoundMedia(executed)
+            && !AgentToolSuspensionCompatibility.IsChildWait(executed.ErrorCode))
         {
             lock (_readOnlyToolResultCacheSync)
             {

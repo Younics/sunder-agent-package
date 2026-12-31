@@ -72,34 +72,8 @@ public sealed partial class AgentAttachmentService : IAgentSessionDataCleaner, I
             _attachmentRootPath,
             sessionId.ToString("N"),
             userTurnId.ToString("N"));
-        Directory.CreateDirectory(turnDirectory);
-
         var fileName = $"{attachmentId:N}-{info.FileName}";
-        var fullPath = Path.Combine(turnDirectory, fileName);
-        var temporaryPath = fullPath + ".tmp";
-        try
-        {
-            await using (var stream = new FileStream(
-                             temporaryPath,
-                             FileMode.CreateNew,
-                             FileAccess.Write,
-                             FileShare.None,
-                             bufferSize: 64 * 1024,
-                             FileOptions.Asynchronous | FileOptions.WriteThrough))
-            {
-                await stream.WriteAsync(upload.Content, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, fullPath);
-        }
-        catch
-        {
-            TryDeleteIncompleteAttachment(temporaryPath, turnDirectory);
-            TryDeleteIncompleteAttachment(fullPath, turnDirectory);
-            throw;
-        }
-
+        await WriteAttachmentAsync(turnDirectory, fileName, upload.Content, cancellationToken).ConfigureAwait(false);
         var relativePath = Path.Combine(
                 sessionId.ToString("N"),
                 userTurnId.ToString("N"),
@@ -111,12 +85,42 @@ public sealed partial class AgentAttachmentService : IAgentSessionDataCleaner, I
             info.MediaType,
             info.Kind,
             info.SizeBytes,
-            Convert.ToHexString(SHA256.HashData(upload.Content)).ToLowerInvariant(),
+            Convert.ToHexStringLower(SHA256.HashData(upload.Content)),
             relativePath,
             info.IsText,
             info.WasTruncated);
 
         return new AgentStoredAttachment(metadata, textContent);
+    }
+
+    private static async Task WriteAttachmentAsync(string directory, string fileName, byte[] bytes, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
+        var fullPath = Path.Combine(directory, fileName);
+        var temporaryPath = Path.Combine(directory, $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var stream = new FileStream(
+                             temporaryPath,
+                             FileMode.CreateNew,
+                             FileAccess.Write,
+                             FileShare.None,
+                             bufferSize: 64 * 1024,
+                             FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporaryPath, fullPath);
+        }
+        catch
+        {
+            // A failed create must never delete a previously published file.
+            TryDeleteIncompleteAttachment(temporaryPath, directory);
+            throw;
+        }
     }
 
     private static void TryDeleteIncompleteAttachment(string fullPath, string sessionDirectory)

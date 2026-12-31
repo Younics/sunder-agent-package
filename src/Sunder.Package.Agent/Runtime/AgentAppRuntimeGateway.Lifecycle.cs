@@ -84,6 +84,7 @@ internal sealed partial class AgentAppRuntimeGateway
             completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _disposalCompletion = completion;
             _disposed = true;
+            _initialReplay.TrySetResult();
         }
         try
         {

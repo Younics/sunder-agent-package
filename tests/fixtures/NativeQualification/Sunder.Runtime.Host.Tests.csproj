@@ -7,7 +7,10 @@
     <SunderAgentNativeReleaseTestSource>$(MSBuildThisFileDirectory)../AgentNativeReleaseSmokeTests.cs</SunderAgentNativeReleaseTestSource>
     <SunderAgentNativeAppTargetPath>$(SunderPublishedAppDirectory)/Sunder.App.dll</SunderAgentNativeAppTargetPath>
     <_QualifiedExecutableExtension Condition="$([MSBuild]::IsOSPlatform('Windows'))">.exe</_QualifiedExecutableExtension>
-    <_QualifiedGuardian>$(SunderPublishedHostDirectory)/Sunder.Runtime.Host$(_QualifiedExecutableExtension)</_QualifiedGuardian>
+    <_QualifiedGuardian>$(SunderPublishedHostDirectory)/Sunder.Host.Guardian$(_QualifiedExecutableExtension)</_QualifiedGuardian>
+    <_QualifiedHostLauncher>$(SunderPublishedHostDirectory)/Sunder.Runtime.Host$(_QualifiedExecutableExtension)</_QualifiedHostLauncher>
+    <!-- A sealed macOS bundle keeps the launcher in MacOS and the Guardian beside the Host assembly. -->
+    <_QualifiedHostLauncher Condition="$(SunderPublishedHostDirectory.EndsWith('.app/Contents/Resources'))">$(SunderPublishedHostDirectory)/../MacOS/Sunder.Runtime.Host</_QualifiedHostLauncher>
     <SunderAgentNativeAppLaunchPath>$(SunderAgentNativeAppTargetPath)</SunderAgentNativeAppLaunchPath>
   </PropertyGroup>
   <ItemGroup>
@@ -28,8 +31,11 @@
     <Reference Include="@(_QualifiedHost);@(_QualifiedApp)" />
   </ItemGroup>
   <Target Name="RequirePublishedQualification" BeforeTargets="ResolveReferences">
-    <Error Condition="!Exists('$(SunderAgentNativeAppTargetPath)') or !Exists('$(_QualifiedGuardian)')"
-           Text="Prepare the published native App and its bundled Runtime Host first." />
+    <ItemGroup>
+      <_RequiredNativeFile Include="$(SunderAgentNativeAppTargetPath);$(SunderPublishedHostDirectory)/Sunder.Runtime.Host.dll;$(_QualifiedHostLauncher);$(_QualifiedGuardian)" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(_RequiredNativeFile.Identity)')"
+           Text="Published native App or bundled Host file missing: %(_RequiredNativeFile.Identity)" />
   </Target>
   <Target Name="StageBundledGuardian" AfterTargets="Build">
     <!-- The Host locates its native guardian next to its own assembly. Only the

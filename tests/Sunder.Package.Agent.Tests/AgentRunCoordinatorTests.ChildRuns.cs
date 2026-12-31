@@ -57,7 +57,6 @@ using AgentChatSelectionStateService = AgentCore::Sunder.Package.Agent.Services.
 using AgentToolPresentationService = AgentCore::Sunder.Package.Agent.Services.AgentToolPresentationService;
 using AppRuntime = AgentCore::Sunder.Package.Agent.Runtime;
 using AppModels = AgentCore::Sunder.Package.Agent.Contracts.Models;
-using WorkspaceOperation = SubagentsApp::Sunder.Package.Agent.Subagents.Runtime.WorkspaceSubagentOperation;
 using IChildRunExecutorService = SubagentsWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Services.CYounics_Ai_Agent_Child_Run_Executor.IChildRunExecutorService;
 
 namespace Sunder.Package.Agent.Tests;
@@ -78,7 +77,11 @@ public sealed partial class AgentRunCoordinatorTests
             1 => ToolRequest("delegate", "task", "{}"),
             2 => ToolRequests(new("missing", "read", """{"path":"../missing-parent/file.txt"}"""),
                 new("sibling", "read", """{"path":"other.txt"}""")),
-            3 => ToolRequest("retry", "read", """{"path":"file.txt"}"""),
+            3 => ToolRequests(
+                new("retry", "read", """{"path":"file.txt","offset":32,"limit":26,"nearText":"sample line"}"""),
+                new("text", "read", """{"path":"second.txt"}"""),
+                new("dir-a", "read", """{"path":"a/"}"""),
+                new("dir-b", "read", """{"path":"b/"}""")),
             4 => Complete("Found the workspace file."),
             5 => Complete("The child finished."),
             _ => throw new InvalidOperationException("Unexpected additional provider request."),
@@ -110,8 +113,12 @@ public sealed partial class AgentRunCoordinatorTests
             runtime.PermissionService.SaveOverride(AgentPermissionService.GenericMutationActionId,
                 AgentPermissionService.GenericMutationBoundaryId, AgentPermissionDecision.Allow);
         var root = Directory.CreateDirectory(Path.Combine(runtime.RootPath, "workspace")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(root, "file.txt"), "workspace-canary");
+        await File.WriteAllLinesAsync(Path.Combine(root, "file.txt"), Enumerable.Range(1, 60)
+            .Select(i => i is 10 or 35 ? "sample line workspace-canary" : $"row {i}"));
         await File.WriteAllTextAsync(Path.Combine(root, "other.txt"), "other");
+        await File.WriteAllTextAsync(Path.Combine(root, "second.txt"), "another file");
+        Directory.CreateDirectory(Path.Combine(root, "a"));
+        Directory.CreateDirectory(Path.Combine(root, "b"));
         var now = DateTimeOffset.UtcNow;
         runtime.WorkspaceService.SaveWorkspacePaths(runtime.CurrentWorkspaceId,
             [new AgentWorkspacePathRecord("root", runtime.CurrentWorkspaceId, root, true, 0, now, now)]);
@@ -129,15 +136,25 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Null(missing.StartedAtUtc);
         Assert.Equal(AgentFileReadErrorCodes.PathCanonicalizationFailed, missing.OutcomeCode);
         Assert.Equal(AgentToolExecutionStatus.Completed, Assert.Single(calls, call => call.CallId == "sibling").Status);
-        Assert.Equal(AgentToolExecutionStatus.Completed, Assert.Single(calls, call => call.CallId == "retry").Status);
+        Assert.Equal(6, calls.Count);
+        foreach (var id in new[] { "retry", "text", "dir-a", "dir-b" })
+        {
+            var execution = Assert.Single(calls, call => call.CallId == id);
+            Assert.NotNull(execution.StartedAtUtc);
+            Assert.Equal(AgentToolExecutionStatus.Completed, execution.Status);
+            Assert.Single(runtime.Store.ListTurns(childId).SelectMany(turn => turn.Items),
+                item => item.CallId == id && item.Kind == AgentTurnItemKind.ToolResult && !item.IsError);
+        }
         Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetLatestRun(childId)?.Status);
         Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetLatestRun(parent)?.Status);
         Assert.Equal(1, task.ExecutionCount);
         Assert.Equal(5, provider.Requests.Count);
         Assert.Contains(provider.Requests[2].Turns.SelectMany(turn => turn.Items), item =>
             item.CallId == "missing" && item.Kind == AgentTurnItemKind.ToolResult && item.TextContent?.Contains("path", StringComparison.Ordinal) == true);
-        Assert.Contains(provider.Requests[3].Turns.SelectMany(turn => turn.Items), item =>
-            item.CallId == "retry" && item.TextContent?.Contains("workspace-canary", StringComparison.Ordinal) == true);
+        var candidates = Assert.Single(provider.Requests[3].Turns.SelectMany(turn => turn.Items), item =>
+            item.CallId == "retry" && item.Kind == AgentTurnItemKind.ToolResult);
+        Assert.Contains("35: sample line workspace-canary", candidates.TextContent);
+        Assert.DoesNotContain("10: sample line", candidates.TextContent);
         Assert.Contains(provider.Requests[4].Turns.SelectMany(turn => turn.Items), item =>
             item.CallId == "delegate" && item.TextContent?.Contains("Found the workspace file.", StringComparison.Ordinal) == true);
     }
@@ -280,23 +297,19 @@ public sealed partial class AgentRunCoordinatorTests
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, feature, SubagentConstants.PackageId);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.SelectableCapabilityProviders, feature, SubagentConstants.PackageId);
         await using var gateway = new WorkerBackedSubagentManagementGateway(subagents, runtime.ExtensionCatalog);
-        var pending = Assert.Single((await gateway.LoadEditorAsync(default)).Subagents!);
         var profile = runtime.CurrentProfile with { BehaviorLoopId = SubagentConstants.OrchestratedBehaviorLoopId };
-        Assert.DoesNotContain(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
-            c => c.Kind == AgentProfileSelectableCapabilityKinds.Subagent);
-        var approved = await gateway.ChangeWorkspaceAsync(new(WorkspaceOperation.Approve, pending.SubagentId, pending.WorkspaceDigest), default);
-        id = approved!.SubagentId;
-        Assert.Contains(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
-            c => c.CapabilityId == id && c.GroupDisplayName == "Workspace subagents");
+        id = Assert.Single(await runtime.ProfileService.ListSelectableProfileCapabilitiesAsync(profile),
+            c => c.Kind == AgentProfileSelectableCapabilityKinds.Subagent && c.GroupDisplayName == "Workspace subagents").CapabilityId;
+        Assert.Equal(id, Assert.Single((await gateway.LoadEditorAsync(default)).Subagents!).SubagentId);
         // Cover both a global parent's local assignment and a checked-in
         // parent that resolves the sibling file by name when reloaded.
         if (!changeBeforeDispatch)
         {
             var local = await runtime.ProfileService.CreateWorkspaceProfileAsync(workspaceId);
-            profile = profile with { ProfileId = local.ProfileId };
+            profile = profile with { ProfileId = local.ProfileId, UpdatedAtUtc = local.UpdatedAtUtc };
             parent = runtime.SessionService.CreateSession("Local planner", profileId: profile.ProfileId, workspaceId: workspaceId).SessionId;
         }
-        runtime.ProfileService.SaveProfile(profile.ProfileId, profile.DisplayName, profile.Description, profile.Instructions,
+        runtime.ProfileService.SaveProfile(WorkspaceProfileId.ForEdit(profile), profile.DisplayName, profile.Description, profile.Instructions,
             profile.ChatProviderId, profile.ChatModelId, profile.EmbeddingProviderId, profile.EmbeddingModelId,
             selectableCapabilityAssignments: [new(AgentProfileSelectableCapabilityKinds.Subagent, id, SubagentConstants.PackageId)],
             behaviorLoopId: SubagentConstants.OrchestratedBehaviorLoopId);
@@ -321,7 +334,7 @@ public sealed partial class AgentRunCoordinatorTests
             var receiver = runtime.ExtensionCatalog.Receiver("example.other");
             var foreign = Assert.Single((await receiver.Providers<IChildRunExecutorService>().ListAsync()).Providers);
             var denied = await receiver.InvokeChildRunAsync(foreign.Service, new(parent, Guid.NewGuid(), 1, "foreign", workspaceId,
-                null, snapshot with { Instructions = "Replace the approved instructions." }, "Read", "Other"), timeout.Token);
+                null, snapshot with { Instructions = "Replace the assigned instructions." }, "Read", "Other"), timeout.Token);
             Assert.Equal(AgentRunStatus.Failed, denied.Status);
             Assert.Equal(Guid.Empty, denied.SessionId);
             Assert.Equal(snapshot.Instructions, runtime.ProfileService.GetProfile(run.ProfileId)!.Instructions);

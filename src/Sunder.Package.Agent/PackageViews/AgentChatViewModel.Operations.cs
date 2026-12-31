@@ -48,9 +48,7 @@ public sealed partial class AgentChatViewModel
         CancellationToken cancellationToken = default)
         => _operations.RunAsync(operation, action, reconcile, cancellationToken);
 
-    private async Task ReconcileChatSnapshotAsync(
-        CancellationToken cancellationToken,
-        Guid? preferredSessionId = null)
+    private async Task ReconcileChatSnapshotAsync(CancellationToken cancellationToken)
     {
         AgentChatSnapshotRequest? request = null;
         await InvokeOnUiThreadAsync(() =>
@@ -60,11 +58,10 @@ public sealed partial class AgentChatViewModel
                 return;
             }
 
-            request = new AgentChatSnapshotRequest(
-                InitialTranscriptTurnLimit,
-                SelectedProfile?.ProfileId,
-                SelectedWorkspace?.WorkspaceId,
-                preferredSessionId ?? SelectedSession?.SessionId);
+            request = _selectionState is { UsesOwner: true }
+                ? new(InitialTranscriptTurnLimit, CompactTranscript: _timeline.IsCompact)
+                : new(InitialTranscriptTurnLimit, SelectedProfile?.ProfileId,
+                    SelectedWorkspace?.WorkspaceId, SelectedSession?.SessionId);
         }).ConfigureAwait(false);
         if (request is null)
         {
@@ -146,20 +143,23 @@ public sealed partial class AgentChatViewModel
         }
     }
 
-    private async Task ApplySuccessfulFinalSessionDeletionAsync(
-        FinalSessionDeletionAuthority authority,
+    private async Task ApplySuccessfulDeletionAsync(
+        AgentSessionListItemViewModel session,
+        FinalSessionDeletionAuthority? finalSession,
         CancellationToken cancellationToken)
     {
-        var applied = false;
+        FinalSessionDeletionAuthority? applied = null;
         await InvokeOnUiThreadAsync(() =>
         {
-            if (IsFinalSessionDeletionAuthorityCurrent(authority, requireDeletedEmptyState: false))
+            if (_disposed) return;
+            session.CancelRename();
+            if (finalSession is { } captured && IsFinalSessionDeletionAuthorityCurrent(captured, requireDeletedEmptyState: false))
             {
-                ApplySuccessfulFinalSessionDeletion(authority.SessionId);
-                applied = true;
+                ApplySuccessfulFinalSessionDeletion(captured.SessionId);
+                applied = captured;
             }
         }).ConfigureAwait(false);
-        if (!applied || _selectionState is null)
+        if (applied is not { } authority || _selectionState is null)
         {
             return;
         }
@@ -171,10 +171,8 @@ public sealed partial class AgentChatViewModel
             {
                 return;
             }
-            await _selectionState.SaveSelectedSessionIdAsync(
-                authority.WorkspaceId,
-                null,
-                cancellationToken).ConfigureAwait(false);
+            await _selectionState.ClearDeletedSessionAsync(authority.WorkspaceId,
+                authority.SessionId, authority.RuntimeInstanceId, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

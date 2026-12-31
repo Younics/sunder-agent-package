@@ -4,7 +4,9 @@ using Sunder.Sdk.Packaging;
 namespace Sunder.Package.Agent.Builder;
 
 /// <summary>Portable, read-only path/JSON guards shared by source discovery and built-output validation.</summary>
+#if !SUNDER_BROWSER
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
+#endif
 internal static class BuilderProjectFiles
 {
     internal static void EnsureSafePath(string root, string path)

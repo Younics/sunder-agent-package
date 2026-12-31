@@ -27,7 +27,7 @@ internal sealed partial class SubagentDescriptorSchema(
             return [];
         }
 
-        var local = await ApprovedAsync(profile!, AgentDelegationProtocol.SelectedWorkspace, cancellationToken).ConfigureAwait(false);
+        var local = await WorkspaceSubagentsAsync(profile!, AgentDelegationProtocol.SelectedWorkspace, cancellationToken).ConfigureAwait(false);
         return local.Concat(_subagentService.ListSubagents())
                 .Select(agent => new AgentProfileSelectableCapabilityDescriptor
                 {
@@ -125,12 +125,12 @@ internal sealed partial class SubagentDescriptorSchema(
         };
     }
 
-    private async ValueTask<IReadOnlyList<SubagentRecord>> ApprovedAsync(AgentProfileRecord profile, string id, CancellationToken token)
+    private async ValueTask<IReadOnlyList<SubagentRecord>> WorkspaceSubagentsAsync(AgentProfileRecord profile, string id, CancellationToken token)
     {
         var workspace = await SubagentCatalogSelection.WorkspaceAsync(catalogs, id, token).ConfigureAwait(false);
         if (workspace is null || SubagentRecord.IsScoped(profile.ProfileId)
             && !profile.ProfileId.StartsWith($"workspace:{workspace.WorkspaceId}:", StringComparison.Ordinal)) return [];
-        return _subagentService.WorkspaceSubagents(workspace, false, token).Subagents ?? [];
+        return _subagentService.WorkspaceSubagents(workspace, token).Subagents ?? [];
     }
 
     internal async ValueTask<IReadOnlyList<SubagentRecord>> ListEnabledAsync(
@@ -148,7 +148,7 @@ internal sealed partial class SubagentDescriptorSchema(
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IReadOnlyList<SubagentRecord> local = !string.IsNullOrWhiteSpace(workspaceId)
             && workspaceId != AgentDelegationProtocol.SelectedWorkspace && enabledIds.Any(SubagentRecord.IsScoped)
-            ? await ApprovedAsync(profile, workspaceId, token).ConfigureAwait(false) : [];
+            ? await WorkspaceSubagentsAsync(profile, workspaceId, token).ConfigureAwait(false) : [];
         return local.Concat(_subagentService.ListSubagents())
             .Where(agent => enabledIds.Contains(agent.SubagentId)
                             && (!requireUsable || SubagentService.IsUsable(agent)))

@@ -194,6 +194,18 @@ def prepare(args):
     env = inputs.isolated_env(home, cache)
     props = {"Configuration": "Release", "ContinuousIntegrationBuild": "true",
              "RestoreLockedMode": "true", "SunderContractCacheRoot": str(cache)}
+    producer = getattr(args, "producer_rid", None)
+    if getattr(args, "release_leaf", None) or producer is not None:
+        from ci_platforms import RIDS
+        if producer is None:
+            producer = args.rid
+        else:
+            inputs.require(args.native, "A producer RID requires native preparation")
+        inputs.require(producer in RIDS, "Unknown native producer")
+        # Core replays the first requested RID with the Browser enabled at
+        # prebuilt Pack. Keep the other native captures free of Browser inputs.
+        if producer != RIDS[0]:
+            props["SunderPackageBrowser"] = "false"
     app = getattr(args, "published_app", None)
     if app is not None:
         props.update(SunderPublishedAppDirectory=str(Path(app).resolve(strict=True)), SunderRequirePublishedApp="true")
@@ -573,6 +585,7 @@ def main():
     prepare_parser.add_argument("--source", default=str(Path(__file__).resolve().parents[2]))
     prepare_parser.add_argument("--work", required=True)
     prepare_parser.add_argument("--native", action="store_true", help="Bind the portable SDK RID graph for native production or composition")
+    prepare_parser.add_argument("--producer-rid", help="Native leaf RID in the distributed release matrix; omit for composition")
     prepare_parser.add_argument("--inputs")
     prepare_parser.add_argument("--candidate", action="append")
     prepare_parser.add_argument("--catalog")

@@ -44,6 +44,7 @@ internal sealed class AgentToolCycleCoordinator(AgentLoopTerminalHandler termina
                 outcome));
 
         string? correction = null;
+        var onlyRepeatedMedia = toolCalls.Length > 0;
         foreach (var keyedOutcome in keyedOutcomes)
         {
             var outcome = keyedOutcome.Value;
@@ -62,6 +63,7 @@ internal sealed class AgentToolCycleCoordinator(AgentLoopTerminalHandler termina
                 return AgentToolCycleResult.Terminal(result);
             }
 
+            onlyRepeatedMedia &= progressGuard.RecordMediaRead(keyedOutcome.Key, outcome.Result);
             if (!progressGuard.RecordToolOutcome(keyedOutcome.Key, outcome, out var progressFailure))
             {
                 continue;
@@ -100,6 +102,9 @@ internal sealed class AgentToolCycleCoordinator(AgentLoopTerminalHandler termina
             return AgentToolCycleResult.Terminal(result);
         }
 
+        if (onlyRepeatedMedia)
+            correction = "These reads returned unchanged media. Use the attached results and your earlier observations. "
+                + "Do not repeat this batch. If a file was omitted, request only that file when supported, or explain the limitation.";
         return AgentToolCycleResult.Continue(
             outcomes.Any(outcome => outcome.Result?.RequiresPromptContextRefresh == true), correction);
     }

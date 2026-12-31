@@ -136,6 +136,7 @@ public interface IAgentRunGateway
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 public interface IAgentAttachmentGateway
 {
+    bool SupportsAttachments => true;
     Task<AgentAttachmentUploadRequest> LoadUploadRequestFromFileAsync(string path, CancellationToken cancellationToken = default);
     AgentAttachmentInfo InspectUpload(AgentAttachmentUploadRequest upload);
     Task<byte[]> ReadAttachmentBytesAsync(AgentAttachmentMetadata metadata, CancellationToken cancellationToken = default);
@@ -151,5 +152,8 @@ public interface IAgentExecutionGateway
 
 internal interface IAgentPresentationInitialization
 {
+    // Only a live observation can identify preferences that are safe to reuse.
+    Task StartObservationAsync(CancellationToken cancellationToken);
+    string? ObservedRuntimeFor(AgentChatSelectionStateService selection);
     Task InitializeAsync(CancellationToken cancellationToken = default);
 }

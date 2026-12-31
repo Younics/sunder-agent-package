@@ -120,10 +120,10 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
         SetLoadState(LMStudioSettingsLoadState.Loading);
         try
         {
-            var baseUrl = await _packageContext.Settings.GetValueAsync(
-                    LMStudioProviderConfiguration.BaseUrlKey,
-                    cancellationToken)
-                ?? LMStudioProviderConfiguration.DefaultBaseUrl;
+            var baseUrl = CanChangeEndpoint
+                ? await _packageContext.Settings.GetValueAsync(LMStudioProviderConfiguration.BaseUrlKey, cancellationToken)
+                    ?? LMStudioProviderConfiguration.DefaultBaseUrl
+                : await _credentials.GetEndpointAsync(cancellationToken) ?? string.Empty;
             var utilityModelId = await _packageContext.Settings.GetValueAsync(
                     LMStudioProviderConfiguration.UtilityModelKey,
                     cancellationToken)
@@ -183,6 +183,10 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
     public bool CanMutate => IsReady && !IsBusy && !_disposed;
 
     public bool CanSaveSettings => CanMutate;
+
+    public bool CanChangeEndpoint { get; internal init; } = !OperatingSystem.IsBrowser();
+
+    private bool CanSaveConnection => CanChangeEndpoint && CanMutate;
 
     public bool IsConnectionStatusWarning => !IsConnectionConfigured && !IsConnectionStatusError;
 
@@ -263,7 +267,7 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
         {
             return;
         }
-        if (!await SaveConnectionCoreAsync(cancellationToken))
+        if (CanChangeEndpoint && !await SaveConnectionCoreAsync(cancellationToken))
         {
             return;
         }
@@ -272,7 +276,7 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
         await SaveUtilityModelCoreAsync(cancellationToken);
     }
 
-    [RelayCommand(CanExecute = nameof(CanSaveSettings))]
+    [RelayCommand(CanExecute = nameof(CanSaveConnection))]
     private async Task SaveConnectionAsync(CancellationToken cancellationToken)
         => await SaveConnectionCoreAsync(cancellationToken);
 
@@ -296,7 +300,7 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
 
     private async Task<bool> SaveConnectionCoreAsync(CancellationToken cancellationToken)
     {
-        if (!CanSaveSettings)
+        if (!CanSaveConnection)
         {
             return false;
         }
@@ -412,6 +416,11 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
 
     private void RefreshConnectionStatus()
     {
+        if (!CanChangeEndpoint && BaseUrl.Length == 0)
+        {
+            SetInvalidConnectionStatus("Open LM Studio settings on the Host computer to correct the server URL.");
+            return;
+        }
         if (!LMStudioConnectionOptions.TryNormalizeBaseUrl(
                 BaseUrl,
                 out _,
@@ -425,7 +434,9 @@ public sealed partial class LMStudioSettingsViewModel : ObservableObject,
         IsConnectionConfigured = true;
         IsConnectionStatusError = false;
         ConnectionStatusLabel = "Configured";
-        ConnectionStatusDetail = "LM Studio will be contacted at the configured OpenAI-compatible endpoint.";
+        ConnectionStatusDetail = CanChangeEndpoint
+            ? "LM Studio will be contacted at the configured OpenAI-compatible endpoint."
+            : "To change the server URL, open LM Studio settings on the Host computer.";
     }
 
     private void SetInvalidConnectionStatus(string validationError)

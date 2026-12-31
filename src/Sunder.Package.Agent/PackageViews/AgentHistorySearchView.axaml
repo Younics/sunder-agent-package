@@ -481,6 +481,7 @@
 
           <ItemsRepeater x:Name="HistoryResultsRepeater"
                          Classes="history-results"
+                         KeyboardNavigation.TabNavigation="Local"
                          ItemsSource="{Binding Results}"
                          IsVisible="{Binding HasResults}"
                          MinWidth="0"

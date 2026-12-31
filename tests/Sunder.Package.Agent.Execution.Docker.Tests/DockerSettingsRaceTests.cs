@@ -16,9 +16,7 @@ public sealed class DockerSettingsRaceTests
     public async Task InitializeAsync_IsSharedAndNavigationRefreshUpdatesRowsInPlace()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
 
         var first = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -49,9 +47,7 @@ public sealed class DockerSettingsRaceTests
     public async Task DelayedInitialization_DisablesMutationUntilHydrated()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
 
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -80,9 +76,7 @@ public sealed class DockerSettingsRaceTests
     public async Task SuccessfulSave_PreventsOlderFullSnapshotFromApplying()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[0].Response.TrySetResult(Response(Image("initial:1.0")));
@@ -120,9 +114,7 @@ public sealed class DockerSettingsRaceTests
     public async Task NavigationRefresh_RejectsRegressiveCatalogSnapshot()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[0].Response.TrySetResult(new DockerExecutionOperationResponse(
@@ -152,9 +144,7 @@ public sealed class DockerSettingsRaceTests
     public async Task PassiveSnapshotSupersedingBusyRefresh_DoesNotLatchBusyState()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[0].Response.TrySetResult(Response(
@@ -182,9 +172,7 @@ public sealed class DockerSettingsRaceTests
     public async Task OlderMutationsPreserveNewerImageSelectionTextAndSettingsFields()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[0].Response.TrySetResult(new DockerExecutionOperationResponse(
@@ -260,9 +248,7 @@ public sealed class DockerSettingsRaceTests
     public async Task ForegroundOperations_ContainTypedRuntimeFailuresAndClearBusyState()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[0].Response.TrySetResult(Response(Image("configured:1.0")));
@@ -314,9 +300,7 @@ public sealed class DockerSettingsRaceTests
     public async Task InitializeAsync_TypedRuntimeFailureIsRetryableAndContained()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        using var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime);
 
         await AdaptiveEditorLifecycleContract.RuntimeCycleIsExplicitAsync(Adapt(viewModel), async () =>
         {
@@ -343,9 +327,7 @@ public sealed class DockerSettingsRaceTests
     public async Task DisposeCancelsNonCooperativeSnapshotWithoutLateApply()
     {
         var runtime = new BlockingDockerRuntimeClient();
-        var viewModel = new DockerExecutionSettingsViewModel(
-            runtime,
-            new EmptyBackgroundTaskQueue());
+        var viewModel = new DockerExecutionSettingsViewModel(runtime);
         var initialization = viewModel.InitializeAsync();
         await runtime.Requests[0].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var notifications = 0;
@@ -413,6 +395,12 @@ public sealed class DockerSettingsRaceTests
         public ValueTask<SunderContent> GetSettingsAsync(CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
+        public ValueTask<SunderContent> GetPortableSettingsAsync(CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Native settings must include the executable.");
+
+        public ValueTask<DockerExecutionOperationResponse> SaveTimeoutAsync(string? timeoutSeconds, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Native settings save the executable and timeout together.");
+
         public ValueTask<SunderContent> AddImageAsync(string? imageReference, CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
@@ -425,8 +413,14 @@ public sealed class DockerSettingsRaceTests
         public ValueTask<SunderContent> RefreshImagesAsync(CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
-        public ValueTask<SunderContent> PullImageAsync(string? imageReference, CancellationToken cancellationToken = default)
+        public ValueTask<SunderContent> StartPullAsync(string? imageReference, CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
+
+        public ValueTask<SunderContent> CancelPullAsync(Guid pullId, CancellationToken cancellationToken = default)
+            => ExecuteCatalogAsync(cancellationToken);
+
+        public IAsyncEnumerable<Guid> WatchImagesAsync(CancellationToken cancellationToken = default)
+            => AsyncEnumerable.Empty<Guid>();
 
         public ValueTask<DockerExecutionOperationResponse> SaveSettingsAsync(
             string? timeoutSeconds,
@@ -458,19 +452,4 @@ public sealed class DockerSettingsRaceTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class EmptyBackgroundTaskQueue : IBackgroundTaskQueue
-    {
-        public event EventHandler<BackgroundTaskChangedEventArgs>? TaskChanged
-        {
-            add { }
-            remove { }
-        }
-
-        public BackgroundTaskSnapshot Enqueue(BackgroundTaskRequest request)
-            => throw new NotSupportedException();
-
-        public IReadOnlyList<BackgroundTaskSnapshot> ListTasks(string? groupKey = null) => [];
-
-        public bool Cancel(Guid processId) => false;
-    }
 }

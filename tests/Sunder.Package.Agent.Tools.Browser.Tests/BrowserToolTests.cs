@@ -282,6 +282,14 @@ public sealed class BrowserToolTests
         var tab = Assert.Single(tabs.EnumerateArray());
         Assert.Equal("Reopened", tab.GetProperty("title").GetString());
         Assert.Equal(opened.GetProperty("tabId").GetGuid(), tab.GetProperty("target").GetProperty("tabId").GetGuid());
+        await using var observer = rpc.SubscribeAsync(panel.Endpoint, "browser-surface", "observe-tabs",
+            JsonSerializer.SerializeToElement(new { }), cancellationToken: token).GetAsyncEnumerator();
+        Assert.True(await observer.MoveNextAsync());
+        var activity = Assert.Single(observer.Current.GetProperty("tabs").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, activity.GetProperty("stoppableAction").ValueKind);
+        Assert.Equal(new Uri(url).GetLeftPart(UriPartial.Path), activity.GetProperty("tab").GetProperty("address").GetString());
+        Assert.DoesNotContain("private", observer.Current.GetRawText());
+        Assert.DoesNotContain("#part", observer.Current.GetRawText());
     });
 
     [DesktopBrowserFact]
@@ -330,7 +338,7 @@ internal sealed class DesktopBrowserFactAttribute : FactAttribute
 
 internal sealed class BrowserFixture : IAsyncDisposable
 {
-    private const string BrowserPackage = "younics.ai.agent.tools.browser";
+    internal const string BrowserPackage = "younics.ai.agent.tools.browser";
     private const string LocalPackage = "younics.ai.agent.execution.local";
     internal const string DockerPackage = "younics.ai.agent.execution.docker";
     internal const string DockerBindingId = "docker-binding";

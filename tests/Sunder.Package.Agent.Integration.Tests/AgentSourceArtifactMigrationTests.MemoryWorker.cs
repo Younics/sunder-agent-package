@@ -68,7 +68,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var selection = contractLock.RootElement.GetProperty("packageArtifacts").GetProperty("younics.ai.agent");
         Assert.Equal(selection.GetProperty("requestedVersionRange").GetString(), dependency.GetProperty("versionRange").GetString());
         Assert.Equal("required", dependency.GetProperty("presence").GetString());
-        Assert.Equal(2, value.GetProperty("targets").GetArrayLength());
+        Assert.Equal(2, AgentPackageRepositoryInventory.NativeTargets(value).Length);
         await ProjectCanonicalWorker(worker);
         var runtimeRoot = Path.Combine(worker, "bin/worker-projection");
         Assert.True(File.Exists(Path.Combine(runtimeRoot, "lib/Sunder.Package.Agent.Memory.Semantic.dll")));

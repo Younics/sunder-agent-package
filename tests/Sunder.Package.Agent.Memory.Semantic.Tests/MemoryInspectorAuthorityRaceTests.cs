@@ -53,11 +53,14 @@ public sealed class MemoryInspectorAuthorityRaceTests
         var gateway = new DeferredMemoryInspectorGateway([session]) { MemoryRecords = [record] };
         using var model = new MemoryInspectorViewModel(gateway);
         await model.InitializeAsync();
+        Assert.Equal(1, gateway.DetailsReads);
         Assert.Equal(0, model.SelectedTab);
         model.EditContent = "Draft";
         model.SelectedTab = 1;
         gateway.MemoryRecords = [record with { Content = "External" }];
         await model.RefreshCommand.ExecuteAsync(null);
+        Assert.Equal(2, gateway.DetailsReads);
+        Assert.Equal("External", model.SelectedMemory!.Content);
         model.SelectedTab = 0;
         Assert.Equal("Draft", model.EditContent);
         Assert.True(model.IsMemoryDirty);
@@ -100,9 +103,11 @@ public sealed class MemoryInspectorAuthorityRaceTests
         Assert.Contains(model.FilteredMemories, memory => memory.MemoryId == old.MemoryId);
         model.EditContent = "Correction draft";
         model.SelectedTab = 1;
+        gateway.MemoryRecords = [current, old with { Content = "Updated externally" }];
         await model.RefreshCommand.ExecuteAsync(null);
 
         Assert.Equal(old.MemoryId, model.SelectedMemory?.MemoryId);
+        Assert.Equal("Updated externally", model.SelectedMemory?.Content);
         Assert.Contains(model.Graph.Nodes, node => node.MemoryId == old.MemoryId);
         Assert.Equal("Correction draft", model.EditContent);
         Assert.True(model.IsMemoryDirty);
@@ -219,6 +224,22 @@ public sealed class MemoryInspectorAuthorityRaceTests
     }
 
     [Fact]
+    public async Task SubscriptionResetBeforeReads_IsCoveredByTheInitialSnapshot()
+    {
+        var current = Session("Current");
+        var gateway = new DeferredMemoryInspectorGateway([current]) { ResetOnSubscribe = true };
+        using var viewModel = new MemoryInspectorViewModel(gateway);
+
+        await viewModel.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(1, gateway.SessionListCallCount);
+        Assert.Equal(1, gateway.WorkerStatusCallCount);
+        Assert.Equal(1, gateway.MetricsCallCount);
+        Assert.Equal(current.SessionId, Assert.Single(viewModel.Sessions).SessionId);
+        Assert.Equal("worker", viewModel.SemanticWorkerStatusText);
+    }
+
+    [Fact]
     public async Task EventsDuringInitialization_ReplaySessionAndWorkerRefreshes()
     {
         var stale = Session("Stale");
@@ -313,7 +334,10 @@ public sealed class MemoryInspectorAuthorityRaceTests
         private SemanticMemoryWorkerStatusRecord _workerStatus = WorkerStatus("worker");
         private int _sessionListCallCount;
         private int _workerStatusCallCount;
+        private int _metricsCallCount;
 
+        public bool ResetOnSubscribe { get; init; }
+        public int MetricsCallCount => Volatile.Read(ref _metricsCallCount);
         public int SessionListCallCount => Volatile.Read(ref _sessionListCallCount);
 
         public int WorkerStatusCallCount => Volatile.Read(ref _workerStatusCallCount);
@@ -330,7 +354,10 @@ public sealed class MemoryInspectorAuthorityRaceTests
         public event Action? ResetRequired;
 
         public Task InitializeAsync(CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        {
+            if (ResetOnSubscribe) RaiseResetRequired();
+            return Task.CompletedTask;
+        }
 
         public DeferredResult<IReadOnlyList<AgentSessionRecord>> DeferNextSessionList()
         {
@@ -398,31 +425,23 @@ public sealed class MemoryInspectorAuthorityRaceTests
                 && (includeInactive || memory.State == "Active")
                 && (string.IsNullOrEmpty(searchText) || memory.Content.Contains(searchText, StringComparison.OrdinalIgnoreCase))).ToArray());
 
-        public async Task<IReadOnlyList<StoredMemoryEvidenceRecord>> ListEvidenceAsync(
+        public int DetailsReads { get; private set; }
+
+        public async Task<MemoryProjection> GetDetailsAsync(
             Guid memoryId,
             CancellationToken cancellationToken = default)
         {
+            DetailsReads++;
+            var records = MemoryRecords;
+            var selected = records.FirstOrDefault(memory => memory.MemoryId == memoryId);
+            var next = selected?.SupersededByMemoryId;
             if (DetailsRelease is not null) await DetailsRelease.Task.WaitAsync(cancellationToken);
-            return [];
+            return new(Memory: selected, Evidence: [],
+                SupersedingMemory: records.FirstOrDefault(memory => memory.MemoryId == next),
+                SupersededMemories: records.Where(memory => memory.SupersededByMemoryId == memoryId).ToArray(),
+                CorrectionLineage: records.Where(memory => memory.SupersededByMemoryId == memoryId
+                    || memory.MemoryId == next).ToArray());
         }
-
-        public Task<StoredMemoryRecord?> GetSupersedingMemoryAsync(
-            Guid memoryId,
-            CancellationToken cancellationToken = default)
-            => Task.FromResult(MemoryRecords.FirstOrDefault(memory => memory.MemoryId ==
-                MemoryRecords.FirstOrDefault(selected => selected.MemoryId == memoryId)?.SupersededByMemoryId));
-
-        public Task<IReadOnlyList<StoredMemoryRecord>> ListSupersededMemoriesAsync(
-            Guid memoryId,
-            CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<StoredMemoryRecord>>(MemoryRecords.Where(memory => memory.SupersededByMemoryId == memoryId).ToArray());
-
-        public Task<IReadOnlyList<StoredMemoryRecord>> ListCorrectionLineageAsync(
-            Guid memoryId,
-            CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<StoredMemoryRecord>>(MemoryRecords.Where(memory => memory.MemoryId == memoryId
-                || memory.SupersededByMemoryId == memoryId
-                || memory.MemoryId == MemoryRecords.FirstOrDefault(selected => selected.MemoryId == memoryId)?.SupersededByMemoryId).ToArray());
 
         public async Task<StoredMemoryRecord> UpdateMemoryAsync(
             Guid memoryId,
@@ -498,7 +517,10 @@ public sealed class MemoryInspectorAuthorityRaceTests
 
         public Task<SemanticMemoryMetricsSnapshot> GetMetricsSnapshotAsync(
             CancellationToken cancellationToken = default)
-            => Task.FromResult(new SemanticMemoryMetricsSnapshot(0, 0, 0, 0, 0, 0));
+        {
+            Interlocked.Increment(ref _metricsCallCount);
+            return Task.FromResult(new SemanticMemoryMetricsSnapshot(0, 0, 0, 0, 0, 0));
+        }
 
         private static SemanticMemoryWorkerStatusRecord WorkerStatus(string statusText)
             => new(

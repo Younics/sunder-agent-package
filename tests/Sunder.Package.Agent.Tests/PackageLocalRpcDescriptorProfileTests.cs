@@ -298,6 +298,20 @@ public sealed class PackageLocalRpcDescriptorProfileTests
         string schemaPath,
         JsonElement maximumLength)
     {
+        if (contractId == "younics.ai.agent.owner.runtime"
+            && schemaPath.StartsWith("#/$defs/AgentChat", StringComparison.Ordinal))
+        {
+            Assert.False(value.TryGetProperty("minLength", out _));
+            Assert.Equal(schemaPath switch
+            {
+                "#/$defs/AgentChatPreferencesUpdate/properties/expectedRuntimeInstanceId" => 32,
+                "#/$defs/AgentChatPreferencesRequest/properties/workspaceId/oneOf/1" or
+                "#/$defs/AgentChatSelection/properties/profileId/oneOf/1" or
+                "#/$defs/AgentChatSelection/properties/workspaceId/oneOf/1" => 4096,
+                _ => throw new InvalidOperationException("Unreviewed owner text bound: " + schemaPath),
+            }, maximumLength.GetInt32());
+            return;
+        }
         if (contractId == "younics.ai.agent.provider.openai.management"
             && schemaPath == "#/$defs/ManagementRenameAccountRequest/properties/nickname")
         {

@@ -2,6 +2,7 @@ extern alias OpenAiApp;
 
 using OpenAiSettingsViewModel = OpenAiApp::Sunder.Package.Agent.Provider.OpenAI.OpenAiSettingsViewModel;
 using Sunder.Package.Agent.Provider.TestSupport;
+using Sunder.Package.Agent.TestSupport;
 using OpenAiApp::Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Callbacks;
 using Xunit;
@@ -112,6 +113,10 @@ public sealed class OpenAiSettingsViewModelTests
 
         Assert.False(unavailable.CanAuthorize);
         Assert.False(unavailable.AuthorizeCommand.CanExecute(null));
+        Assert.False(unavailable.AddAccountCommand.CanExecute(null));
+        unavailable.AddAccountCommand.Execute(null);
+        Assert.False(unavailable.IsAdding);
+        Assert.Equal(0, unavailableCallbacks.StartCount);
 
         var callbacks = new FakePackageCallbackClient();
         var context = Context(callbacks);
@@ -322,7 +327,7 @@ public sealed class OpenAiSettingsViewModelTests
     [Fact]
     public async Task SlowDiscoveryCannotReplaceNewPayerModelOrAppNameDraft()
     {
-        var context = new ProviderTestPackageContext("younics.ai.agent.provider.openai");
+        var context = Context(new FakePackageCallbackClient());
         Account first = new("first", "Work", true, true), second = new("second", "Home", true, true);
         var saved = new OpenAiAuthOperationResult(true, true, null, ActiveClientId: first.ClientId, Accounts: [first, second]);
         var management = new StubOwnerManagementClient(saved);

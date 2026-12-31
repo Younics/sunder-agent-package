@@ -45,6 +45,111 @@ cursor/group projections; Subagents' private cursor includes durable sequence.
 Previous public snapshots and the original `qualificationInputs` remain unchanged.
 No new invocation authority or permission to replay mutations is introduced.
 
+The Agent Worker owns the selected profile, workspace, conversation and
+send-on-enter setting. The private `younics.ai.agent.owner.runtime` service
+adds `chat-preferences` and `update-chat-preferences`. A chat snapshot includes
+the current preferences, and the existing change stream carries revisions.
+An update must match the Worker instance and the preference revision. On a
+conflict the caller receives the current state; it must not retry the older
+selection automatically. The Worker remembers the last conversation in each
+workspace and imports the original App keys on first use. Other package state,
+including command ownership records, stays outside these operations.
+
+The private owner negotiates each client's limits against the Worker policy.
+Snapshot, transcript, tool presentation, history and run requests carry the response limit;
+each change subscription carries its own event limit. The Worker retains
+replay under its own policy and projects live and replayed events separately
+for each subscriber. Replay covers up to 16 changes within one event payload
+budget. Older cursors and larger bursts get a single resnapshot cursor with
+the live subscription already attached. Only the read-only change watch
+resumes from its last applied revision after a Worker stream queue overflow.
+A zero content-reference limit disables attachment transfer on that
+connection. Public catalog queries keep their existing schemas.
+
+The Worker embeds the transcript index, inbox and submission SQL alongside
+the transcript baseline. `AgentLocalStoreMigrationTests` checks the original
+checksums and upgrades from existing databases.
+
+The private Docker presentation replaces `pull-image` with `start-pull`,
+`cancel-pull` and the `watch-images` change stream. Its App now subscribes
+to its own Worker and no longer requires `background-processes.v1`. The
+catalog reports active pull IDs and an opaque change token. The Worker
+retains `background-services.v1` and owns the queue through shutdown.
+
+Paired Local settings use `get-timeout` and `save-settings`. Docker uses
+`get-portable-settings` and `save-timeout` alongside its image operations
+and availability check. Neither presentation selects generic settings keys.
+The Host denies native settings reads, shell catalog edits and Docker CLI
+selection. Portable Docker responses omit the executable and replace stored
+diagnostics with status messages, including for unrelated catalog entries.
+
+Chat, History, Workspaces, Agents and Settings use 27 methods from the
+Agent's private owner contract. The paired presentation has no generic
+settings keys or public extension methods. With Browser packaging enabled,
+Agent and Subagents each compile a separate App from the same project.
+Local Desktop keeps LiveMarkdown and routes transcript links to Browser.
+Paired clients display selectable text with bounded Markdown formatting,
+show HTTP(S) destinations as text and leave images unloaded. Large or
+unsupported messages retain their full source. Both App builds must agree
+on contract identities, view declarations and the reviewed dependency lock.
+
+On a compatible paired client, a History result opens its turn in Chat or
+Subsessions. Chat can also open a child session or the profile named in a
+setup notice. Agent and Subagents must both declare the same Subsessions
+links. Only the workspace selection is shared with other devices. The
+transcript location and profile ID stay on the device that followed the
+link. Without a matching destination, History keeps the search results
+available. These links cannot open external URLs or pass credentials.
+
+Paired profile edits use the Agent owner's dashboard, catalog and profile
+commands. The paired editor selects three private profile methods:
+`list-workspace-profiles`, `create-workspace-profile` and
+`invalidate-workspace-selection`. **Refresh** uses the last method to tell
+Chat and catalog consumers to reread the selected workspace. Subagents uses
+`editor` and `change-workspace` for workspace edits. Valid files are available
+immediately. The Worker checks the file revision before saving or deleting it.
+
+Workspaces accepts paths on the Host, including `~/` for the Host
+user's home folder. The Worker checks the folders and documents before
+saving any part of a workspace. Shell and container configuration stays
+on the local Desktop. In Chat, attach files from the device you are using.
+The paired App reads the selected bytes, up to 25 MiB per file and ten
+attachments per message. Switching sessions or sending the message discards
+late selections. Client file paths are never sent to the Worker.
+
+Paired Commands can list runs, read one command and stop it. Launching
+commands stays with the execution target. The Memory inspector uses the
+bounded `graph` page and excludes the `memories` list. Subagents uses its
+owner service for profile edits, session history and live updates. These
+views select no generic settings. The Subagents editor now uses the view ID
+`younics.ai.agent.subagents.profiles` on all clients. Its old hotbar position
+resets on upgrade. The package ID and Subsessions view ID stay the same.
+
+The private LM Studio credential service adds `get-endpoint`. The Worker
+returns the complete normalized destination or `null` if validation fails
+or either URL exceeds 2,048 characters. Provider tests check the paired
+method and setting selections, key presence and Host-only endpoint edits.
+See [paired provider settings](providers.md#paired-settings-experimental).
+
+The private Browser service adds `observe-tabs` and `stop-action` for paired
+views. Multiple observers can see the current tab titles and addresses with
+queries and fragments removed. The native Desktop owns the single `watch`
+stream, browser documents, input and preview files. Stop applies only to the
+displayed Agent action on the same session, tab and document revision. It
+invalidates queued approvals even when input already reached the page. The
+Worker keeps a completed action's result so a client can tell what happened.
+These two operations are the entire Browser RPC selection for this package.
+Chat and the native panel use the same `younics.ai.agent.tools.browser.tabs`
+view ID as the paired presentation. Upgrade Chat and Browser together. The
+package ID is unchanged; saved placements keyed by the former view ID reset.
+
+Package Maker adds `paired-projects`, `request-build` and `resolve-request` to
+its owner service. Its separately compiled paired App selects only the first
+two, with no generic settings access. The local Desktop reviews the exact
+request before submitting a job through its existing admission journal.
+Reading recent activity leaves the native owner's heartbeat unchanged.
+See [paired build requests](package-maker.md#request-a-build-from-a-paired-device-experimental).
+
 | Boundary | Expected |
 | --- | --- |
 | Canonical project/package pairs | 16, including Browser and C# `Sunder.Package.Agent.Builder` → runtime `younics.sunder.package.maker` |
@@ -55,7 +160,7 @@ No new invocation authority or permission to replay mutations is introduced.
 | Agent consumer policy | 16 Runtime uses (behavior loop, run control and runtime catalog required); five App uses (owner/profile required) |
 | Scoped API consumers | MCP, Memory, Skills, Subagents, Browser, Files, Shell; Maker optionally. Twenty public Runtime uses, including discovery of Execution Target by MCP and Memory. |
 | Browser | The App displays native tabs and watches an owner-only stream of authorized requests. The Worker retains the pinned Agent selection, tools, permissions and session cleanup. |
-| Package Maker | Ten-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
+| Package Maker | Thirteen-method owner-only private service with three bounded App relay methods; optional `maker.tools` / `maker.permissions`; no required Agent package/provider or direct implementation-assembly dependency |
 | Web | Execution-target discovery only; no inferred invocation or App grant |
 | External authority | `sunder.stack.contributor` / `sunder.core` / platform / `2.0.0` |
 | Capabilities | Exact authored sets in `packages.json`, compared to the union of actual target capabilities |
@@ -76,13 +181,48 @@ out of their update plans, including Files and Web, which have no App target.
 
 Skills and MCP replace the immediate manual import operations in their private
 services with `preview-common` and source-specific previews (`preview-git-hub`,
-`preview-transfer` or `preview-document`). A preview contains display metadata
+`preview-transfer`, `preview-file` or `preview-document`). A preview contains display metadata
 and a single-use ID. Only `apply-import` can commit the selected indices from
 that review. `discard-import` is idempotent. The Worker expires a pending review
 after 15 minutes and rechecks existing entries before replacement. MCP parses
 uploaded documents in memory, so it no longer requires `role-local-workspace.v1`.
 Sunder-managed MCP synchronization remains separate. No public API or provider
 audience changes.
+
+Paired Skills views use `preview-file` for SKILL.md (1 MiB) or a ZIP (8 MiB)
+selected on the client. The Worker checks the declared length and hash, then
+uses the same bounded archive extraction, staging and review as native imports.
+The native Desktop folder picker retains `preview-transfer` and its cleanup
+journal. Both App compilations declare the native storage requirements, while
+the Browser target selects only the eight other Skills owner methods and no
+settings. Common folders are on the Host. Their absolute paths stay out of
+the review, installed list and error response.
+
+Paired MCP settings select `changes`, `paired-catalog`, `save-draft`,
+`delete-draft`, `preview-drafts`, `apply-drafts` and `discard-drafts` on the
+private management service. The catalog reports server names and status.
+Command arguments, Host URLs, credentials, OAuth, diagnostics and tool details
+stay on the Host. Paired clients may prepare disabled HTTPS drafts, including
+header values stored by the Worker. They can see the draft URL and header names.
+Editing or deleting a draft requires its current revision. Saving it in the
+native editor ends paired editing, even when the server remains disabled.
+
+The Worker stages new drafts from a JSON or JSONC file up to 1 MiB in a
+separate single-use review. This review cannot confirm a native import or
+replace existing servers. A local user reviews the configuration and enables
+the server on the Host.
+
+With Stack management enabled for a paired device, the Host can export and
+apply Docker image references (`docker.stack`) and Subagent definitions
+(`subagents.stack`). Adding a reference leaves the image unpulled. A Subagent
+import saves a definition without running it. Capability assignments and model
+settings have separate export choices. Selecting a package requirement by
+itself includes no setup data.
+
+Other contributors still require the local Desktop. In particular, the MCP
+importer can enable servers, the Skills importer can fetch GitHub content,
+and workspace setup can resolve local paths. A Stack grant cannot call
+these providers or enable their setup through another package.
 
 No Agent App or Worker role requires `system-permissions.v1`. Local Execution
 settings cover shell configuration and timeouts. macOS decides access when a
@@ -158,15 +298,21 @@ The package-private `agent.profile` service adds the idempotent
 `list-workspace-profiles` query and the `create-workspace-profile` and
 `approve-workspace-profile` mutations. The list returns `canCreate`, profiles
 and an optional warning. The mutations declare `agent.owner.operation-failed`.
-`invalidate-workspace-selection` tells cached consumers to read the selected
-workspace again. Review copies belong to the owner editor. Public runtime
-catalog methods retain their signatures and list global profiles by default.
+`approve-workspace-profile` remains available to older owner clients for
+matching file digests. The paired editor omits it. Execution and selection use
+stable profile IDs; edits carry the observed revision. Public runtime catalog
+methods retain their signatures and list global profiles by default.
 
 The private `subagents.owner` service adds `editor` and `change-workspace`.
-`editor` combines workspace review records with the existing global records.
-`change-workspace` accepts a creation scope or an exact record identity and
-expected digest for approval, saving or deletion. Both operations declare
+`editor` combines workspace and global records. `change-workspace` accepts a
+creation scope or an exact record identity and expected digest for saving,
+deletion or the legacy approval operation. Both operations declare
 `subagents.owner.operation-failed`. The public delegation contracts stay unchanged.
+The first `changes` subscription for a new presentation uses `9007199254740991`,
+the largest RPC-safe integer, to start at the current revision. The Worker registers the live reader and
+captures that revision together. The editor and Subsessions then read their
+full snapshots. A late connection invalidates any data read during the timeout.
+Reconnects request replay from the last processed revision, including zero.
 
 The private Agent workspace command now carries a nullable `selectedProfileId`.
 Creating a workspace binds its first session to that profile only if it is still

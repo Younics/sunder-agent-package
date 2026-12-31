@@ -125,6 +125,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated += OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged += OnChatChanged;
         }
         if (_runtimeAvailability is not null)
         {
@@ -133,6 +134,9 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     }
 
     public ObservableCollection<AgentProfileRecord> Profiles { get; } = [];
+
+    public string? ChatProfileId => IsCompactLayout ? _dashboardLoader?.Chat?.CurrentSelection?.ProfileId : null;
+    private void OnChatChanged() => RunOnUiThread(() => OnPropertyChanged(nameof(ChatProfileId)));
 
     internal Task Initialization => InitializeAsync();
     internal Task CurrentRuntimeRefresh => _runtimeRefresh.WhenIdle;
@@ -570,6 +574,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         DeleteProfileCommand.NotifyCanExecuteChanged();
         CreateProfileCommand.NotifyCanExecuteChanged();
         CreateWorkspaceProfileCommand.NotifyCanExecuteChanged();
+        RefreshAgentsCommand.NotifyCanExecuteChanged();
         BackToProfileListCommand.NotifyCanExecuteChanged();
     }
 
@@ -610,6 +615,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
         }
 
         OnPropertyChanged(nameof(IsCompactLayout));
+        OnPropertyChanged(nameof(ChatProfileId));
         OnPropertyChanged(nameof(IsEditorActive));
         NotifyLayoutChanged();
         NotifyHydrationStateChanged();
@@ -644,13 +650,13 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     private async Task RefreshProfileListAsync(CancellationToken cancellationToken)
         => _ = await TryRefreshProfileListAsync(cancellationToken).ConfigureAwait(false);
 
-    private async Task<bool> TryRefreshProfileListAsync(CancellationToken cancellationToken)
+    private async Task<bool> TryRefreshProfileListAsync(CancellationToken cancellationToken, bool initializing = false)
     {
         var request = _requests.Begin(ListRefreshChannel, cancellationToken);
         var applied = false;
         try
         {
-            var profiles = await LoadProfilesAsync(request.CancellationToken).ConfigureAwait(false);
+            var profiles = await LoadProfilesAsync(request.CancellationToken, initializing).ConfigureAwait(false);
             await _uiDispatcher.InvokeAsync(() =>
             {
                 if (_requests.IsCurrent(request))
@@ -781,8 +787,7 @@ public sealed partial class AgentProfilesViewModel : ObservableObject, IDisposab
     private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> values)
         => ObservableCollectionReconciler.Apply(target, values);
 
-    private static string? Normalize(string? value)
-        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
 }
 

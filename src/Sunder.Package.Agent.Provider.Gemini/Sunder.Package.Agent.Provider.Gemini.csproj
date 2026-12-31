@@ -1,11 +1,18 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.4.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 
   <Import Project="..\Sunder.Package.Agent.Provider.Shared\ProviderSources.props" />
+
+  <ItemGroup>
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.gemini.credentials:credential-settings:clear" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.gemini.credentials:credential-settings:get-status" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.provider.gemini.credentials:credential-settings:set" />
+    <SunderBrowserSetting Include="utility.modelId" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Google.GenAI" />

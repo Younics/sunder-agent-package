@@ -28,10 +28,6 @@ public sealed class AgentWorkspacesViewContext : IDisposable
 
     internal event Action<Exception>? Failed;
 
-    internal string? PendingPathEditId { get; set; }
-
-    internal string? PendingDocumentEditId { get; set; }
-
     internal void Run(Func<CancellationToken, Task> operation) => _tasks.Run(operation);
 
     internal void Queue(Action action, DispatcherPriority priority)
@@ -46,8 +42,6 @@ public sealed class AgentWorkspacesViewContext : IDisposable
 
         _disposed = true;
         Failed = null;
-        PendingPathEditId = null;
-        PendingDocumentEditId = null;
         _tasks.Dispose();
     }
 }

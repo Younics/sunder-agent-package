@@ -1,5 +1,7 @@
 extern alias SkillsApp;
 
+using System.Reflection;
+using Avalonia.Platform.Storage;
 using SkillsApp::Sunder.Package.Agent.Skills.PackageViews;
 using SkillsApp::Sunder.Package.Agent.Skills.Runtime;
 using SkillsApp::Sunder.Package.Agent.Skills.Services;
@@ -12,6 +14,87 @@ namespace Sunder.Package.Agent.Tests;
 
 public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task FilePickerDismissalAndLateResultsCannotReplaceANewerReview()
+    {
+        var gateway = new CommonImportGateway();
+        using var model = new SkillSettingsViewModel(gateway) { IsCompactLayout = true, IsLocalSource = true };
+        await model.InitializeAsync();
+        await model.ImportFileAsync(() => Task.FromResult<IReadOnlyList<IStorageFile>>([]), default);
+        Assert.False(model.IsBusy);
+        Assert.False(model.HasStatus);
+        Assert.Null(model.Review);
+
+        var picker = new TaskCompletionSource<IReadOnlyList<IStorageFile>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayed = model.ImportFileAsync(() => picker.Task, default);
+        Assert.True(model.IsBusy);
+        var common = model.ImportCommonSkillFoldersCommand.ExecuteAsync(null);
+        gateway.Release.SetResult([Skill("current", "Current")]);
+        await common;
+        var review = Assert.IsType<ImportReview>(model.Review);
+        picker.SetException(new IOException("Old picker failure"));
+        await delayed;
+        Assert.Same(review, model.Review);
+        Assert.True(model.IsListActive);
+        Assert.False(model.HasStatus);
+        await review.CancelAsync();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FilePickerReleasesLateFilesAndStreamsAfterSourceChangeOrDisposal(bool opened, bool dispose)
+    {
+        var gateway = new CommonImportGateway();
+        using var model = new SkillSettingsViewModel(gateway) { IsLocalSource = true };
+        await model.InitializeAsync();
+        var picked = DispatchProxy.Create<IStorageFile, PickedFile>();
+        var file = (PickedFile)picked;
+        var picker = new TaskCompletionSource<IReadOnlyList<IStorageFile>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var import = model.ImportFileAsync(() => picker.Task, default);
+        if (opened)
+        {
+            picker.SetResult([picked]);
+            await file.Opening.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        if (dispose) model.Dispose();
+        else model.IsGitHubSource = true;
+        using var stream = new MemoryStream("sample"u8.ToArray());
+        if (opened) file.Read.SetResult(stream);
+        else picker.SetResult([picked]);
+        await import.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(opened, file.Opening.Task.IsCompleted);
+        Assert.Equal(1, file.Disposals);
+        Assert.Equal(!opened, stream.CanRead);
+        Assert.Equal(0, gateway.FileReviews);
+        Assert.Null(model.Review);
+        Assert.False(model.IsBusy);
+        Assert.False(model.HasStatus);
+    }
+
+    public class PickedFile : DispatchProxy
+    {
+        public TaskCompletionSource Opening { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Stream> Read { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Disposals { get; private set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(IStorageFile.OpenReadAsync): Opening.TrySetResult(); return Read.Task;
+                case "get_Name": return "SKILL.md";
+                case nameof(IDisposable.Dispose): Disposals++; return null;
+                default: throw new NotSupportedException();
+            }
+        }
+    }
+
     [Theory]
     [InlineData(true, 2, false)]
     [InlineData(false, 2, false)]
@@ -106,6 +189,12 @@ public sealed class SkillSettingsRaceTests(ITestOutputHelper output)
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<IReadOnlyList<InstalledSkillRecord>> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Discards { get; private set; }
+        public int FileReviews { get; private set; }
+        public Task<ImportPreview> PreviewFileAsync(string name, Stream source, CancellationToken cancellationToken)
+        {
+            FileReviews++;
+            throw new NotSupportedException();
+        }
         public Task<IReadOnlyList<InstalledSkillRecord>> ListAsync(CancellationToken cancellationToken = default) => Task.FromResult(_skills);
         public async Task<ImportPreview> PreviewCommonAsync(CancellationToken cancellationToken = default)
         {

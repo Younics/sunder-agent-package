@@ -11,8 +11,10 @@ namespace Sunder.Package.Agent.Tools.Browser;
 // closing a tab, losing the Worker, or retiring this activation destroys them.
 [SunderPackageCodeRole(SunderPackageCodeRole.App)]
 internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackageShellViewService shell,
-    IPackageNativeBrowser browser) : IPackageAppActivationService, IAsyncDisposable
+    Lazy<IPackageNativeBrowser> browser) : IPackageAppActivationService, IAsyncDisposable
 {
+    private readonly IPackageNativeBrowser? _native = ResolveBrowser(browser);
+    private BrowserTabSnapshot? _snapshot;
     private readonly Dictionary<Guid, BrowserPage> _pages = [];
     private readonly Dictionary<Guid, (Guid Tab, CancellationTokenSource Stop)> _pending = [];
     private readonly SemaphoreSlim _display = new(1, 1);
@@ -25,11 +27,20 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
     private Guid? _selected;
     private readonly HashSet<Task> _operations = [];
 
+    private static IPackageNativeBrowser? ResolveBrowser(Lazy<IPackageNativeBrowser> service)
+    {
+        if (OperatingSystem.IsBrowser()) return null;
+        // The App bridge omits this optional service on a host without native tabs.
+        try { return service.Value; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     public void Start(CancellationToken activationCancellationToken)
     {
         if (_activation is not null) return;
         _activation = CancellationTokenSource.CreateLinkedTokenSource(activationCancellationToken);
-        _watch = Dispatcher.UIThread.InvokeAsync(() => WatchAsync(_activation.Token));
+        _watch = Dispatcher.UIThread.InvokeAsync(() => _native is null
+            ? ObserveTabsAsync(_activation.Token) : WatchAsync(_activation.Token));
     }
 
     internal void Attach(BrowserView view)
@@ -59,7 +70,56 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
         Refresh();
     }
 
-    internal void Refresh() => _view?.Display(_pages.Values, Current);
+    internal void Refresh()
+    {
+        if (_native is null) _view?.DisplayRemote(_snapshot);
+        else _view?.Display(_pages.Values, Current);
+    }
+
+    private async Task ObserveTabsAsync(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await foreach (var update in surface.ObserveTabsAsync(token))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        _snapshot = update;
+                        Refresh();
+                    }
+                }
+                catch (SunderRpcException) { }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                _snapshot = null;
+                Refresh();
+                await Task.Delay(TimeSpan.FromSeconds(1), token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            _snapshot = null;
+            Refresh();
+            try { await Task.WhenAll(_operations.ToArray()); }
+            catch (Exception) { /* Observed by ObserveAsync. */ }
+        }
+    }
+
+    internal void StopAction(BrowserTabActivity activity)
+    {
+        if (activity.StoppableAction is not { } action || _snapshot?.Tabs.Contains(activity) != true
+            || _activation is not { IsCancellationRequested: false } lifetime) return;
+        Track(StopAsync(activity.Tab.Target, action, lifetime.Token));
+    }
+
+    private async Task StopAsync(BrowserViewTarget target, Guid action, CancellationToken token)
+    {
+        if (!await surface.StopActionAsync(target, action, token))
+            _view?.ShowError("This action has already ended or the page has changed.");
+    }
 
     internal void Track(Task operation)
     {
@@ -161,7 +221,7 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
                 var view = await _attached.Task.WaitAsync(token);
                 if (creating)
                 {
-                    var native = await browser.CreateTabAsync(token);
+                    var native = await _native!.CreateTabAsync(token);
                     page = new BrowserPage(this, native, target, preview, request.UserLink);
                     _pages.Add(target.TabId, page);
                     if (preview)
@@ -271,7 +331,7 @@ internal sealed class BrowserPanelOpener(IBrowserSurfaceService surface, IPackag
 
     internal void OpenLink(string url)
     {
-        if (!BrowserContent.IsWebsite(url) || _activation is null) return;
+        if (_native is null || !BrowserContent.IsWebsite(url) || _activation is null) return;
         Track(OpenLinkAsync(url, _activation.Token));
     }
 

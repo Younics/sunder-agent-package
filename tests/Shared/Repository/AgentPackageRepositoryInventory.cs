@@ -65,6 +65,39 @@ internal static class AgentPackageRepositoryInventory
 
     public static DirectoryInfo RepositoryRoot => RepositoryRootValue.Value;
 
+    // Keep the reviewed native role/capability inventory independent of the
+    // Browser presentation. Never drop an unknown or duplicate App target.
+    public static JsonElement[] NativeTargets(JsonElement manifest)
+    {
+        var targets = manifest.GetProperty("targets").EnumerateArray().ToArray();
+        var native = targets.Where(t => t.GetProperty("rid").GetString() != "browser-wasm").ToArray();
+        var browser = targets.Where(t => t.GetProperty("rid").GetString() == "browser-wasm").ToArray();
+        if (manifest.GetProperty("manifestVersion").GetInt32() != (browser.Length == 0 ? 1 : 2)
+            || native.Any(t => t.TryGetProperty("browserAccess", out _) || t.GetProperty("kind").GetString() == "browser"))
+            throw new InvalidDataException("Unexpected manifest version or Browser metadata on a native target.");
+        if (browser.Length == 0) return native;
+
+        var app = native.FirstOrDefault(t => t.GetProperty("role").GetString() == "app");
+        var presentation = browser[0];
+        if (browser.Length != 1 || app.ValueKind != JsonValueKind.Object
+            || presentation.GetProperty("role").GetString() != "app" || presentation.GetProperty("kind").GetString() != "browser"
+            || presentation.GetProperty("entryPoint").GetString() != "index.html"
+            || presentation.GetProperty("sdkVersion").GetString() != app.GetProperty("sdkVersion").GetString()
+            || presentation.GetProperty("views").GetArrayLength() is < 1 or > 32
+            || presentation.TryGetProperty("executionRuntime", out _) || presentation.TryGetProperty("targetFramework", out _)
+            || presentation.TryGetProperty("avaloniaVersion", out _))
+            throw new InvalidDataException("Expected one Browser presentation paired with an Avalonia App.");
+        var settingsId = manifest.GetProperty("id").GetString() + ".settings";
+        var hasSettings = presentation.GetProperty("views").EnumerateArray().Any(v => v.GetProperty("viewId").GetString() == settingsId);
+        var expected = app.GetProperty("requiredHostCapabilities").EnumerateArray().Select(c => c.GetString())
+            .Where(c => hasSettings && c == "settings.v1"
+                || c is "rpc.v1" or "rpc.consumer-requirements.v1" or "rpc.call-ownership.v1" or "rpc.extended-deadline.v1")
+            .Concat(["browser-bridge.v1", "core.v1", "views.v1"]).Order(StringComparer.Ordinal);
+        if (!presentation.GetProperty("requiredHostCapabilities").EnumerateArray().Select(c => c.GetString()).SequenceEqual(expected))
+            throw new InvalidDataException("Unexpected Browser capabilities.");
+        return native;
+    }
+
     public static string GetRuntimePackageId(string projectName)
     {
         using var inventory = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(RepositoryRoot.FullName, "packages.json")));

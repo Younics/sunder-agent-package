@@ -8,6 +8,10 @@ public sealed record BrowserViewTarget(Guid SessionId, Guid TabId, long Revision
 
 public sealed record BrowserViewTab(BrowserViewTarget Target, string Address, bool IsPreview, string? Title);
 
+public sealed record BrowserTabActivity(BrowserViewTab Tab, Guid? StoppableAction);
+
+public sealed record BrowserTabSnapshot(bool Connected, IReadOnlyList<BrowserTabActivity> Tabs);
+
 public sealed record BrowserRequest(Guid RequestId, BrowserViewTarget Target, string Action, bool UserLink,
     string? Url = null, string? Selector = null, string? Text = null,
     [property: SunderValueConstraints(Minimum = "200", Maximum = "2048")] int? Width = null,

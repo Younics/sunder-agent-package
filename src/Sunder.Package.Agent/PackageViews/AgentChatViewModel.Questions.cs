@@ -43,6 +43,6 @@ public sealed partial class AgentChatViewModel
         {
             await gateway.AnswerQuestionAsync(question, answer, token).ConfigureAwait(false);
             await ReconcileChatSnapshotAsync(token).ConfigureAwait(false);
-        }, token => ReconcileChatSnapshotAsync(token), _lifetimeCancellation.Token);
+        }, token => ReconcileChatSnapshotAsync(token), _lifetimeToken);
     }
 }

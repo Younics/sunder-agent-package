@@ -51,6 +51,7 @@ internal sealed partial class SubagentAppRuntimeGateway :
     private readonly OwnerStreamObserver _observer;
     private long _changeRevision;
     private string? _changeRuntimeInstanceId;
+    private bool _initialReplayComplete;
 
     internal SubagentAppRuntimeGateway(ISubagentsManagementService client)
         : this(client, loggerFactory: null)
@@ -321,9 +322,11 @@ internal sealed partial class SubagentAppRuntimeGateway :
         CancellationToken cancellationToken)
     {
         var connected = false;
-        await foreach (var content in _client.ChangesAsync(
-                           Interlocked.Read(ref _changeRevision),
-                           cancellationToken))
+        // Only a new presentation still waiting for its initial reads can
+        // start at the current revision. Retries always use the last cursor.
+        var fresh = !_observer.InitialObservationCompleted;
+        var cursor = fresh ? SubagentChanged.StartAtCurrentRevision : Interlocked.Read(ref _changeRevision);
+        await foreach (var content in _client.ChangesAsync(cursor, cancellationToken))
         {
             var change = await SubagentProjectionContent.ReadAsync<SubagentChanged>(ValueTask.FromResult(content), cancellationToken).ConfigureAwait(false);
             if (!connected)
@@ -336,25 +339,38 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 var previousInstanceId = _changeRuntimeInstanceId;
                 _changeRuntimeInstanceId = change.RuntimeInstanceId;
                 Interlocked.Exchange(ref _changeRevision, change.Revision);
-                if (previousInstanceId is not null
-                    && !string.Equals(
-                        previousInstanceId,
-                        change.RuntimeInstanceId,
-                        StringComparison.Ordinal))
+                var replaced = previousInstanceId is not null
+                    && !string.Equals(previousInstanceId, change.RuntimeInstanceId, StringComparison.Ordinal);
+                if (fresh && !_observer.InitialObservationCompleted) InvalidateRuntimeSnapshot();
+                // If the first read already ran after a timeout or a failed connection,
+                // even an empty replay must reconcile it with the newly observed Runtime.
+                var late = !_initialReplayComplete && !_observer.TryCompleteInitialObservation();
+                _initialReplayComplete = true;
+                if (replaced || late)
                 {
                     RequireResnapshot();
+                    // A timed-out editor may already have loaded providers
+                    // before this live subscription was installed.
+                    if (fresh) Dispatch(CatalogChanged);
                 }
                 continue;
             }
+            var previousRevision = Interlocked.Read(ref _changeRevision);
             if (change.Kind == SubagentChangeKind.ResnapshotRequired)
             {
                 _changeRuntimeInstanceId = change.RuntimeInstanceId ?? _changeRuntimeInstanceId;
                 Interlocked.Exchange(ref _changeRevision, change.Revision);
                 RequireResnapshot();
+                // A reset that skips revisions replaces replay and has no Connected
+                // marker. A contiguous reset can itself be one of the replayed events.
+                if (!_initialReplayComplete && change.Revision > previousRevision + 1)
+                {
+                    _initialReplayComplete = true;
+                    _observer.TryCompleteInitialObservation();
+                }
                 continue;
             }
 
-            var previousRevision = Interlocked.Read(ref _changeRevision);
             if (change.Revision <= previousRevision)
             {
                 continue;
@@ -394,7 +410,12 @@ internal sealed partial class SubagentAppRuntimeGateway :
                 Dispatch(SubagentsChanged);
                 break;
             case SubagentChangeKind.Catalog:
-                _ = await ListChatProvidersAsync(cancellationToken).ConfigureAwait(false);
+                // Before initial reads are released, no editor selection needs a
+                // provider refresh. A timeout or failed subscription also releases
+                // those reads, so late replay must use the normal recovery path.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_observer.InitialObservationCompleted)
+                    _ = await ListChatProvidersAsync(cancellationToken).ConfigureAwait(false);
                 Dispatch(CatalogChanged);
                 break;
             case SubagentChangeKind.Session when change.SessionId is { } sessionId:

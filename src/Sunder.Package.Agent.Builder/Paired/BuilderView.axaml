@@ -1,0 +1,101 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Sunder.Package.Agent.Builder" xmlns:p="using:Sunder.Package.Agent.Shared.Presentation"
+             x:Class="Sunder.Package.Agent.Builder.BuilderView" x:CompileBindings="True" Classes="agent-page">
+  <UserControl.Styles>
+    <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.caption">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" />
+      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
+    </Style>
+    <Style Selector="TextBlock.title">
+      <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.PageTitle}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Popover}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Small}" />
+      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Card}" />
+    </Style>
+    <Style Selector="ListBox.projects">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Transparent}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.projects ListBoxItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Card}" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Small}" />
+      <Setter Property="BorderThickness" Value="2,0,0,0" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Transparent}" />
+    </Style>
+    <Style Selector="ListBox.projects ListBoxItem:selected">
+      <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Accent}" />
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Hover}" />
+    </Style>
+  </UserControl.Styles>
+  <Grid RowDefinitions="Auto,*" Background="{DynamicResource Sunder.Brush.Surface.Raised}">
+    <TextBlock x:Name="Notice" IsVisible="False" Margin="18,12,18,0" Foreground="{DynamicResource Sunder.Brush.Warning}" />
+    <Grid x:Name="Layout" Grid.Row="1" ColumnDefinitions="310,*">
+      <Border x:Name="Master" BorderBrush="{DynamicResource Sunder.Brush.Border.Subtle}">
+        <Grid RowDefinitions="Auto,Auto,*" Margin="18" RowSpacing="12">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBlock Text="Projects" Classes="title" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Refresh" Classes="secondary-action" Click="OnRefresh" />
+          </Grid>
+          <TextBlock Grid.Row="1" Text="Saved on this Host" Classes="caption" />
+          <TextBlock x:Name="Empty" Grid.Row="2" Margin="0,12" Text="Loading projects…" />
+          <ListBox x:Name="Projects" Grid.Row="2" Classes="projects" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   SelectionChanged="OnSelectionChanged">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:PairedProjectRow">
+                <StackPanel Spacing="4" Background="{DynamicResource Sunder.Brush.Transparent}" Tapped="OnProjectTapped">
+                  <TextBlock Text="{Binding Project.Name}" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding Project.PackageId}" Classes="caption" />
+                  <TextBlock Text="{Binding Summary}" Classes="caption" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Border>
+      <Grid x:Name="Detail" Grid.Column="1">
+        <TextBlock x:Name="Prompt" Text="Select a project to see its activity." Classes="caption"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="18" />
+        <ScrollViewer x:Name="DetailScroll" HorizontalScrollBarVisibility="Disabled" IsVisible="False">
+          <StackPanel Margin="{DynamicResource Sunder.Padding.Panel}" Spacing="{DynamicResource Sunder.Spacing.Large}">
+            <Button x:Name="Back" Content="‹  Projects" Click="OnBack" Classes="secondary-action" HorizontalAlignment="Left" />
+            <StackPanel Spacing="6">
+              <TextBlock x:Name="ProjectName" Classes="title" />
+              <TextBlock x:Name="Identity" Classes="caption" />
+              <TextBlock x:Name="Sdk" Classes="caption" />
+            </StackPanel>
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Latest Host activity" FontWeight="SemiBold" />
+                <ProgressBar x:Name="Progress" IsIndeterminate="True" IsVisible="False" Height="3" />
+                <TextBlock x:Name="Activity" />
+                <TextBlock x:Name="LastBuild" Classes="caption" />
+              </StackPanel>
+            </Border>
+            <StackPanel Spacing="12">
+              <TextBlock Text="Build on Host" FontWeight="SemiBold" />
+              <TextBlock x:Name="Review" Foreground="{DynamicResource Sunder.Brush.Accent}" />
+              <WrapPanel ItemSpacing="8" LineSpacing="8">
+                <Button x:Name="Build" Content="Request build" Classes="primary-action" Click="OnBuild" />
+                <Button x:Name="Archive" Content="Request bundle" Classes="secondary-action" Click="OnArchive" />
+              </WrapPanel>
+              <TextBlock Classes="caption" Text="On the Host, open Package Maker and choose Refresh device requests to review. A bundle creates a .sunderpkg file on the Host. Loading and publishing are separate actions." />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

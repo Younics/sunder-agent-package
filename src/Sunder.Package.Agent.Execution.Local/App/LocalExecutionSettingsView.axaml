@@ -9,7 +9,7 @@
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
     <StackPanel Spacing="{DynamicResource Sunder.Spacing.Large}" Margin="{DynamicResource Sunder.Padding.Panel}">
       <StackPanel Spacing="6">
-        <p:SectionHeader Title="Local execution" IsPageTitle="True" HelpText="Detected shells come from this host. Add a custom executable when it is not detected automatically, then select the shell in a workspace." />
+        <p:SectionHeader Title="Local execution" IsPageTitle="True" HelpText="{Binding ExecutionHelp}" />
       </StackPanel>
 
       <Border Padding="14"
@@ -31,7 +31,7 @@
         </StackPanel>
       </Border>
 
-        <Border Classes="card-surface" IsVisible="{Binding IsReady}" IsEnabled="{Binding CanMutate}">
+        <Border Classes="card-surface" IsVisible="{Binding ShowShellCatalog}" IsEnabled="{Binding CanMutate}">
         <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
           <p:SectionHeader Title="Detected shells" HelpText="Detected shells are read-only and refreshed from this host." />
           <ListBox ItemsSource="{Binding DetectedShells}"
@@ -109,6 +109,7 @@
           <Button Content="Save" Classes="primary-action"
                   HorizontalAlignment="Left"
                   Command="{Binding SaveExecutionSettingsCommand}" />
+          <TextBlock Text="{Binding StatusText}" IsVisible="{Binding !CanManageShells}" TextWrapping="Wrap" />
         </StackPanel>
         </Border>
 

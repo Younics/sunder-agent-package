@@ -35,7 +35,9 @@ public sealed partial class AgentOwnerSourceMigrationTests
         var catalogBytes = File.ReadAllBytes(catalog!);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(catalogBytes)), platform.GetProperty("selectedAuthorityContentIdentity").GetString());
         var repository = RegressionTestRpcDescriptors.RepositoryRoot;
-        var sandbox = Directory.CreateTempSubdirectory("sunder-agent-canonical-inputs-").FullName;
+        // The recovery build publishes Browser assets below this copy. Keep the
+        // prefix short enough for wasm-opt's 259-character Windows path limit.
+        var sandbox = Directory.CreateTempSubdirectory("su-").FullName;
         // Use one physical identity for the cloned project and its resource
         // inputs; macOS exposes the temporary directory through /var as well.
         if (OperatingSystem.IsMacOS() && sandbox.StartsWith("/var/", StringComparison.Ordinal)) sandbox = "/private" + sandbox;

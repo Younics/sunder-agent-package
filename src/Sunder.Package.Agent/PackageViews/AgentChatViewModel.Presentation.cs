@@ -9,6 +9,7 @@ namespace Sunder.Package.Agent.PackageViews;
 public sealed partial class AgentChatViewModel
 {
     private readonly IPresentationDispatcher _uiDispatcher;
+    private readonly SemaphoreSlim _dispatchGate = new(1, 1);
 
     public AgentChatViewModel(
         IAgentProfileGateway profileService,
@@ -58,6 +59,7 @@ public sealed partial class AgentChatViewModel
         IPackageSettingsNavigationService? settingsNavigationService = null)
     {
         _activityTicker.SetEnabled(false);
+        _lifetimeToken = _lifetimeCancellation.Token;
         _profileService = profileService;
         _workspaceService = workspaceService;
         _sessionService = sessionService;
@@ -164,7 +166,17 @@ public sealed partial class AgentChatViewModel
         _backgroundTasks.Run(_ => InvokeOnUiThreadAsync(action));
     }
 
-    private Task InvokeOnUiThreadAsync(Action action) => _uiDispatcher.InvokeAsync(action);
+    private async Task InvokeOnUiThreadAsync(Action action)
+    {
+        // Inline dispatch can reenter through a collection notification or run
+        // concurrently on another thread. For queued dispatch, release the gate
+        // as soon as the dispatcher accepts the work, before awaiting the UI.
+        await _dispatchGate.WaitAsync().ConfigureAwait(false);
+        Task work;
+        try { work = _uiDispatcher.InvokeAsync(action); }
+        finally { _dispatchGate.Release(); }
+        await work.ConfigureAwait(false);
+    }
 
     private void TrackBackgroundTask(Func<Task?> operation)
     {

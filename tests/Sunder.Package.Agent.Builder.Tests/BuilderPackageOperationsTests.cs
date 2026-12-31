@@ -1,5 +1,6 @@
 extern alias BuilderApp;
 
+using System.IO.Compression;
 using BuilderApp::Sunder.Package.Agent.Builder;
 using Sunder.Sdk.Abstractions;
 using Xunit;
@@ -45,6 +46,70 @@ public sealed class BuilderPackageOperationsTests
         Assert.Contains(expected, error.Message);
         Assert.Empty(fixture.Development.Loads);
         Assert.Empty(fixture.Backend.Starts);
+    }
+
+    [Theory]
+    [InlineData(1, true, false, null, false, true)]
+    [InlineData(2, true, true, "browser", false, true)]
+    [InlineData(2, true, true, "browser", true, true)]
+    [InlineData(2, true, true, null, true, false)]
+    [InlineData(2, true, true, "", true, false)]
+    [InlineData(2, false, true, "browser", false, false)]
+    [InlineData(2, true, false, null, false, false)]
+    [InlineData(1, true, true, "browser", false, false)]
+    [InlineData(1, true, false, "orphan", false, false)]
+    public Task BrowserOutputRequiresItsOwnEntryPointAndANativeApp(
+        int version, bool nativeApp, bool browser, string? html, bool shared, bool valid)
+        => CheckOutputAsync(version, nativeApp, browser, html, shared, valid);
+
+    [Theory]
+    [InlineData("role")]
+    [InlineData("kind")]
+    [InlineData("entryPoint")]
+    [InlineData("sdkVersion")]
+    [InlineData("views")]
+    [InlineData("requiredHostCapabilities")]
+    [InlineData("targetFramework")]
+    [InlineData("avaloniaVersion")]
+    [InlineData("executionRuntime")]
+    public Task BrowserOutputRejectsInvalidTargetDeclarations(string field)
+        => CheckOutputAsync(2, true, true, "browser", false, false, invalidBrowserField: field);
+
+    [Theory]
+    [InlineData("browser-wasm/index.html")]
+    [InlineData("browser-wasm/app.js")]
+    [InlineData("native/App.dll")]
+    public Task BrowserOutputRejectsMissingIndexedPayload(string path)
+        => CheckOutputAsync(2, true, true, "browser", true, false, missingFile: path);
+
+    private static async Task CheckOutputAsync(int version, bool nativeApp, bool browser, string? html,
+        bool shared, bool valid, string? invalidBrowserField = null, string? missingFile = null)
+    {
+        using var package = RegressionTestPackageScope.Create();
+        var root = new BuilderPathService().ResolveContainedHostPath(package.RootPath, Path.GetTempPath());
+        var project = BuilderUiFixture.Project("browser-output") with { ProjectFolder = root, EntryPoint = Path.Combine(root, "Package.csproj") };
+        var folder = Path.Combine(root, "sunder-dev");
+        var archivePath = Path.Combine(root, "test.sunderpkg");
+        await BuilderTestDevelopmentOutput.WriteFilesAsync(project, folder, "net11.0", nativeApp ? "net11.0" : null,
+            version, browser, html, shared, invalidBrowserField);
+        var rid = BuilderToolchainPlatform.Current.DotnetRid;
+        if (missingFile is not null)
+            File.Delete(Path.Combine(folder, "payload", "app", missingFile.Replace("native/", rid + "/")));
+        using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+                archive.CreateEntryFromFile(file, Path.GetRelativePath(folder, file).Replace('\\', '/'));
+        Task<string> Development() => BuilderProjectDriverOutputs.ValidateDevelopmentAsync(folder, project, rid, false, default);
+        Task Archive() => BuilderProjectDriverOutputs.ValidateArchiveAsync(archivePath, project, rid, default);
+        if (valid)
+        {
+            Assert.Equal(64, (await Development()).Length);
+            await Archive();
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(Development);
+            await Assert.ThrowsAsync<InvalidDataException>(Archive);
+        }
     }
 
     [Theory]

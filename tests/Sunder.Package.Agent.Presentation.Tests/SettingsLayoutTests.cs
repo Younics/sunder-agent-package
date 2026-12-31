@@ -233,7 +233,10 @@ public sealed partial class SettingsLayoutTests
             Assert.False(IsActionVisible("Delete server"));
             var configEditor = view.FindControl<TextEditor>("ConfigEditor")!;
             Assert.Contains("npx", configEditor.Text, StringComparison.Ordinal);
+            Assert.Equal(model.IsCompactLayout, configEditor.WordWrap);
             Assert.Contains(configEditor.TextArea.TextView, configEditor.GetVisualDescendants());
+            configEditor.TextArea.TextView.EnsureVisualLines();
+            Assert.NotEmpty(configEditor.TextArea.TextView.VisualLines);
             Assert.Same(Avalonia.Application.Current!.Resources["Sunder.Brush.Accent"], configEditor.TextArea.TextView.LinkTextForegroundBrush);
             UiCapture.Save(window, $"mcp-editor-{width:0}");
 

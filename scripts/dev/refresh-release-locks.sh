@@ -20,8 +20,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The published App qualification project is intentionally outside the solution.
-for graph in Sunder.AgentPackage.slnx tests/fixtures/NativeQualification/Sunder.Runtime.Host.Tests.csproj; do
+# Native qualification and the cold Browser restore both live outside the solution.
+for graph in Sunder.AgentPackage.slnx \
+             tests/fixtures/NativeQualification/Sunder.Runtime.Host.Tests.csproj \
+             eng/ci/browser/Presentation.csproj; do
   dotnet restore "$repository_root/$graph" \
     --force-evaluate \
     --no-http-cache \

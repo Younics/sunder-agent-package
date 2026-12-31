@@ -9,8 +9,8 @@ using Sunder.Sdk.Notifications;
 
 namespace Sunder.Package.Agent.Builder;
 
-[Sunder.Sdk.Packaging.SunderPackageView("younics.sunder.package.maker", "Sunder Package Maker",
-    IconPath = "Assets/builder-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
+[Sunder.Sdk.Packaging.SunderPackageView("younics.sunder.package.maker.projects", "Sunder Package Maker",
+    IconPath = "assets/builder-icon.png", DefaultPlacement = PackageViewPlacement.Middle)]
 public partial class BuilderView : UserControl, IDisposable, IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {
     private readonly AdaptiveMasterDetail _adaptiveLayout;
@@ -52,7 +52,11 @@ public partial class BuilderView : UserControl, IDisposable, IPackageViewWarmupT
     public async ValueTask OnNavigatedToAsync(PackageViewNavigationContext context, CancellationToken cancellationToken = default)
     {
         await WarmupAsync(cancellationToken);
-        if (Model is { } model) await model.RefreshSelectedProjectAsync().WaitAsync(cancellationToken);
+        if (Model is { } model)
+        {
+            await model.RefreshSelectedProjectAsync().WaitAsync(cancellationToken);
+            Submit("builder.requests", current => current.RefreshRequestsAsync());
+        }
     }
 
     private void Submit(string name, Func<BuilderViewModel, Task> action)
@@ -67,6 +71,14 @@ public partial class BuilderView : UserControl, IDisposable, IPackageViewWarmupT
     private void OnLoadClicked(object? sender, RoutedEventArgs e) => Submit("builder.load", model => model.LoadSelectedProjectAsync());
     private void OnUnloadClicked(object? sender, RoutedEventArgs e) => Submit("builder.unload", model => model.UnloadSelectedProjectAsync());
     private void OnBuildClicked(object? sender, RoutedEventArgs e) => Submit("builder.build", model => model.BuildSelectedProjectAsync());
+    private void OnRequestsClicked(object? sender, RoutedEventArgs e) => Submit("builder.requests", model => model.RefreshRequestsAsync());
+    private void OnApproveClicked(object? sender, RoutedEventArgs e) => Review(sender, true);
+    private void OnDeclineClicked(object? sender, RoutedEventArgs e) => Review(sender, false);
+    private void Review(object? sender, bool approve)
+    {
+        if (sender is Control { DataContext: BuilderProjectViewModel row })
+            Submit("builder.review", model => model.ReviewRequestAsync(row, approve));
+    }
     private void OnHotreloadClicked(object? sender, RoutedEventArgs e) => Submit("builder.hotreload", model => model.HotreloadSelectedProjectAsync());
     private void OnArchiveClicked(object? sender, RoutedEventArgs e) => Submit("builder.archive", model => model.CreatePackageArchiveAsync());
     private void OnRetrySetupClicked(object? sender, RoutedEventArgs e) => Submit("builder.setup", model => model.RetrySelectedSetupAsync());

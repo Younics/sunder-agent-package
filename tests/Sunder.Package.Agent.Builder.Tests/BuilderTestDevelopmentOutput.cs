@@ -17,13 +17,17 @@ internal static class BuilderTestDevelopmentOutput
     }
 
     internal static Task WriteFilesAsync(MakerApp.BuilderProjectInspection project, string folder,
-        string workerFramework, string? appFramework = null)
-        => WritePackageAsync(folder, project.PackageId, workerFramework, appFramework);
+        string workerFramework, string? appFramework = null, int version = 1, bool browser = false,
+        string? browserHtml = null, bool sharedHtml = false, string? invalidBrowserField = null)
+        => WritePackageAsync(folder, project.PackageId, workerFramework, appFramework,
+            version: version, browser: browser, browserHtml: browserHtml, sharedHtml: sharedHtml, invalidBrowserField: invalidBrowserField);
 
     // Inert payloads, with the same runtime descriptors and projection rules
     // as real packages. This fixture does not call the implementation to index them.
     internal static async Task WritePackageAsync(string folder, string id, string workerFramework, string? appFramework = null,
-        string layer = "target", bool foreignRid = false, string workerContents = "worker")
+        string layer = "target", bool foreignRid = false, string workerContents = "worker",
+        int version = 1, bool browser = false,
+        string? browserHtml = null, bool sharedHtml = false, string? invalidBrowserField = null)
     {
         var current = MakerApp.BuilderToolchainPlatform.Current.DotnetRid;
         var other = current == "win-x64" ? "osx-x64" : "win-x64";
@@ -94,6 +98,37 @@ internal static class BuilderTestDevelopmentOutput
             targets.Add(new { role = "app", rid, kind = "avalonia", entryPoint = "App.dll", targetFramework = appFramework,
                 sdkVersion = "1.4.0", avaloniaVersion = "12.2.2", requiredHostCapabilities = new[] { "core.v1", "app-bridge.v1" } });
         }
+        if (browser)
+        {
+            var presentation = new Dictionary<string, object?>
+            {
+                ["role"] = "app", ["rid"] = "browser-wasm", ["kind"] = "browser", ["entryPoint"] = "index.html",
+                ["sdkVersion"] = "1.4.0", ["views"] = new[] { new { viewId = id + ".notes", displayName = "Notes", route = "/notes", defaultPlacement = "middle", showInHotbar = true } },
+                ["requiredHostCapabilities"] = new[] { "browser-bridge.v1" }
+            };
+            if (invalidBrowserField is not null)
+                presentation[invalidBrowserField] = invalidBrowserField switch
+                {
+                    "role" => "runtime",
+                    "kind" => "web",
+                    "entryPoint" => "app.js",
+                    "requiredHostCapabilities" => new[] { "web-bridge.v1" },
+                    _ => null
+                };
+            targets.Add(presentation);
+        }
+        if (browserHtml is not null || sharedHtml)
+        {
+            var presentation = Directory.CreateDirectory(Path.Combine(folder, "payload", "app", "browser-wasm"));
+            await File.WriteAllTextAsync(Path.Combine(presentation.FullName, "app.js"), "// inert fixture");
+            if (browserHtml is not null)
+                await File.WriteAllTextAsync(Path.Combine(presentation.FullName, "index.html"), browserHtml);
+            if (sharedHtml)
+            {
+                var appShared = Directory.CreateDirectory(Path.Combine(folder, "payload", "app", "shared"));
+                await File.WriteAllTextAsync(Path.Combine(appShared.FullName, "index.html"), "native");
+            }
+        }
         var shared = Directory.CreateDirectory(Path.Combine(folder, "payload", "shared"));
         await File.WriteAllTextAsync(Path.Combine(shared.FullName, "help.txt"), "example");
         var contracts = shared.CreateSubdirectory("contracts");
@@ -102,7 +137,7 @@ internal static class BuilderTestDevelopmentOutput
             + ",\n  \"packageVersion\": \"1.0.0\",\n  \"contracts\": []\n}\n");
         await File.WriteAllTextAsync(Path.Combine(folder, "manifest", "sunder-package.json"), JsonSerializer.Serialize(new
         {
-            archiveFormatVersion = 1, manifestVersion = 1, id, name = "Example", version = "1.0.0", targets,
+            archiveFormatVersion = 1, manifestVersion = version, id, name = "Example", version = "1.0.0", targets,
         }));
         var files = Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != "content-index.json")
             .Select(path => new { path = Path.GetRelativePath(folder, path).Replace('\\', '/'), size = new FileInfo(path).Length,

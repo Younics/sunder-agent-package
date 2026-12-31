@@ -72,7 +72,7 @@ internal sealed class AgentRunCommandHandler(
                             new AgentTranscriptPage(changes.Revision, [userTurn], false),
                             AgentTranscriptPageDirection.Turn,
                             maximumBytes: AgentRuntimePayloadLimits.GetResponsePayloadBytes(
-                                _transportBudgets.Current) / 2).Turns.Single()
+                                _transportBudgets.ForResponse(request.ResponseValueBytes)) / 2).Turns.Single()
                         : null);
             }
             catch (Exception error) when (error is AgentUserTurnAdmissionException or AgentUserTurnConflictException or AgentAttachmentTransferOperationException)

@@ -118,7 +118,7 @@ public sealed partial class AgentChatViewModel
         bool restoreWhenMissing = true)
         // Admission can outlive cancellation of the originating send command.
         => ReconcileComposerSubmissionAsync(
-            submittedSession, submission, restoreWhenMissing, _lifetimeCancellation.Token);
+            submittedSession, submission, restoreWhenMissing, _lifetimeToken);
 
     private async Task<bool> ReconcileComposerSubmissionAsync(
         AgentSessionListItemViewModel submittedSession,

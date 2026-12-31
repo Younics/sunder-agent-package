@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
@@ -22,7 +21,8 @@ public sealed partial class AgentProfilesViewModel
             var draft = preserveDirtyDraft ? document!.Value : CreatePersistedDraft(profile);
             if (!preserveDirtyDraft)
             {
-                document = new EditableDocumentState<ProfileEditorDraft>(draft, DraftComparer);
+                document = new EditableDocumentState<ProfileEditorDraft>(draft, DraftComparer)
+                    { SourceRevision = WorkspaceProfileId.ForEdit(profile) };
                 _drafts[profile.ProfileId] = document;
             }
 
@@ -80,7 +80,8 @@ public sealed partial class AgentProfilesViewModel
                 var current = CaptureDraft();
                 if (!preserveDirtyDraft && _editRevision == startEditRevision)
                 {
-                    _drafts[profile.ProfileId] = new EditableDocumentState<ProfileEditorDraft>(current, DraftComparer);
+                    _drafts[profile.ProfileId] = new EditableDocumentState<ProfileEditorDraft>(current, DraftComparer)
+                        { SourceRevision = WorkspaceProfileId.ForEdit(profile) };
                 }
                 else
                 {
@@ -88,6 +89,7 @@ public sealed partial class AgentProfilesViewModel
                 }
 
                 OnPropertyChanged(nameof(IsDirty));
+                OnPropertyChanged(nameof(HasFileConflict));
                 _listDetail.TrySetDetailReady(ticket);
             }).ConfigureAwait(false);
         }
@@ -306,19 +308,8 @@ public sealed partial class AgentProfilesViewModel
             : $"Enabled package capabilities: {string.Join(", ", enabledPackages)}";
     }
 
-    private static WorkspaceAgentFile? ReviewFile(AgentProfileRecord profile)
-        => WorkspaceProfileId.IsReview(profile.ProfileId)
-            ? JsonSerializer.Deserialize<WorkspaceAgentFile>(profile.Instructions!, WorkspaceAgentFile.Options)
-              ?? throw new InvalidDataException("Refresh Agents to review the current file.")
-            : null;
-
     private ProfileEditorDraft CreatePersistedDraft(AgentProfileRecord profile)
     {
-        if (ReviewFile(profile) is { } file)
-            return new(file.DisplayName, file.Description ?? "", file.Instructions ?? "",
-                new(file.ChatProviderId, file.ChatModelId, file.ChatModelSettingsJson),
-                new(file.EmbeddingProviderId, file.EmbeddingModelId),
-                file.BehaviorLoopId, file.BehaviorLoopSourceId, file.ResolveCapabilities(profile.ProfileId));
         var chatBinding = FindModelBinding(profile, AgentModelCapabilityKinds.Chat);
         var embeddingBinding = FindModelBinding(profile, AgentModelCapabilityKinds.Embedding);
         return new ProfileEditorDraft(
@@ -355,6 +346,7 @@ public sealed partial class AgentProfilesViewModel
         if (wasDirty != document.IsDirty)
         {
             OnPropertyChanged(nameof(IsDirty));
+            SaveProfileCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -370,11 +362,10 @@ public sealed partial class AgentProfilesViewModel
         UpdateCurrentDraft();
     }
 
-    // Load the installed choices without sending unapproved file contents to extensions.
-    private static AgentProfileRecord? BuildCapabilityRequestProfile(
+    private static AgentProfileRecord BuildCapabilityRequestProfile(
         AgentProfileRecord profile,
         ProfileEditorDraft draft)
-        => WorkspaceProfileId.IsReview(profile.ProfileId) ? null : profile with
+        => profile with
         {
             SelectableCapabilityAssignments = draft.CapabilityAssignments,
             BehaviorLoopId = draft.BehaviorLoopId ?? profile.BehaviorLoopId,

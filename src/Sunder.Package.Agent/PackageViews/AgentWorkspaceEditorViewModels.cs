@@ -536,14 +536,18 @@ public sealed partial class AgentWorkspacePathItemViewModel : ObservableObject
     private string _hostPath = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDefaultBadge))]
     private bool _isDefault;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDefaultBadge))]
     [NotifyPropertyChangedFor(nameof(IsNotEditActive))]
     private bool _isEditActive;
 
     [ObservableProperty]
     private string _editHostPath = string.Empty;
+
+    public bool ShowDefaultBadge => IsDefault && !IsEditActive;
 
     public bool IsNotEditActive => !IsEditActive;
 
@@ -571,7 +575,7 @@ public sealed partial class AgentWorkspacePathItemViewModel : ObservableObject
         return new AgentWorkspacePathRecord(
             PathId,
             workspaceId,
-            HostPath,
+            OperatingSystem.IsBrowser() && IsEditActive ? EditHostPath : HostPath,
             IsDefault,
             sortOrder,
             CreatedAtUtc == default ? now : CreatedAtUtc,
@@ -588,6 +592,7 @@ internal static class AgentWorkspacePathFormatter
             return string.Empty;
         }
 
+        if (OperatingSystem.IsBrowser()) return path.Trim();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var fullPath = Path.GetFullPath(ExpandPath(path.Trim()));
         if (!string.IsNullOrWhiteSpace(home)
@@ -621,7 +626,7 @@ internal static class AgentWorkspacePathFormatter
     }
 
     public static string GetFullPath(string path)
-        => Path.GetFullPath(ExpandPath(path.Trim()));
+        => OperatingSystem.IsBrowser() ? path.Trim() : Path.GetFullPath(ExpandPath(path.Trim()));
 
     private static string ExpandPath(string path)
     {
@@ -697,7 +702,7 @@ public sealed partial class AgentWorkspaceDocumentItemViewModel : ObservableObje
         return new AgentWorkspaceDocumentRecord(
             DocumentId,
             workspaceId,
-            FilePath,
+            OperatingSystem.IsBrowser() && IsEditActive ? EditFilePath : FilePath,
             sortOrder,
             CreatedAtUtc == default ? now : CreatedAtUtc,
             now);

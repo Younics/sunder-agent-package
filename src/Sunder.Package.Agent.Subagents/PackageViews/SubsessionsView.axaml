@@ -10,10 +10,6 @@
              mc:Ignorable="d" Classes="agent-page">
   <UserControl.Resources>
     <ResourceDictionary>
-      <ResourceDictionary.MergedDictionaries>
-        <ResourceInclude Source="avares://LiveMarkdown.Avalonia/Defaults.axaml" />
-      </ResourceDictionary.MergedDictionaries>
-
       <DataTemplate x:Key="SubsessionToolDetailsTemplate"
                     x:DataType="shared:TranscriptToolDetailViewModel">
         <Border Classes="tool-output-card"
@@ -63,7 +59,6 @@
 
   <UserControl.Styles>
     <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
-    <StyleInclude Source="avares://LiveMarkdown.Avalonia/Styles.axaml" />
     <StyleInclude Source="avares://Sunder.Package.Agent.Subagents.App/PackageViews/TranscriptStyles.axaml" />
 
     <Style Selector="Border.subsession-shell">

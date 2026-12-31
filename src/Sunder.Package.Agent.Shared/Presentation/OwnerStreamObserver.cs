@@ -15,6 +15,7 @@ internal sealed class OwnerStreamObserver
     private readonly Action<Exception, TimeSpan>? _retrying;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitter;
+    private readonly TaskCompletionSource _initialObservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _startupLock = new();
     private Task? _startup;
     private int _isAvailable;
@@ -41,24 +42,48 @@ internal sealed class OwnerStreamObserver
 
     internal event Action<bool>? AvailabilityChanged;
 
+    // Each protocol decides when its initial notifications have been delivered.
+    // Availability alone does not mean the Worker has finished replaying changes.
+    internal bool InitialObservationCompleted => _initialObservation.Task.IsCompleted;
+
+    internal bool TryCompleteInitialObservation() => _initialObservation.TrySetResult();
+
+    internal async Task WaitForInitialObservationAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _initialObservation.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // The first read can proceed. A late connection must refresh that snapshot.
+            TryCompleteInitialObservation();
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
     internal Task Completion { get; private set; } = Task.CompletedTask;
 
     // Register startup before yielding. Neither subscription nor shutdown may
     // depend on a UI dispatcher that has already stopped processing callbacks.
     internal Task InitializeAsync(PresentationTaskScope lifetime,
         Func<Action, CancellationToken, Task> observeOnceAsync, CancellationToken cancellationToken,
-        bool reportUnhandledFailure = false)
+        bool reportUnhandledFailure = false, bool waitForReplay = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_startupLock)
         {
             ObjectDisposedException.ThrowIf(lifetime.CancellationToken.IsCancellationRequested, this);
-            return _startup ??= lifetime.RunAsync(async _ =>
+            _startup ??= lifetime.RunAsync(async activation =>
             {
                 await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 Task Observe(CancellationToken token) => RunAsync(observeOnceAsync, token);
                 Completion = reportUnhandledFailure ? lifetime.Track(Observe) : lifetime.RunAsync(Observe);
+                if (waitForReplay) await WaitForInitialObservationAsync(activation).ConfigureAwait(false);
             });
+            // Cancelling navigation releases this caller. Another view can still
+            // use the same subscription and the same initial replay deadline.
+            return _startup.WaitAsync(cancellationToken);
         }
     }
 
@@ -90,6 +115,8 @@ internal sealed class OwnerStreamObserver
                 }
 
                 SetAvailability(false);
+                // Release initial reads before retry backoff, including on a clean stream exit.
+                TryCompleteInitialObservation();
                 if (cancellationToken.IsCancellationRequested) return;
 
                 // Quit can close App admission well before this gateway is disposed.
@@ -127,6 +154,7 @@ internal sealed class OwnerStreamObserver
         finally
         {
             SetAvailability(false);
+            TryCompleteInitialObservation();
         }
     }
 

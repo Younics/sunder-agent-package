@@ -83,9 +83,90 @@ public sealed class SkillRuntimeTransferTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PickedFile_ReviewsBytesAndCommitsOnlyTheSelectedSkills(bool zip)
+    {
+        var root = Directory.CreateTempSubdirectory("sunder-skill-files-").FullName;
+        try
+        {
+            var files = new MemoryFileStore();
+            var runtime = new TestContext(Path.Combine(root, "runtime"), files);
+            var store = new SkillStore(runtime);
+            using var importer = new SkillImportService(store, new UnusedGitHubClient(), runtime);
+            var client = new HandlerRuntimeClient(new SkillRuntimeHandler(store, importer, runtime));
+            await using var gateway = new SkillAppRuntimeGateway(client, new TestContext(Path.Combine(root, "app"), files));
+            using var source = new MemoryStream();
+            var markdown = "---\nname: Selected\n---\nSelected bytes."u8.ToArray();
+            if (zip)
+            {
+                using var archive = new ZipArchive(source, ZipArchiveMode.Create, leaveOpen: true);
+                using (var first = archive.CreateEntry("one/SKILL.md").Open()) first.Write(markdown);
+                using (var resource = archive.CreateEntry("one/notes.txt").Open()) resource.Write("resource"u8);
+                using (var second = archive.CreateEntry("two/SKILL.md").Open()) second.Write("---\nname: Other\n---\nUnselected."u8);
+            }
+            else source.Write(markdown);
+            source.Position = 0;
+            var name = zip ? "client-location.zip" : "SKILL.md";
+            var preview = await gateway.PreviewFileAsync(name, source, default);
+            Assert.Equal(zip ? 2 : 1, preview.Items.Count);
+            if (!zip) Assert.Equal("SKILL.md", preview.Items[0].Source);
+            Assert.DoesNotContain("client-location", JsonSerializer.Serialize(preview), StringComparison.Ordinal);
+            Assert.Null(client.LastTransferId);
+            Assert.Empty(store.ListSkills());
+            Assert.Empty(files.Paths);
+            Assert.Empty(Directory.GetFileSystemEntries(runtime.Storage.RoleLocalWorkspace.GetLocalPath("skill-transfer")));
+            var index = Array.FindIndex(preview.Items.ToArray(), item => item.Name == "Selected");
+            var skill = Assert.Single(await gateway.ApplyImportAsync(preview.Id, [index]));
+            Assert.Null(skill.SourceUri);
+            var installed = Assert.Single(store.ListSkills());
+            Assert.Equal("Selected", installed.Name);
+            Assert.Equal(markdown, await File.ReadAllBytesAsync(store.GetSkillMarkdownPath(installed)));
+            if (zip) Assert.Equal("resource", await File.ReadAllTextAsync(Path.Combine(store.GetSkillRootPath(installed), "notes.txt")));
+            await AssertOwnerOperationFailedAsync(() => gateway.ApplyImportAsync(preview.Id, [index]));
+            source.Position = 0;
+            var retry = await gateway.PreviewFileAsync(name, source, default);
+            Assert.True(retry.Items[index].ReplacesExisting);
+            await gateway.DiscardImportAsync(retry.Id);
+            Assert.Empty(Directory.GetFileSystemEntries(store.ImportStagingRootPath));
+
+            store.SaveSkill(installed with { SourceUri = root });
+            Assert.Null(Assert.Single(await gateway.ListAsync()).SourceUri);
+            Assert.Equal(root, Assert.Single(store.ListSkills()).SourceUri);
+            store.SaveSkill(installed with { SourceKind = "github", SourceUri = "https://github.com/example/source?private#token" });
+            Assert.Equal("https://github.com/example/source", Assert.Single(await gateway.ListAsync()).SourceUri);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("SKILL.md", "text/markdown", 1)]
+    [InlineData("archive.ZIP", "application/zip", 8)]
+    public async Task PickedFile_BoundsTheReadOnBothSidesAndHidesTheClientFileName(string name, string type, int mib)
+    {
+        var length = mib * 1024 * 1024;
+        var bytes = new byte[length + 100];
+        using var stream = new MemoryStream(bytes);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SkillFileContent.CreateAsync(name, stream, default));
+        Assert.Equal(length + 1, stream.Position);
+        await using var tooLarge = SunderContent.FromBytes(bytes, type);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SkillFileContent.ReadAsync(tooLarge, default));
+        stream.Position = 100;
+        await using var file = await SkillFileContent.CreateAsync(name, stream, default);
+        Assert.Equal(type, file.MediaType);
+        Assert.Equal(mib == 1 ? "SKILL.md" : "skills.zip", file.FileName);
+        Assert.Equal(length, (await SkillFileContent.ReadAsync(file, default)).Length);
+        stream.Position = 0;
+        await Assert.ThrowsAsync<InvalidDataException>(() => SkillFileContent.CreateAsync("notes.md", stream, default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SkillFileContent.CreateAsync(name, stream, new(true)));
+        Assert.Equal(0, stream.Position);
+    }
+
+    [Theory]
     [InlineData("oversized")]
     [InlineData("symlink")]
     [InlineData("alternate-data-stream")]
+    [InlineData("parent")]
     public async Task RuntimeTransfer_RejectsUnsafeOrOversizedArchiveBeforeImport(string adversary)
     {
         var root = Path.Combine(Path.GetTempPath(), "sunder-skill-transfer-adversarial-tests", Guid.NewGuid().ToString("N"));
@@ -109,6 +190,9 @@ public sealed class SkillRuntimeTransferTests
                     Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant())));
 
             await AssertOwnerOperationFailedAsync(() => handler.PreviewTransferAsync(transferId).AsTask());
+            await using var file = SunderContent.FromBytes(archive, "application/zip");
+            await AssertOwnerOperationFailedAsync(() => handler.PreviewFileAsync(file).AsTask());
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(runtimeRoot, "skill-transfer")));
 
             Assert.Empty(store.ListSkills());
             Assert.Empty(files.Paths);
@@ -122,6 +206,33 @@ public sealed class SkillRuntimeTransferTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public async Task PickedFile_InvalidContentFailsBeforeReviewAndCleansStaging()
+    {
+        var root = Directory.CreateTempSubdirectory("sunder-invalid-skill-").FullName;
+        try
+        {
+            var files = new MemoryFileStore();
+            var runtime = new TestContext(root, files);
+            var store = new SkillStore(runtime);
+            using var importer = new SkillImportService(store, new UnusedGitHubClient(), runtime);
+            var handler = new SkillRuntimeHandler(store, importer, runtime);
+            foreach (var type in new[] { "application/zip", "application/octet-stream", "text/markdown" })
+            {
+                await using var file = SunderContent.FromBytes(new byte[] { 0xff, 0xff }, type, "untrusted.bin");
+                var failure = await Assert.ThrowsAsync<SunderRpcException>(() => handler.PreviewFileAsync(file).AsTask());
+                Assert.Equal("skills.owner.operation-failed", failure.Error.Code);
+                Assert.DoesNotContain(root, failure.Error.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain("untrusted.bin", failure.Error.Message, StringComparison.Ordinal);
+            }
+            Assert.Empty(store.ListSkills());
+            Assert.Empty(files.Paths);
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(root, "skill-transfer")));
+            Assert.Empty(Directory.GetFileSystemEntries(store.ImportStagingRootPath));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [Theory]
@@ -281,6 +392,7 @@ public sealed class SkillRuntimeTransferTests
             {
                 "symlink" => "linked",
                 "alternate-data-stream" => "resource.txt:payload",
+                "parent" => "../escape",
                 _ => "large.bin",
             });
             if (adversary == "symlink")
@@ -289,7 +401,7 @@ public sealed class SkillRuntimeTransferTests
                 using var writer = new StreamWriter(entry.Open());
                 writer.Write("outside");
             }
-            else if (adversary == "alternate-data-stream")
+            else if (adversary is "alternate-data-stream" or "parent")
             {
                 using var writer = new StreamWriter(entry.Open());
                 writer.Write("hidden payload");
@@ -325,6 +437,8 @@ public sealed class SkillRuntimeTransferTests
             => handler.PreviewGitHubAsync(url, cancellationToken);
         public ValueTask<SunderContent> PreviewCommonAsync(CancellationToken cancellationToken = default)
             => handler.PreviewCommonAsync(cancellationToken);
+        public ValueTask<SunderContent> PreviewFileAsync(SunderContent file, CancellationToken cancellationToken = default)
+            => handler.PreviewFileAsync(file, cancellationToken);
         public ValueTask<SunderContent> ApplyImportAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
             => handler.ApplyImportAsync(id, indexes, cancellationToken);
         public ValueTask DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)

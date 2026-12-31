@@ -12,7 +12,7 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.PackageViews;
 
-public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
+public sealed partial class AgentChatViewModel : ObservableObject, IDisposable, IAsyncDisposable
 {
     private const int InitialTranscriptTurnLimit = 45;
     private const int OlderTranscriptTurnPageSize = 30;
@@ -47,6 +47,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     private readonly IAgentChatSessionCommandGateway? _chatSessionCommandGateway;
     private readonly IAgentChatPermissionCommandGateway? _chatPermissionCommandGateway;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
+    private readonly CancellationToken _lifetimeToken;
     private readonly AsyncOnce _initialization = new();
     private readonly PresentationTaskScope _backgroundTasks;
     private readonly SemaphoreSlim _selectionPersistenceGate = new(1, 1);
@@ -80,7 +81,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     private bool _transcriptChangedInBatch;
     private bool _isInitialized;
     private bool _hasStartupError;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal void SetTranscriptAnchorGateway(IAgentTranscriptAnchorGateway gateway)
         => _transcriptAnchorGateway = gateway;
@@ -301,7 +302,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     {
         if (!CanSendMessage()) return Task.CompletedTask;
 
-        AgentRunCommandKind? action = ShowMessageMode ? SelectedMessageMode.Kind : null;
+        AgentRunCommandKind? action = AcceptsBusyInput ? SelectedMessageMode.Kind : null;
         return _operations.SubmitAsync(
             SendMessageOperation,
             token => SendMessageCoreAsync(token, action),
@@ -363,6 +364,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         {
             return;
         }
+        _attachmentRevision++;
         submission.DraftRevision = _draftRevisions.GetValueOrDefault(sessionId);
         if (busyAction == AgentRunCommandKind.Replace) SelectedMessageMode = AgentMessageMode.Steer;
         NotifySendPendingStateChanged(sessionId);
@@ -464,7 +466,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private Task OpenSendSetupAsync(AgentTextTranscriptRowViewModel? row)
         => RunOperationAsync(OpenSendSetupOperation, token => OpenSendSetupCoreAsync(row, token),
-            cancellationToken: _lifetimeCancellation.Token);
+            cancellationToken: _lifetimeToken);
 
     private async Task OpenSendSetupCoreAsync(AgentTextTranscriptRowViewModel? row, CancellationToken token)
     {
@@ -520,17 +522,28 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
         }).ConfigureAwait(false);
     }
 
+    public ValueTask DisposeAsync()
+    {
+        // A nested refresh can still be waiting to submit work to the UI.
+        // Owners retiring their dispatcher must keep it alive through that drain.
+        Dispose();
+        return _backgroundTasks.DisposeAsync();
+    }
+
     public void Dispose()
     {
+        CancellationTokenSource? snapshot;
+        lock (_chatSnapshotRequestLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            snapshot = _chatSnapshotRequestCancellation;
+            _chatSnapshotRequestCancellation = null;
+        }
+        CancelSnapshotRequest(snapshot);
         _transcriptModeCancellation?.Cancel();
         _transcriptModeCancellation?.Dispose();
         _transcriptModeCancellation = null;
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
         Interlocked.Exchange(ref _startupRecoveryPending, 0);
         _lifetimeCancellation.Cancel();
         Interlocked.Increment(ref _navigationHighlightGeneration);
@@ -542,12 +555,6 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable
             _openTurnMutationBatch = null;
             _transcriptWorkQueue.Clear();
             _transcriptWorkDrainScheduled = false;
-        }
-        lock (_chatSnapshotRequestLock)
-        {
-            _chatSnapshotRequestCancellation?.Cancel();
-            _chatSnapshotRequestCancellation?.Dispose();
-            _chatSnapshotRequestCancellation = null;
         }
         if (_chatSnapshotGateway is not null)
         {

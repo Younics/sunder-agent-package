@@ -294,6 +294,7 @@ public sealed class WorkspaceStackTests
 
         var item = Assert.Single(await contributor.ListExportItemsAsync(
             new StackExportDiscoveryContext(scope.Context.PackageId)));
+        await imageCatalog.AddImageAsync("after-review:1.0");
         var contribution = await contributor.ExportAsync(new StackExportRequest(
             [new StackExportItemSelection("docker-images",
             [
@@ -306,6 +307,7 @@ public sealed class WorkspaceStackTests
         Assert.Equal("docker-images", fragment.FragmentId);
         Assert.Contains("custom:1.0", fragment.JsonPayload, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("other:1.0", fragment.JsonPayload, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("after-review", fragment.JsonPayload, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ready", fragment.JsonPayload, StringComparison.OrdinalIgnoreCase);
         var requirement = Assert.Single(contribution.PackageRequirements);
         Assert.Equal(scope.Context.PackageId, requirement.PackageId);

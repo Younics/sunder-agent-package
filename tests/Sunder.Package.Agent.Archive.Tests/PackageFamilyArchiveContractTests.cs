@@ -348,13 +348,26 @@ public sealed class PackageFamilyArchiveContractTests
         IReadOnlyDictionary<string, ContractIdentity> contractIdentities)
     {
         Assert.Equal(1, root.GetProperty("archiveFormatVersion").GetInt32());
-        Assert.Equal(1, root.GetProperty("manifestVersion").GetInt32());
         Assert.Equal(package.PackageId, root.GetProperty("id").GetString());
         Assert.Equal(releaseVersion, root.GetProperty("version").GetString());
 
         VerifyDependencyRanges(root, package, versions);
 
-        var targets = root.GetProperty("targets").EnumerateArray().ToArray();
+        var targets = AgentPackageRepositoryInventory.NativeTargets(root);
+        const string browserRoot = "payload/app/browser-wasm/";
+        var browser = archive.Entries.Where(e => e.FullName.StartsWith(browserRoot, StringComparison.Ordinal)).ToArray();
+        if (root.GetProperty("manifestVersion").GetInt32() == 2)
+        {
+            Assert.True(package.HasApp);
+            Assert.InRange(browser.Length, 1, 512);
+            Assert.InRange(browser.Sum(e => e.Length), 1, 64L * 1024 * 1024);
+            Assert.All(browser, e => Assert.InRange(e.Length, 0, 32L * 1024 * 1024));
+            foreach (var file in new[] { "index.html", "presentation.js", "_framework/dotnet.js" })
+                Assert.Contains(browser, e => e.FullName == browserRoot + file && e.Length > 0);
+            Assert.Contains(browser, e => e.FullName.StartsWith(browserRoot + "_framework/", StringComparison.Ordinal)
+                && e.FullName.EndsWith(".wasm", StringComparison.Ordinal) && e.Length > 0);
+        }
+        else Assert.Empty(browser);
         var runtimeTargets = targets
             .Where(static target => RequiredString(target, "role") == "runtime")
             .ToArray();

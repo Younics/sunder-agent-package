@@ -105,6 +105,16 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
         IReadOnlyList<AgentWorkspacePathRecord> paths,
         IReadOnlyList<AgentWorkspaceDocumentRecord> documents,
         string? executionTargetId)
+        => SaveWorkspaceAggregate(workspaceId, displayName, description, paths, documents, executionTargetId, false);
+
+    internal void SaveWorkspaceAggregate(
+        string workspaceId,
+        string displayName,
+        string? description,
+        IReadOnlyList<AgentWorkspacePathRecord> paths,
+        IReadOnlyList<AgentWorkspaceDocumentRecord> documents,
+        string? executionTargetId,
+        bool fromApp)
     {
         lock (GetExecutionContextSyncRoot(workspaceId))
         {
@@ -143,8 +153,8 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
                     };
             _store.SaveWorkspaceAggregate(
                 workspace,
-                NormalizePathRecords(workspaceId, paths),
-                NormalizeDocumentRecords(workspaceId, documents),
+                NormalizePathRecords(workspaceId, paths, fromApp),
+                NormalizeDocumentRecords(workspaceId, documents, fromApp),
                 binding);
         }
         NotifyWorkspacesChanged();
@@ -329,7 +339,7 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
 
     private static IReadOnlyList<AgentWorkspacePathRecord> NormalizePathRecords(
         string workspaceId,
-        IReadOnlyList<AgentWorkspacePathRecord> paths)
+        IReadOnlyList<AgentWorkspacePathRecord> paths, bool fromApp = false)
     {
         var comparer = GetPathStringComparer();
         var now = DateTimeOffset.UtcNow;
@@ -338,10 +348,13 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
         {
             if (string.IsNullOrWhiteSpace(path.HostPath))
             {
+                if (fromApp) throw new AgentWorkspaceOperationException("Enter a folder on the Host.");
                 continue;
             }
 
-            var hostPath = GetFullWorkspacePath(path.HostPath, "path");
+            var hostPath = GetFullWorkspacePath(path.HostPath, "path", fromApp);
+            if (fromApp && !Directory.Exists(hostPath))
+                throw new AgentWorkspaceOperationException("The workspace folder is unavailable on the Host.");
             if (normalized.Any(item => comparer.Equals(item.HostPath, hostPath)))
             {
                 continue;
@@ -378,7 +391,7 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
 
     private static IReadOnlyList<AgentWorkspaceDocumentRecord> NormalizeDocumentRecords(
         string workspaceId,
-        IReadOnlyList<AgentWorkspaceDocumentRecord> documents)
+        IReadOnlyList<AgentWorkspaceDocumentRecord> documents, bool fromApp = false)
     {
         var comparer = GetPathStringComparer();
         var now = DateTimeOffset.UtcNow;
@@ -387,10 +400,13 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
         {
             if (string.IsNullOrWhiteSpace(document.FilePath))
             {
+                if (fromApp) throw new AgentWorkspaceOperationException("Enter a document on the Host.");
                 continue;
             }
 
-            var filePath = GetFullWorkspacePath(document.FilePath, "document path");
+            var filePath = GetFullWorkspacePath(document.FilePath, "document path", fromApp);
+            if (fromApp && !File.Exists(filePath))
+                throw new AgentWorkspaceOperationException("The workspace document is unavailable on the Host.");
             if (normalized.Any(item => comparer.Equals(item.FilePath, filePath)))
             {
                 continue;
@@ -410,7 +426,7 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
         return normalized;
     }
 
-    private static string ExpandPath(string path)
+    private static string ExpandPath(string path, bool fromApp)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -424,14 +440,18 @@ public sealed class AgentWorkspaceService : IAgentWorkspaceGateway
 
         return path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..])
-            : Environment.ExpandEnvironmentVariables(path);
+            : fromApp ? path : Environment.ExpandEnvironmentVariables(path);
     }
 
-    private static string GetFullWorkspacePath(string path, string description)
+    private static string GetFullWorkspacePath(string path, string description, bool fromApp)
     {
         try
         {
-            return Path.GetFullPath(ExpandPath(path.Trim()));
+            var expanded = ExpandPath(path.Trim(), fromApp);
+            if (fromApp && (!Path.IsPathFullyQualified(expanded)
+                || (OperatingSystem.IsWindows() && Path.GetPathRoot(expanded)?.Length != 3)))
+                throw new AgentWorkspaceOperationException($"Enter an absolute local {description} on the Host or use ~/.");
+            return Path.GetFullPath(expanded);
         }
         catch (ArgumentException exception)
         {

@@ -4,6 +4,8 @@ namespace Sunder.Package.Agent.Runtime;
 
 internal sealed partial class AgentAppRuntimeGateway
 {
+    private AgentChatSelection? _activeSelection;
+
     public async Task<AgentChatSnapshotProjection> LoadChatSnapshotAsync(
         AgentChatSnapshotRequest request,
         CancellationToken cancellationToken = default)
@@ -81,7 +83,11 @@ internal sealed partial class AgentAppRuntimeGateway
                     snapshot.RuntimeInstanceId);
                 AdoptRuntimeInstance(snapshot.RuntimeInstanceId);
                 authoritativeCachesInvalidated = ApplyChatSnapshotCache(snapshot, runtimeChanged);
-                _activeChatSnapshotRequest = _pendingChatSnapshotRequest;
+                // Preferred IDs are one-shot navigation hints. After a gap or
+                // another client's selection, resolve the current owner state.
+                _activeChatSnapshotRequest = snapshot.Preferences is not null && _pendingChatSnapshotRequest is { } request
+                    ? new(request.InitialTranscriptLimit, CompactTranscript: request.CompactTranscript)
+                    : _pendingChatSnapshotRequest;
             }
             _pendingChatSnapshotRequest = null;
             _pendingChatSnapshot = null;
@@ -104,6 +110,9 @@ internal sealed partial class AgentAppRuntimeGateway
     {
         lock (_cacheLock)
         {
+            _activeSelection = new(snapshot.SelectedProfile?.ProfileId, snapshot.SelectedWorkspace?.WorkspaceId,
+                snapshot.SelectedSession?.Session.SessionId);
+            if (snapshot.Preferences is { } preferences) _selectionState?.Observe(preferences);
             var authoritativeCachesInvalidated = runtimeChanged || snapshot.Revision > _revision;
             if (authoritativeCachesInvalidated)
             {

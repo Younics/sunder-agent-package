@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Shared.Importing;
@@ -74,7 +75,21 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
 
     public string DetailDescription => HasSelectedSkill
         ? "Installed skill metadata is read-only."
-        : "Import a skill from a GitHub link or a local folder.";
+        : ImportPrompt;
+
+#if SUNDER_BROWSER
+    private const string ImportPrompt = "Import a skill from GitHub or choose a file on this device.";
+    public string CommonFoldersLabel => "Import Host Folders";
+    public string LocalSourceLabel => "This device";
+    public string LocalSourceHelp => "Send SKILL.md (up to 1 MiB) or a ZIP with skill folders (up to 8 MiB) to the Host for review.";
+    public string LocalActionLabel => "Choose File";
+#else
+    private const string ImportPrompt = "Import a skill from GitHub or select a local skill folder.";
+    public string CommonFoldersLabel => "Import Common Folders";
+    public string LocalSourceLabel => "Local folder";
+    public string LocalSourceHelp => "Choose a folder containing SKILL.md.";
+    public string LocalActionLabel => "Import Local Folder";
+#endif
 
     public bool HasStatus => !string.IsNullOrWhiteSpace(StatusText);
 
@@ -209,6 +224,11 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
     partial void OnIsBusyChanged(bool value)
         => DeleteSelectedSkillCommand.NotifyCanExecuteChanged();
 
+    partial void OnIsGitHubSourceChanged(bool value)
+    {
+        if (!_disposed) BeginUserIntent();
+    }
+
     [RelayCommand]
     private async Task ImportGitHubAsync()
     {
@@ -218,15 +238,35 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
             return;
         }
 
-        await ScanAsync(token => _gateway.PreviewGitHubAsync(GithubUrl.Trim(), token));
+        await ScanAsync(async token => await _gateway.PreviewGitHubAsync(GithubUrl.Trim(), token));
     }
 
     public Task ImportLocalFolderAsync(string folderPath)
-        => ScanAsync(token => _gateway.PreviewLocalAsync(folderPath, token));
+        => ScanAsync(async token => await _gateway.PreviewLocalAsync(folderPath, token));
+
+    internal Task ImportFileAsync(Func<Task<IReadOnlyList<IStorageFile>>> pick, CancellationToken lifetime)
+        => ScanAsync(async token =>
+        {
+            token.ThrowIfCancellationRequested();
+            var files = await pick();
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (files.Count == 0) return null;
+                if (files.Count != 1) throw new InvalidDataException("Select one skill file.");
+                await using var stream = await files[0].OpenReadAsync();
+                token.ThrowIfCancellationRequested();
+                return await _gateway.PreviewFileAsync(files[0].Name, stream, token);
+            }
+            finally
+            {
+                foreach (var file in files) file.Dispose();
+            }
+        }, lifetime: lifetime);
 
     [RelayCommand]
     private Task ImportCommonSkillFoldersAsync()
-        => ScanAsync(token => _gateway.PreviewCommonAsync(token), stayOnOverview: true);
+        => ScanAsync(async token => await _gateway.PreviewCommonAsync(token), stayOnOverview: true);
 
     [RelayCommand(CanExecute = nameof(CanDeleteSelectedSkill))]
     private async Task DeleteSelectedSkillAsync()
@@ -310,7 +350,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
     {
         BeginUserIntent();
         _listDetail.ShowNewDetail();
-        SetStatus("Import a skill from GitHub or select a local skill folder.", SkillStatusKind.Warning);
+        SetStatus(ImportPrompt, SkillStatusKind.Warning);
     }
 
     [RelayCommand]
@@ -331,12 +371,13 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         ShowExistingFromUserIntent(skill);
     }
 
-    private async Task ScanAsync(Func<CancellationToken, Task<ImportPreview>> scan, bool stayOnOverview = false)
+    private async Task ScanAsync(Func<CancellationToken, Task<ImportPreview?>> scan, bool stayOnOverview = false,
+        CancellationToken lifetime = default)
     {
         if (_disposed) return;
         BeginUserIntent();
         var intent = stayOnOverview ? _listDetail.ShowList() : _listDetail.ShowNewDetail();
-        var request = _requests.Begin(MutationChannel);
+        var request = _requests.Begin(MutationChannel, lifetime);
         IsBusy = true;
         if (stayOnOverview) SetStatus("Scanning common skill folders…", SkillStatusKind.None);
         else ClearStatus();
@@ -344,6 +385,7 @@ public sealed partial class SkillSettingsViewModel : ObservableObject,
         try
         {
             preview = await scan(request.CancellationToken);
+            if (preview is null) return;
             await PublishOnUiThreadAsync(() =>
             {
                 if (_disposed || !_requests.IsCurrent(request) || intent != IntentRevision) return;
@@ -673,17 +715,18 @@ public sealed class InstalledSkillItemViewModel : ObservableObject
         Description = skill.Description ?? string.Empty;
         Version = skill.Version ?? string.Empty;
         Author = skill.Author ?? string.Empty;
-        Source = skill.SourceKind == "github" && !string.IsNullOrWhiteSpace(skill.SourceUri)
-            ? skill.SourceUri
-            : skill.SourceKind;
+        Source = skill.SourceKind switch
+        {
+            "github" => string.IsNullOrWhiteSpace(skill.SourceUri) ? "GitHub" : skill.SourceUri,
+            "local" => "Local import",
+            _ => skill.SourceKind,
+        };
         ResolvedCommitSha = skill.ResolvedCommitSha ?? string.Empty;
         RootPath = rootPath;
         MetadataText = skill.Metadata.Count == 0
             ? "No additional metadata."
             : string.Join(Environment.NewLine, skill.Metadata.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).Select(pair => $"{pair.Key}: {pair.Value}"));
-        WarningsText = skill.Warnings.Count == 0
-            ? "No warnings."
-            : string.Join(Environment.NewLine, skill.Warnings);
+        WarningsText = string.Join(Environment.NewLine, skill.Warnings);
     }
 
     public string SkillId { get; }

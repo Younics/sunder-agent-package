@@ -1,8 +1,9 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
+    <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,6 +14,28 @@
   </ItemGroup>
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />
+
+  <!-- Required by the generated JavaScript interop for Browser animation frames. -->
+  <PropertyGroup Condition="'$(SunderPackageCompilationRole)' == 'app'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Sunder.Package.Agent.Shared\PackageViews\ViewPolling.cs" Link="PackageViews\ViewPolling.cs" />
+    <SunderBrowserRpcMethod Include="younics.sunder.package.maker.runtime:builder-runtime:paired-projects" />
+    <SunderBrowserRpcMethod Include="younics.sunder.package.maker.runtime:builder-runtime:request-build" />
+  </ItemGroup>
+
+  <!-- File pickers, the admission journal and the development bridge belong to local Desktop. -->
+  <ItemGroup Condition="'$(SunderBrowserApp)' == 'true'">
+    <Compile Remove="..\Sunder.Package.Agent.Shared\Presentation\PresentationOperationObserver.cs" />
+    <Compile Remove="App\**\*.cs;BuilderDevelopmentSession.cs;BuilderJobExecution.cs;BuilderJobJournal*.cs;BuilderOperationQueue.cs;BuilderPackageOperations*.cs;BuilderPathService.cs;BuilderProjectApplicationService.cs;BuilderProjectPersistence.cs;BuilderProjectStore.cs;BuilderProjectViewModel*.cs;BuilderReloadProgress.cs;BuilderSettingsViewModel.cs;BuilderUiDispatcher.cs;BuilderViewModel*.cs" />
+    <AvaloniaXaml Remove="App\**\*.axaml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SunderBrowserApp)' != 'true'">
+    <Compile Remove="Paired\**\*.cs" />
+    <AvaloniaXaml Remove="Paired\**\*.axaml" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\Sunder.Package.Agent.Shared\Execution\HostLinkResolution.cs" Link="HostLinkResolution.cs" />

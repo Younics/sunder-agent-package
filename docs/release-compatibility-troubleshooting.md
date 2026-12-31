@@ -14,11 +14,15 @@ source. It owns 20 public contracts and imports the Core Stack contract, each wi
 an independent semantic version; private contracts follow package versions. Cross-package behavior uses generated
 APIs and manifest-declared providers, not implementation assembly references.
 
-Use .NET 11 for development and App and CLI `1.4.0` or later for scoped
-imports. The headless template's project SDK supplies the package defaults:
+Use .NET 11 for development. App and CLI `1.4.0` introduced support for
+scoped imports. Version `1.5.0` added support for packages with Browser
+presentations. For the `2.6.0` family, use App and Host `1.5.1` or later
+for [recovery after a temporary Agent failure](#recover-skills-and-subagents).
+The CLI can stay at `1.5.0`. The headless template's project SDK supplies
+the package defaults:
 
 ```xml
-<Project Sdk="Sunder.Package.Build/1.4.0">
+<Project Sdk="Sunder.Package.Build/1.5.0">
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <Version>1.0.0</Version>
@@ -30,6 +34,8 @@ imports. The headless template's project SDK supplies the package defaults:
 
 Keep the template's optional imports and the SDK version. The SDK sets the
 supported platforms and default Worker dependency before restore.
+Build `1.5.0` selects Worker `1.5.0`. The base SDK, Avalonia and Stacks
+remain at `1.4.0`. A target's `sdkVersion` reports the base SDK version.
 Commit the resolved NuGet lock for reproducible release builds. Build dependency
 selection is separate from runtime compatibility: Registry and receiving App/Host
 profiles admit supported SDK majors, protocols and explicitly required capabilities.
@@ -117,6 +123,7 @@ Native, authenticated publication and atomic visibility requirements remain in
 | Generated API/provider types missing | Inspect the root import lock and generation diagnostics; restore its exact local candidate/catalog or pinned Registry evidence and build the canonical project. |
 | SDK/module types missing | Check the Worker version in the restored graph and any direct SDK references for App or Stacks. |
 | Manifest/build targets missing | Check the `Sunder.Package.Build` project SDK version in the project or `global.json` and restore from the reviewed feed. |
+| Missing WebAssembly workload | For a project with a Browser presentation, install `wasm-tools` under the SDK that builds the project. The [native release guide](native-release-inputs.md#producer-and-native-test-handoff) covers distributed builds. |
 | Mixed package downgrade/conflict | Inspect reviewed dependency ranges and exact imported contract identities; align the Agent runtime family to 2.x while preserving the supported Core SDK range. |
 | Works only in private workspace | Restore from NuGet.org in a clean checkout; remove accidental project/implementation references. |
 
@@ -140,6 +147,32 @@ Check the generated `sunder-package.json`, not a source manifest:
 - No implementation/host assemblies were packaged as private dependencies.
 
 Runtime validates the package graph before worker launch. A dependency-range or SDK-baseline error cannot be fixed inside worker code.
+
+### Recover Skills and Subagents
+
+If Skills or Subagents shows **Failed** with `rpc.required-provider-unsatisfied`,
+check **Packages** on the computer running the Host. Both extensions need
+services from **AI Agent**. Check that Agent is enabled and running, and
+that the extensions have permission to use those services.
+
+Host `1.5.1` retries affected extensions when a compatible Agent service
+returns after a Worker failure. On an older Host, Agent can recover while
+its extensions stay **Failed**. To restart them without reinstalling:
+
+1. Finish active runs. Restarting the Runtime interrupts work on every connected device.
+2. In Sunder Desktop on the Host, choose **Devices → This device → Restart Runtime**.
+   In the older layout, choose **Sunder Server → Restart Runtime**.
+3. Check Agent, Skills and Subagents in **Packages**. If the error returns,
+   check the first Agent failure and the [required service registrations](#rpc-provider-is-missing).
+
+### A View Is Missing On A Paired Device
+
+Check the selected Host and the installed package version. A package with a
+companion view needs a manifest V2 `app/browser-wasm` target in addition to
+its native App. Files and Web supply tools without views. If the view opens
+but a field is missing, check the package's Browser access declaration and
+the device's [settings permissions](https://github.com/Younics/sunder-core/blob/main/docs/COMPANION-RELAY.md#share-individual-settings).
+Permission to install packages does not grant access to individual settings.
 
 ### RPC Provider Is Missing
 

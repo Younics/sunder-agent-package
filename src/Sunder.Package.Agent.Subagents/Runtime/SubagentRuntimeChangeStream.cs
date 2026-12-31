@@ -9,7 +9,9 @@ namespace Sunder.Package.Agent.Subagents.Runtime;
 
 internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposable
 {
-    private const int ReplayCapacity = 256;
+    // Replay is sent in one burst. Leave space in the 32-item Worker
+    // stream queue for Connected and changes during the handoff.
+    private const int ReplayCapacity = 16;
     private const int SubscriberCapacity = 64;
     private readonly SubagentService _service;
     private readonly SubagentEditorCapabilityCatalog _capabilities;
@@ -56,14 +58,18 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
         SubagentChanged[] replay;
         SubagentChanged? reset = null;
         long subscribedRevision;
-        var id = Interlocked.Increment(ref _subscriberId);
+        long id;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            id = ++_subscriberId;
             var revision = Revision;
             subscribedRevision = revision;
             var oldest = _replay.Count == 0 ? revision + 1 : _replay.Peek().Revision;
-            if (afterRevision > revision || afterRevision < oldest - 1) { replay = []; reset = CreateResnapshot(revision); }
+            // Register the live reader under the same lock as the revision in
+            // Connected. The first snapshot covers everything up to this point.
+            if (afterRevision == SubagentChanged.StartAtCurrentRevision) replay = [];
+            else if (afterRevision > revision || afterRevision < oldest - 1) { replay = []; reset = CreateResnapshot(revision); }
             else replay = _replay.Where(change => change.Revision > afterRevision).ToArray();
             _subscribers[id] = subscriber;
         }
@@ -148,6 +154,11 @@ internal sealed class SubagentRuntimeChangeStream : IDisposable, IAsyncDisposabl
         lock (_gate)
         {
             if (_disposed) return;
+            // Before the first subscription, one invalidation covers all provider
+            // registrations. Once a reader has a cursor, retain every subsequent
+            // change even while disconnected. Never collapse data or reset events.
+            if (_subscriberId == 0 && change.Kind == SubagentChangeKind.Catalog
+                && _replay.Any(item => item.Kind == SubagentChangeKind.Catalog)) return;
             change = SubsessionAroundTurnPayload.FitChange(change with { Revision = Interlocked.Increment(ref _revision), RuntimeInstanceId = _instanceId });
             _replay.Enqueue(change);
             while (_replay.Count > ReplayCapacity) _replay.Dequeue();

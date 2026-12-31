@@ -3,6 +3,7 @@ extern alias AgentApp;
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Microsoft.Extensions.AI;
 using Sunder.Package.Agent.Contracts.Contracts;
 using Sunder.Package.Agent.Contracts.Models;
@@ -15,6 +16,7 @@ using Sunder.Sdk.Rpc;
 using Xunit;
 using AgentChatSelectionStateService = AgentApp::Sunder.Package.Agent.Services.AgentChatSelectionStateService;
 using AgentToolPresentationService = AgentApp::Sunder.Package.Agent.Services.AgentToolPresentationService;
+using SelectedUpload = AgentApp::Sunder.Package.Agent.Contracts.Models.AgentAttachmentUploadRequest;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedChatFixture;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedViewComposition;
 using static Sunder.Package.Agent.Presentation.Tests.RenderedViewWaits;
@@ -88,8 +90,10 @@ public sealed class AgentChatCommandFailureTests
         }
     }
 
-    [AvaloniaFact]
-    public async Task AgentChatView_PasteAndDropFailuresAreContainedByNamedOperations()
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgentChatView_PasteAndDropFailuresAreContainedByNamedOperations(bool supportsAttachments)
     {
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
@@ -113,7 +117,7 @@ public sealed class AgentChatCommandFailureTests
                 services.WorkspaceService,
                 services.TargetService),
             null!,
-            ProviderFaultingAttachmentGateway.Instance,
+            new ProviderFaultingAttachmentGateway(supportsAttachments),
             notifications,
             scope.Context);
         var window = new Window { Width = 900, Height = 700, Content = view };
@@ -126,22 +130,109 @@ public sealed class AgentChatCommandFailureTests
             var viewModel = Assert.IsType<AgentChatViewModel>(view.DataContext);
             viewModel.SelectedSession = viewModel.Sessions.Single(item => item.SessionId == session.SessionId);
 
-            view.SubmitPastedAttachmentPaths(["pasted.txt"]);
-            view.SubmitDroppedAttachmentPaths(["dropped.txt"]);
-            await WaitUntilAsync(() => notifications.Requests.Count == 2);
+            Assert.Equal(supportsAttachments, viewModel.SupportsAttachments);
+            var picker = Assert.Single(view.GetVisualDescendants().OfType<Button>(),
+                button => button.Classes.Contains("composer-action") && button.Content is "+");
+            Assert.Equal(supportsAttachments, picker.IsVisible);
+            if (!supportsAttachments)
+            {
+                viewModel.DraftMessage = "Keep this draft";
+                await viewModel.AddAttachmentPathsAsync(["dropped.txt"]);
+                await viewModel.AddAttachmentUploadsAsync([new("pasted.png", "image/png", [1])]);
+                var image = new AgentTranscriptAttachmentViewModel(new(Guid.NewGuid(), "image.png", "image/png",
+                    AgentApp::Sunder.Package.Agent.Contracts.Models.AgentAttachmentKind.Image, 1, new string('a', 64), "", false, false));
+                Assert.True(image.IsPreviewable);
+                await viewModel.OpenTranscriptAttachmentPreviewCommand.ExecuteAsync(image);
+                Assert.False(viewModel.IsAttachmentPreviewVisible);
+                Assert.Empty(notifications.Requests);
+                Assert.Equal("Keep this draft", viewModel.DraftMessage);
+            }
+            else
+            {
+                view.SubmitPastedAttachmentPaths(["pasted.txt"]);
+                view.SubmitDroppedAttachmentPaths(["dropped.txt"]);
+                await WaitUntilAsync(() => notifications.Requests.Count == 2);
 
-            Assert.Contains(
-                notifications.Requests,
-                request => request.Message.Contains("clipboard content", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains(
-                notifications.Requests,
-                request => request.Message.Contains("dropped files", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(
+                    notifications.Requests,
+                    request => request.Message.Contains("clipboard content", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(
+                    notifications.Requests,
+                    request => request.Message.Contains("dropped files", StringComparison.OrdinalIgnoreCase));
+            }
             Assert.Empty(viewModel.PendingAttachments);
         }
         finally
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task SelectedFiles_StopAtCapacityAndIgnoreLateReadsAfterLeavingTheSession()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var services = CreateAgentServices(scope);
+        using var profiles = services.ProfileService;
+        var profile = await profiles.CreateProfileAsync("Files");
+        var workspace = services.WorkspaceService.CreateWorkspace("Files");
+        foreach (var name in new[] { "First", "Second" })
+            services.SessionService.CreateSession(name, profileId: profile.ProfileId, workspaceId: workspace.WorkspaceId);
+        using var view = CreateAgentChatView(scope, services, profiles);
+        var window = new Window { Width = 900, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            using var navigation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext(
+                "younics.ai.agent.chat", new Dictionary<string, string?>()), navigation.Token);
+            await VerifyFileSelectionAsync(Assert.IsType<AgentChatViewModel>(view.DataContext));
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static async Task VerifyFileSelectionAsync(AgentChatViewModel model)
+    {
+        var first = Assert.IsType<AgentSessionListItemViewModel>(model.SelectedSession);
+        var second = model.Sessions.First(s => s.SessionId != first.SessionId);
+        var reads = 0;
+        Task<SelectedUpload> Read(int index, CancellationToken token)
+        {
+            reads++;
+            return Task.FromResult(new SelectedUpload($"{index}.txt", "text/plain", [65]));
+        }
+
+        await model.AddFilesAsync(Enumerable.Range(0, 12), Read, default);
+        Assert.Equal(10, reads);
+        Assert.Equal(10, model.PendingAttachments.Count);
+        model.PendingAttachments.Clear();
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            model.AddFilesAsync([0], (int index, CancellationToken token) =>
+            {
+                stop.Cancel();
+                return Read(index, token);
+            }, stop.Token));
+        Assert.Empty(model.PendingAttachments);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = model.AddFilesAsync(new[] { 1, 2 }, async (index, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return await Read(index, token);
+        }, default);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        model.SelectedSession = second;
+        model.SelectedSession = first;
+        release.SetResult();
+        await pending;
+        Assert.Equal(12, reads);
+        Assert.Empty(model.PendingAttachments);
     }
 
     private sealed class ProviderFaultingRunGateway : IAgentRunGateway, IAgentCorrelatedRunGateway
@@ -193,9 +284,9 @@ public sealed class AgentChatCommandFailureTests
             => Task.FromResult<AgentRunCheckpointRecord?>(null);
     }
 
-    private sealed class ProviderFaultingAttachmentGateway : IAgentAttachmentGateway
+    private sealed class ProviderFaultingAttachmentGateway(bool supported) : IAgentAttachmentGateway
     {
-        public static ProviderFaultingAttachmentGateway Instance { get; } = new();
+        public bool SupportsAttachments => supported;
 
         public Task<AgentAttachmentUploadRequest> LoadUploadRequestFromFileAsync(
             string path,

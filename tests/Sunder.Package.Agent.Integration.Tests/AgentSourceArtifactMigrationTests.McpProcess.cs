@@ -21,7 +21,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         private readonly Dictionary<string, string> _secrets = new();
         private readonly Dictionary<string, byte[]> _requests = new();
         public int SecretReads { get; private set; }
-        internal object Input(ParsedMcpServerConfiguration parsed)
+        internal object Input<T>(T parsed)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(parsed, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             var id = "input_" + Guid.NewGuid().ToString("N");
@@ -76,6 +76,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var storage = new McpProcessStorage();
         var ids = new[] { "modern", "legacy", "remote", "sse" };
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        McpDraftKey draftKey;
         await using (var writer = new PackageWorkerPeer(root, runtimeRoot, workspace, manifest, mcpStorage: storage))
         {
             await writer.Prepare();
@@ -105,16 +106,55 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var stale = await writer.InvokeError("mcp.management", "management", "save", storage.Input(update));
                 Assert.Equal("mcp.management.failed", stale.GetProperty("code").GetString());
             }
+            var draft = new McpDraftEdit("paired", """
+                {"type":"remote","url":"https://example.invalid/mcp","enabled":true,"headers":{"X-Test":"draft-canary"}}
+                """, null);
+            var saved = (await Project(writer, "save-draft", storage.Input(draft))).Document!;
+            Assert.False(saved.Server.IsEnabled);
+            Assert.Equal(["X-Test"], saved.SavedHeaders);
+            draftKey = McpDraftKey.Of(saved.Server);
             await writer.Shutdown();
         }
         await using var restarted = new PackageWorkerPeer(root, runtimeRoot, workspace, manifest, mcpStorage: storage);
         await restarted.Prepare();
         await restarted.Activate();
         var reads = storage.SecretReads;
-        var rows = (await Project(restarted, "catalog", new { })).Servers!;
-        Assert.Equal(ids.Length, rows.Count);
-        Assert.All(rows, row => Assert.Equal(McpConnectionStatusKind.Idle, row.Kind));
+        var paired = (await Project(restarted, "paired-catalog", new { })).Servers!;
+        var restored = Assert.Single(paired, item => item.Server.Name == "paired").Server;
+        Assert.Equal(draftKey, McpDraftKey.Of(restored));
+        Assert.False(restored.IsEnabled);
+        Assert.Equal(McpDraftKey.Source, restored.SourceKind);
+        Assert.Equal(["X-Test"], restored.HeaderNames);
+        Assert.All(paired.Where(item => item.Server != restored), item =>
+        {
+            Assert.Empty(item.Server.CommandParts);
+            Assert.Null(item.Server.EndpointUrl);
+            Assert.Empty(item.Server.HeaderNames);
+            Assert.Empty(item.Server.EnvironmentVariableNames);
+        });
+        var disabled = await restarted.InvokeError("mcp.management", "management", "discover",
+            new { serverId = restored.ServerId, reconnect = false });
+        Assert.Equal("mcp.management.failed", disabled.GetProperty("code").GetString());
         Assert.Equal(reads, storage.SecretReads);
+        var rows = (await Project(restarted, "catalog", new { })).Servers!;
+        Assert.Equal(ids.Length + 1, rows.Count);
+        Assert.All(rows.Where(row => row.Server.ServerId != restored.ServerId),
+            row => Assert.Equal(McpConnectionStatusKind.Idle, row.Kind));
+        Assert.Equal(reads, storage.SecretReads);
+        var local = (await Project(restarted, "document", restored.ServerId)).Document!;
+        Assert.Equal(["X-Test"], local.SavedHeaders);
+        var adopted = (await Project(restarted, "save", storage.Input(McpConfigurationDocument.Parse(
+            restored.ServerId, restored.Name, local.Text, local.Server)))).Document!;
+        Assert.Null(adopted.Server.SourceKind);
+        Assert.False(adopted.Server.IsEnabled);
+        Assert.Equal(["X-Test"], adopted.SavedHeaders);
+        var denied = await restarted.InvokeError("mcp.management", "management", "delete-draft",
+            storage.Input(McpDraftKey.Of(adopted.Server)));
+        Assert.Equal("mcp.management.failed", denied.GetProperty("code").GetString());
+        var managed = Assert.Single((await Project(restarted, "paired-catalog", new { })).Servers!,
+            item => item.Server.ServerId == adopted.Server.ServerId).Server;
+        Assert.Null(managed.EndpointUrl);
+        Assert.Empty(managed.HeaderNames);
         foreach (var id in ids)
         {
             var doc = (await Project(restarted, "document", id)).Document!;

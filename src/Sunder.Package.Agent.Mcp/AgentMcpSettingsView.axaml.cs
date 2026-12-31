@@ -3,11 +3,13 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using AvaloniaEdit.Rendering;
-using AvaloniaEdit.TextMate;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Notifications;
+#if !SUNDER_BROWSER
+using AvaloniaEdit.TextMate;
 using TextMateSharp.Grammars;
+#endif
 
 namespace Sunder.Package.Agent.Mcp;
 
@@ -69,6 +71,8 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
     {
         ConfigEditor.TextArea.TextView.ElementGenerators.Add(_secretMask);
         ConfigEditor.TextArea.TextView.Bind(TextView.LinkTextForegroundBrushProperty, this.GetResourceObservable("Sunder.Brush.Accent"));
+#if !SUNDER_BROWSER
+        // TextMate's native regular expression engine is specific to the Desktop App.
         var registryOptions = new RegistryOptions(ThemeName.DarkPlus);
         var textMateInstallation = ConfigEditor.InstallTextMate(registryOptions);
         var language = registryOptions.GetLanguageByExtension(".json");
@@ -78,6 +82,7 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
         }
 
         textMateInstallation.SetGrammar(registryOptions.GetScopeByLanguageId(language.Id));
+#endif
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -142,36 +147,35 @@ public partial class AgentMcpSettingsView : UserControl, IDisposable
             return;
         }
 
-        _operations.Submit(
-            new PresentationOperation(
-                "mcp.pick-config-file",
-                "The MCP configuration file could not be selected or imported."),
-            async cancellationToken =>
+        var operation = new PresentationOperation(
+            "mcp.pick-config-file",
+            "The MCP configuration file could not be selected or imported.");
+        Task<IReadOnlyList<IStorageFile>> Pick() => topLevel.StorageProvider.OpenFilePickerAsync(
+            new FilePickerOpenOptions
             {
-                var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-                {
-                    Title = "Select MCP Config File",
-                    AllowMultiple = false,
-                    FileTypeFilter =
-                    [
-                        new FilePickerFileType("MCP config files")
-                        {
-                            Patterns = ["*.json", "*.jsonc"],
-                        },
-                    ],
-                });
-                cancellationToken.ThrowIfCancellationRequested();
-                if (_disposed || !ReferenceEquals(DataContext, viewModel))
-                {
-                    return;
-                }
-
-                var file = files.FirstOrDefault();
-                if (file is not null)
-                {
-                    await viewModel.ImportConfigurationFileAsync(file.Path.LocalPath);
-                }
+                Title = "Select MCP Config File",
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("MCP config files") { Patterns = ["*.json", "*.jsonc"] }],
             });
+#if SUNDER_BROWSER
+        _operations.Submit(operation, token => viewModel.ImportPickedFileAsync(Pick, token,
+            () => !_disposed && ReferenceEquals(DataContext, viewModel)));
+#else
+        _operations.Submit(operation, async cancellationToken =>
+        {
+            var files = await Pick();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_disposed && ReferenceEquals(DataContext, viewModel) && files.Count == 1)
+                    await viewModel.ImportConfigurationFileAsync(files[0].Path.LocalPath);
+            }
+            finally
+            {
+                foreach (var file in files) file.Dispose();
+            }
+        });
+#endif
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

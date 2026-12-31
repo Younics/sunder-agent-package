@@ -26,14 +26,18 @@ internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, I
 
     public ValueTask<AgentChatSnapshotProjection> GetChatSnapshotAsync(AgentChatSnapshotRequest request, CancellationToken token)
         => RespondAsync<AgentChatSnapshotRequest, AgentChatSnapshotProjection>(request, token);
+    public ValueTask<AgentChatPreferences> GetChatPreferencesAsync(AgentChatPreferencesRequest request, CancellationToken token)
+        => RespondAsync<AgentChatPreferencesRequest, AgentChatPreferences>(request, token);
+    public ValueTask<AgentChatPreferences> UpdateChatPreferencesAsync(AgentChatPreferencesUpdate request, CancellationToken token)
+        => RespondAsync<AgentChatPreferencesUpdate, AgentChatPreferences>(request, token);
     public ValueTask<AgentDashboardProjection> GetDashboardAsync(AgentDashboardRequest request, CancellationToken token)
         => RespondAsync<AgentDashboardRequest, AgentDashboardProjection>(request, token);
     public ValueTask<AgentTranscriptPage> GetTranscriptPageAsync(AgentTranscriptPageRequest request, CancellationToken token)
         => RespondAsync<AgentTranscriptPageRequest, AgentTranscriptPage>(request, token);
-    public ValueTask<AgentCompactTranscriptPage> GetCompactTranscriptPageAsync(AgentCompactTranscriptRequest request, CancellationToken token)
-        => RespondAsync<AgentCompactTranscriptRequest, AgentCompactTranscriptPage>(request, token);
-    public ValueTask<AgentTranscriptActivityMembersPage> GetActivityMembersAsync(AgentTranscriptActivityMembersRequest request, CancellationToken token)
-        => RespondAsync<AgentTranscriptActivityMembersRequest, AgentTranscriptActivityMembersPage>(request, token);
+    public ValueTask<AgentCompactTranscriptPage> GetCompactTranscriptPageAsync(AgentOwnerCompactTranscriptRequest request, CancellationToken token)
+        => RespondAsync<AgentCompactTranscriptRequest, AgentCompactTranscriptPage>(request.Query, token);
+    public ValueTask<AgentTranscriptActivityMembersPage> GetActivityMembersAsync(AgentOwnerActivityMembersRequest request, CancellationToken token)
+        => RespondAsync<AgentTranscriptActivityMembersRequest, AgentTranscriptActivityMembersPage>(request.Query, token);
     public ValueTask<AgentCatalogProjection> GetCatalogAsync(AgentCatalogRequest request, CancellationToken token)
         => RespondAsync<AgentCatalogRequest, AgentCatalogProjection>(request, token);
     public ValueTask<AgentProfileCommandResult> ExecuteProfileCommandAsync(AgentProfileCommand request, CancellationToken token)
@@ -64,10 +68,10 @@ internal abstract class OwnerServiceStub : AgentServices.IAgentRuntimeService, I
         => RespondAsync<HistorySearchCommand, HistorySearchCommandResult>(request, token);
     public ValueTask<AgentTranscriptAroundTurnPage> GetTranscriptAroundAsync(AgentTranscriptAroundTurnRequest request, CancellationToken token)
         => RespondAsync<AgentTranscriptAroundTurnRequest, AgentTranscriptAroundTurnPage>(request, token);
-    public ValueTask<AgentTranscriptToolDetailResult> GetTranscriptToolDetailAsync(AgentTranscriptToolDetailRequest request, CancellationToken token)
-        => RespondAsync<AgentTranscriptToolDetailRequest, AgentTranscriptToolDetailResult>(request, token);
-    public async ValueTask<AgentToolPresentation?> GetToolPresentationAsync(AgentToolPresentationRequest request, CancellationToken token)
-        => await RespondAsync<AgentToolPresentationRequest, AgentToolPresentation>(request, token);
+    public ValueTask<AgentTranscriptToolDetailResult> GetTranscriptToolDetailAsync(AgentOwnerToolDetailRequest request, CancellationToken token)
+        => RespondAsync<AgentTranscriptToolDetailRequest, AgentTranscriptToolDetailResult>(request.Query, token);
+    public async ValueTask<AgentToolPresentation?> GetToolPresentationAsync(AgentOwnerToolPresentationRequest request, CancellationToken token)
+        => await RespondAsync<AgentToolPresentationRequest, AgentToolPresentation>(request.Query, token);
     public IAsyncEnumerable<AgentRuntimeChange> WatchChangesAsync(AgentChangeSubscription request, CancellationToken token)
         => ObserveAsync<AgentChangeSubscription, AgentRuntimeChange>(request, token);
     public IAsyncEnumerable<HistorySearchStatus> WatchHistoryStatusAsync(HistorySearchStatusSubscription request, CancellationToken token)

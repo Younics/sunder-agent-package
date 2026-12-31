@@ -68,6 +68,39 @@ public sealed class OwnerStreamObserverTests
             return Task.CompletedTask;
         }, new CancellationToken(canceled: true));
         Assert.Equal(0, attempts);
+        Assert.False(observer.TryCompleteInitialObservation());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InitialObservation_EndsBeforeBackoffAndCannotConsumeReconnect(bool cleanEnd)
+    {
+        using var stop = new CancellationTokenSource();
+        var backoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observer = new OwnerStreamObserver(
+            null,
+            (_, token) => backoff.Task.WaitAsync(token),
+            static () => 0.5);
+        var attempts = 0;
+        var consumed = true;
+        var observation = observer.RunAsync((ready, _) =>
+        {
+            if (++attempts == 1)
+                return cleanEnd ? Task.CompletedTask : Task.FromException(new IOException("Offline."));
+            ready();
+            consumed = observer.TryCompleteInitialObservation();
+            stop.Cancel();
+            return Task.CompletedTask;
+        }, stop.Token);
+
+        Assert.Equal(1, attempts);
+        Assert.True(observer.WaitForInitialObservationAsync(stop.Token).IsCompletedSuccessfully);
+        Assert.False(observer.IsAvailable);
+        backoff.SetResult();
+        await observation.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(2, attempts);
+        Assert.False(consumed);
     }
 
     [Theory]

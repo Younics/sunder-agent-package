@@ -166,14 +166,23 @@ def install_plans(directory, provenance, *, package=None):
     # This postcheck asks the Registry for the tested artifacts' requirements.
     # Keep each role/framework profile complete; App features cannot grant Worker support.
     requirements = {}
+    versions = {1}
     for manifest in manifests.values():
+        r.require(manifest["manifestVersion"] in (1, 2), "Unsupported package manifest")
+        versions.add(manifest["manifestVersion"])
         for target in manifest["targets"]:
+            if target["rid"] == "browser-wasm":
+                # A Browser presentation remains in the source inventory. It is
+                # fetched separately and cannot satisfy a native install profile.
+                r.require(manifest["manifestVersion"] == 2 and target["role"] == "app" and target["kind"] == "browser",
+                          "Invalid Browser target in package inventory")
+                continue
             managed_app = target["role"] == "app" and target["kind"] == "avalonia"
             # An empty framework list is a wildcard, including for Worker-only extensions.
             key = (target["role"], target["kind"], target["targetFramework"],
                    target["avaloniaVersion"] if managed_app else "")
             requirements.setdefault(key, set()).update(target["requiredHostCapabilities"])
-    profiles = [dict(role=role, kind=kind, manifestVersions=[1], sdkMajors=[1],
+    profiles = [dict(role=role, kind=kind, manifestVersions=sorted(versions), sdkMajors=[1],
                      hostCapabilities=sorted(capabilities), targetFrameworks=[framework],
                      avaloniaVersion=avalonia or None)
                 for (role, kind, framework, avalonia), capabilities in sorted(requirements.items())]

@@ -110,30 +110,31 @@ public sealed partial class DockerExecutionSettingsViewModel
         => (busyOperation is null || IsBusyOperationCurrent(busyOperation.Value))
            && (hasAuthority is null || hasAuthority());
 
-    private bool TryGetImageSnapshot(
+    private bool ValidateImageSnapshot(
         DockerExecutionOperationResponse response,
-        string operation,
-        out IReadOnlyList<DockerImageDefinition> images,
-        out long catalogRevision)
+        string operation)
     {
         if (response.Images is null
             || response.CatalogRevision is not { } revision
             || revision < 0)
         {
             SetProtocolError($"{operation} response omitted image snapshot fields.");
-            images = [];
-            catalogRevision = default;
             return false;
         }
         if (revision < _catalogRevision)
         {
             SetProtocolError($"{operation} response returned a regressive catalog revision.");
-            images = [];
-            catalogRevision = default;
             return false;
         }
-        images = response.Images;
-        catalogRevision = revision;
+        if (response.Pulls is { } pulls &&
+            (pulls.Count > 32 || pulls.Any(pull => pull is null || pull.Id == Guid.Empty
+                || string.IsNullOrWhiteSpace(pull.ImageReference) || pull.Queued && pull.Cancelling)
+             || pulls.DistinctBy(pull => pull.Id).Count() != pulls.Count
+             || pulls.DistinctBy(pull => pull.ImageReference, StringComparer.OrdinalIgnoreCase).Count() != pulls.Count))
+        {
+            SetProtocolError($"{operation} response returned invalid image pulls.");
+            return false;
+        }
         return true;
     }
 

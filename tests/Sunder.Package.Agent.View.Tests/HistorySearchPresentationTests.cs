@@ -229,6 +229,11 @@ public sealed class HistorySearchPresentationTests
             where TResponse : class
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request is AgentChatPreferencesRequest)
+            {
+                var preferences = new AgentChatPreferences("history-test", 0, new(null, null, null), true);
+                return ValueTask.FromResult((TResponse)(object)preferences);
+            }
             if (request is HistorySearchRequest)
             {
                 return new ValueTask<TResponse>(CreateSearchResponse<TRequest, TResponse>(request));

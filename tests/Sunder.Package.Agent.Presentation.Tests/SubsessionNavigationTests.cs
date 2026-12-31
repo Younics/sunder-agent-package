@@ -24,6 +24,44 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class SubsessionNavigationTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubsessionCatalog_ReadsCheckpointsOnlyForChildrenAndKeepsTheirParentTitles(bool hasChildren)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        using var catalog = new RegressionTestExtensionCatalog();
+        var now = DateTimeOffset.UtcNow;
+        var parent = new AgentSessionRecord(Guid.NewGuid(), "Parent", AgentSessionState.Completed, now, now);
+        var profile = new AgentProfileRecord("reviewer", "Reviewer", null, null, null, null, null, null, now, now);
+        var child = parent with { SessionId = Guid.NewGuid(), ParentSessionId = parent.SessionId, ProfileId = profile.ProfileId };
+        var nested = child with { SessionId = Guid.NewGuid(), ParentSessionId = child.SessionId };
+        var sessions = Enumerable.Range(0, 24).Select(_ => parent with { SessionId = Guid.NewGuid() }).ToList();
+        sessions.Add(parent);
+        if (hasChildren) sessions.AddRange([child, nested]);
+        var runtime = new TestSubsessionRuntimeCatalog(sessions, [profile, profile with { ProfileId = "other" }], []);
+        catalog.AddRuntimeCatalog(new SubsessionRuntimeCatalogServiceProxy(runtime));
+        using var adapter = new CatalogBackedSubsessionRuntimeAdapter(scope.Context, catalog);
+
+        var result = await adapter.ListSessionsAsync(TestContext.Current.CancellationToken);
+
+        if (!hasChildren)
+        {
+            Assert.Empty(runtime.CheckpointReads);
+            Assert.Equal(0, runtime.ProfileReads);
+            Assert.Empty(result.Sessions);
+            Assert.Empty(result.Profiles);
+        }
+        else
+        {
+            Assert.Equal([child.SessionId, nested.SessionId], runtime.CheckpointReads.ToArray());
+            Assert.Equal(1, runtime.ProfileReads);
+            Assert.Equal([parent.SessionId, child.SessionId, nested.SessionId], result.Sessions.Select(s => s.SessionId));
+            Assert.Equal("Parent", result.Sessions[0].Title);
+            Assert.Equal(profile.ProfileId, Assert.Single(result.Profiles).ProfileId);
+        }
+    }
+
     [AvaloniaFact]
     public async Task SubsessionsView_AroundTurnPreparationPublishesAndPlacesParallelToolsExactlyOnce()
     {
@@ -750,7 +788,14 @@ public sealed class SubsessionNavigationTests
 
         public AgentSessionContextCheckpointRecord? GetLatestSessionContextCheckpoint(Guid sessionId) => null;
 
-        public AgentRunCheckpointRecord? GetLatestCheckpoint(Guid sessionId) => null;
+        internal System.Collections.Concurrent.ConcurrentQueue<Guid> CheckpointReads { get; } = new();
+        internal int ProfileReads;
+
+        public AgentRunCheckpointRecord? GetLatestCheckpoint(Guid sessionId)
+        {
+            CheckpointReads.Enqueue(sessionId);
+            return null;
+        }
 
         public IReadOnlyList<AgentTurnRecord> ListRecentTurns(Guid sessionId, int limit)
         {
@@ -795,7 +840,11 @@ public sealed class SubsessionNavigationTests
             return result;
         }
 
-        public IReadOnlyList<AgentProfileRecord> ListProfiles() => profiles;
+        public IReadOnlyList<AgentProfileRecord> ListProfiles()
+        {
+            Interlocked.Increment(ref ProfileReads);
+            return profiles;
+        }
 
         public AgentProfileRecord? GetProfile(string profileId)
             => profiles.FirstOrDefault(profile => string.Equals(

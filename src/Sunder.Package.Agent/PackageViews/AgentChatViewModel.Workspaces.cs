@@ -147,15 +147,17 @@ public sealed partial class AgentChatViewModel
     {
         if (_isInitialized)
         {
-            RunOnUiThread(ApplyWorkspacesChanged);
+            RunOnUiThread(ScheduleChatRefresh);
         }
     }
 
-    private void ApplyWorkspacesChanged()
+    private void ScheduleChatRefresh()
     {
-        ScheduleChatSnapshotRequest(
-            SelectedProfile?.ProfileId,
-            SelectedWorkspace?.WorkspaceId,
-            SelectedSession?.SessionId);
+        // Catalog invalidations aren't user selections. Another device may
+        // already have changed the workspace or conversation.
+        if (_selectionState is { UsesOwner: true })
+            ScheduleChatSnapshotRequest(null, null, null);
+        else
+            ScheduleChatSnapshotRequest(SelectedProfile?.ProfileId, SelectedWorkspace?.WorkspaceId, SelectedSession?.SessionId);
     }
 }

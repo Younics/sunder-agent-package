@@ -36,13 +36,23 @@ public sealed class ProviderSharedUtilitiesTests
     }
 
     [Fact]
-    public void ToolResultRendering_PreservesTextAndJson()
+    public async Task ToolResultRendering_PreservesTextAndJson()
     {
+        const string text = "This session's tool media limit is 64 files.\nDo not retry.";
         using var document = JsonDocument.Parse("{\"ok\":true}");
-
-        Assert.Equal("plain text", ProviderToolResult.RenderText("plain text"));
-        Assert.Equal("{\"ok\":true}", ProviderToolResult.RenderText(document.RootElement));
-        Assert.Equal(string.Empty, ProviderToolResult.RenderText(null));
+        var tool = ChatContent("tool-result");
+        var messages = await ProviderChatValues.MessagesAsync(
+            [new() { Role = "tool", MessageId = "message", AuthorName = null, Contents = [
+                tool with { CallId = "text", Json = new(JsonSerializer.SerializeToElement(text)) },
+                tool with { CallId = "json", Json = new(document.RootElement) },
+                tool with { CallId = "null", Json = new(JsonSerializer.SerializeToElement<object?>(null)) },
+            ] }], CancellationToken.None);
+        var results = Assert.Single(messages).Contents.Cast<FunctionResultContent>().Select(c => c.Result).ToArray();
+        Assert.Equal(text, Assert.IsType<string>(results[0]));
+        Assert.Equal(text, ProviderToolResult.RenderText(results[0]));
+        Assert.Equal("{\"ok\":true}", ProviderToolResult.RenderText(Assert.IsType<JsonElement>(results[1])));
+        Assert.Null(results[2]);
+        Assert.Equal(string.Empty, ProviderToolResult.RenderText(results[2]));
     }
 
     [Fact]

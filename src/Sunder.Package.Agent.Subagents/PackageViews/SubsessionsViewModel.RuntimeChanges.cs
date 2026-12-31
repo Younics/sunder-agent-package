@@ -4,6 +4,8 @@ public sealed partial class SubsessionsViewModel
 {
     private void OnRuntimeResnapshotRequired()
     {
+        // Before the initial catalog request, replay cannot supersede a displayed snapshot.
+        if (!_snapshotStarted) return;
         RunOnUiThread(() =>
         {
             _knownActivities.Clear();

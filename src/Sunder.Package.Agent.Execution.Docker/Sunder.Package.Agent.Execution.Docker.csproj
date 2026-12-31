@@ -1,7 +1,7 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
@@ -15,10 +15,22 @@
     <PackageReference Include="Avalonia" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <Compile Include="@(SunderAgentExecutionSupportSource->Distinct())" LinkBase="Execution" />
+    <Compile Include="..\Sunder.Package.Agent.Shared\Execution\AgentServiceOwnedTask.cs" Link="Runtime\AgentServiceOwnedTask.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <SunderSdkCapability Include="docker-environment.v1" Condition="'$(SunderPackageCompilationRole)' == 'worker'" />
+    <SunderBrowserStackProvider Include="docker.stack" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:add-image" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:cancel-pull" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:delete-image" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:get-portable-settings" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:refresh-image" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:refresh-images" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:save-timeout" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:start-pull" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:test-docker" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.docker.presentation:presentation:watch-images" />
   </ItemGroup>
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />

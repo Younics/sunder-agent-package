@@ -6,25 +6,64 @@ namespace Sunder.Package.Agent.Services.BehaviorLoops;
 
 internal sealed partial class AgentPromptPreparationPipeline
 {
-    private static Guid? FindNewestToolImage(IReadOnlyList<AgentTurnRecord> turns, Guid activeUserTurnId,
-        Guid runId, long runRevision)
+    private const int MaxFileMediaCount = 8;
+    private const int MaxFileMediaMiB = 8;
+    private enum ToolMediaDisposition { Historical, Include, Duplicate, Limit, Unavailable }
+    private readonly record struct ToolMediaSelection(ToolMediaDisposition Disposition, int Number = 0);
+
+    private static Dictionary<Guid, ToolMediaSelection> SelectToolMedia(IReadOnlyList<AgentTurnRecord> turns,
+        Guid activeUserTurnId, Guid runId, long runRevision, AgentProviderRunCapabilities capabilities)
     {
+        var selected = new Dictionary<Guid, ToolMediaSelection>();
         var start = FindTurnIndex(turns, activeUserTurnId);
-        if (start < 0) return null;
-        for (var i = turns.Count - 1; i >= start; i--)
+        if (start < 0) return selected;
+        var files = new Dictionary<string, int>(StringComparer.Ordinal);
+        long remaining = MaxFileMediaMiB * 1024 * 1024;
+        // All calls from a provider response are prepared before any of their
+        // results. Stop at that boundary, even when execution ran in waves.
+        for (var i = turns.Count - 1; i > start; i--)
         {
             var turn = turns[i];
-            if (turn.RunId != runId || turn.RunRevision != runRevision) continue;
-            var image = turn.Items.OrderByDescending(item => item.SequenceNumber).FirstOrDefault(item =>
-                item.Kind == AgentTurnItemKind.ToolResult && (AgentToolService.IsBrowserFrame(item)
-                    || AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson) is not null));
-            if (image is not null) return image.ItemId;
+            if (turn.RunId != runId || turn.RunRevision != runRevision || turn.SessionId != turns[start].SessionId) continue;
+            if (selected.Count > 0 && turn.Kind != AgentTurnKind.ToolResult) break;
+            foreach (var item in turn.Items.OrderByDescending(item => item.SequenceNumber))
+            {
+                if (item is not { Kind: AgentTurnItemKind.ToolResult, IsError: false, CallId.Length: > 0 }
+                    || item.ToolExecutionStatus is not (null or AgentToolExecutionStatus.Completed)) continue;
+                var image = AgentToolService.ReadStoredToolImage(item.StructuredPayloadJson);
+                if (image is null && !AgentToolService.IsBrowserFrame(item)) continue;
+                if (image is null || item is not { ToolId: "read", ToolOwnerPackageId: AgentPromptContextHostPolicy.ScopedInstructionPackageId })
+                {
+                    // Browser frames and package screenshots stay newest-only.
+                    if (selected.Count == 0)
+                    {
+                        selected[item.ItemId] = new(ToolMediaDisposition.Include);
+                        return selected;
+                    }
+                    continue;
+                }
+
+                if (!AgentAttachmentService.OwnsToolImage(turn.SessionId, AgentToolService.ToolImageOwner(runId, item.CallId), runRevision, image))
+                    selected[item.ItemId] = new(ToolMediaDisposition.Unavailable);
+                else if (!SupportsAttachmentInput(capabilities, image.Kind))
+                    selected[item.ItemId] = default;
+                else if (files.TryGetValue(image.Sha256, out var number))
+                    selected[item.ItemId] = new(ToolMediaDisposition.Duplicate, number);
+                else if (files.Count >= MaxFileMediaCount || image.SizeBytes > remaining)
+                    selected[item.ItemId] = new(ToolMediaDisposition.Limit);
+                else
+                {
+                    remaining -= image.SizeBytes;
+                    files.Add(image.Sha256, files.Count + 1);
+                    selected[item.ItemId] = new(ToolMediaDisposition.Include, files.Count);
+                }
+            }
         }
-        return null;
+        return selected;
     }
 
     private async ValueTask<FunctionResultContent> BuildToolResultAsync(AgentTurnRecord turn, AgentTurnItemRecord item,
-        bool newest, AgentProviderRunCapabilities capabilities, CancellationToken token)
+        ToolMediaSelection selection, AgentProviderRunCapabilities capabilities, CancellationToken token)
     {
         var browser = AgentToolService.IsBrowserFrame(item);
         var text = BuildToolResultContent(item, browser) + _sessionContextProjectionService?.DescribeInterruptedDelegation(item);
@@ -32,7 +71,7 @@ internal sealed partial class AgentPromptPreparationPipeline
         if (browser)
         {
             // A recycled frame stays text-only. Never substitute another screenshot.
-            if (!newest) return new(item.CallId!, text);
+            if (selection.Disposition != ToolMediaDisposition.Include) return new(item.CallId!, text);
             token.ThrowIfCancellationRequested();
             if (!capabilities.SupportsImageInput)
                 text += "\n[This model accepts page text only. Use read.]";
@@ -47,8 +86,21 @@ internal sealed partial class AgentPromptPreparationPipeline
             var label = image.Kind == AgentAttachmentKind.Pdf ? "PDF" : "Image";
             try
             {
-                if (newest) part = await BuildToolImageAsync(turn, item, image, capabilities, token).ConfigureAwait(false);
-                if (part is null) text += $"\n[{label} not included: historical or unsupported for this model.]";
+                if (!SupportsAttachmentInput(capabilities, image.Kind))
+                    text += $"\n[{label} not included: this model does not support this file type. Repeating the read will not help.]";
+                else if (selection.Disposition == ToolMediaDisposition.Unavailable)
+                    text += $"\n[{label} unavailable: invalid attachment reference.]";
+                else if (selection.Disposition == ToolMediaDisposition.Duplicate)
+                    text += $"\n[Same bytes as media result {selection.Number} in this batch. See that result for the attachment or omission reason.]";
+                else if (selection.Disposition == ToolMediaDisposition.Limit)
+                    text += $"\n[{label} omitted: batch limit of {MaxFileMediaCount} files or {MaxFileMediaMiB} MiB. Review the included files first, then request only missing files.]";
+                else if (selection.Disposition == ToolMediaDisposition.Historical)
+                    text += $"\n[{label} not included: only the newest media batch in the current run is shown. Use prior observations.]";
+                else
+                {
+                    if (selection.Number != 0) text += $"\n[Media result {selection.Number} in this batch.]";
+                    part = await BuildToolImageAsync(turn, item, image, token).ConfigureAwait(false);
+                }
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -58,13 +110,11 @@ internal sealed partial class AgentPromptPreparationPipeline
         return new(item.CallId!, part is null ? text : (object)new List<AIContent> { new TextContent(text), part });
     }
 
-    private async Task<DataContent?> BuildToolImageAsync(AgentTurnRecord turn, AgentTurnItemRecord item, AgentAttachmentMetadata image,
-        AgentProviderRunCapabilities capabilities, CancellationToken token)
+    private async Task<DataContent> BuildToolImageAsync(AgentTurnRecord turn, AgentTurnItemRecord item, AgentAttachmentMetadata image,
+        CancellationToken token)
     {
-        if (_attachmentStore is null || !SupportsAttachmentInput(capabilities, image.Kind) || turn.RunId is not { } run) return null;
-        var prefix = turn.SessionId.ToString("N") + "/" + AgentToolService.ToolImageOwner(run, item.CallId!).ToString("N") + "/";
-        if (!image.StorageRelativePath.StartsWith(prefix, StringComparison.Ordinal)
-            || image.StorageRelativePath.AsSpan(prefix.Length).IndexOfAny('/', '\\') >= 0)
+        if (_attachmentStore is null || turn.RunId is not { } run
+            || !AgentAttachmentService.OwnsToolImage(turn.SessionId, AgentToolService.ToolImageOwner(run, item.CallId!), turn.RunRevision, image))
             throw new InvalidDataException("Tool attachment belongs to a different session/call.");
         var bytes = await _attachmentStore.ReadToolImageAsync(image, token).ConfigureAwait(false);
         if (bytes.LongLength != image.SizeBytes || Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != image.Sha256)

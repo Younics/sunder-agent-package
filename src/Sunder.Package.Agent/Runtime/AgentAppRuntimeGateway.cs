@@ -37,6 +37,7 @@ internal interface IAgentRuntimeFailureClassifier
 }
 
 internal sealed partial class AgentAppRuntimeGateway :
+    AgentServices.IAgentProfileService,
     IAgentProfileGateway,
     IAgentWorkspaceGateway,
     IAgentSessionGateway,
@@ -77,6 +78,10 @@ internal sealed partial class AgentAppRuntimeGateway :
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _cacheLock = new();
     private readonly object _observationLock = new();
+    private readonly TaskCompletionSource _initialReplay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _replayComplete;
+    private bool _unobservedSnapshot;
+    private volatile bool _dashboardRequested;
     private readonly SemaphoreSlim _resnapshotGate = new(1, 1);
     private readonly ConcurrentDictionary<string, Lazy<Task<AgentCatalogProjection>>> _catalogs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<AgentSessionSnapshot>> _workspaceSessions = new(StringComparer.OrdinalIgnoreCase);
@@ -97,11 +102,15 @@ internal sealed partial class AgentAppRuntimeGateway :
     private int _observationGeneration;
     private int _chatSnapshotLoadGeneration;
 
+    private readonly AgentServices.IAgentProfileService? _workspaceProfiles;
+
     internal AgentAppRuntimeGateway(AgentServices.IAgentRuntimeService owner, IAgentOwnerResources? resources = null,
-        IPackageEventLogger? log = null, AgentChatSelectionStateService? selectionState = null)
+        IPackageEventLogger? log = null, AgentChatSelectionStateService? selectionState = null,
+        AgentServices.IAgentProfileService? workspaceProfiles = null)
     {
         _owner = owner;
         _selectionState = selectionState;
+        _workspaceProfiles = workspaceProfiles;
         _log = log ?? NullPackageLogging.Instance.Events;
         _resources = resources ?? owner as IAgentOwnerResources
             ?? throw new ArgumentException("An owner resource session is required.", nameof(resources));
@@ -138,6 +147,21 @@ internal sealed partial class AgentAppRuntimeGateway :
     public event Action<AgentChatSnapshotProjection>? ChatSnapshotReloaded;
 
     public IReadOnlyList<AgentProfileRecord> ListProfiles() => ReadDashboardSnapshot().Profiles;
+    async Task<IReadOnlyList<AgentProfileRecord>> AgentServices.IAgentProfileService.ListProfilesAsync(CancellationToken cancellationToken)
+        => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles;
+    private AgentServices.IAgentProfileService WorkspaceProfiles
+        => _workspaceProfiles ?? throw new InvalidOperationException("The workspace profile service is unavailable.");
+    Task<WorkspaceProfileList> AgentServices.IAgentProfileService.ListWorkspaceProfilesAsync(string workspaceId, CancellationToken token)
+        => WorkspaceProfiles.ListWorkspaceProfilesAsync(workspaceId, token);
+    Task<AgentProfileRecord> AgentServices.IAgentProfileService.CreateWorkspaceProfileAsync(string workspaceId, CancellationToken token)
+        => WorkspaceProfiles.CreateWorkspaceProfileAsync(workspaceId, token);
+    Task<AgentProfileRecord> AgentServices.IAgentProfileService.ApproveWorkspaceProfileAsync(string profileId, CancellationToken token)
+        => WorkspaceProfiles.ApproveWorkspaceProfileAsync(profileId, token);
+    Task AgentServices.IAgentProfileService.InvalidateWorkspaceSelectionAsync(CancellationToken token)
+        => WorkspaceProfiles.InvalidateWorkspaceSelectionAsync(token);
+    async Task<AgentProfileRecord?> AgentServices.IAgentProfileService.GetProfileAsync(string profileId, CancellationToken cancellationToken)
+        => (await LoadDashboardAsync(cancellationToken).ConfigureAwait(false)).Profiles
+            .FirstOrDefault(profile => string.Equals(profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
     public AgentProfileRecord? GetProfile(string profileId)
         => ReadDashboardSnapshot().Profiles.FirstOrDefault(profile => string.Equals(
             profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
@@ -216,9 +240,13 @@ internal sealed partial class AgentAppRuntimeGateway :
             workspaceId, AgentWorkspaceBindingRoles.ExecutionTargetExtensionPoint, contributionId, displayRole,
             true, 0, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
     }
+    public AgentChatSelectionStateService? Chat => _selectionState;
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        StartObservingChanges();
+        await StartObservationAsync(cancellationToken).ConfigureAwait(false);
+        if (Chat is { UsesOwner: true } chat)
+            await chat.LoadPreferencesAsync(cancellationToken, this).ConfigureAwait(false);
         _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -575,15 +603,19 @@ internal sealed partial class AgentAppRuntimeGateway :
     private static NotSupportedException AsyncOperationRequired(string operation)
         => new($"App Runtime operation '{operation}' must be invoked asynchronously.");
 
+    internal ValueTask<AgentToolPresentation?> GetToolPresentationAsync(
+        AgentToolPresentationRequest query, CancellationToken token)
+        => InvokeAsync(_owner.GetToolPresentationAsync, new AgentOwnerToolPresentationRequest(query), token);
+
     private async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         Func<TRequest, CancellationToken, ValueTask<TResponse>> operation, TRequest request, CancellationToken cancellationToken)
-        where TRequest : class where TResponse : class
+        where TRequest : class where TResponse : class?
     {
         ThrowIfUnavailable();
         try
         {
-            await _resources.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
-            var response = await operation(request, cancellationToken).ConfigureAwait(false);
+            var prepared = await _resources.PrepareAsync(request, cancellationToken).ConfigureAwait(false);
+            var response = await operation(prepared, cancellationToken).ConfigureAwait(false);
             SetUnaryConnectionStateBeforeObservation(AgentRuntimeConnectionState.Connected);
             return response;
         }
@@ -747,11 +779,16 @@ internal sealed partial class AgentAppRuntimeGateway :
             catch { /* Presentation listeners cannot break Runtime transport state. */ }
         }
     }
-    private void SetConnectionStateIfCurrent(int generation, AgentRuntimeConnectionState state)
+    private void SetConnectionStateIfCurrent(int generation, AgentRuntimeConnectionState state, bool replayComplete = false)
     {
         lock (_observationLock)
         {
-            if (IsCurrentObservation(generation)) SetConnectionState(state);
+            if (!IsCurrentObservation(generation)) return;
+            if (replayComplete || state == AgentRuntimeConnectionState.Reconnecting)
+                _replayComplete = replayComplete;
+            SetConnectionState(state);
+            if ((replayComplete || state == AgentRuntimeConnectionState.Reconnecting) && IsCurrentObservation(generation))
+                _initialReplay.TrySetResult();
         }
     }
 }

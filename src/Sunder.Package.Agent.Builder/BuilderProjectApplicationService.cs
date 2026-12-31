@@ -9,6 +9,9 @@ namespace Sunder.Package.Agent.Builder;
 /// <summary>The App's typed boundary to the local Builder worker. Discovery never installs or builds.</summary>
 public interface IBuilderBackend
 {
+    Task<BuilderPairedProjects> PairedProjectsAsync(CancellationToken token) => throw new NotSupportedException();
+    Task ResolveRequestAsync(string backendId, string key, BuilderBuildRequest request, bool approve, CancellationToken token)
+        => throw new NotSupportedException();
     Task<IReadOnlyList<BuilderProjectInspection>> DiscoverAsync(string folder, CancellationToken cancellationToken = default);
     Task<BuilderProjectInspection> InspectAsync(string entryPoint, CancellationToken cancellationToken = default);
     Task<BuilderToolchainStatus> GetToolchainsAsync(BuilderProjectKind kind, bool checkUpdates, CancellationToken cancellationToken = default);
@@ -40,6 +43,10 @@ public sealed class BuilderProjectApplicationService(
 
     public Task<IReadOnlyList<BuilderProjectRecord>> LoadProjectsAsync(CancellationToken cancellationToken = default)
         => projectStore.LoadAsync(cancellationToken);
+
+    internal Task<BuilderPairedProjects> PairedProjectsAsync(CancellationToken token) => backend.PairedProjectsAsync(token);
+    internal Task ResolveRequestAsync(string backendId, string key, BuilderBuildRequest request, bool approve, CancellationToken token)
+        => backend.ResolveRequestAsync(backendId, key, request, approve, token);
 
     public Task<IReadOnlyList<BuilderProjectInspection>> DiscoverAsync(string folder, CancellationToken cancellationToken = default)
         => backend.DiscoverAsync(folder, cancellationToken);

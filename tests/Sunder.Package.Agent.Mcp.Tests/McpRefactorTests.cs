@@ -35,7 +35,7 @@ using Xunit;
 
 namespace Sunder.Package.Agent.Tests;
 
-public sealed class McpRefactorTests
+public sealed partial class McpRefactorTests
 {
     [Fact]
     public async Task OAuthCallbackHandler_RejectsUnknownServerBeforeStartingProviderFlow()
@@ -2212,7 +2212,8 @@ public sealed class McpRefactorTests
         TestPackageContext context,
         McpServerCatalogService catalog,
         McpClientConnectionManager connections,
-        IMcpPresentationDispatcher dispatcher)
+        IMcpPresentationDispatcher dispatcher,
+        bool paired = false)
     {
         var configuration = new McpConfigurationCoordinator(
             new McpEcosystemConfigurationImporter(catalog),
@@ -2223,9 +2224,10 @@ public sealed class McpRefactorTests
             configuration,
             new McpServerConnectionService(catalog, connections, oauthService: null),
             new McpOAuthCoordinator(oauthService: null, connections));
-        var gateway = new McpAppRuntimeGateway(
-            new McpManagementClient(management),
-            NullPackageCallbackClient.Instance);
+        var client = new McpManagementClient(management);
+        var gateway = paired
+            ? new McpAppRuntimeGateway(client, NullLoggerFactory.Instance)
+            : new McpAppRuntimeGateway(client, NullPackageCallbackClient.Instance);
         var queue = new SettingsTaskQueueFixture();
         var jobs = new McpApp::Sunder.Package.Agent.Mcp.McpSettingsJobs(queue);
         return new(new AgentMcpSettingsViewModel(gateway, jobs, dispatcher), gateway, configuration, jobs, queue);
@@ -2479,6 +2481,19 @@ public sealed class McpRefactorTests
 
     private sealed class McpManagementClient(McpManagementService service) : McpAppManagementService
     {
+        public ValueTask<SunderContent> PairedCatalogAsync(CancellationToken cancellationToken = default)
+            => service.PairedCatalogAsync(cancellationToken);
+        public ValueTask<SunderContent> SaveDraftAsync(SunderContent draft, CancellationToken cancellationToken = default)
+            => service.SaveDraftAsync(draft, cancellationToken);
+        public ValueTask<SunderContent> DeleteDraftAsync(SunderContent draft, CancellationToken cancellationToken = default)
+            => service.DeleteDraftAsync(draft, cancellationToken);
+        public ValueTask<SunderContent> PreviewDraftsAsync(SunderContent document, CancellationToken cancellationToken = default)
+            => service.PreviewDraftsAsync(document, cancellationToken);
+        public ValueTask<SunderContent> ApplyDraftsAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
+            => service.ApplyDraftsAsync(id, indexes, cancellationToken);
+        public ValueTask DiscardDraftsAsync(Guid id, CancellationToken cancellationToken = default)
+            => service.DiscardDraftsAsync(id, cancellationToken);
+
         public ValueTask<SunderContent> CatalogAsync(
             CancellationToken cancellationToken = default)
             => service.CatalogAsync(cancellationToken);

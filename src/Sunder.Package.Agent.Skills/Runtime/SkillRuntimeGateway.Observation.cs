@@ -15,6 +15,9 @@ internal sealed partial class SkillAppRuntimeGateway
             {
                 connected = true;
                 markAvailable();
+                // The Worker subscribes before emitting its initial signal.
+                // The first query will already include everything up to it.
+                if (_observer.TryCompleteInitialObservation()) continue;
             }
             SkillsChanged?.Invoke();
         }

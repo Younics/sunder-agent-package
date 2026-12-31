@@ -611,7 +611,7 @@ public sealed partial class FilesToolSource : IToolSourceService, IPermissionSur
         if (!AgentToolArgumentObject.TryParse(request.ArgumentsJson, out var arguments, out error)) return false;
         string[] allowed = request.ToolId.ToLowerInvariant() switch
         {
-            "read" => ["path", "offset", "limit"],
+            "read" => ["path", "offset", "limit", "nearText"],
             "write" => ["path", "content"],
             "edit" => ["path", "oldString", "newString", "replaceAll"],
             "apply_patch" => ["patchText"],

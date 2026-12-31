@@ -33,7 +33,11 @@ Agent derives model tool declarations from the public descriptors and JSON Schem
 Framework-native tool objects stay process-local; the generated service boundary
 transfers business values, not AI framework instances.
 
-Agent re-lists and re-resolves a tool before preparing an invocation. New calls require a ready tool assigned to the profile. Prepared calls retain their exact package owners and advertised descriptor; profile saves, assignment edits and model changes do not revoke an already pending action. Execution still checks the original arguments, descriptor, workspace/binding, target configuration and resource claims, and honors current deny policies. A missing continuation model does not prevent the approved action from executing: its result is recorded first, then the current model is selected for continuation. This prevents stale or replaced tools from executing without making approval depend on a profile revision.
+Agent re-lists and re-resolves a tool before preparing an invocation. New calls require a ready tool assigned to the profile. Prepared calls retain their exact package owners and advertised descriptor.
+
+For a global profile, editing assignments or changing the model leaves an already pending action intact. For a [workspace agent or subagent](workspace-agents.md), execution also requires the file revision that requested the action. If the file changes or disappears, the pending action expires.
+
+Execution checks the original arguments, descriptor, workspace and binding, target configuration and resource claims, and honors current deny policies. A missing continuation model does not prevent the approved action from executing: Agent records its result first, then selects the current model for continuation.
 
 Permission descriptions must be deterministic before authorized preflight. Do not depend on a cached preflight plan to decide whether to return a permission request; preflight may resolve resources only after authorization. A tool result acknowledging UI input is presented as **Input dispatched**. It does not establish that the application effect was applied; verify that separately.
 

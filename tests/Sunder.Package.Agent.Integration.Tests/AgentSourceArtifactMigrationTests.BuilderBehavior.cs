@@ -18,7 +18,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         foreach (var name in new[] { "BuilderProjectKind", "BuilderProjectInspection", "BuilderJobRequest", "BuilderJobSnapshot", "BuilderToolchainStatus" })
             Assert.NotSame(runtime.GetType("Sunder.Package.Agent.Builder." + name, true), presentation.GetType("Sunder.Package.Agent.Builder." + name, true));
         var descriptor = CanonicalPackageRoles.OwnedDescriptor(worker, "younics.sunder.package.maker.runtime");
-        Assert.Equal(new[] { "cancel-job", "complete-development-command", "connect-development-app", "discover", "get-backend-id", "get-job", "get-toolchains", "inspect", "read-development-command", "start-job" },
+        Assert.Equal(new[] { "cancel-job", "complete-development-command", "connect-development-app", "discover", "get-backend-id", "get-job", "get-toolchains", "inspect", "paired-projects", "read-development-command", "request-build", "resolve-request", "start-job" },
             Assert.Single(descriptor.Services).Methods.Select(method => method.MethodId).Order(StringComparer.Ordinal));
         using (var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(CanonicalPackageRoles.Analysis(worker), "authoring-receipt.v1.json"))))
         {

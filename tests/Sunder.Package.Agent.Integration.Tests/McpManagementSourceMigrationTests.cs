@@ -89,6 +89,10 @@ public sealed class McpManagementSourceMigrationTests
         var preview = await gateway.PreviewFileAsync(configPath);
         Assert.Equal(["first", "second"], preview.Items.Select(i => i.Name));
         Assert.DoesNotContain("private-value", System.Text.Json.JsonSerializer.Serialize(preview), StringComparison.Ordinal);
+        await using var paired = new McpAppRuntimeGateway(appClient, package.Context.Logging.LoggerFactory);
+        Assert.True(paired.IsPaired);
+        Assert.False(gateway.IsPaired);
+        await Assert.ThrowsAsync<SunderRpcException>(() => paired.ApplyImportAsync(preview.Id, [1]));
         Assert.Empty(await gateway.ListAsync());
         File.Delete(configPath);
         var result = await gateway.ApplyImportAsync(preview.Id, [1]);
@@ -98,6 +102,32 @@ public sealed class McpManagementSourceMigrationTests
         Assert.Equal("private-value", (await catalog.GetEnvironmentVariablesAsync(installed))["TOKEN"]);
         var replay = await Assert.ThrowsAsync<SunderRpcException>(() => gateway.ApplyImportAsync(preview.Id, [0]));
         Assert.Equal("mcp.management.failed", replay.Error.Code);
+        var nativeRow = Assert.Single(await paired.ListAsync()).Server;
+        Assert.Equal("second", nativeRow.Name);
+        Assert.Empty(nativeRow.CommandParts);
+        Assert.Empty(nativeRow.EnvironmentVariableNames);
+        await Assert.ThrowsAsync<SunderRpcException>(() => paired.DeleteReviewedAsync(nativeRow, default));
+        var upload = """
+            {"servers":{"one":{"command":"ignored"},"two":{"url":"https://example.invalid/mcp","headers":{"X-Test":"only-in-vault"}}}}
+            """u8.ToArray();
+        var discard = await paired.PreviewDraftsAsync(upload, default);
+        Assert.Equal(1, discard.Skipped);
+        Assert.Equal("two", Assert.Single(discard.Items).Name);
+        await paired.DiscardImportAsync(discard.Id);
+        await Assert.ThrowsAsync<SunderRpcException>(() => paired.ApplyImportAsync(discard.Id, [0]));
+        var drafts = await paired.PreviewDraftsAsync(upload, default);
+        Assert.Equal(1, (await paired.ApplyImportAsync(drafts.Id, [0])).ImportedCount);
+        var draft = Assert.Single(await paired.ListAsync(), row => row.Server.Name == "two").Server;
+        Assert.False(draft.IsEnabled);
+        var redacted = await gateway.LoadDocumentAsync(draft.ServerId);
+        Assert.DoesNotContain("only-in-vault", redacted.Text, StringComparison.Ordinal);
+        Assert.Equal(["X-Test"], redacted.SavedHeaders);
+        var edited = await paired.SaveAsync(McpApp::Sunder.Package.Agent.Mcp.McpConfigurationDocument.Parse(
+            draft.ServerId, "renamed", redacted.Text, draft));
+        await Assert.ThrowsAsync<SunderRpcException>(() => paired.DeleteReviewedAsync(draft, default));
+        Assert.Equal("only-in-vault", (await catalog.GetHeadersAsync((await catalog.GetServerAsync(draft.ServerId))!))["X-Test"]);
+        await paired.DeleteReviewedAsync(edited.Server, default);
+        Assert.Equal("second", Assert.Single(await gateway.ListAsync()).Server.Name);
         var retirementObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var retirementSubscription = selected.RetirementToken.Register(() => retirementObserved.TrySetResult());
         await state.RetireAsync(service);

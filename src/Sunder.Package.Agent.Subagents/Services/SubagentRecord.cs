@@ -16,12 +16,11 @@ public sealed record SubagentRecord(
     string? ChatModelSettingsJson = null)
 {
     public string? WorkspaceDigest { get; init; }
-    public string? ReviewText { get; init; }
     internal static bool IsScoped(string? id) => id?.StartsWith("workspace:", StringComparison.OrdinalIgnoreCase) == true;
 
     public bool HasRequiredDescription => !string.IsNullOrWhiteSpace(Description);
 
-    public string DescriptionDisplay => ReviewText is not null ? "Review required" : HasRequiredDescription
+    public string DescriptionDisplay => HasRequiredDescription
         ? Description!.Trim()
         : "Incomplete: description required before this subagent can be used.";
 }

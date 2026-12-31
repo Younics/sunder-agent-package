@@ -6,8 +6,10 @@ extern alias WebWorker;
 using System.Text.Json;
 using AgentApp::Sunder.Package.Agent.PackageViews;
 using FilesWorker::Sunder.Package.Agent.Tools.Files;
+using Microsoft.Extensions.DependencyInjection;
 using ShellWorker::Sunder.Package.Agent.Tools.Shell;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Sdk.Rpc;
 using WebWorker::Sunder.Package.Agent.Tools.Web.Backends;
 using WebWorker::Sunder.Package.Agent.Tools.Web.Services;
 using WebWorker::Sunder.Package.Agent.Tools.Web;
@@ -151,6 +153,24 @@ public sealed class ToolTranscriptPresentationTests
         Assert.Equal("Applied 2 patch operations to 2 files", presentation!.HeaderText);
         Assert.Contains("*** Add File: first.txt", presentation.DetailMarkdown, StringComparison.Ordinal);
         Assert.Equal("Applied patch.", presentation.OutputText);
+    }
+
+    [Fact]
+    public async Task OwnerToolPresentation_RejectsOnlyTheCallerWhoseResponseDoesNotFit()
+    {
+        using var scope = TestScope.Create();
+        using var catalog = new TestExtensionCatalog();
+        catalog.AddProvider(RegressionTestBindings.ToolSources, new FilesToolSource(scope.Context));
+        await using var runtime = RegressionTestRuntime.Create(scope.Context, catalog);
+        var owner = catalog.AddOwnerRuntimeProvider(runtime.GetRequiredService<Runtime.AgentOwnerRuntimeProvider>());
+        var query = new AppModels.AgentToolPresentationRequest("glob", """{"pattern":"*.html","path":"."}""",
+            "Found 1 match.", "index.html", null, null, false, null, null);
+        var error = await Assert.ThrowsAsync<SunderRpcException>(async () =>
+            await owner.GetToolPresentationAsync(new(query, ResponseValueBytes: 64 * 1024 + 32), default));
+        Assert.Equal("agent.owner.operation-failed", error.Error.Code);
+        Assert.Contains("negotiated Runtime value limit", error.Error.Message, StringComparison.Ordinal);
+        var result = await owner.GetToolPresentationAsync(new(query), default);
+        Assert.Equal(query.ResultSummary, result?.HeaderText);
     }
 
     [Fact]

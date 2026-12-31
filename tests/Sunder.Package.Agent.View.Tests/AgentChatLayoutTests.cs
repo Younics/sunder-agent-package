@@ -4,6 +4,7 @@ using AgentApp::Sunder.Package.Agent.PackageViews;
 using AgentApp::Sunder.Package.Agent.Shared.PackageViews;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -34,8 +35,41 @@ namespace Sunder.Package.Agent.Presentation.Tests;
 
 public sealed class AgentChatLayoutTests
 {
+    private static void AssertCompactToolbar(AgentChatView view, Control agent)
+    {
+        var toolbar = Assert.IsType<Grid>(agent.Parent);
+        var controls = toolbar.GetVisualDescendants().OfType<Control>()
+            .Where(item => item.IsEffectivelyVisible &&
+                           (item.Classes.Contains("composer-action") || item.Classes.Contains("composer-select")))
+            .ToArray();
+        Assert.Contains(agent, controls);
+        Assert.DoesNotContain(toolbar.GetVisualDescendants(), item => item is CheckBox);
+        var size = Assert.Single(controls.OfType<ToggleButton>(), button => button.Classes.Contains("composer-action"));
+        var icon = Assert.IsType<Avalonia.Controls.Shapes.Path>(size.Content);
+        Assert.NotNull(icon.Data);
+        if (size.IsChecked == true)
+        {
+            Assert.Equal("Collapse composer", AutomationProperties.GetName(size));
+            Assert.Same(Application.Current!.Resources["Sunder.Brush.Accent"], size.Presenter!.Background);
+            Assert.Same(Application.Current.Resources["Sunder.Brush.Foreground.OnAccent"], icon.Stroke);
+        }
+        var top = toolbar.TranslatePoint(agent.Bounds.TopLeft, view)!.Value.Y;
+        var right = 0d;
+        foreach (var control in controls)
+        {
+            // Check the arranged bounds independently of the button's press animation.
+            var parent = Assert.IsAssignableFrom<Panel>(control.Parent);
+            var position = parent.TranslatePoint(control.Bounds.TopLeft, view)!.Value;
+            Assert.Equal(top, position.Y);
+            Assert.InRange(position.X - right, 4, 9);
+            Assert.InRange(control.Bounds.Width, control == agent ? 76 : 36, view.Bounds.Width);
+            right = position.X + control.Bounds.Width;
+        }
+        Assert.InRange(view.Bounds.Width - right, 0, 9);
+    }
+
     [AvaloniaFact]
-    public async Task ChatAgentPickerGroupsApprovedAgentsAndRestoresFlatListWhenSwitchingWorkspaces()
+    public async Task ChatAgentPickerIncludesCheckoutFilesAndRestoresFlatListWhenSwitchingWorkspaces()
     {
         using var scope = RegressionTestPackageScope.Create();
         var services = CreateAgentServices(scope);
@@ -50,10 +84,10 @@ public sealed class AgentChatLayoutTests
         await new AgentChatSelectionStateService(scope.Context).SaveSelectedWorkspaceIdAsync(workspace);
         var global = await profiles.CreateProfileAsync("Reviewer");
         var local = await profiles.CreateWorkspaceProfileAsync(workspace);
-        profiles.SaveProfile(local.ProfileId, "Reviewer", null, null, null, null, null, null);
+        profiles.SaveProfile(WorkspaceProfileId.ForEdit(local), "Reviewer", null, null, null, null, null, null);
         var developer = await profiles.CreateWorkspaceProfileAsync(workspace);
-        profiles.SaveProfile(developer.ProfileId, "Game developer", null, null, null, null, null, null);
-        await File.WriteAllTextAsync(Path.Combine(root, ".sunder", "agents", "pending.json"), """{"displayName":"Pending"}""");
+        profiles.SaveProfile(WorkspaceProfileId.ForEdit(developer), "Game developer", null, null, null, null, null, null);
+        await File.WriteAllTextAsync(Path.Combine(root, ".sunder", "agents", "scout.json"), """{"displayName":"Scout"}""");
         using var view = CreateAgentChatView(scope, services, profiles);
         var window = new Window { Width = 740, Height = 580, Content = view };
         window.Show();
@@ -78,10 +112,10 @@ public sealed class AgentChatLayoutTests
             Assert.Contains(profiles.ListProfiles(), p => p.ProfileId == initial);
             await Click(Assert.IsType<DropDownButton>(Picker()));
             var rows = Rows();
-            Assert.Equal(6, rows.Length);
+            Assert.Equal(7, rows.Length);
             Assert.Equal("Workspace", Assert.IsType<TextBlock>(rows[0].Header).Text);
-            Assert.Equal("Global", Assert.IsType<TextBlock>(rows[3].Header).Text);
-            Assert.All(new[] { rows[0], rows[3] }, heading =>
+            Assert.Equal("Global", Assert.IsType<TextBlock>(rows[4].Header).Text);
+            Assert.All(new[] { rows[0], rows[4] }, heading =>
                 Assert.False(heading.IsEffectivelyEnabled || heading.Focusable || heading.IsHitTestVisible));
             var flatTemplate = view.GetVisualDescendants().OfType<ComboBox>()
                 .First(c => c.Classes.Contains("composer-agent")).ItemTemplate;
@@ -90,26 +124,33 @@ public sealed class AgentChatLayoutTests
                 Assert.Same(flatTemplate, r.HeaderTemplate);
                 Assert.NotNull(Assert.Single(r.GetVisualDescendants().OfType<Image>()).Source);
             });
-            var reviewer = Assert.Single(rows[1..3], r => AutomationProperties.GetName(r) == "Reviewer, Workspace");
-            Assert.Contains(rows[4..], r => AutomationProperties.GetName(r) == "Reviewer, Global");
+            var reviewer = Assert.Single(rows[1..4], r => AutomationProperties.GetName(r) == "Reviewer, Workspace");
+            Assert.Contains(rows[1..4], r => AutomationProperties.GetName(r) == "Scout, Workspace");
+            Assert.Contains(rows[5..], r => AutomationProperties.GetName(r) == "Reviewer, Global");
             UiCapture.Save(window, "chat-agents");
             await Click(rows[0]);
-            Assert.Equal(6, Rows().Length);
+            Assert.Equal(7, Rows().Length);
             Assert.Equal(initial, model.SelectedProfile?.ProfileId);
             await Click(reviewer);
             Assert.Empty(Rows());
             Assert.Equal(local.ProfileId, model.SelectedProfile?.ProfileId);
             Assert.Equal("Reviewer · Workspace", model.SelectedAgentLabel);
+            window.Width = 320;
+            await Layout();
+            AssertCompactToolbar(view, Picker());
+            UiCapture.Save(window, "chat-workspace-narrow");
             window.Width = 430;
             model.IsComposerExpanded = true;
             await Layout();
+            AssertCompactToolbar(view, Picker());
             await Click(Picker());
             UiCapture.Save(window, "chat-agents-compact");
             await Click(Rows().Single(r => AutomationProperties.GetName(r) == "Reviewer, Global"));
             Assert.Equal(global.ProfileId, model.SelectedProfile?.ProfileId);
             Assert.Equal("Reviewer", model.SelectedAgentLabel);
             await Click(Picker());
-            profiles.SaveProfile(developer.ProfileId, "Level designer", null, null, null, null, null, null);
+            var current = profiles.GetProfile(developer.ProfileId)!;
+            profiles.SaveProfile(WorkspaceProfileId.ForEdit(current), "Level designer", null, null, null, null, null, null);
             await WaitUntilAsync(() => model.Profiles.Any(p => p.DisplayName == "Level designer"));
             await Layout();
             Assert.Empty(Rows());
@@ -212,10 +253,31 @@ public sealed class AgentChatLayoutTests
         Assert.Null(shell.OpenedViewId);
         var link = new Uri("https://example.org/page?q=one%20two#section");
         Assert.True(await model.OpenBrowserLinkAsync(link, default));
-        Assert.Equal("younics.ai.agent.tools.browser", shell.OpenedViewId);
+        Assert.Equal("younics.ai.agent.tools.browser.tabs", shell.OpenedViewId);
         Assert.Equal(new KeyValuePair<string, string?>("openUrl", link.AbsoluteUri), Assert.Single(shell.Parameters!));
         using var unavailable = Chat(null);
         Assert.False(await unavailable.OpenBrowserLinkAsync(link, default));
+
+        var routed = new Uri("https://example.org/transcript");
+        var session = Assert.Single(services.SessionService.ListSessions());
+        services.SessionService.AppendTextTurn(session.SessionId, AgentMessageRole.Assistant, $"[Read more]({routed})");
+        using var view = new AgentChatView(Chat(shell));
+        var window = new Window { Width = 760, Height = 540, Content = view };
+        window.Show();
+        try
+        {
+            await view.OnNavigatedToAsync(new PackageViewNavigationContext("younics.ai.agent.chat", new Dictionary<string, string?>()));
+            await WaitForVisibleMarkdownToSettleAsync(view);
+            var text = Assert.Single(view.GetVisualDescendants().OfType<LiveMarkdown.Avalonia.MarkdownTextBlock>(),
+                block => block.Inlines?.Text == "Read more");
+            var click = new LiveMarkdown.Avalonia.LinkClickedEventArgs(
+                LiveMarkdown.Avalonia.MarkdownTextBlock.LinkClickEvent, text, routed);
+            text.RaiseEvent(click);
+            Assert.True(click.Handled);
+            await WaitUntilAsync(() => shell.Parameters?["openUrl"] == routed.AbsoluteUri);
+            Assert.Single(shell.Parameters!);
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]
@@ -293,9 +355,10 @@ public sealed class AgentChatLayoutTests
             await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
             var toolbar = view.GetVisualDescendants().OfType<Control>().Where(item => item.IsEffectivelyVisible).ToArray();
             var agent = Assert.Single(toolbar.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Agent");
-            var mode = Assert.Single(toolbar.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Message delivery");
+            var attach = Assert.Single(toolbar.OfType<Button>(), item => AutomationProperties.GetName(item) == "Attach files");
             var stop = Assert.Single(toolbar.OfType<Button>(), item => item.Command == model.StopRunCommand);
             var actions = Assert.IsType<StackPanel>(stop.Parent);
+            var mode = Assert.Single(actions.Children.OfType<ComboBox>(), item => AutomationProperties.GetName(item) == "Message delivery");
             var send = Assert.Single(actions.Children.OfType<Button>(), item => item.Command == model.SendMessageCommand);
             var editor = Assert.Single(toolbar.OfType<TextBox>(), item => item.Classes.Contains("composer-input"));
             Assert.DoesNotContain(toolbar.OfType<Button>(), item => item.Content is "Clear" or "Steer" or "Queue" or "Replace");
@@ -305,13 +368,18 @@ public sealed class AgentChatLayoutTests
                 await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
                 Assert.Same(expected, Assert.Single(actions.Children.OfType<Button>(), b => b.IsEffectivelyVisible));
                 var agentPosition = agent.TranslatePoint(default, view)!.Value;
-                var modePosition = mode.TranslatePoint(default, view)!.Value;
                 var buttonPosition = expected.TranslatePoint(default, view)!.Value;
-                Assert.True(mode.IsEffectivelyVisible && agent.Bounds.Width > 0 && agentPosition.X >= 0);
-                Assert.Equal(agentPosition.Y, modePosition.Y);
-                Assert.InRange(modePosition.X - agentPosition.X - agent.Bounds.Width, 0, 9);
-                Assert.InRange(buttonPosition.X - modePosition.X - mode.Bounds.Width, 0, 9);
+                Assert.True(agent.Bounds.Width > 0 && agentPosition.X >= 0);
+                Assert.Equal(expected == send && model.IsSelectedSessionRunActive, mode.IsEffectivelyVisible);
+                if (mode.IsEffectivelyVisible)
+                {
+                    var modePosition = mode.TranslatePoint(default, view)!.Value;
+                    Assert.Equal(agentPosition.Y, modePosition.Y);
+                    Assert.InRange(modePosition.X - agentPosition.X - agent.Bounds.Width, 0, 9);
+                    Assert.InRange(buttonPosition.X - modePosition.X - mode.Bounds.Width, 0, 9);
+                }
                 Assert.InRange(view.Bounds.Width - buttonPosition.X - expected.Bounds.Width, 0, 10);
+                if (window.Width <= 390) AssertCompactToolbar(view, agent);
             }
             await CheckActionAsync(stop);
             var stopPosition = stop.TranslatePoint(default, view);
@@ -405,20 +473,63 @@ public sealed class AgentChatLayoutTests
             await model.SendMessageCommand.ExecuteAsync(null);
             Assert.Equal(AgentRunCommandKind.Queue, gateway.Commands[3].Kind);
             Assert.Equal(4, gateway.Commands[3].ExpectedRunRevision);
+            gateway.InputStatus = null;
+            services.SessionService.SaveCheckpoint(session.SessionId, 5, AgentRunStatus.Running, "Running queued turn");
+            await WaitUntilAsync(() => model.IsSelectedSessionRunActive);
             window.Width = 320;
             await CheckActionAsync(stop);
+            Assert.False(attach.IsEffectivelyVisible);
             UiCapture.Save(window, expanded ? "composer-narrow-expanded" : "composer-narrow-collapsed");
             editor.Text = "Next message";
             await CheckActionAsync(send);
+            Assert.True(agent.Bounds.Width >= 110);
             UiCapture.Save(window, expanded ? "composer-narrow-expanded-send" : "composer-narrow-collapsed-send");
+            window.Width = 390;
+            mode.SelectedItem = mode.Items.Cast<AgentMessageMode>().Single(option => option.Name == "Replace");
+            await CheckActionAsync(send);
+            UiCapture.Save(window, expanded ? "composer-phone-expanded-send" : "composer-phone-collapsed-send");
             editor.Text = "";
             await CheckActionAsync(stop);
-            gateway.InputStatus = null;
             services.SessionService.SaveCheckpoint(session.SessionId, 5, AgentRunStatus.Completed, "Idle");
-            await WaitUntilAsync(() => !mode.IsEffectivelyVisible);
+            await WaitUntilAsync(() => send.IsEffectivelyVisible && !stop.IsEffectivelyVisible);
+            Assert.False(mode.IsEffectivelyVisible);
+            editor.Text = "New turn";
+            Assert.False(mode.IsVisible);
             Assert.Empty(model.TranscriptItems.OfType<AgentPendingMessageRowViewModel>());
             Assert.False(stop.IsEffectivelyVisible);
             Assert.True(send.IsEffectivelyVisible);
+            await CheckActionAsync(send);
+            Assert.True(attach.IsEffectivelyVisible && attach.IsEffectivelyEnabled);
+            UiCapture.Save(window, expanded ? "composer-phone-expanded" : "composer-phone-collapsed");
+
+            double Gap(Control above, Control below) =>
+                below.TranslatePoint(default, view)!.Value.Y - above.TranslatePoint(default, view)!.Value.Y - above.Bounds.Height;
+            Assert.InRange(Gap(editor, agent), 7, 9);
+            await model.AddAttachmentUploadsAsync([new("notes.txt", "text/plain", [65])]);
+            await CheckActionAsync(send);
+            var tray = Assert.Single(view.GetVisualDescendants().OfType<Border>(),
+                item => item.IsEffectivelyVisible && item.Classes.Contains("attachment-tray"));
+            Assert.InRange(Gap(editor, tray), 7, 9);
+            Assert.InRange(Gap(tray, agent), 7, 9);
+            UiCapture.Save(window, expanded ? "composer-attachment-expanded" : "composer-attachment-collapsed");
+            model.RemovePendingAttachmentCommand.Execute(Assert.Single(model.PendingAttachments));
+            await CheckActionAsync(send);
+            Assert.InRange(Gap(editor, agent), 7, 9);
+
+            if (!expanded)
+            {
+                var height = editor.Bounds.Height;
+                Assert.InRange(height, 40, 52);
+                editor.Text = "First line\nSecond line\nThird line\nFourth line";
+                await CheckActionAsync(send);
+                Assert.True(editor.Bounds.Height > height);
+            }
+            window.Width = 320;
+            model.PendingRollbackTurnId = Guid.NewGuid();
+            await Dispatcher.UIThread.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+            AssertCompactToolbar(view, agent);
+            Assert.True(Assert.Single(actions.Children.OfType<Button>(), b => b.Command == model.CancelRollbackCommand).IsEffectivelyVisible);
+            UiCapture.Save(window, expanded ? "composer-rollback-expanded" : "composer-rollback-collapsed");
         }
         finally { window.Close(); }
     }

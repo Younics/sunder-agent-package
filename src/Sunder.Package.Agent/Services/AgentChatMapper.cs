@@ -280,7 +280,7 @@ internal static class AgentChatMapper
             "tool-result" when content.Content is { } image && resolveContent is not null => new FunctionResultContent(content.CallId ?? string.Empty,
                 new List<AIContent> { new TextContent(content.Json.TryGetValue(out var caption) && caption.ValueKind == JsonValueKind.String ? caption.GetString()! : "Untrusted tool image"),
                     new DataContent(resolveContent(image), image.MediaType) { Name = image.FileName } }),
-            "tool-result" => new FunctionResultContent(content.CallId ?? string.Empty, DeserializeObject(content.Json)),
+            "tool-result" => new FunctionResultContent(content.CallId ?? string.Empty, DeserializeToolResult(content.Json)),
             "usage" => new UsageContent(new UsageDetails
             {
                 InputTokenCount = content.Usage?.InputTokens,
@@ -304,9 +304,9 @@ internal static class AgentChatMapper
             : value.Deserialize<Dictionary<string, object?>>()
               ?? new Dictionary<string, object?>(StringComparer.Ordinal);
 
-    private static object? DeserializeObject(SunderRpcOptional<JsonElement> json)
+    private static object? DeserializeToolResult(SunderRpcOptional<JsonElement> json)
         => json.TryGetValue(out var value) && value.ValueKind != JsonValueKind.Null
-            ? value.Clone()
+            ? value.ValueKind == JsonValueKind.String ? value.GetString() : value.Clone()
             : null;
 
     private static string? DeserializeText(SunderRpcOptional<JsonElement> json)

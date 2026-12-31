@@ -277,12 +277,14 @@ public sealed class SemanticModelRuntimeResolver : IDisposable, IAsyncDisposable
                             long expected = 1;
                             await foreach (var change in provider.Service.WatchAsync(invocation.Token).ConfigureAwait(false))
                             {
+                                invocation.Token.ThrowIfCancellationRequested();
                                 var sequence = change switch
                                 {
                                     AgentRuntimeCatalogResetEvent value => value.Sequence,
                                     AgentSessionCatalogEvent value => value.Sequence,
                                     AgentTurnCatalogEvent value => value.Sequence,
                                     AgentProfileCatalogEvent value => value.Sequence,
+                                    AgentRunActivityCatalogEvent value => value.Sequence,
                                     _ => throw new InvalidDataException("Unknown Runtime catalog event."),
                                 };
                                 if (sequence != expected && change is not AgentRuntimeCatalogResetEvent) reset();

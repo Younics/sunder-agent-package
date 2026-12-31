@@ -59,10 +59,7 @@ internal sealed class DockerPackageStorageValidation(IPackageContext packageCont
         => await StopAsync(cancellationToken).ConfigureAwait(false);
 
     public Task StopAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.CompletedTask;
-    }
+        => _coordinator.Pulls.StopAsync().WaitAsync(cancellationToken);
 
     internal async Task EnsureAsync(CancellationToken cancellationToken = default)
         => await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);

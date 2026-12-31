@@ -39,9 +39,13 @@
         <Border Classes="card-surface">
           <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
             <p:ResponsiveGrid ColumnDefinitions="*,Auto"
-                  ColumnSpacing="{DynamicResource Sunder.Spacing.Medium}" RowSpacing="{DynamicResource Sunder.Spacing.Small}">
+                  ColumnSpacing="{DynamicResource Sunder.Spacing.Small}" RowSpacing="{DynamicResource Sunder.Spacing.Small}">
+              <p:ResponsiveGrid.Resources>
+                <x:Double x:Key="Sunder.Agent.RowMinimumWidth">236</x:Double>
+              </p:ResponsiveGrid.Resources>
               <p:SectionHeader Title="Connection" HelpText="Use the base URL of your LM Studio OpenAI-compatible server, including /v1. An API key is optional unless required by that server." />
               <Border Grid.Column="1"
+                      HorizontalAlignment="Right"
                       Classes="settings-status-pill"
                       Classes.success="{Binding IsConnectionConfigured}"
                       Classes.warning="{Binding IsConnectionStatusWarning}"
@@ -58,14 +62,15 @@
             <StackPanel Spacing="6">
               <TextBlock Classes="caption"
                          Text="Base URL" />
-              <TextBox Text="{Binding BaseUrl, Mode=TwoWay}"
+              <TextBox IsVisible="{Binding CanChangeEndpoint}" Text="{Binding BaseUrl, Mode=TwoWay}"
                        PlaceholderText="http://127.0.0.1:1234/v1" />
+              <TextBlock IsVisible="{Binding !CanChangeEndpoint}" Text="{Binding BaseUrl}" TextWrapping="Wrap" />
             </StackPanel>
             <Button Classes="primary-action"
                     Content="Save Connection"
+                    IsVisible="{Binding CanChangeEndpoint}"
                     HorizontalAlignment="Left"
-                    Command="{Binding SaveConnectionCommand}"
-                    IsEnabled="{Binding CanSaveSettings}" />
+                    Command="{Binding SaveConnectionCommand}" />
           </StackPanel>
         </Border>
 

@@ -9,6 +9,8 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
 {
     public const string SunderConfigurationSourceKind = "sunder-config";
     private readonly PendingImport<McpServerCatalogWrite> _pending = new(message => new McpManagementOperationException(message));
+    // A paired confirmation can never consume a native review containing a command.
+    private readonly PendingImport<McpServerCatalogWrite> _drafts = new(message => new McpDraftException(message));
 
     internal Task<ImportPreview> PreviewCommonAsync(CancellationToken token)
         => PreviewFilesAsync(EnumerateCommonConfigurationPaths().Where(File.Exists).Distinct(StringComparer.Ordinal), token);
@@ -20,7 +22,7 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
         var scan = new Scan();
         foreach (var path in paths)
         {
-            using var document = await McpConfigurationSourceReader.ReadAsync(path, token).ConfigureAwait(false);
+            using var document = await McpConfigurationFileReader.ReadAsync(path, token).ConfigureAwait(false);
             var label = $"{Path.GetFileName(Path.GetDirectoryName(path))}/{Path.GetFileName(path)}";
             scan.Add(label, Prepare(path, document.RootElement, servers, McpConfigurationImportOptions.Manual, token));
         }
@@ -50,7 +52,49 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
         }, token);
 
     internal void DiscardImport(Guid id) => _pending.Discard(id);
-    public void Dispose() => _pending.Dispose();
+
+    internal async Task<ImportPreview> PreviewDraftsAsync(Func<CancellationToken, ValueTask<string>> readText,
+        CancellationToken token)
+    {
+        var id = _drafts.BeginScan(token);
+        var text = await readText(token).ConfigureAwait(false);
+        using var document = McpConfigurationSourceReader.Parse(text);
+        var servers = await serverCatalog.ListServersAsync(token).ConfigureAwait(false);
+        var parsed = Prepare("server.json", document.RootElement, servers, McpConfigurationImportOptions.Manual, token);
+        var entries = new List<(ImportCandidate, McpServerCatalogWrite)>();
+        var skipped = parsed.Result.SkippedCount;
+        foreach (var write in parsed.Writes)
+        {
+            token.ThrowIfCancellationRequested();
+            if (write.ExpectedRevision is not null || McpServerCatalogService.AsDraft(write) is not { } draft
+                || draft.Server.HeaderNames.Any(name => !draft.Headers.ContainsKey(name)))
+            {
+                skipped++;
+                continue;
+            }
+            if (entries.Count >= McpServerCatalogService.MaxDrafts)
+                throw new McpDraftException($"Choose a file with at most {McpServerCatalogService.MaxDrafts} new HTTPS servers.");
+            var name = draft.Server.Name;
+            entries.Add((new(name, name, "Disabled draft · " + new Uri(draft.Server.EndpointUrl!).Authority, false), draft));
+        }
+        token.ThrowIfCancellationRequested();
+        return _drafts.Publish(id, entries, skipped, parsed.MissingCredentials);
+    }
+
+    internal Task<McpConfigurationImportResult> ApplyDraftsAsync(Guid id, IReadOnlyList<int> indexes, CancellationToken token)
+        => _drafts.ApplyAsync(id, indexes, async (selected, preview) =>
+        {
+            await serverCatalog.AddDraftsAsync(selected, token).ConfigureAwait(false);
+            return new McpConfigurationImportResult(selected.Count, preview.Skipped, []);
+        }, token);
+
+    internal void DiscardDrafts(Guid id) => _drafts.Discard(id);
+
+    public void Dispose()
+    {
+        _drafts.Dispose();
+        _pending.Dispose();
+    }
 
     // A Sunder-managed file is authoritative for its own entries. Manual
     // selections can only write the chosen servers and never delete omissions.
@@ -61,7 +105,7 @@ public sealed class McpEcosystemConfigurationImporter(McpServerCatalogService se
             throw new McpManagementOperationException("Select an existing MCP configuration file.");
         }
 
-        using var document = await McpConfigurationSourceReader.ReadAsync(filePath, cancellationToken).ConfigureAwait(false);
+        using var document = await McpConfigurationFileReader.ReadAsync(filePath, cancellationToken).ConfigureAwait(false);
         var servers = await serverCatalog.ListServersAsync(cancellationToken).ConfigureAwait(false);
         var batch = Prepare(filePath, document.RootElement, servers,
             McpConfigurationImportOptions.SunderManaged(GetCanonicalSourceUri(filePath)), cancellationToken);

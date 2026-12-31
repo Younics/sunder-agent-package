@@ -984,6 +984,10 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::ApprovePermissionForSessionAsync",
             "Sunder.Package.Agent/PackageViews/AgentChatViewModel.Permissions.cs::DenyPermissionAsync",
             "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::RetryInitializationAsync",
+            // Both commands use ChangePullAsync's observed operation. Only the
+            // Worker can launch a pull or cancel the exact observed job.
+            "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::PullSelectedImageAsync",
+            "Sunder.Package.Agent.Execution.Docker/App/DockerExecutionSettingsViewModel.Commands.cs::CancelPullAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::DeleteSelectedShellAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::RetryInitializationAsync",
             "Sunder.Package.Agent.Execution.Local/App/LocalExecutionSettingsViewModel.cs::SaveExecutionSettingsAsync",
@@ -1019,6 +1023,8 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent.Subagents/PackageViews/SubagentsViewModel.Operations.cs::OpenSelectedChatProviderSettingsAsync",
             "Sunder.Package.Agent.Subagents/PackageViews/SubagentsViewModel.Operations.cs::ReloadSubagentChatProvidersAsync",
             "Sunder.Package.Agent.Subagents/PackageViews/SubagentsViewModel.Operations.cs::SaveSubagentAsync",
+            // SerializedRefreshLoop owns cancellation and reports failures through the existing editors.
+            "Sunder.Package.Agent.Subagents/PackageViews/SubagentsViewModel.Workspace.cs::RefreshSubagentsAsync",
             "Sunder.Package.Agent/PackageViews/AgentHistorySearchViewModel.Search.cs::ClearQueryAsync",
             "Sunder.Package.Agent/PackageViews/AgentHistorySearchViewModel.Search.cs::EscapeAsync",
             "Sunder.Package.Agent/PackageViews/AgentHistorySearchViewModel.Search.cs::LoadMoreAsync",
@@ -1031,6 +1037,7 @@ public sealed partial class RepositoryArchitectureTests
             "Sunder.Package.Agent/PackageViews/AgentProfilesViewModel.Operations.cs::OpenSelectedEmbeddingProviderSettingsAsync",
             "Sunder.Package.Agent/PackageViews/AgentProfilesViewModel.Operations.cs::ReloadProfileProvidersAsync",
             "Sunder.Package.Agent/PackageViews/AgentProfilesViewModel.Operations.cs::SaveProfileAsync",
+            "Sunder.Package.Agent/PackageViews/AgentProfilesViewModel.Workspace.cs::RefreshAgentsAsync",
             "Sunder.Package.Agent/PackageViews/AgentWorkspacesViewModel.Save.cs::SaveWorkspace",
             "Sunder.Package.Agent/PackageViews/AgentWorkspacesViewModel.cs::CreateWorkspaceAsync",
             "Sunder.Package.Agent/PackageViews/AgentWorkspacesViewModel.cs::DeleteWorkspaceAsync",

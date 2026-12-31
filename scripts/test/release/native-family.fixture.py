@@ -24,7 +24,9 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "release"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bash_runtime
+import current_source_inputs
 import native_release_inputs as inputs
 from test_native_runtime_evidence import fixture_app_release, native_documents, published_app
 
@@ -91,8 +93,8 @@ def create_producer(root):
             # Force the bounded POSIX path-extension round trip, not just short tar names.
             files["payload/runtime/" + rid + "/" + "/".join(["long-segment" * 3] * 5) + "/asset.bin"] = b"long path bytes"
             if has_app:
-                manifest["targets"].append({"role": "app", "rid": rid, "kind": "avalonia", "targetFramework": "net11.0",
-                                            "requiredHostCapabilities": ["app-bridge.v1"]})
+                manifest["targets"].append({"role": "app", "rid": rid, "kind": "avalonia", "sdkVersion": "1.3.0", "targetFramework": "net11.0",
+                                            "requiredHostCapabilities": ["app-bridge.v1", "rpc.v1"]})
                 files["payload/app/shared/lib/P0.App.dll"] = b"retained App bytes " + rid.encode()
             files["manifest/sunder-package.json"] = inputs.compact(manifest)
             files["manifest/content-index.json"] = inputs.compact({"schemaVersion": 1, "files": [
@@ -175,7 +177,9 @@ def mock_dotnet(args):
                 continue
             name = record["path"]
             # Exercise Core's common-file storage projection on final verification.
-            if name.endswith("/Common.dll"):
+            if name.startswith("payload/app/browser-wasm/"):
+                pass  # Browser files never participate in native factoring.
+            elif name.endswith("/Common.dll"):
                 name = "payload/runtime/shared/lib/Common.dll"
             elif name.endswith(".deps.json"):
                 name = "payload/runtime/" + selected["runtimeIdentifier"] + "/lib/" + Path(name).name
@@ -184,7 +188,8 @@ def mock_dotnet(args):
             data = (leaf / record["path"]).read_bytes()
             assert name not in files or files[name] == data
             files[name] = data
-    files["manifest/sunder-package.json"] = inputs.compact({"archiveFormatVersion": 1, "manifestVersion": 1,
+    version = 2 if any(t["rid"] == "browser-wasm" for t in targets) else 1
+    files["manifest/sunder-package.json"] = inputs.compact({"archiveFormatVersion": 1, "manifestVersion": version,
         "id": package_id, "version": package_version, "targets": targets})
     files["manifest/content-index.json"] = inputs.compact({"schemaVersion": 1, "files": [
         {"path": f["path"], "sha256": f["sha256"], "size": f["bytes"]} for f in file_list(files)]})
@@ -254,6 +259,259 @@ class NativeFamilyFixture(unittest.TestCase):
         run["bundle"] = inputs.file_record(bundle, maximum=inputs.MAX_RUN)
         write(path, run)  # Even a recomputed outer bundle hash cannot bypass closure checks.
 
+    def browser_leaf(self, rid, separate):
+        row = next(r for r in family.inventory(self.repository) if r["key"] == "0")
+        project = row["projectPath"]
+        relative = Path(project).parent / "bin/Release/net11.0/sunder-targets" / rid
+        root = self.repository / relative
+        shutil.copytree(self.template / "native checkout" / relative, root)
+        q = json.loads((root / inputs.ROLE_INPUTS).read_bytes())
+        props = q["inputs"]["properties"]
+        props.update(SunderPackageBrowser="true", DefineConstants="TRACE;RELEASE",
+                     SunderBrowserRpcMethod="example.api:notes:list", SunderBrowserSetting="",
+                     SunderBrowserStackProvider="", SunderBrowserViewLink="")
+        if separate:
+            props["SunderPackageBrowserCompile"] = "true"
+            app = copy.deepcopy(q["rolePlan"]["roles"][1])
+            fingerprint = inputs.digest(b"separate App")
+            app["receipt"] = inputs.compact(dict(json.loads(app["receipt"]), inputFingerprint=fingerprint)).decode()
+            q["browserApp"] = dict(inputs=copy.deepcopy(q["inputs"]), app=app,
+                                   inputFingerprint=fingerprint, planSha256=inputs.digest(b"separate plan"))
+            q["browserApp"]["inputs"]["properties"]["DefineConstants"] += ";SUNDER_BROWSER"
+        leaf = root / "sunder-dev"
+        manifest = json.loads((leaf / "manifest/sunder-package.json").read_bytes())
+        manifest["manifestVersion"] = 2
+        view_id = row["packageId"] + ".notes"
+        manifest["targets"].append(dict(role="app", kind="browser", rid="browser-wasm", entryPoint="index.html",
+            sdkVersion="1.3.0", requiredHostCapabilities=["browser-bridge.v1", "core.v1", "rpc.v1", "views.v1"],
+            views=[dict(viewId=view_id, displayName="Notes", route="/" + view_id, defaultPlacement="middle", showInHotbar=True)],
+            browserAccess=dict(rpcMethods=["example.api:notes:list"], settings=[])))
+        write(leaf / "manifest/sunder-package.json", manifest)
+        write(leaf / "payload/app/browser-wasm/index.html", b"Browser entry")
+        write(leaf / "payload/app/browser-wasm/lib/P0.App.dll", b"isolated Browser App")
+        write(leaf / "manifest/content-index.json", dict(schemaVersion=1,
+            files=[r for r in inputs.tree(leaf).values() if r["path"] != "manifest/content-index.json"]))
+        q["files"] = file_list({key: (leaf / key).read_bytes() for key in inputs.tree(leaf)})
+        write(root / inputs.ROLE_INPUTS, q)
+        write(root / (inputs.ROLE_INPUTS + ".sha256"), (inputs.digest(inputs.compact(q)) + "\n").encode())
+        return row, q, manifest
+
+    def test_separate_browser_qualification_binds_app_frame_and_consumer_rights(self):
+        rid = inputs.RIDS[0]
+        row, q, manifest = self.browser_leaf(rid, True)
+        def check(document):
+            return inputs.qualification(inputs.compact(document), row["packageId"], row["projectPath"], rid, VERSION)
+        self.assertEqual(check(q)[0], q)
+        self.assertTrue(family.select_native(self.repository, row["packageId"], rid, VERSION).is_file())
+        for entries, payload in (("z;a", b"a\nz"), ("z;a", b"z\na"), ("z;a", None), ("", b"a\nz")):
+            altered = copy.deepcopy(q)
+            for frame in (altered["inputs"], altered["browserApp"]["inputs"]):
+                frame["properties"]["SunderBrowserViewLink"] = entries
+            if payload:
+                altered["files"].extend(file_list({inputs.BROWSER_ROOT + "sunder-view-links.v1.txt": payload}))
+                altered["files"].sort(key=lambda f: f["path"])
+            with self.subTest(entries=entries, payload=payload):
+                if entries and payload == b"a\nz": check(altered)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Browser link"): check(altered)
+        for mutation in ("omitted", "wrong-role", "identity", "sources", "rights", "symbols", "disabled", "plan"):
+            bad = copy.deepcopy(q)
+            browser = bad["browserApp"]
+            if mutation == "omitted": del bad["browserApp"]
+            if mutation == "wrong-role": browser["app"] = bad["rolePlan"]["roles"][0]
+            if mutation == "identity": browser["inputs"]["runtimeIdentifier"] = inputs.RIDS[-1]
+            if mutation == "sources": browser["inputs"]["sources"] = []
+            if mutation == "rights": browser["app"]["receipt"] = browser["app"]["receipt"].replace('"uses":[]', '"uses":[{}]')
+            if mutation == "symbols": browser["inputs"]["properties"]["DefineConstants"] += ";EXTRA"
+            if mutation == "disabled": del bad["inputs"]["properties"]["SunderPackageBrowserCompile"]
+            if mutation == "plan": browser["planSha256"] = ""
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError): check(bad)
+
+    def test_browser_target_requires_v2_and_native_app(self):
+        rid = inputs.RIDS[0]
+        row, q, manifest = self.browser_leaf(rid, False)
+        def check(value):
+            return inputs.validate_manifest(inputs.compact(value), row["packageId"], VERSION, [rid])
+        self.assertEqual(check(manifest), manifest)
+        for mutation in ("v1", "missing", "duplicate", "runtime", "native", "entry", "bridge", "no-app", "foreign-access",
+                         "sdk", "sdk-mismatch", "managed", "worker", "views", "duplicated-access", "wildcard", "missing-setting",
+                         "foreign-view", "null-view", "duplicate-view", "route", "placement", "hotbar", "unknown-capability",
+                         "duplicate-capability", "invalid-method", "invalid-provider", "no-settings-view", "no-rpc"):
+            bad = copy.deepcopy(manifest)
+            browser = bad["targets"][-1]
+            if mutation == "v1": bad["manifestVersion"] = 1
+            if mutation == "missing": bad["targets"].pop()
+            if mutation == "duplicate": bad["targets"].append(browser)
+            if mutation == "runtime": browser["role"] = "runtime"
+            if mutation == "native": browser["targetFramework"] = "net11.0"
+            if mutation == "entry": browser["entryPoint"] = "../index.html"
+            if mutation == "bridge": browser["requiredHostCapabilities"].remove("browser-bridge.v1")
+            if mutation == "no-app": bad["targets"].pop(1)
+            if mutation == "foreign-access": bad["targets"][0]["browserAccess"] = browser["browserAccess"]
+            if mutation == "sdk": browser["sdkVersion"] = None
+            if mutation == "sdk-mismatch": browser["sdkVersion"] = "1.0.0"
+            if mutation == "managed": browser["avaloniaVersion"] = None
+            if mutation == "worker": browser["executionRuntime"] = None
+            if mutation == "views": browser["views"] = []
+            if mutation == "duplicated-access": browser["browserAccess"]["rpcMethods"] *= 2
+            if mutation == "wildcard": browser["browserAccess"]["settings"] = ["*"]
+            if mutation == "missing-setting": del browser["browserAccess"]["settings"]
+            if mutation == "foreign-view": browser["views"][0].update(viewId="other.notes", route="/other.notes")
+            if mutation == "null-view": browser["views"] = [None]
+            if mutation == "duplicate-view": browser["views"] *= 2
+            if mutation == "route": browser["views"][0]["route"] = "/../notes"
+            if mutation == "placement": browser["views"][0]["defaultPlacement"] = "outside"
+            if mutation == "hotbar": browser["views"][0]["showInHotbar"] = 1
+            if mutation == "unknown-capability": browser["requiredHostCapabilities"].append("worker-protocol.v2")
+            if mutation == "duplicate-capability": browser["requiredHostCapabilities"].append("views.v1")
+            if mutation == "invalid-method": browser["browserAccess"]["rpcMethods"] = ["example.api:notes:"]
+            if mutation == "invalid-provider": browser["browserAccess"]["stackProviders"] = ["notes..stack"]
+            if mutation == "no-settings-view": browser["browserAccess"]["settings"] = ["display.mode"]
+            if mutation == "no-rpc":
+                for target in bad["targets"][1:]: target["requiredHostCapabilities"].remove("rpc.v1")
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError): check(bad)
+
+    def test_browser_view_icons_require_canonical_paths_in_the_isolated_payload(self):
+        rid = inputs.RIDS[0]
+        row, q, manifest = self.browser_leaf(rid, False)
+        assets = inputs.file_set(q["files"], core=True)
+        view = inputs.browser_target(manifest)["views"][0]
+        def check(files):
+            return inputs.validate_manifest(inputs.compact(manifest), row["packageId"], VERSION, [rid], files=files)
+        icon = "assets/notes~1.png"
+        view["icon"] = icon
+        def with_file(path):
+            return {**assets, path: dict(path=path, size=10, sha256=inputs.digest(b"test image"))}
+        self.assertEqual(check(with_file(inputs.BROWSER_ROOT + icon)), manifest)
+        for prefix in ("payload/shared/", "payload/app/shared/", "payload/app/" + rid + "/"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "Missing isolated Browser view icon"):
+                check(with_file(prefix + icon))
+        for path in ("assets/note 1.png", "notes%20.png", "notes#.png", "a/../notes.png", "a/" * 24 + "b", "a" * 201):
+            with self.subTest(path=path):
+                view["icon"] = path
+                with self.assertRaises(ValueError):
+                    check(with_file(inputs.BROWSER_ROOT + path))
+                del view["icon"]
+                with self.assertRaises(ValueError):
+                    check(with_file(inputs.BROWSER_ROOT + path))
+
+    def test_current_handoff_authenticates_browser_sources_access_and_payload(self):
+        rid = inputs.RIDS[-1]  # Standalone builds produce the presentation on the local platform.
+        row, q, manifest = self.browser_leaf(rid, True)
+        project = row["projectPath"]
+        body = (b'<Project><PropertyGroup><SunderPackageBrowserCompile>true</SunderPackageBrowserCompile></PropertyGroup>'
+                b'<ItemGroup><SunderBrowserRpcMethod Include="example.api:notes:list" /></ItemGroup></Project>')
+        write(self.repository / project, body)
+        portable = q["browserApp"]["inputs"]
+        name = "src/P0/Browser.cs"
+        write(self.repository / name, b"// Browser\n")
+        resource = "src/P0/assets/notes.png"
+        write(self.repository / resource, b"image bytes")
+        for frame in (q["inputs"], portable):
+            frame["sources"].extend(file_list({project: body, name: b"// Browser\n"}))
+            # Image resources can be evaluated and pinned outside the C# source inventory.
+            frame["items"].append(dict(kind="resource", identity=resource))
+            frame["externalInputs"].extend(file_list({"resource:" + resource: b"image bytes"}))
+        portable["items"].append(dict(kind="compile", identity=name))
+        portable["externalInputs"].extend(file_list({"compile:" + name: b"// Browser\n"}))
+
+        def verify(document):
+            def pin(path, digest):
+                inputs.require(inputs.digest(path.read_bytes()) == digest, "Source bytes differ")
+            current_source_inputs.verify_sources(self.repository, dict(row, hasApp=True), VERSION, document, "Release", rid, pin)
+
+        verify(q)
+        write(self.repository / name, b"// changed\n")
+        with self.assertRaisesRegex(ValueError, "Source bytes differ"):
+            verify(q)
+        write(self.repository / name, b"// Browser\n")
+        write(self.repository / resource, b"changed image")
+        with self.assertRaisesRegex(ValueError, "Source bytes differ"):
+            verify(q)
+        write(self.repository / resource, b"image bytes")
+        wrong = copy.deepcopy(q)
+        wrong["inputs"]["runtimeIdentifier"] = inputs.RIDS[0]
+        with self.assertRaisesRegex(ValueError, "coordinates differ"):
+            verify(wrong)
+        omitted = copy.deepcopy(q)
+        omitted["browserApp"]["inputs"]["items"].clear()
+        with self.assertRaisesRegex(ValueError, "missing from evaluated items"):
+            verify(omitted)
+        missing = copy.deepcopy(q)
+        missing["browserApp"]["inputs"]["externalInputs"].clear()
+        with self.assertRaisesRegex(ValueError, "lacks qualification"):
+            verify(missing)
+        for role in ("native", "browser"):
+            for field in ("items", "externalInputs"):
+                for action in ("duplicate", "omit"):
+                    bad = copy.deepcopy(q)
+                    frame = bad["inputs"] if role == "native" else bad["browserApp"]["inputs"]
+                    entries = frame[field]
+                    if action == "duplicate": entries.append(entries[-1])
+                    else: entries.pop()
+                    with self.subTest(role=role, field=field, action=action), self.assertRaises(ValueError):
+                        verify(bad)
+        changed = copy.deepcopy(q)
+        for frame in (changed["inputs"], changed["browserApp"]["inputs"]):
+            frame["properties"]["SunderBrowserRpcMethod"] = "example.api:notes:remove"
+        with self.assertRaisesRegex(ValueError, "Browser selection differs"):
+            verify(changed)
+
+        leaf = self.repository / Path(project).parent / "bin/Release/net11.0/sunder-targets" / rid / "sunder-dev"
+        files = {f["path"]: (leaf / f["path"]).read_bytes() for f in q["files"]}
+        archive = self.work / "local.sunderpkg"
+        zip_bytes(archive, files)
+        with zipfile.ZipFile(archive) as packed:
+            self.assertEqual(current_source_inputs.verify_archive(packed, q), manifest)
+            with self.assertRaisesRegex(ValueError, "Browser access differs"):
+                current_source_inputs.verify_archive(packed, changed)
+        zip_bytes(archive, {k: v for k, v in files.items() if k != inputs.BROWSER_ROOT + "lib/P0.App.dll"})
+        with zipfile.ZipFile(archive) as packed, self.assertRaisesRegex(ValueError, "file closure differs"):
+            current_source_inputs.verify_archive(packed, q)
+        files[inputs.BROWSER_ROOT + "index.html"] = b"Changed entry"
+        zip_bytes(archive, files)
+        with zipfile.ZipFile(archive) as packed, self.assertRaisesRegex(ValueError, "Qualified archive bytes differ"):
+            current_source_inputs.verify_archive(packed, q)
+
+    def test_component_fanin_binds_one_isolated_browser_projection_and_its_declaration(self):
+        producer = inputs.RIDS[0]
+        row, q, manifest = self.browser_leaf(producer, False)
+        project = row["projectPath"]
+        selected = dict(schemaVersion=3, packageId=row["packageId"], workerProject=project, version=VERSION)
+        leaves = self.work / "leaves"
+        for rid in inputs.RIDS:
+            if rid != producer:
+                relative = Path(project).parent / "bin/Release/net11.0/sunder-targets" / rid
+                shutil.copytree(self.template / "native checkout" / relative, self.repository / relative)
+            family.collect_component(self.repository, leaves, rid, selected)
+        with patch.dict(os.environ, self.env):
+            family.compose_component(self.repository, leaves, self.output, selected)
+        self.assertEqual(1, len(self.log.read_text().splitlines()))
+        receipt = family.candidate_receipt(self.output, selected)
+        packages = [(run["rid"], run["packages"][0]) for run in receipt["nativeRuns"]]
+        archive = self.output / receipt["archive"]["path"]
+        with zipfile.ZipFile(archive) as z:
+            original = {path: z.read(path) for path in z.namelist()}
+        entry = "payload/app/browser-wasm/index.html"
+        self.assertEqual(b"Browser entry", original[entry])
+        for mutation in ("changed", "missing", "shared", "extra", "declaration", "second-producer", "wrong-producer"):
+            files, rows = original.copy(), copy.deepcopy(packages)
+            if mutation == "changed": files[entry] = b"other"
+            if mutation == "missing": del files[entry]
+            if mutation == "shared": files["payload/app/shared/index.html"] = files.pop(entry)
+            if mutation == "extra": files["payload/app/browser-wasm/other"] = b"extra"
+            if mutation == "declaration": files["manifest/sunder-package.json"] = files["manifest/sunder-package.json"].replace(b":list", b":edit")
+            if mutation in ("second-producer", "wrong-producer"):
+                first, second = (record["leaf"] for rid, record in rows[:2])
+                browser = [r for r in first["files"] if r["path"].startswith("payload/app/browser-wasm/")]
+                second["files"].extend(browser)
+                second["browserTargetSha256"] = first["browserTargetSha256"]
+                if mutation == "wrong-producer":
+                    first["files"] = [r for r in first["files"] if r not in browser]
+                    del first["browserTargetSha256"]
+            zip_bytes(archive, files)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError): inputs.verify_archive(archive, rows, VERSION)
+
     def test_relocated_six_rid_fanin_preserves_worker_app_shared_bytes_and_provenance(self):
         before = {path.relative_to(self.handoff): inputs.digest(path.read_bytes()) for path in self.handoff.rglob("*") if path.is_file()}
         self.assemble()
@@ -297,6 +555,78 @@ class NativeFamilyFixture(unittest.TestCase):
                 self.assertEqual(row["layers"]["projected"]["files"] + 2, row["installedProjection"]["files"])
         self.assertTrue(all(row["installedProjection"]["bytes"] == 160000 and row["meetsInstalledProjectionGate"]
             for row in report["family"]["rids"]))
+
+    def test_browser_output_audit_keeps_all_six_native_projections_and_excludes_presentation_bytes(self):
+        rid = inputs.RIDS[0]
+        row, _, _ = self.browser_leaf(rid, True)
+        package_id = row["packageId"]
+        for other in family.inventory(self.repository):
+            if other["packageId"] != package_id:
+                relative = Path(other["projectPath"]).parent / "bin"
+                shutil.copytree(self.template / "native checkout" / relative, self.repository / relative)
+        # Refresh only the producer's archive and measurement before recording its handoff.
+        leaf = family.native_root(self.repository, row["projectPath"], rid) / "sunder-dev"
+        archives, metrics = self.work / "smoke archives" / rid, self.work / "metrics" / rid
+        archive = archives / (package_id + "." + VERSION + ".sunderpkg")
+        zip_bytes(archive, {name: (leaf / name).read_bytes() for name in inputs.tree(leaf)})
+        metric = metrics / (package_id + "." + rid + ".json")
+        measurement = json.loads(metric.read_bytes())
+        measurement["measurement"]["archiveBytes"] = archive.stat().st_size
+        write(metric, measurement)
+        family.capture([rid, *VERSIONS, archives, metrics, self.handoff, self.repository])
+        self.assemble()
+
+        evidence = self.output / "native-test-evidence.json"
+        path = self.output / archive.name
+        with zipfile.ZipFile(path) as z:
+            files = {name: z.read(name) for name in z.namelist()}
+        def audit(name):
+            report = self.work / (name + ".json")
+            result = subprocess.run(bash_runtime.command(SCRIPT / "generate-package-output-audit.sh", self.output,
+                evidence, self.repository, report), capture_output=True, text=True)
+            if name == "valid":
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                return json.loads(report.read_bytes())
+            self.assertNotEqual(0, result.returncode, name)
+            self.assertFalse(report.exists())
+
+        report = audit("valid")
+        package = next(p for p in report["packages"] if p["packageId"] == package_id)
+        self.assertEqual(len(files), package["archive"]["files"])
+        self.assertEqual(set(inputs.RIDS), {r["rid"] for r in package["rids"]})
+        self.assertTrue(any(name.startswith(inputs.BROWSER_ROOT) for name in files))
+        for item in package["rids"]:
+            prefixes = ("payload/shared/", "payload/app/shared/", "payload/runtime/shared/",
+                        f"payload/app/{item['rid']}/", f"payload/runtime/{item['rid']}/")
+            projected = {name for name in files if name.startswith(prefixes)}
+            self.assertEqual(projected, {entry["path"] for entry in item["largest25"]})
+            self.assertEqual(sum(len(files[name]) for name in projected), item["layers"]["projected"]["bytes"])
+            self.assertEqual(dict(files=len(projected) + 2, bytes=10000), item["installedProjection"])
+        self.assertTrue(all(row["installedProjection"]["bytes"] == 160000 for row in report["family"]["rids"]))
+
+        document = json.loads(evidence.read_bytes())
+        record = next(r for r in document["finalArtifacts"] if r["path"] == path.name)
+        for change in ("missing-app", "missing-worker", "duplicate-browser", "browser-framework", "native-access", "worker-capability"):
+            altered = files.copy()
+            manifest = json.loads(files["manifest/sunder-package.json"])
+            targets = manifest["targets"]
+            browser = inputs.browser_target(manifest)
+            app = next(t for t in targets if t["kind"] == "avalonia")
+            worker = next(t for t in targets if t["kind"] == "worker")
+            if change == "missing-app": targets.remove(app)
+            if change == "missing-worker": targets.remove(worker)
+            if change == "duplicate-browser": targets.append(browser)
+            if change == "browser-framework": browser["targetFramework"] = "net11.0"
+            if change == "native-access": app["browserAccess"] = browser["browserAccess"]
+            if change == "worker-capability": worker["requiredHostCapabilities"].remove("worker-framework-selection.v1")
+            altered["manifest/sunder-package.json"] = inputs.compact(manifest)
+            del altered["manifest/content-index.json"]
+            altered["manifest/content-index.json"] = inputs.compact(dict(schemaVersion=1, files=[
+                dict(path=f["path"], size=f["bytes"], sha256=f["sha256"]) for f in file_list(altered)]))
+            zip_bytes(path, altered)
+            record.update(inputs.file_record(path))
+            write(evidence, document)
+            with self.subTest(change=change): audit(change)
 
     @patch.object(published_app, "release_provenance", fixture_app_release)
     def test_owner_fanin_needs_no_sibling_inputs_and_binds_all_six_executions(self):
@@ -641,7 +971,12 @@ class NativeFamilyFixture(unittest.TestCase):
     def test_native_selection_and_preflight_do_not_freeze_or_build(self):
         native = self.work / "native selection checkout"
         shutil.copytree(self.template / "native checkout", native)
-        row = family.inventory(native)[0]
+        app = next(row for row in family.inventory(native) if row["key"] == "0")
+        with self.assertRaisesRegex(ValueError, "Expected one Browser presentation"):
+            family.select_native(native, app["packageId"], inputs.RIDS[0], VERSION)
+        # Use a Worker-only package for the ordinary SDK check. Maker also
+        # requires the locked inspector in both native roles, covered below.
+        row = next(row for row in family.inventory(native) if row["packageId"] == "younics.ai.agent.tools.files")
         baseline = native / Path(row["projectPath"]).parent / "sunder-contracts.owned.json"
         before = baseline.read_bytes()
         result = subprocess.run([sys.executable, "-B", str(SCRIPT / "native-family.py"), "producer-preflight", str(native), VERSION],

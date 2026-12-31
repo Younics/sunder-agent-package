@@ -2,6 +2,23 @@
 
 Provider packages run as supervised workers in the Sunder Runtime. Keep network clients, credentials, model translation, retries, and provider-specific state out of App composition. An optional App module may expose settings through typed owner RPC, but it must not contain provider authority.
 
+## Paired Settings (Experimental)
+
+In a Browser or paired Desktop, open the provider's settings to choose a utility
+model, check whether a key is saved, replace it or clear it. These changes
+apply to the connected Host and affect its other clients. The Worker reports
+key presence and keeps the saved key private.
+
+- **LM Studio:** Check the destination before entering a bearer key. The
+  Worker returns the validated URL. Change the server on the Host computer
+  because switching servers redirects requests that may contain a saved key.
+- **OpenAI:** Choose the billing mode and select, rename or disconnect a saved
+  ChatGPT account. Add or reconnect accounts on the Host computer.
+
+The experimental packages select the provider's own management methods and
+`utility.modelId`. OpenAI also selects `auth.mode`. The settings channel
+excludes secret keys and the LM Studio `connection.baseUrl` field.
+
 ## Chat Provider Contract
 
 First-party implementations directly implement generated `IChatProviderService`.

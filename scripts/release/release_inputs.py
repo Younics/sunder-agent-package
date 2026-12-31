@@ -24,6 +24,8 @@ from ci_platforms import RIDS
 import read_retry
 MANIFEST = "cold-inputs.json"
 MAX_MANIFEST = 262144
+BROWSER_PROJECT = "eng/ci/browser/Presentation.csproj"
+BROWSER_LOCK = "eng/ci/browser/packages.release.lock.json"
 
 
 def python_version():
@@ -329,7 +331,8 @@ def fetch(source, destination, source_sha, core_sha=None, selected=None, *, pack
 def source_snapshot(source):
     names = {"packages.json"}
     names.update(name for name in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
-                                  "NuGet.Config", "global.json", BUILD_SDK_LOCK) if (Path(source) / name).exists())
+                                  "NuGet.Config", "global.json", BUILD_SDK_LOCK, BROWSER_PROJECT, BROWSER_LOCK)
+                 if (Path(source) / name).exists())
     for package in inventory(source)["packages"]:
         names.add(package["projectPath"])
         parent = PurePosixPath(package["projectPath"]).parent
@@ -348,7 +351,7 @@ def clean_source(source, source_sha):
             "Cold source checkout is not the approved artifact source")
     require(subprocess.run(["git", "-C", str(source), "diff", "--quiet", "HEAD", "--", "packages.json", "src",
                             "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
-                            "NuGet.Config", "global.json", BUILD_SDK_LOCK], check=False).returncode == 0,
+                            "NuGet.Config", "global.json", BUILD_SDK_LOCK, BROWSER_PROJECT, BROWSER_LOCK], check=False).returncode == 0,
             "Cold source/lock/baseline checkout has local changes")
 
 
@@ -387,7 +390,9 @@ def offline_prefix():
         return ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", "--"]
     if sys.platform == "linux":
         require(shutil.which("unshare"), "Linux network namespaces are unavailable; provision a reviewed offline runner")
-        return ["unshare", "--user", "--map-root-user", "--net", "--"]
+        # Build locks use the OS account's home. Mapping a non-root runner
+        # to uid 0 would point the SDK at an inaccessible root directory.
+        return ["unshare", "--user", "--map-current-user", "--net", "--"]
     raise Invalid("Provision SUNDER_AGENT_OFFLINE_RUNNER and its reviewed SHA-256 for process-tree network denial on this OS")
 
 
@@ -516,6 +521,13 @@ def prepare(source, bundle, work, source_sha, approved_sha, solution=False):
                     "--locked-mode", "-p:SunderRestoreContracts=false", *common]
             require(run(args, env, source).returncode == 0, "Explicit dependency restore failed")
         sdk = qualify_build_sdk(source, None, work, env, common)
+        if sdk is not None:
+            # The generated presentation has its own WebAssembly restore graph.
+            # Warm the qualified package root before denying network to the build.
+            project = source_file(source, BROWSER_PROJECT)
+            source_file(source, BROWSER_LOCK)
+            require(run(["dotnet", "restore", str(project), "--configfile", str(source / "NuGet.Config"),
+                         "--locked-mode", *common], env, source).returncode == 0, "Browser dependency restore failed")
         for package in rows:
             evaluated = run(["dotnet", "msbuild", str(source / package["projectPath"]), *common,
                              "-getProperty:Configuration,Version,ContinuousIntegrationBuild,RuntimeIdentifiers,SunderPackageRuntimeIdentifiers,ProjectAssetsFile"], env, source, True)
@@ -587,7 +599,13 @@ def execute(state_path, command):
             require("--no-restore" in command, "Offline build/test must use the explicitly restored dependency graph")
         command += state["properties"]
     try:
-        return run([*prefix, *command], env, state["source"]).returncode
+        # The SDK publishes generated Browser projects with their own restore.
+        # NuGet may probe lower transitive versions before resolving the cached
+        # graph. Keep those probes local even on a machine with no HTTP cache.
+        with tempfile.TemporaryDirectory(dir=state["home"]) as empty:
+            require(not any(c in empty for c in "%;\r\n"), "Ambiguous offline NuGet source path")
+            env["RestoreSources"] = empty
+            return run([*prefix, *command], env, state["source"]).returncode
     finally:
         bind_build_sdk(state["source"], state["buildSdk"], env)
         require(source_snapshot(state["source"]) == state["sourceInputs"], "Offline command changed reviewed lock/baseline bytes")

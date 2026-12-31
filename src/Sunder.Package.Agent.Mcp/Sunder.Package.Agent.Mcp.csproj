@@ -1,12 +1,13 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <AssemblyName>Sunder.Package.Agent.Mcp</AssemblyName>
     <RootNamespace>Sunder.Package.Agent.Mcp</RootNamespace>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
-    <SunderAgentSharedCallbackFlow>true</SunderAgentSharedCallbackFlow>
+    <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
+    <SunderAgentSharedCallbackFlow Condition="'$(SunderBrowserApp)' != 'true'">true</SunderAgentSharedCallbackFlow>
     <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
     <SunderPackageAssetsDirectory>$(MSBuildProjectDirectory)\Assets</SunderPackageAssetsDirectory>
@@ -22,13 +23,25 @@
     <Compile Include="$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.AvaloniaEdit" />
-    <PackageReference Include="AvaloniaEdit.TextMate" />
+    <PackageReference Include="AvaloniaEdit.TextMate" Condition="'$(SunderBrowserApp)' != 'true'" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <Compile Include="$(_AgentModels)Tools\AgentToolArgumentObject.cs;$(_AgentModels)Tools\AgentPayloadLimits.cs;$(_AgentModels)Tools\AgentToolResultErrorCodes.cs;$(_AgentModels)Extensions\AgentProfileSelectableCapabilityKinds.cs" LinkBase="Domain" />
   </ItemGroup>
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />
   <Import Project="..\Sunder.Package.Agent.Shared\Importing\Sunder.Package.Agent.Importing.props" />
+
+  <ItemGroup>
+    <!-- The native App owns OAuth. Paired views can only observe status and prepare disabled drafts. -->
+    <SunderSdkCapability Include="callbacks.v1" Condition="'$(SunderPackageCompilationRole)' == 'app'" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:apply-drafts" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:changes" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:delete-draft" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:discard-drafts" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:paired-catalog" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:preview-drafts" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.mcp.management:management:save-draft" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Remove="..\Sunder.Package.Agent.Shared\Presentation\CapabilitySelectionState.cs;..\Sunder.Package.Agent.Shared\Presentation\ModelBindingEditorState.cs;..\Sunder.Package.Agent.Shared\Presentation\ProviderModelLoader.cs" />

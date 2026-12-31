@@ -105,11 +105,30 @@ public sealed partial class AgentSourceArtifactMigrationTests
             Assert.Equal("300", (await Present(new { kind = "get-settings" })).GetProperty("timeoutSeconds").GetString());
             Assert.True((await Present(new { kind = "save-settings", timeoutSeconds = "43" })).GetProperty("success").GetBoolean());
             Assert.Equal("docker.timeout.invalid", (await Present(new { kind = "save-settings", timeoutSeconds = "0" })).GetProperty("error").GetProperty("code").GetString());
+            var portable = await Present(new { kind = "get-portable-settings" });
+            Assert.Equal("43", portable.GetProperty("timeoutSeconds").GetString());
+            Assert.False(portable.TryGetProperty("dockerCliPath", out _));
+            var timeout = await Present(new { kind = "save-timeout", timeoutSeconds = "417" });
+            Assert.True(timeout.GetProperty("success").GetBoolean());
+            Assert.False(timeout.TryGetProperty("dockerCliPath", out _));
+            Assert.Equal("417", (await Present(new { kind = "get-settings" })).GetProperty("timeoutSeconds").GetString());
             const string image = "example.com/artifact/image:dev";
             Assert.Equal("not-pulled", Assert.Single((await Present(new { kind = "add-image", imageReference = image })).GetProperty("images").EnumerateArray()).GetProperty("status").GetString());
             Assert.Equal("ready", Assert.Single((await Present(new { kind = "refresh-image", imageReference = image })).GetProperty("images").EnumerateArray()).GetProperty("status").GetString());
             Assert.True((await Present(new { kind = "refresh-images" })).GetProperty("success").GetBoolean());
-            Assert.True((await Present(new { kind = "pull-image", imageReference = image })).GetProperty("success").GetBoolean());
+            Assert.True((await Present(new { kind = "start-pull", imageReference = image })).GetProperty("success").GetBoolean());
+            using (var observe = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            {
+                var changes = (IAsyncEnumerable<Guid>)presentationContract.GetMethod("WatchImagesAsync")!.Invoke(client, [observe.Token])!;
+                await using var watch = changes.GetAsyncEnumerator(observe.Token);
+                JsonElement current;
+                do
+                {
+                    Assert.True(await watch.MoveNextAsync());
+                    current = await Present(new { kind = "get-settings" }, observe.Token);
+                } while (current.GetProperty("pulls").GetArrayLength() != 0);
+                Assert.NotNull(current.GetProperty("images")[0].GetProperty("lastPulledAtUtc").GetString());
+            }
             Assert.True((await Present(new { kind = "test-docker" })).GetProperty("success").GetBoolean());
             using (var cancelled = new CancellationTokenSource())
             {
@@ -182,8 +201,9 @@ public sealed partial class AgentSourceArtifactMigrationTests
                 var method = presentationContract.GetMethod(value.GetProperty("kind").GetString() switch
                 {
                     "get-settings" => "GetSettingsAsync", "save-settings" => "SaveSettingsAsync",
+                    "get-portable-settings" => "GetPortableSettingsAsync", "save-timeout" => "SaveTimeoutAsync",
                     "add-image" => "AddImageAsync", "refresh-image" => "RefreshImageAsync",
-                    "refresh-images" => "RefreshImagesAsync", "pull-image" => "PullImageAsync",
+                    "refresh-images" => "RefreshImagesAsync", "start-pull" => "StartPullAsync",
                     "test-docker" => "TestDockerAsync", "delete-image" => "DeleteImageAsync",
                     _ => throw new InvalidOperationException("Unknown Docker presentation fixture operation."),
                 })!;

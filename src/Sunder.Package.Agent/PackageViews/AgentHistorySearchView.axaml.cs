@@ -11,7 +11,7 @@ using Sunder.Sdk.Abstractions;
 namespace Sunder.Package.Agent.PackageViews;
 
 [Sunder.Sdk.Packaging.SunderPackageView("younics.ai.agent.history", "History",
-    IconPath = "Assets/session-icon.png", DefaultPlacement = PackageViewPlacement.RightTop)]
+    IconPath = "assets/session-icon.png", DefaultPlacement = PackageViewPlacement.LeftTop)]
 public partial class AgentHistorySearchView : UserControl, IDisposable,
     IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {
@@ -28,6 +28,15 @@ public partial class AgentHistorySearchView : UserControl, IDisposable,
         SizeChanged += OnViewSizeChanged;
         HistoryScrollViewer.SizeChanged += OnScrollViewerSizeChanged;
         HistoryScrollViewer.LayoutUpdated += OnScrollViewerLayoutUpdated;
+        // Recycled buttons stay in the visual tree, in reuse order. Only
+        // realized results should receive Tab, in search order.
+        HistoryResultsRepeater.ElementPrepared += static (_, e) =>
+        {
+            e.Element.TabIndex = e.Index;
+            e.Element.IsTabStop = true;
+        };
+        HistoryResultsRepeater.ElementClearing += static (_, e) => e.Element.IsTabStop = false;
+        HistoryResultsRepeater.ElementIndexChanged += static (_, e) => e.Element.TabIndex = e.NewIndex;
         ApplyAdaptiveLayout(Bounds.Width);
     }
 

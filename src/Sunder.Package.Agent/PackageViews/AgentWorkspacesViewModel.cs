@@ -116,12 +116,16 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated += OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged += OnChatChanged;
         }
         if (_catalogNotifications is not null)
             _catalogNotifications.SelectableCapabilitiesChanged += OnEditorCatalogChanged;
     }
 
     public ObservableCollection<AgentWorkspaceRecord> Workspaces { get; } = [];
+
+    public string? ChatWorkspaceId => IsCompactLayout ? _dashboardLoader?.Chat?.CurrentSelection?.WorkspaceId : null;
+    private void OnChatChanged() => RunOnUiThread(() => OnPropertyChanged(nameof(ChatWorkspaceId)));
 
     public ObservableCollection<ExecutionTargetOption> ExecutionTargets { get; } = [];
 
@@ -130,6 +134,10 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
     public ObservableCollection<AgentWorkspaceDocumentItemViewModel> WorkspaceDocuments { get; } = [];
 
     public bool HasExecutionTargetChoices => ExecutionTargets.Any(target => !target.IsUnconfigured);
+
+    // Paired views can select a target through the owner. Its editor can expose
+    // machine-specific configuration, including the Host's executable catalog.
+    public bool UsesHostPaths => OperatingSystem.IsBrowser();
 
     public bool HasNoExecutionTargetChoices => !HasExecutionTargetChoices;
 
@@ -298,6 +306,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated -= OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged -= OnChatChanged;
         }
         if (_catalogNotifications is not null)
             _catalogNotifications.SelectableCapabilitiesChanged -= OnEditorCatalogChanged;
@@ -495,7 +504,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
 
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _editorObservationStarted, 1) == 0)
+        if (!UsesHostPaths && Interlocked.Exchange(ref _editorObservationStarted, 1) == 0)
             _tasks.Run(ObserveEditorProvidersAsync);
         while (true)
         {
@@ -626,10 +635,9 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
                 return false;
             }
 
-            var fullPath = AgentWorkspacePathFormatter.GetFullPath(path.HostPath);
-            if (!Directory.Exists(fullPath))
+            if (!UsesHostPaths && !Directory.Exists(AgentWorkspacePathFormatter.GetFullPath(path.HostPath)))
             {
-                message = $"Workspace path does not exist: {fullPath}";
+                message = $"Workspace path does not exist: {path.HostPath}";
                 return false;
             }
         }
@@ -642,10 +650,9 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
                 return false;
             }
 
-            var fullPath = AgentWorkspacePathFormatter.GetFullPath(document.FilePath);
-            if (!File.Exists(fullPath))
+            if (!UsesHostPaths && !File.Exists(AgentWorkspacePathFormatter.GetFullPath(document.FilePath)))
             {
-                message = $"Workspace document does not exist: {fullPath}";
+                message = $"Workspace document does not exist: {document.FilePath}";
                 return false;
             }
         }
@@ -681,6 +688,7 @@ public sealed partial class AgentWorkspacesViewModel : ObservableObject, IDispos
     private void OnListDetailPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         OnPropertyChanged(nameof(IsCompactLayout));
+        OnPropertyChanged(nameof(ChatWorkspaceId));
         OnPropertyChanged(nameof(IsEditorActive));
         OnPropertyChanged(nameof(IsListActive));
         OnPropertyChanged(nameof(ShowWideLayout));

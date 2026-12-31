@@ -4,7 +4,9 @@ using Sunder.Sdk.Packaging;
 
 namespace Sunder.Package.Agent.Builder;
 
+#if !SUNDER_BROWSER
 [SunderPackageCodeRole(SunderPackageCodeRole.Shared)]
+#endif
 internal static class BuilderProjectDriverOutputs
 {
     internal const string SupportedFramework = "net11.0";
@@ -72,6 +74,9 @@ internal static class BuilderProjectDriverOutputs
         var appFound = false;
         foreach (var target in targets)
         {
+            // The inspector validates the isolated Browser payload. Only native
+            // targets can satisfy this machine's App and Worker requirements.
+            if (target.Kind == SunderPackageFormat.BrowserTargetKind) continue;
             var worker = target.Role == SunderPackageFormat.RuntimeHostRole;
             if (target.Rid == rid)
             {

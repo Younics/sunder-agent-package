@@ -5,8 +5,9 @@ loads **local package projects**. Choose .NET with an Avalonia UI, or Node.js wi
 a React/TypeScript UI. Each starter includes the matching package worker.
 
 > **Source channel:** This guide describes the current source. Creation uses the
-> independently pinned Sunder template, npm creator and SDK packages. Source qualification
-> uses compatible Core artifacts; a standalone release retains its reviewed NuGet locks.
+> independently pinned Sunder template, npm creator and SDK packages. Maker
+> `2.6.0` selects .NET Templates, Build and Worker `1.5.0`. The base SDK,
+> Avalonia, Stacks, Node SDK and npm creator stay at `1.4.0`.
 
 Projects live in folders you choose on the computer running Sunder. Package Maker
 works without Agent. Its optional Agent tools accept only physically contained
@@ -32,6 +33,33 @@ Removing a bookmark does not delete its source files.
 
 On a wide panel the project list and details are side by side. On a compact panel,
 select a row to open details and use **Projects** to return to the list.
+
+### Request a build from a paired device (experimental)
+
+With a compatible Host and Browser presentation, open Package Maker in a
+Browser or paired Desktop. Choose a saved project to see recent activity
+and its last SDK version. Settings shows the development versions the Host
+requires. Project paths, command output and toolchain management stay on the
+local Desktop.
+
+The Projects view now uses `younics.sunder.package.maker.projects` on
+all clients. Its previous hotbar position resets on upgrade. Your saved
+project bookmarks keep the same package ID and storage key.
+
+1. Choose **Request build** or **Request bundle**. This sends a request for
+   local review. If the connection drops, refresh to see whether it arrived.
+2. On the Host, open Package Maker and choose **Refresh device requests**.
+   Select the project, check its folder and review the source. Building
+   runs project code on that computer. Choose **Decline**, **Build** or
+   **Create bundle**.
+3. Check **Latest Host activity** on the paired device for the job outcome.
+   Approval alone does not guarantee that a job started. The output stays on
+   the Host. Loading, hotreloading and publishing require separate actions.
+
+Requests expire after ten minutes. Each project can have one pending request,
+up to 64 across a catalog of up to 256 bookmarks. Removing or moving a
+bookmark, changing its identity or restarting the Worker invalidates its
+pending request.
 
 ## 2. Create a package
 
@@ -78,6 +106,13 @@ Status, source-metadata, catalog, and log observations remain read-only.
 loads or reloads a package, including one already loaded. **Retry setup**, archive
 creation, and name edits likewise do not replace a loaded activation. Builds reuse
 unchanged restore and compiler inputs where supported.
+
+To build a [Browser presentation](https://github.com/Younics/sunder-core/blob/main/docs/package-development/SINGLE-PROJECT-AUTHORING.md#browser-presentations-experimental),
+the .NET SDK running the build needs the `wasm-tools` workload. Maker accepts a version 2 manifest
+with a native App and a separate `app/browser-wasm` target. The presentation
+needs its own `index.html` under `payload/app/browser-wasm/`. A file in a
+shared layer cannot supply it. The Host still validates the package and
+controls which paired devices can open its views.
 
 **Hotreload Package** requires an existing Maker-owned development session. It
 performs one finite build, stages that exact validated output revision, awaits the
@@ -341,11 +376,11 @@ or repairing Node/npm or the .NET SDK does not read developer feeds.
 
 3. **Pin and build** in a scratch project. In `package.json`, for example, use
    `"@younics/sunder-sdk": "1.4.0"`. In a standalone .NET project, pin the
-   project SDK, for example `<Project Sdk="Sunder.Package.Build/1.4.0">`.
+   project SDK, for example `<Project Sdk="Sunder.Package.Build/1.5.0">`.
    Maker reads its default Worker version and the Worker's exact `Sunder.Sdk`
    dependency from the retained archives. Include each unpublished dependency
    in the feed. Existing projects with an explicit Worker reference can
-   keep their exact pin, for example `Version="[1.4.0]"`. If your Avalonia or
+   keep their exact pin, for example `Version="[1.5.0]"`. If your Avalonia or
    Stacks package also requires that SDK build, pin its matching version in the
    starter's `Views/Avalonia.PackageReferences.props` or `Stacks/Stacks.PackageReferences.props`. Use **Setup**.
    Output identifies the local package and version. Ordinary ranges continue

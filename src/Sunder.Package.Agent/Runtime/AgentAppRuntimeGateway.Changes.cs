@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Sunder.Package.Agent.Contracts.Models;
+using Sunder.Package.Agent.Services;
 using Sunder.Sdk.Logging;
 using Sunder.Sdk.Rpc;
 
@@ -14,6 +15,43 @@ internal sealed partial class AgentAppRuntimeGateway
         Recovery,
     }
 
+    public async Task StartObservationAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfUnavailable();
+        StartObservingChanges();
+        if (_selectionState is not { UsesOwner: true }) return;
+
+        // The owner registers the subscriber before replay. A dashboard read
+        // during replay can be invalidated by every earlier profile or workspace.
+        try
+        {
+            await _initialReplay.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            lock (_observationLock)
+            {
+                if (_initialReplay.TrySetResult() && _runtimeInstanceId is null)
+                    _unobservedSnapshot = true;
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfUnavailable();
+    }
+
+    public string? ObservedRuntimeFor(AgentChatSelectionStateService selection)
+    {
+        lock (_observationLock)
+        {
+            // A timeout in the middle of replay must read the current preferences,
+            // even when an older event already supplied the correct instance ID.
+            return !_disposed && _replayComplete && _observationCancellation is not null && IsRuntimeAvailable
+                && selection is { UsesOwner: true } && ReferenceEquals(selection, _selectionState)
+                ? _runtimeInstanceId : null;
+        }
+    }
+
     private void StartObservingChanges(
         ChangeObservationStartReason startReason = ChangeObservationStartReason.Initial)
     {
@@ -26,9 +64,10 @@ internal sealed partial class AgentAppRuntimeGateway
 
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _observationCancellation = cancellation;
+            _replayComplete = false;
             var generation = ++_observationGeneration;
-            var token = cancellation.Token;
 
+            var token = cancellation.Token;
             var observation = Task.Run(() => ObserveChangesAsync(
                 generation,
                 startReason,
@@ -76,6 +115,7 @@ internal sealed partial class AgentAppRuntimeGateway
         {
             var connectedAt = Stopwatch.GetTimestamp();
             var observedRuntimeIdentity = false;
+            var opening = true;
             try
             {
                 if (nextSubscriptionReason == ChangeObservationStartReason.Initial)
@@ -87,12 +127,13 @@ internal sealed partial class AgentAppRuntimeGateway
                     SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Reconnecting);
                 }
                 nextSubscriptionReason = ChangeObservationStartReason.Recovery;
-                var subscription = new AgentChangeSubscription(_revision, SupportsTurnMutations: true);
-                await _resources.PrepareAsync(subscription, cancellationToken).ConfigureAwait(false);
+                var subscription = await _resources.PrepareAsync(
+                    new AgentChangeSubscription(_revision, SupportsTurnMutations: true), cancellationToken).ConfigureAwait(false);
                 await foreach (var change in _owner.WatchChangesAsync(
                                    subscription,
                                    cancellationToken))
                 {
+                    opening = false;
                     if (!IsCurrentObservation(generation)) return;
                     observedRuntimeIdentity |= !string.IsNullOrWhiteSpace(change.RuntimeInstanceId);
                     if (resnapshotPending)
@@ -100,24 +141,45 @@ internal sealed partial class AgentAppRuntimeGateway
                         await ResnapshotAsync(generation, cancellationToken).ConfigureAwait(false);
                         resnapshotPending = false;
                     }
-                    var requiresSnapshot = ApplyChange(change, generation);
-                    if (requiresSnapshot)
+                    bool replayComplete;
+                    lock (_observationLock)
                     {
-                        resnapshotPending = true;
+                        if (!IsCurrentObservation(generation)) return;
+                        // A reset instead of a replay has no trailing Connected marker.
+                        // A contiguous reset can itself be part of a replay.
+                        replayComplete = change.Kind == AgentRuntimeChangeKind.Connected
+                            || change.Kind == AgentRuntimeChangeKind.ResnapshotRequired && change.Revision > _revision + 1;
+                        // Check the timeout under the same lock as adopting the first
+                        // Runtime identity, including an empty replay after replacement.
+                        resnapshotPending = ApplyCurrentChange(change) || _unobservedSnapshot;
+                        _unobservedSnapshot = false;
+                    }
+                    if (resnapshotPending)
+                    {
                         await ResnapshotAsync(generation, cancellationToken).ConfigureAwait(false);
                         resnapshotPending = false;
                     }
-                    SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Connected);
+                    SetConnectionStateIfCurrent(generation, AgentRuntimeConnectionState.Connected, replayComplete);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
             catch (SunderRpcException error) when (error.IsAppStopping) { return; }
+            catch (InvalidOperationException error) when (opening && !cancellationToken.IsCancellationRequested
+                && error.GetType() == typeof(InvalidOperationException) && _resources.IsTransportProfileRetired)
+            {
+                // During Runtime replacement, discovery can lose the connection before
+                // an RPC response exists. Require SDK retirement of the previous owner
+                // and negotiate a fresh binding before reopening this read-only watch.
+            }
             catch (Exception exception) when (IsRuntimeAvailabilityFailure(exception, cancellationToken)
                 || (!cancellationToken.IsCancellationRequested
-                    && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }))
+                    && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }
+                        or SunderRpcException { Error.Kind: SunderRpcErrorKind.ProviderFaulted, Error.Code: "rpc.provider.handler-fault" }
+                        or SunderRpcException { Error.Kind: SunderRpcErrorKind.ResourceExhausted, Error.Code: "rpc.worker.stream-queue-limit" }))
             {
-                // This watch has a revision cursor and no caller-specified deadline.
-                // Older Hosts may end an otherwise healthy subscription on a timer.
+                // A lost Worker can fault the exact provider while streaming. An
+                // Unavailable handler-fault from a live provider remains terminal.
+                // Only resume this read-only watch, from the last applied revision.
             }
             catch (Exception exception)
             {
@@ -129,6 +191,8 @@ internal sealed partial class AgentAppRuntimeGateway
                     _observationCancellation = null;
                     revision = _revision;
                     SetConnectionState(AgentRuntimeConnectionState.Unavailable);
+                    if (_initialReplay.TrySetResult() && _runtimeInstanceId is null)
+                        _unobservedSnapshot = true;
                 }
                 await _log.WarningAsync("agent.changes.stopped", "Live Agent updates stopped.",
                     new Dictionary<string, object?> { ["revision"] = revision,
@@ -157,21 +221,6 @@ internal sealed partial class AgentAppRuntimeGateway
         => Stopwatch.GetElapsedTime(connectedAt) >= TimeSpan.FromSeconds(30)
             ? InitialReconnectDelay
             : reconnectDelay;
-
-    private bool ApplyChange(AgentRuntimeChange change, int generation)
-    {
-        lock (_observationLock)
-        {
-            if (_disposed
-                || _observationCancellation is null
-                || generation != _observationGeneration)
-            {
-                return false;
-            }
-
-            return ApplyCurrentChange(change);
-        }
-    }
 
     private bool ApplyCurrentChange(AgentRuntimeChange change)
     {
@@ -204,9 +253,13 @@ internal sealed partial class AgentAppRuntimeGateway
             return true;
         }
         if (change.Revision <= _revision && change.Kind is not AgentRuntimeChangeKind.Connected) return false;
-        _revision = change.Revision;
+        _revision = Math.Max(_revision, change.Revision);
         switch (change.Kind)
         {
+            case AgentRuntimeChangeKind.ChatPreferences:
+                if (change.Preferences is not { } preferences || preferences.RuntimeInstanceId != _runtimeInstanceId) return true;
+                _selectionState?.Observe(preferences);
+                return _activeSelection is not null && _activeSelection != preferences.Selection;
             case AgentRuntimeChangeKind.Connected:
                 break;
             case AgentRuntimeChangeKind.Profile:
@@ -341,11 +394,21 @@ internal sealed partial class AgentAppRuntimeGateway
                 return;
             }
 
-            _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
-            if (!IsCurrentObservation(generation))
+            // Settings and History can be the only view in a presentation.
+            if (_dashboardRequested)
+                _ = await LoadDashboardAsync(cancellationToken).ConfigureAwait(false);
+            if (_selectionState is { UsesOwner: true })
             {
-                return;
+                var preferences = await InvokeAsync(_owner.GetChatPreferencesAsync,
+                    new AgentChatPreferencesRequest(), cancellationToken).ConfigureAwait(false);
+                lock (_observationLock)
+                {
+                    if (!IsCurrentObservation(generation)) return;
+                    if (_runtimeInstanceId is null || preferences.RuntimeInstanceId == _runtimeInstanceId)
+                        _selectionState.Observe(preferences);
+                }
             }
+            if (!IsCurrentObservation(generation)) return;
             RaiseAuthoritativeProjectionsChanged();
         }
         finally

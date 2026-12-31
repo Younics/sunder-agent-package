@@ -97,7 +97,7 @@ public sealed partial class AgentToolService
 
         lock (_workspaceService.GetExecutionContextSyncRoot(workspace.WorkspaceId))
         {
-            // Readiness and Shell reservation can both outlive a file approval.
+            // The file can change during readiness checks or Shell reservation.
             if (profile is not null && WorkspaceProfileId.IsBound(profile.ProfileId)
                 && (ResolveProfile(profile.ProfileId) is not { } current
                     || CreateGeneration("agent", profile) != CreateGeneration("agent", current)))

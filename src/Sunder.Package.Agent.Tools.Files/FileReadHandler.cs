@@ -23,7 +23,7 @@ internal static class FileReadHandler
                 IsDirectory: false);
         }
 
-        var acceptMedia = args.Offset is null && args.Limit is null
+        var acceptMedia = args.Offset is null && args.Limit is null && args.NearText is null
             && FilesExecutionFacets.SupportsFacet(target, AgentExecutionFacetIds.MediaFileRead);
         var result = await target.Service.ReadFileAsync(new()
         {
@@ -33,7 +33,7 @@ internal static class FileReadHandler
         if (acceptMedia && result.IsError && result.ErrorCode == AgentFileReadErrorCodes.MediaAvailable)
         {
             if (!result.WasTruncated && !result.IsDirectory && ReadAttachmentType(result.Content) is { } mime)
-                return new(FileToolResult.Success(request.ToolId, $"Read {result.Path}", $"Attached {mime} from {result.Path}.",
+                return new(FileToolResult.Success(request.ToolId, $"Read {result.Path}", $"Read {mime} from {result.Path}.",
                     FileToolResult.BackendId(target), structuredPayloadJson: result.Content), false);
             return new(FileToolResult.Error(request.ToolId, "The execution target returned an invalid media attachment.", AgentFileReadErrorCodes.ReadFailed), false);
         }

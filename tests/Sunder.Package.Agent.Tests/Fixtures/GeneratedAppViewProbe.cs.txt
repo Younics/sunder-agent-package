@@ -25,13 +25,14 @@ var subagents = assembly.GetName().Name == "Sunder.Package.Agent.Subagents.App";
 var builder = assembly.GetName().Name == "Sunder.Package.Agent.Builder.App";
 var agent = assembly.GetName().Name == "Sunder.Package.Agent.App";
 var shell = assembly.GetName().Name == "Sunder.Package.Agent.Tools.Shell.App";
+var docker = assembly.GetName().Name == "Sunder.Package.Agent.Execution.Docker.App";
 var module = (ISunderAppPackageModule)Activator.CreateInstance(assembly.GetType("Sunder.Generated.Package.AppModule", true)!)!;
 var context = DispatchProxy.Create<IPackageContext, MetadataHost>();
 var skillState = skills ? DispatchProxy.Create<IPackageKeyValueStore, SkillsStateProbe>() : null;
 var builderState = builder ? DispatchProxy.Create<IPackageKeyValueStore, BuilderStateProbe>() : null;
 var agentState = agent ? DispatchProxy.Create<IPackageKeyValueStore, AgentStateProbe>() : null;
 if ((skillState ?? builderState ?? agentState) is { } state) ((MetadataHost)context).Storage = new StateOnlyStorageProbe(state);
-var rpc = mcp || memory || skills || subagents || builder || agent || shell ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
+var rpc = mcp || memory || skills || subagents || builder || agent || shell || docker ? DispatchProxy.Create<ISunderRpcClient, BlockedOwnerRpc>() : DispatchProxy.Create<ISunderRpcClient, MetadataHost>();
 var blocked = rpc as BlockedOwnerRpc;
 if (blocked is not null)
 {
@@ -39,6 +40,7 @@ if (blocked is not null)
     blocked.PackageId = args[1];
     blocked.PackageVersion = args[2];
     blocked.ContractId = memory ? "younics.ai.agent.memory.semantic.inspector"
+        : docker ? "younics.ai.agent.execution.docker.presentation"
         : skills ? "younics.ai.agent.skills.owner" : subagents ? "younics.ai.agent.subagents.owner"
         : builder ? "younics.sunder.package.maker.runtime" : agent ? "younics.ai.agent.owner.runtime"
         : shell ? "younics.ai.agent.tools.shell.commands" : "younics.ai.agent.mcp.management";
@@ -92,7 +94,7 @@ if (shell)
 {
     var (type, registration) = registry.Views.Single();
     if (registration.Id != "younics.ai.agent.tools.shell.commands" || registration.Name != "Commands"
-        || registration.IconAssetPath != "Assets/commands-icon.png"
+        || registration.IconAssetPath != "assets/commands-icon.png"
         || registration.DefaultPlacement != PackageViewPlacement.LeftBottom || type.Assembly != assembly || registry.Settings.Count != 0)
         throw new Exception("The Commands view lost its Shell package registration.");
     var view = registry.Open(type);
@@ -228,12 +230,27 @@ if (mcp)
     text.SetValue(editor, "{\"edited\":true}");
     if (!Equals(model.GetType().GetProperty("EditorText")!.GetValue(model), "{\"edited\":true}")) throw new Exception("MCP editor edits did not reach the model.");
 }
-var docker = assembly.GetName().Name == "Sunder.Package.Agent.Execution.Docker.App";
-if (background.Subscriptions != (docker ? 2 : 0)) throw new Exception("The views lost their activation-owned queue subscriptions.");
+if (docker)
+{
+    if (blocked!.Started != 0) throw new Exception("Docker construction started image observation.");
+    // The Worker owns pulls. Each visible model observes the catalog once,
+    // including when the shell presents the same settings view again.
+    var navigation = new PackageViewNavigationContext(args[1] + ".settings", new Dictionary<string, string?>());
+    foreach (var view in new[] { first, second })
+    {
+        var observer = (IPackageViewNavigationPreparationTarget)view.DataContext!;
+        observer.OnNavigationPresentedAsync(navigation).GetAwaiter().GetResult();
+        observer.OnNavigationPresentedAsync(navigation).GetAwaiter().GetResult();
+        var expected = view == first ? 1 : 2;
+        PumpUntil(() => blocked.Started == expected && blocked.Active == expected);
+    }
+}
+if (background.Subscriptions != 0) throw new Exception("A settings view subscribed to the App queue.");
 VerifyViewModel(first, assembly);
 VerifyViewModel(second, assembly);
 registry.Close(first);
-if (background.Subscriptions != (docker ? 1 : 0)) throw new Exception("The disposed view retained its queue subscription.");
+if (background.Subscriptions != 0) throw new Exception("The disposed view changed the App queue subscriptions.");
+if (docker) PumpUntil(() => blocked!.Active == 1 && blocked.Started == 2);
 if (first.DataContext is not null) throw new Exception("The view retained its disposed model.");
 if (memory)
 {
@@ -267,7 +284,8 @@ registry.Close(second);
 if (background.Subscriptions != 0) throw new Exception("Queue subscriptions survived view disposal.");
 if (blocked is not null)
 {
-    PumpUntil(() => blocked.Active == 1 && (secondWarmup?.IsCompleted ?? true) && (secondInitialization?.IsCompleted ?? true));
+    PumpUntil(() => blocked.Active == (docker ? 0 : 1) && (secondWarmup?.IsCompleted ?? true) && (secondInitialization?.IsCompleted ?? true));
+    if (docker && blocked.Started != 2) throw new Exception("Docker restarted a disposed image observation.");
     secondInitialization?.GetAwaiter().GetResult();
     if (mcp || skills) secondWarmup!.GetAwaiter().GetResult();
     if (memory && (!secondWarmup!.IsCanceled || blocked.Started != 7)) throw new Exception("Memory warmup survived disposal or restarted.");
@@ -308,14 +326,15 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
     foreach (var (id, name, icon, placement) in new[]
     {
         ("chat", "Agent Chat", "chat", PackageViewPlacement.Middle),
-        ("workspaces", "Workspaces", "workspace", PackageViewPlacement.RightTop),
+        ("workspaces", "Workspaces", "workspace", PackageViewPlacement.LeftTop),
         ("profiles", "Agents", "profile", PackageViewPlacement.RightTop),
-        ("history", "History", "session", PackageViewPlacement.RightTop),
+        ("history", "History", "session", PackageViewPlacement.LeftTop),
     })
     {
         var (type, registration) = registry.Views.Single(item => item.Registration.Id == "younics.ai.agent." + id);
-        if (registration.Name != name || registration.IconAssetPath != "Assets/" + icon + "-icon.png"
-            || registration.DefaultPlacement != placement || !registration.ShowInHotbarByDefault) throw new Exception("Agent view metadata changed.");
+        if (registration.Name != name || registration.IconAssetPath != "assets/" + icon + "-icon.png"
+            || registration.DefaultPlacement != placement || !registration.ShowInHotbarByDefault)
+            throw new Exception($"Agent {id} metadata changed. Expected {placement}, found {registration.DefaultPlacement}.");
         AddPair(type, id != "history");
     }
     AddPair(registry.Settings.Single(), true);
@@ -412,8 +431,8 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
         if (settingsType.FullName != "Sunder.Package.Agent.Builder.BuilderSettingsView" || settingsType.Assembly != assembly)
             throw new Exception("Builder SDK settings lost role ownership.");
         var (type, registration) = registry.Views.Single();
-        if (registration.Id != "younics.sunder.package.maker" || registration.Name != "Sunder Package Maker"
-            || registration.IconAssetPath != "Assets/builder-icon.png" || registration.DefaultPlacement != PackageViewPlacement.Middle || !registration.ShowInHotbarByDefault)
+        if (registration.Id != "younics.sunder.package.maker.projects" || registration.Name != "Sunder Package Maker"
+            || registration.IconAssetPath != "assets/builder-icon.png" || registration.DefaultPlacement != PackageViewPlacement.Middle || !registration.ShowInHotbarByDefault)
             throw new Exception("Builder navigation metadata changed.");
         var first = registry.Open(type);
         var second = registry.Open(type);
@@ -523,7 +542,7 @@ static void VerifySubagentsViews(Assembly assembly, ServiceProvider services, Ap
     var views = new List<Control>();
     foreach (var (id, name, icon, placement) in new[]
     {
-        ("younics.ai.agent.subagents", "Subagents", "sub-profile-icon.png", PackageViewPlacement.RightTop),
+        ("younics.ai.agent.subagents.profiles", "Subagents", "sub-profile-icon.png", PackageViewPlacement.RightTop),
         ("younics.ai.agent.subagents.sessions", "Subsessions", "sub-session-icon.png", PackageViewPlacement.LeftTop),
     })
     {
@@ -565,7 +584,7 @@ static void VerifySubagentsViews(Assembly assembly, ServiceProvider services, Ap
     {
         using var cancellation = new CancellationTokenSource();
         var navigation = ((IPackageViewNavigationTarget)views[index]).OnNavigatedToAsync(
-            new(index == 0 ? "younics.ai.agent.subagents" : "younics.ai.agent.subagents.sessions", new Dictionary<string, string?>()), cancellation.Token).AsTask();
+            new(index == 0 ? "younics.ai.agent.subagents.profiles" : "younics.ai.agent.subagents.sessions", new Dictionary<string, string?>()), cancellation.Token).AsTask();
         cancellation.Cancel();
         PumpUntil(() => navigation.IsCompleted);
         if (!navigation.IsCanceled || loads.Any(load => load.IsCompleted) || blocked.Started != 4 || blocked.Active != 4)
@@ -809,7 +828,8 @@ public class BlockedOwnerRpc : DispatchProxy
     public int CommandDetails;
     public static BlockedOwnerRpc? Latest { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _calls = new();
-    public string Diagnostic => $"started={Started}, active={Active}, watches={Watches}, activeWatches={ActiveWatches}; calls={string.Join(';', _calls)}";
+    public System.Collections.Concurrent.ConcurrentQueue<string> AgentMethods { get; } = new();
+    public string Diagnostic => $"started={Started}, active={Active}, watches={Watches}, activeWatches={ActiveWatches}; calls={string.Join(';', _calls)}; methods={string.Join(';', AgentMethods)}";
     private int _active, _started;
     private int _activeWatches, _watches;
     public string ContractId { get; set; } = "";
@@ -855,6 +875,7 @@ public class BlockedOwnerRpc : DispatchProxy
                             "younics.ai.agent.memory.semantic.inspector" => "semantic.memory.inspector",
                             "younics.ai.agent.mcp.management" => "mcp.management",
                             "younics.ai.agent.tools.shell.commands" => "shell.commands",
+                            "younics.ai.agent.execution.docker.presentation" => "docker.presentation",
                             _ => throw new Exception("Unexpected fixture contract: " + contract),
                         };
                         provider = new(packageId, PackageVersion, providerId,
@@ -872,6 +893,12 @@ public class BlockedOwnerRpc : DispatchProxy
             }
             if (method?.Name == "CreateCallScopeAsync")
             {
+                if (ContractId == "younics.ai.agent.owner.runtime")
+                {
+                    var scope = DispatchProxy.Create<ISunderRpcCallScope, AgentViewScope>();
+                    ((AgentViewScope)scope).Owner = this;
+                    return ValueTask.FromResult(scope);
+                }
                 if (ContractId == "younics.ai.agent.tools.shell.commands")
                 {
                     var scope = DispatchProxy.Create<ISunderRpcCallScope, CommandsViewScope>();
@@ -886,7 +913,7 @@ public class BlockedOwnerRpc : DispatchProxy
             throw new Exception("Unexpected owner RPC: " + method?.Name);
         return new ValueTask<SunderRpcCatalogSnapshot>(WaitForRuntime<SunderRpcCatalogSnapshot>((CancellationToken)arguments[1]!));
     }
-    private async Task<T> WaitForRuntime<T>(CancellationToken token)
+    internal async Task<T> WaitForRuntime<T>(CancellationToken token)
     {
         Interlocked.Increment(ref _started); Interlocked.Increment(ref _active);
         try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); throw new Exception("Blocked discovery completed without cancellation."); }
@@ -898,6 +925,21 @@ public class BlockedOwnerRpc : DispatchProxy
         try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); }
         finally { Interlocked.Decrement(ref _activeWatches); }
         yield break;
+    }
+}
+
+public class AgentViewScope : DispatchProxy
+{
+    public BlockedOwnerRpc Owner { get; set; } = null!;
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+    {
+        if (method?.Name == "DisposeAsync") return ValueTask.CompletedTask;
+        if (method?.Name == "get_DeadlineUtc") return DateTimeOffset.UtcNow.AddMinutes(1);
+        if (method?.Name == "GetProviderAsync")
+            return ((ISunderRpcClient)Owner).GetProviderAsync((SunderRpcEndpointReference)args![0]!, (CancellationToken)args[1]!);
+        if (method?.Name != "InvokeAsync") throw new Exception("Unexpected Agent call: " + method?.Name);
+        Owner.AgentMethods.Enqueue($"{args![1]}:{args[2]}");
+        return new ValueTask<JsonElement>(Owner.WaitForRuntime<JsonElement>((CancellationToken)args[5]!));
     }
 }
 

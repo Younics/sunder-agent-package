@@ -171,14 +171,12 @@ internal sealed class SkillSourceAcquirer(
 
 internal static class SkillManifestReader
 {
-    private const long MaxManifestBytes = 1024 * 1024;
-
     public static async Task<ParsedSkillMarkdown> ReadAsync(string stagedRoot, CancellationToken cancellationToken)
     {
         var path = Path.Combine(stagedRoot, "SKILL.md");
         try
         {
-            var rawContent = await BoundedImportIO.ReadUtf8FileAsync(path, MaxManifestBytes, cancellationToken).ConfigureAwait(false);
+            var rawContent = await BoundedImportIO.ReadUtf8FileAsync(path, SkillTransferLimits.MaxSkillMarkdownBytes, cancellationToken).ConfigureAwait(false);
             return SkillMarkdownParser.Parse(rawContent);
         }
         catch (Exception error) when (SkillImportOperationException.IsSourceFailure(error))

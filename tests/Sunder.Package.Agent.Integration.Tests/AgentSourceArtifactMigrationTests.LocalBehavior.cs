@@ -86,6 +86,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
             var shellSaved = await Present(new { kind = "save-shells", expectedShellCatalogRevision = revision,
                 shells = new[] { new { shellId = "artifact.shell", displayName = "Artifact shell", executablePath = shell, syntaxKind = syntax, isDetected = false } } });
             Assert.True(shellSaved.GetProperty("success").GetBoolean());
+            Assert.Equal(41, await (ValueTask<int>)presentationContract.GetMethod("GetTimeoutAsync")!.Invoke(client, [CancellationToken.None])!);
             var conflict = await Present(new { kind = "save-shells", expectedShellCatalogRevision = revision, shells = Array.Empty<object>() });
             Assert.Equal("local.shell-catalog.conflict", conflict.GetProperty("error").GetProperty("code").GetString());
             using (var cancelled = new CancellationTokenSource())

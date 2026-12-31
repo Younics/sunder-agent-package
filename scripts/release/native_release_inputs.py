@@ -23,6 +23,8 @@ MAX_FILES = 16384
 MAX_LEAF = 2 * 1024 * 1024 * 1024
 MAX_RUN = len(FAMILY_PACKAGE_IDS) * (MAX_LEAF + MAX_DOCUMENT + 16 * 1024 * 1024)
 METADATA = {"manifest/sunder-package.json", "manifest/content-index.json"}
+BROWSER_RID = "browser-wasm"
+BROWSER_ROOT = "payload/app/" + BROWSER_RID + "/"
 RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
     prefix + str(i) for prefix in ("COM", "LPT") for i in range(1, 10)
 }
@@ -228,9 +230,45 @@ def tree(root):
     return file_set(sorted(result, key=lambda value: value["path"]))
 
 
+def check_role(role):
+    keys(role, "role libraries generatedInputs references runtimeReferences receipt")
+    require(isinstance(role["receipt"], str) and role["receipt"], "Missing opaque Core role receipt")
+
+
+def check_browser_capture(native, plan, capture):
+    """Only the App compilation changes. Core revalidates the full capture at Pack."""
+    keys(capture, "inputs inputFingerprint planSha256 app")
+    sha(capture["inputFingerprint"])
+    sha(capture["planSha256"])
+    app = capture["app"]
+    check_role(app)
+    require(app["role"] == "app", "Expected a separate Browser App")
+    portable = capture["inputs"]
+    keys(portable, " ".join(native))
+    props = portable["properties"]
+    def symbols(properties):
+        value = properties.get("DefineConstants")
+        require(isinstance(value, str), "Missing Browser compiler symbols")
+        return {name.strip() for name in value.split(";") if name.strip()}
+    original = symbols(native["properties"])
+    require("SUNDER_BROWSER" not in original and symbols(props) == original | {"SUNDER_BROWSER"},
+            "Browser App must add only SUNDER_BROWSER")
+    expected = dict(native["properties"], DefineConstants=props["DefineConstants"])
+    require(portable == dict(native, properties=expected, items=portable["items"], externalInputs=portable["externalInputs"]),
+            "Browser App source, project or toolset differs")
+    def common(frame):
+        return [item for item in frame["externalInputs"] if item["path"].split(":", 1)[0]
+                not in ("compile", "resource", "reference", "project", "project-tree")]
+    require(common(native) == common(portable), "Browser App common inputs differ")
+    receipt = parse(plan["roles"][1]["receipt"].encode("utf-8"))
+    require(receipt.get("role") == "app" and receipt.get("inputFingerprint") == plan["inputFingerprint"]
+            and parse(app["receipt"].encode("utf-8")) == dict(receipt, inputFingerprint=capture["inputFingerprint"]),
+            "Browser App changed the native App receipt")
+
+
 def qualification(data, package_id, project, rid, version):
     value = parse(data)
-    keys(value, "schemaVersion inputs rolePlan leaf files")
+    keys(value, "schemaVersion inputs rolePlan leaf files" + (" browserApp" if "browserApp" in value else ""))
     require(type(value["schemaVersion"]) is int and value["schemaVersion"] == 1
             and value["leaf"] == "sunder-dev", "Expected Core role-input evidence V1")
     frame = value["inputs"]
@@ -256,26 +294,157 @@ def qualification(data, package_id, project, rid, version):
     require([role["role"] for role in plan["roles"]] ==
             (["worker", "app"] if plan["hasApp"] else ["worker"]), "Mixed/incomplete Worker/App roles")
     for role in plan["roles"]:
-        keys(role, "role libraries generatedInputs references runtimeReferences receipt")
-        require(isinstance(role["receipt"], str) and role["receipt"], "Missing opaque Core role receipt")
-    return value, file_set(value["files"], core=True)
+        check_role(role)
+    files = file_set(value["files"], core=True)
+    check_browser_inputs(value, files)
+    return value, files
 
 
-def validate_manifest(data, package_id, version, rids, has_app=None):
+def browser_path(name):
+    relative(name, 200, 24)
+    require(re.fullmatch(r"[a-zA-Z0-9._~/\-]+", name), "Invalid Browser asset path: " + name)
+
+
+def check_browser_payload(assets, views=()):
+    require(len(assets) <= 512 and assets.get("index.html", {}).get("size", 0) > 0
+            and all(item["size"] <= 32 * 1024 * 1024 for item in assets.values())
+            and sum(item["size"] for item in assets.values()) <= 64 * 1024 * 1024,
+            "Invalid Browser payload size or entry point")
+    for name in assets:
+        browser_path(name)
+    for view in views:
+        if "icon" in view:
+            require(view["icon"] in assets, "Missing isolated Browser view icon: " + view["icon"])
+
+
+def check_browser_inputs(value, files):
+    frame, plan = value["inputs"], value["rolePlan"]
+    properties = frame["properties"]
+    browser = properties.get("SunderPackageBrowser") == "true"
+    separate = properties.get("SunderPackageBrowserCompile") == "true"
+    assets = projection(files, "app", BROWSER_RID)
+    require(browser == bool(assets) and (not browser or plan["hasApp"]),
+            "Browser files disagree with the qualified App")
+    require(separate == ("browserApp" in value) and (not separate or browser), "Inconsistent Browser App capture")
+    if separate:
+        check_browser_capture(frame, plan, value["browserApp"])
+    if browser:
+        check_browser_payload(assets)
+        links = properties.get("SunderBrowserViewLink")
+        require(isinstance(links, str) and "\n" not in links, "Missing or invalid Browser links")
+        file = assets.get("sunder-view-links.v1.txt")
+        require(bool(file) == bool(links), "Browser links disagree with qualified source")
+        if links:
+            entries = links.split(";")
+            data = "\n".join(sorted(entries)).encode("utf-8")
+            require(all(entries) and len(entries) == len(set(entries)) and file["size"] == len(data)
+                    and file["sha256"] == digest(data), "Browser link bytes differ from qualified source")
+
+
+def browser_target(manifest):
+    return next((target for target in manifest["targets"] if target["rid"] == BROWSER_RID), None)
+
+
+def browser_identity(manifest):
+    """Bind the tested declaration, including views and permissions, across manifest composition."""
+    target = browser_target(manifest)
+    if target is None:
+        return {}
+    return {"browserTargetSha256": digest(json.dumps(target, sort_keys=True, separators=(",", ":")).encode("utf-8"))}
+
+
+def browser_access(properties):
+    if properties.get("SunderPackageBrowser") != "true":
+        return None
+    selections = {}
+    for field, key in (("rpcMethods", "SunderBrowserRpcMethod"), ("settings", "SunderBrowserSetting"),
+                       ("stackProviders", "SunderBrowserStackProvider")):
+        value = properties.get(key)
+        require(isinstance(value, str), "Missing Browser access selection: " + key)
+        if value or field != "stackProviders":
+            selections[field] = sorted(value.split(";")) if value else []
+    return selections
+
+
+def check_browser_target(package_id, browser, apps):
+    """Check the generated Agent declaration. Core validates descriptors and grants."""
+    from agent_release import version
+    keys(browser, "role rid kind entryPoint sdkVersion requiredHostCapabilities views browserAccess")
+    version(browser["sdkVersion"])
+    require(apps and browser["role"] == "app" and browser["rid"] == BROWSER_RID and browser["kind"] == "browser"
+            and browser["entryPoint"] == "index.html" and isinstance(browser["views"], list)
+            and 1 <= len(browser["views"]) <= 32
+            and all(app.get("sdkVersion") == browser["sdkVersion"] for app in apps),
+            "Invalid Browser presentation or SDK")
+    settings_id = package_id + ".settings"
+    ids = []
+    for view in browser["views"]:
+        require(isinstance(view, dict), "Invalid Browser view")
+        keys(view, "viewId displayName route defaultPlacement showInHotbar" + (" icon" if "icon" in view else ""))
+        view_id, title = view["viewId"], view["displayName"]
+        require(isinstance(view_id, str) and len(view_id) <= 128 and view_id.startswith(package_id + ".")
+                and re.fullmatch(r"[a-z0-9]+(?:\.[a-z0-9]+)*", view_id) and view["route"] == "/" + view_id
+                and isinstance(title, str) and 1 <= len(title) <= 128 and title.strip() == title and title.isprintable()
+                and view["defaultPlacement"] in ("leftTop", "middle", "rightTop", "leftBottom", "rightBottom")
+                and view["showInHotbar"] is (view_id != settings_id), "Invalid generated Browser view")
+        if "icon" in view:
+            browser_path(view["icon"])
+        ids.append(view_id)
+    require(ids == sorted(set(ids)), "Duplicate or unordered Browser views")
+    capabilities = browser["requiredHostCapabilities"]
+    inherited = {"rpc.v1", "rpc.consumer-requirements.v1", "rpc.call-ownership.v1", "rpc.extended-deadline.v1"}
+    if settings_id in ids:
+        inherited.add("settings.v1")
+    for app in apps:
+        expected = {"browser-bridge.v1", "core.v1", "views.v1"} | inherited.intersection(app["requiredHostCapabilities"])
+        require(capabilities == sorted(expected), "Browser capabilities differ from the native App")
+    access = browser["browserAccess"]
+    require(isinstance(access, dict) and {"rpcMethods", "settings"} <= access.keys()
+            <= {"rpcMethods", "settings", "stackProviders"}, "Invalid Browser access")
+    for name, values in access.items():
+        require(isinstance(values, list) and len(values) <= {"rpcMethods": 512, "settings": 256, "stackProviders": 128}[name]
+                and all(isinstance(value, str) for value in values)
+                and values == sorted(set(values)), "Invalid Browser selection: " + name)
+    def identifier(value):
+        return len(value) <= 128 and re.fullmatch(r"[a-z0-9]+(?:\.[a-z0-9]+)*", value)
+    for method in access["rpcMethods"]:
+        parts = method.split(":")
+        require("rpc.v1" in capabilities and len(parts) == 3 and identifier(parts[0])
+                and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?", part) for part in parts[1:]),
+                "Invalid Browser RPC selection")
+    require(all("settings.v1" in capabilities and re.fullmatch(r"[a-zA-Z0-9._-]{1,256}", key)
+                for key in access["settings"]), "Invalid Browser settings selection")
+    require(all(identifier(value) for value in access.get("stackProviders", [])), "Invalid Browser Stack selection")
+
+
+def validate_manifest(data, package_id, version, rids, has_app=None, *, files=None):
     manifest = parse(data)
     require(manifest["id"] == package_id and manifest["version"] == version, "Mixed manifest identity")
     targets = manifest["targets"]
+    require(rids and len(rids) == len(set(rids)) and set(rids) <= set(RIDS), "Expected unique native RIDs")
     runtime = [target for target in targets if target["role"] == "runtime"]
-    apps = [target for target in targets if target["role"] == "app"]
-    require(len(targets) == len(runtime) + len(apps)
+    apps = [target for target in targets if target["role"] == "app" and target["rid"] != BROWSER_RID]
+    browser = browser_target(manifest)
+    require(type(manifest.get("manifestVersion")) is int and manifest["manifestVersion"] == (2 if browser else 1)
+            and type(manifest.get("archiveFormatVersion")) is int and manifest["archiveFormatVersion"] == 1,
+            "Unexpected native/Browser manifest version")
+    require(len(targets) == len(runtime) + len(apps) + int(browser is not None)
             and sorted(t["rid"] for t in runtime) == sorted(rids)
             and (not apps or sorted(t["rid"] for t in apps) == sorted(rids)), "Invalid manifest role/RID closure")
+    if browser:
+        check_browser_target(package_id, browser, apps)
+    if files is not None:
+        assets = projection(files, "app", BROWSER_RID)
+        require(bool(assets) == bool(browser), "Browser payload and declaration disagree")
+        if browser:
+            check_browser_payload(assets, browser["views"])
     if has_app is not None:
         require(bool(apps) == has_app, "Manifest and qualified App role disagree")
     from family_policy import FAMILY_PROJECTS
     framework = target_framework(FAMILY_PROJECTS[package_id])
-    for target in targets:
-        require(target["targetFramework"] == framework, "Invalid native framework")
+    for target in runtime + apps:
+        require(target.get("targetFramework") == framework and "browserAccess" not in target, "Invalid native framework or access")
+    require(all(t["kind"] == "avalonia" for t in apps), "Expected native Avalonia Apps")
     for target in runtime:
         require(target["kind"] == "worker" and re.fullmatch(r"lib/[A-Za-z0-9._-]+\.dll", target["entryPoint"])
                 and target["executionRuntime"] == runtime_requirement(framework),
@@ -285,6 +454,9 @@ def validate_manifest(data, package_id, version, rids, has_app=None):
 
 def projection(files, role, rid):
     """Core's package-shared / role-shared / exact-target logical projection."""
+    if rid == BROWSER_RID:
+        require(role == "app", "Browser is an App presentation")
+        return {name[len(BROWSER_ROOT):]: record for name, record in files.items() if name.startswith(BROWSER_ROOT)}
     prefixes = ("payload/shared/", "payload/" + role + "/shared/", "payload/" + role + "/" + rid + "/")
     result = {}
     folded = set()
@@ -299,7 +471,7 @@ def projection(files, role, rid):
 
 
 def verify_archive(path, packages, version):
-    """Match every native file through Core's shared/role/RID storage projection."""
+    """Match native projections and the one isolated presentation supplied by the first requested RID."""
     integer(regular(path).st_size, MAX_LEAF, 1)
     with zipfile.ZipFile(path) as archive:
         entries = archive.infolist()
@@ -319,6 +491,9 @@ def verify_archive(path, packages, version):
         integer(manifest_entry.file_size, MAX_DOCUMENT)
         manifest = validate_manifest(archive.read(manifest_entry), packages[0][1]["packageId"], version,
                                      [rid for rid, _ in packages])
+        producer = packages[0][0] if len(packages) == 1 else RIDS[0]
+        identity = browser_identity(manifest)
+        require(not identity or any(rid == producer for rid, _ in packages), "Missing Browser producer")
         actual = {}
         for entry in entries:
             with archive.open(entry) as stream:
@@ -329,11 +504,19 @@ def verify_archive(path, packages, version):
             require(sorted(t["role"] for t in manifest["targets"] if t["rid"] == rid) == sorted(roles), "Archive changed native role closure")
             native = {record["path"]: record for record in package["leaf"]["files"]}
             native_used = set(METADATA)
-            for role in roles:
-                before = projection(native, role, rid)
-                after = projection(actual, role, rid)
+            projections = [(role, rid) for role in roles]
+            expected = identity if rid == producer else {}
+            require({k: package["leaf"][k] for k in ("browserTargetSha256",) if k in package["leaf"]} == expected,
+                    "Archive changed the Browser declaration or producer")
+            if expected:
+                projections.append(("app", BROWSER_RID))
+            for role, target_rid in projections:
+                before = projection(native, role, target_rid)
+                after = projection(actual, role, target_rid)
+                if target_rid == BROWSER_RID:
+                    check_browser_payload(before, browser_target(manifest)["views"])
                 values = lambda files: {name: (record["size"], record["sha256"]) for name, record in files.items()}
-                require(values(before) == values(after), "Archive changed tested native bytes: " + role + "/" + rid)
+                require(values(before) == values(after), "Archive changed tested native bytes: " + role + "/" + target_rid)
                 native_used.update(record["path"] for record in before.values())
                 used.update(record["path"] for record in after.values())
             # Core composes only these two documents. Retain any other package-wide

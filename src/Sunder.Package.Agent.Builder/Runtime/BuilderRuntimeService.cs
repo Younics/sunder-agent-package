@@ -28,6 +28,7 @@ public sealed partial class BuilderRuntimeService(IPackageContext context) : IAs
     private Task toolchainUpdate = Task.CompletedTask;
     private bool toolchainUpdateStarted;
     private readonly BuilderDevelopmentCommandHub development = new();
+    private readonly BuilderBuildRequests requests = new(TimeProvider.System);
 
     public ValueTask ActivateAsync(SunderWorkerContext workerContext, CancellationToken cancellationToken = default)
     {
@@ -135,6 +136,69 @@ public sealed partial class BuilderRuntimeService(IPackageContext context) : IAs
     [SunderMethod(TimeoutSeconds = 30, Idempotency = SunderServiceIdempotency.Idempotent)]
     public ValueTask<string> GetBackendIdAsync(CancellationToken cancellationToken = default)
         => InvokeAsync(() => Task.FromResult(backendId), cancellationToken);
+
+    [SunderMethod(TimeoutSeconds = 30, Idempotency = SunderServiceIdempotency.Idempotent,
+        Errors = ["agent.builder.response-too-large", "agent.builder.operation-failed"])]
+    public ValueTask<SunderContent> PairedProjectsAsync(CancellationToken cancellationToken = default)
+        => InvokeAsync(async () =>
+        {
+            var projects = await ReadProjectsAsync(cancellationToken).ConfigureAwait(false);
+            var tools = context.DevelopmentToolchain;
+            if (tools is not null)
+            {
+                try { BuilderToolchainPolicy.ValidateVersions(tools); }
+                catch (InvalidDataException) { tools = null; }
+            }
+            return BuilderContent.Create(new BuilderPairedProjects(backendId, tools?.DotnetSdkVersion, tools?.NodeVersion, tools?.NpmVersion, projects));
+        }, cancellationToken);
+
+    [SunderMethod(TimeoutSeconds = 30, Errors = ["agent.builder.invalid-request", "agent.builder.operation-failed",
+        "agent.builder.busy", "agent.builder.backend-changed"])]
+    public async ValueTask RequestBuildAsync(string expectedBackendId, string projectKey, string operation, CancellationToken cancellationToken = default)
+        => _ = await InvokeAsync(() =>
+        {
+            RequireBackend(expectedBackendId);
+            RequireProject(projectKey, operation);
+            return ReadProjectsAsync(cancellationToken, projectKey, operation);
+        }, cancellationToken).ConfigureAwait(false);
+
+    // Native only. Resolving a request consumes it once and never starts a job.
+    [SunderMethod(TimeoutSeconds = 30, Errors = ["agent.builder.invalid-request", "agent.builder.operation-failed", "agent.builder.backend-changed"])]
+    public async ValueTask ResolveRequestAsync(string expectedBackendId, string projectKey, string operation, string requestId, bool approve,
+        CancellationToken cancellationToken = default)
+        => _ = await InvokeAsync(() =>
+        {
+            RequireBackend(expectedBackendId);
+            RequireProject(projectKey, operation);
+            if (!Guid.TryParseExact(requestId, "N", out _)) throw new ArgumentException("Select a pending request.");
+            return ReadProjectsAsync(cancellationToken, projectKey, operation, requestId, approve);
+        }, cancellationToken).ConfigureAwait(false);
+
+    private static void RequireProject(string key, string operation)
+    {
+        if (key is not { Length: 64 } || operation is not ("build" or "archive"))
+            throw new ArgumentException("Select a project and a supported operation.");
+    }
+
+    private Task<BuilderPairedProject[]> ReadProjectsAsync(CancellationToken token, string? key = null,
+        string? operation = null, string? requestId = null, bool approve = false)
+        => requests.ReadAsync(async () =>
+        {
+            try { return BuilderBookmarks.Read(await context.Storage.State.GetValueAsync(BuilderBookmarks.Key, token).ConfigureAwait(false)); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error) when (!Shared.Presentation.PresentationExceptionPolicy.IsFatal(error))
+            {
+                throw new SunderRpcException(new(SunderRpcErrorKind.Domain, "agent.builder.operation-failed",
+                    "Project bookmarks are unavailable. Check Package Maker on the Host."));
+            }
+        }, () =>
+        {
+            lock (sync)
+            {
+                ObjectDisposedException.ThrowIf(stopping, this);
+                return backend?.Jobs;
+            }
+        }, token, key, operation, requestId, approve);
 
     [SunderMethod(TimeoutSeconds = 30,
         Errors = ["agent.builder.invalid-request", "agent.builder.request-too-large", "agent.builder.operation-failed", "agent.builder.busy", "agent.builder.job-not-found", "agent.builder.backend-changed"])]

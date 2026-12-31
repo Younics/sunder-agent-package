@@ -130,7 +130,7 @@ internal static class CurrentPackagePolicyAssertions
             Assert.Equal(stacks.Order(StringComparer.Ordinal), platform.GetProperty("providerRefs").EnumerateArray().Select(value => Text(value, "providerId")).Order(StringComparer.Ordinal));
         }
 
-        var targets = manifest.GetProperty("targets").EnumerateArray().ToArray();
+        var targets = AgentPackageRepositoryInventory.NativeTargets(manifest);
         Assert.Equal(package.HasApp ? new[] { "app", "runtime" } : ["runtime"], targets.Select(value => Text(value, "role")).Order(StringComparer.Ordinal));
         Assert.All(targets, target =>
         {

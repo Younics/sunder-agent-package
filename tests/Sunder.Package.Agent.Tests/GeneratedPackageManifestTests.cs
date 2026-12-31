@@ -48,7 +48,6 @@ public sealed class GeneratedPackageManifestTests
             using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
             var root = document.RootElement;
             Assert.Equal(1, root.GetProperty("archiveFormatVersion").GetInt32());
-            Assert.Equal(1, root.GetProperty("manifestVersion").GetInt32());
             var packageId = root.GetProperty("id").GetString()!;
             Assert.Equal(package.FamilyId, packageId);
             Assert.Equal(package.Version, root.GetProperty("version").GetString());
@@ -121,7 +120,7 @@ public sealed class GeneratedPackageManifestTests
                 .EnumerateArray()
                 .Select(static capability => capability.GetString()!)
                 .ToHashSet(StringComparer.Ordinal);
-            var targets = root.GetProperty("targets").EnumerateArray().ToArray();
+            var targets = AgentPackageRepositoryInventory.NativeTargets(root);
             Assert.NotEmpty(targets);
             Assert.All(targets, target => Assert.Contains(target.GetProperty("role").GetString(), new[] { "app", "runtime" }));
             var workerTarget = Assert.Single(targets, target => target.GetProperty("role").GetString() == "runtime");
@@ -130,6 +129,8 @@ public sealed class GeneratedPackageManifestTests
             Assert.Equal($"lib/{package.Name}.dll", workerTarget.GetProperty("entryPoint").GetString());
             var appTarget = targets.Where(target => target.GetProperty("role").GetString() == "app").ToArray();
             var packagePolicy = CurrentContractInventory.Owner(packageId);
+            var expectBrowser = packagePolicy.HasApp && Environment.GetEnvironmentVariable("SunderPackageBrowser") != "false";
+            Assert.Equal(expectBrowser ? 2 : 1, root.GetProperty("manifestVersion").GetInt32());
             if (!packagePolicy.HasApp)
             {
                 Assert.Empty(appTarget);
@@ -187,8 +188,7 @@ public sealed class GeneratedPackageManifestTests
                 }
             }
 
-            var canonicalCapabilities = root.GetProperty("targets")
-                .EnumerateArray()
+            var canonicalCapabilities = targets
                 .SelectMany(static target => target.GetProperty("requiredHostCapabilities").EnumerateArray()
                     .Select(static capability => capability.GetString()!))
                 .ToHashSet(StringComparer.Ordinal);

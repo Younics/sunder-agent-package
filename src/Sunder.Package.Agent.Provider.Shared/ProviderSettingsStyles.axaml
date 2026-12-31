@@ -9,9 +9,13 @@
       <Border Classes="card-surface">
         <StackPanel Spacing="{DynamicResource Sunder.Spacing.Medium}">
           <p:ResponsiveGrid ColumnDefinitions="*,Auto"
-                ColumnSpacing="{DynamicResource Sunder.Spacing.Medium}" RowSpacing="{DynamicResource Sunder.Spacing.Small}">
+                ColumnSpacing="{DynamicResource Sunder.Spacing.Small}" RowSpacing="{DynamicResource Sunder.Spacing.Small}">
+            <p:ResponsiveGrid.Resources>
+              <x:Double x:Key="Sunder.Agent.RowMinimumWidth">236</x:Double>
+            </p:ResponsiveGrid.Resources>
             <p:SectionHeader Title="API key" HelpText="{Binding Description}" />
             <Border Grid.Column="1"
+                    HorizontalAlignment="Right"
                     Classes="settings-status-pill"
                     Classes.success="{Binding HasStoredCredential}"
                     Classes.warning="{Binding IsCredentialStatusWarning}">

@@ -10,6 +10,7 @@ internal sealed class AdaptiveMasterDetail : IDisposable
 
     private readonly Control _owner;
     private readonly Grid _layout;
+    private readonly GridLength? _masterWidth;
     private readonly Border _masterPane;
     private readonly Control _detailPane;
     private readonly Action<bool> _setCompactLayout;
@@ -26,6 +27,7 @@ internal sealed class AdaptiveMasterDetail : IDisposable
     {
         _owner = owner;
         _layout = layout;
+        if (layout.ColumnDefinitions.Count == 2) _masterWidth = layout.ColumnDefinitions[0].Width;
         _masterPane = masterPane;
         _detailPane = detailPane;
         _setCompactLayout = setCompactLayout;
@@ -42,6 +44,10 @@ internal sealed class AdaptiveMasterDetail : IDisposable
         var useCompactLayout = width > 0 && width < _wideMinimumWidth;
         _setCompactLayout(useCompactLayout);
         _layout.ColumnSpacing = useCompactLayout ? 0 : 4;
+        // Spanning both columns alone still reserves the desktop list width
+        // and clips the actions on narrow screens and side panes.
+        if (_masterWidth is { } widthWhenWide)
+            _layout.ColumnDefinitions[0].Width = useCompactLayout ? GridLength.Star : widthWhenWide;
         _masterPane.BorderThickness = useCompactLayout ? new Thickness(0) : new Thickness(0, 0, 1, 0);
 
         Grid.SetColumn(_masterPane, 0);

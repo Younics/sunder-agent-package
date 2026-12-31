@@ -42,6 +42,15 @@ public sealed class DockerPresentationSourceMigrationTests
         Assert.False(invalid.Success);
         Assert.Equal("docker.timeout.invalid", invalid.Error!.Code);
         Assert.False(string.IsNullOrWhiteSpace(invalid.Error.CorrelationId));
+        var executable = Path.Combine(package.RootPath, "host-docker");
+        await context.Settings.SetValueAsync(DockerCli.ExecutablePathConfigurationKey, executable);
+        var saved = await ReadAsync(AgentRoleBoundary.Call(client, "SaveTimeoutAsync", "417", CancellationToken.None)!);
+        Assert.True(saved.Success);
+        Assert.Null(saved.DockerCliPath);
+        var portable = await ReadAsync(AgentRoleBoundary.Call(client, "GetPortableSettingsAsync", CancellationToken.None)!);
+        Assert.Equal("417", portable.TimeoutSeconds);
+        Assert.Null(portable.DockerCliPath);
+        Assert.Equal(executable, (await ReadAsync(AgentRoleBoundary.Call(client, "GetSettingsAsync", CancellationToken.None)!)).DockerCliPath);
         const string image = "example.com/source/image:dev";
         var added = await ReadAsync(AgentRoleBoundary.Call(client, "AddImageAsync", image, CancellationToken.None)!);
         Assert.Equal(image, Assert.Single(added.Images!).ImageReference);
@@ -49,9 +58,21 @@ public sealed class DockerPresentationSourceMigrationTests
         var refreshed = await ReadAsync(AgentRoleBoundary.Call(client, "RefreshImageAsync", image, CancellationToken.None)!);
         Assert.Equal(DockerImageStatus.Ready, Assert.Single(refreshed.Images!).Status);
         Assert.True((await ReadAsync(AgentRoleBoundary.Call(client, "RefreshImagesAsync", CancellationToken.None)!)).Success);
-        var pulled = await ReadAsync(AgentRoleBoundary.Call(client, "PullImageAsync", image, CancellationToken.None)!);
-        Assert.True(pulled.Success);
-        Assert.NotNull(Assert.Single(pulled.Images!).LastPulledAtUtc);
+        using (var observe = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            var watch = (IAsyncEnumerable<Guid>)AgentRoleBoundary.Call(client, "WatchImagesAsync", observe.Token)!;
+            await using var changes = watch.GetAsyncEnumerator(observe.Token);
+            Assert.True(await changes.MoveNextAsync());
+            var started = await ReadAsync(AgentRoleBoundary.Call(client, "StartPullAsync", image, observe.Token)!);
+            Assert.True(started.Success);
+            DockerExecutionOperationResponse pulled;
+            do
+            {
+                Assert.True(await changes.MoveNextAsync());
+                pulled = await ReadAsync(AgentRoleBoundary.Call(client, "GetSettingsAsync", observe.Token)!);
+            } while (Assert.IsAssignableFrom<IReadOnlyList<DockerImagePull>>(pulled.Pulls).Count > 0);
+            Assert.NotNull(Assert.Single(pulled.Images!).LastPulledAtUtc);
+        }
         Assert.True((await ReadAsync(AgentRoleBoundary.Call(client, "TestDockerAsync", CancellationToken.None)!)).Success);
         Assert.NotEmpty(runner.Calls);
         using (var cancelled = new CancellationTokenSource())
@@ -76,6 +97,10 @@ public sealed class DockerPresentationSourceMigrationTests
         state.Add(context.PackageId, descriptor, contentService, contentRegistration.Handler, Noop.Instance, contentRegistration.ProviderId, contentContext.Version);
         var large = await ReadAsync(AgentRoleBoundary.Call(client, "GetSettingsAsync", CancellationToken.None)!);
         Assert.Equal(images.OrderBy(value => value.ImageReference, StringComparer.OrdinalIgnoreCase), large.Images);
+        var summary = await ReadAsync(AgentRoleBoundary.Call(client, "GetPortableSettingsAsync", CancellationToken.None)!);
+        Assert.Equal(large.CatalogRevision, summary.CatalogRevision);
+        Assert.Null(summary.DockerCliPath);
+        Assert.Equal(large.Images!.Select(image => image with { LastMessage = "Image is ready." }), summary.Images);
         state.FailNextResponseContentRegistration(new IOException("private docker content failure"));
         var fault = await Assert.ThrowsAsync<SunderRpcException>(() => AgentRoleBoundary.Await(
             AgentRoleBoundary.Call(client, "GetSettingsAsync", CancellationToken.None)!));

@@ -276,19 +276,10 @@ internal static class AgentRuntimePayloadLimits
         return null;
     }
 
-    internal static bool FitsStreamEvent(AgentRuntimeChange change, int maximumBytes)
-        => GetSerializedByteCount(change) <= maximumBytes;
-
     internal static AgentRuntimeChange ReplaceWithResnapshotIfOversized(
-        AgentRuntimeChange change,
-        int maximumBytes,
-        params AgentRuntimeChange[] subscriberProjections)
-        => subscriberProjections.All(projection => FitsStreamEvent(projection, maximumBytes))
-            ? change
-            : new AgentRuntimeChange(
-                change.Revision,
-                AgentRuntimeChangeKind.ResnapshotRequired,
-                RuntimeInstanceId: change.RuntimeInstanceId);
+        AgentRuntimeChange change, int maximumBytes, int? measuredBytes = null)
+        => (measuredBytes ?? GetSerializedByteCount(change)) <= maximumBytes ? change
+            : new(change.Revision, AgentRuntimeChangeKind.ResnapshotRequired, RuntimeInstanceId: change.RuntimeInstanceId);
 
     private static int GetDirectPayloadBytes(int valueBytes)
         => Math.Max(1, checked(valueBytes - EnvelopeReserveBytes));

@@ -1,6 +1,7 @@
 extern alias AgentCore;
 
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using AgentCore::Sunder.Package.Agent.Contracts.Models;
 using AgentCore::Sunder.Package.Agent.PackageViews;
@@ -15,6 +16,116 @@ namespace Sunder.Package.Agent.Tests;
 [Collection("Runtime correctness")]
 public sealed class ChatSessionDeletionTests
 {
+    [Fact]
+    public async Task ChatDeleteCommand_DeferredSuccessEndsInlineRenameOnTheDispatcher()
+    {
+        using var dispatcher = new ChatDispatcher();
+        var snapshots = CreateWorkspaceSelectionSnapshots();
+        var client = new BlockingWorkspaceSwitchDeleteOwnerClient(snapshots.First, snapshots.Second);
+        using var gateway = new AgentAppRuntimeGateway(client);
+        using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway, dispatcher);
+        await model.InitializeAsync();
+        var row = Assert.Single(model.Sessions);
+        var changes = new ConcurrentQueue<(string?, bool)>();
+        Task deletion = Task.CompletedTask;
+        await dispatcher.InvokeAsync(() =>
+        {
+            row.BeginRename();
+            row.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName is nameof(row.IsRenameActive) or nameof(row.RenameTitle))
+                    changes.Enqueue((change.PropertyName, dispatcher.CheckAccess()));
+            };
+            deletion = model.DeleteSessionCommand.ExecuteAsync(row);
+        });
+        await client.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(row.IsRenameActive);
+        client.ReleaseDelete.SetResult();
+        await deletion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(row.IsRenameActive);
+        Assert.Empty(row.RenameTitle);
+        Assert.Equal([(nameof(row.IsRenameActive), true), (nameof(row.RenameTitle), true)], changes.ToArray());
+    }
+
+    [Fact]
+    public void SnapshotRequest_CancellationCanSynchronouslyStartAnotherRequest()
+    {
+        var snapshots = CreateWorkspaceSelectionSnapshots();
+        using var gateway = new AgentAppRuntimeGateway(new BlockingWorkspaceSwitchDeleteOwnerClient(snapshots.First, snapshots.Second));
+        using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway);
+        var begin = typeof(AgentChatViewModel).GetMethod("BeginChatSnapshotRequest", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .CreateDelegate<Func<(int Generation, CancellationToken Token)>>(model);
+        var first = begin();
+        (int Generation, CancellationToken Token) nested = default;
+        using var registration = first.Token.Register(() => nested = begin());
+        var superseded = begin();
+
+        Assert.True(first.Token.IsCancellationRequested);
+        Assert.True(superseded.Token.IsCancellationRequested);
+        Assert.Equal(superseded.Generation + 1, nested.Generation);
+        Assert.False(nested.Token.IsCancellationRequested);
+        (int Generation, CancellationToken Token) retired = default;
+        using var final = nested.Token.Register(() => retired = begin());
+        model.Dispose();
+        Assert.True(nested.Token.IsCancellationRequested);
+        Assert.Equal(nested.Generation, retired.Generation);
+        Assert.True(retired.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task SnapshotReload_DuringListPublicationWaitsForTheCurrentSnapshot()
+    {
+        var snapshots = CreateWorkspaceSelectionSnapshots();
+        using var gateway = new AgentAppRuntimeGateway(new BlockingWorkspaceSwitchDeleteOwnerClient(snapshots.First, snapshots.Second));
+        var dispatcher = new InlineChatDispatcher();
+        using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway, dispatcher);
+        var reload = typeof(AgentChatViewModel).GetMethod("OnChatSnapshotReloaded", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .CreateDelegate<Action<AgentChatSnapshotProjection>>(model);
+        var expected = snapshots.Second.SelectedSession!.Session.SessionId;
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dispatcher.Completed = () =>
+        {
+            if (model.DisplayedSession?.SessionId == expected) published.TrySetResult();
+        };
+        var started = false;
+        var reentered = false;
+        model.Sessions.CollectionChanged += (_, _) =>
+        {
+            if (started || model.Sessions.Count == 0) return;
+            started = true;
+            reload(snapshots.Second);
+            reentered = model.SelectedWorkspace?.WorkspaceId != snapshots.First.SelectedWorkspace!.WorkspaceId;
+        };
+
+        await model.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(started);
+        Assert.False(reentered);
+        await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(expected, Assert.Single(model.Sessions).SessionId);
+        Assert.Equal(expected, model.SelectedSession?.SessionId);
+    }
+
+    private sealed class InlineChatDispatcher : AgentCore::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher
+    {
+        public Action? Completed { get; set; }
+        public bool CheckAccess() => true;
+        public Task InvokeAsync(Action action)
+        {
+            action();
+            Completed?.Invoke();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ChatDispatcher : AgentCore::Sunder.Package.Agent.Shared.Presentation.IPresentationDispatcher, IDisposable
+    {
+        private readonly DedicatedThreadDispatcher _dispatcher = new("Chat deletion dispatcher");
+        public bool CheckAccess() => _dispatcher.CheckAccess();
+        public Task InvokeAsync(Action action) => _dispatcher.InvokeAsync(action);
+        public void Dispose() => _dispatcher.Dispose();
+    }
+
     [Fact]
     public async Task ChatDeleteCommand_ExpectedGatewayFailureDoesNotEscapeICommandExecute()
     {

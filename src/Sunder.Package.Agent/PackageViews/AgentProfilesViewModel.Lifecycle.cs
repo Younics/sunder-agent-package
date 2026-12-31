@@ -29,6 +29,7 @@ public sealed partial class AgentProfilesViewModel
         if (_dashboardLoader is not null)
         {
             _dashboardLoader.DashboardInvalidated -= OnDashboardInvalidated;
+            if (_dashboardLoader.Chat is { } chat) chat.SelectionChanged -= OnChatChanged;
         }
         if (_runtimeAvailability is not null)
         {

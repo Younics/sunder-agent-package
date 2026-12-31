@@ -309,7 +309,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         CancellationToken cancellationToken, Guid runId, long runRevision)
     {
         var promptTurns = BuildPromptTurns(AgentTranscriptNotice.ExcludeFromPrompt(turns), activeUserTurnId, useBoundedHistoricalWindow);
-        var newestImage = FindNewestToolImage(promptTurns, activeUserTurnId, runId, runRevision);
+        var toolMedia = SelectToolMedia(promptTurns, activeUserTurnId, runId, runRevision, runCapabilities);
         var messages = new List<ChatMessage>(promptTurns.Count);
         foreach (var turn in promptTurns)
         {
@@ -317,7 +317,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
                 turn,
                 includeAttachmentContent: !evictHistoricalAttachments || turn.TurnId == activeUserTurnId,
                 runCapabilities,
-                cancellationToken, newestImage).ConfigureAwait(false));
+                cancellationToken, toolMedia).ConfigureAwait(false));
         }
 
         return MergeAdjacentToolMessages(messages);
@@ -441,7 +441,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
         AgentTurnRecord turn,
         bool includeAttachmentContent,
         AgentProviderRunCapabilities runCapabilities,
-        CancellationToken cancellationToken, Guid? newestToolImage = null)
+        CancellationToken cancellationToken, IReadOnlyDictionary<Guid, ToolMediaSelection> toolMedia)
     {
         var contents = new List<AIContent>();
         foreach (var item in turn.Items.OrderBy(item => item.SequenceNumber))
@@ -464,7 +464,7 @@ internal sealed partial class AgentPromptPreparationPipeline(
                     break;
 
                 case AgentTurnItemKind.ToolResult when !string.IsNullOrWhiteSpace(item.CallId):
-                    contents.Add(await BuildToolResultAsync(turn, item, item.ItemId == newestToolImage,
+                    contents.Add(await BuildToolResultAsync(turn, item, toolMedia.GetValueOrDefault(item.ItemId),
                         runCapabilities, cancellationToken).ConfigureAwait(false));
                     break;
 

@@ -1,11 +1,23 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
   </PropertyGroup>
 
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
+
+  <!-- Required by the generated JavaScript interop for Browser animation frames. -->
+  <PropertyGroup Condition="'$(SunderPackageCompilationRole)' == 'app'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Sunder.Package.Agent.Shared\PackageViews\ViewPolling.cs" Link="PackageViews\ViewPolling.cs" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:detail" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:list" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.tools.shell.commands:commands:stop" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="$(_AgentShared)Execution\BoundExecutionTarget.cs;$(_AgentShared)Execution\AgentProviderAvailability.cs" LinkBase="Domain" />

@@ -3,7 +3,12 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+#if SUNDER_BROWSER
+using StableMarkdownRenderer = Sunder.Package.Agent.Shared.PackageViews.BrowserMarkdownRenderer;
+#else
 using LiveMarkdown.Avalonia;
+using TranscriptBuffer = LiveMarkdown.Avalonia.ObservableStringBuilder;
+#endif
 
 namespace Sunder.Package.Agent.Shared.PackageViews;
 
@@ -14,17 +19,17 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
             "IsPreparingToolDetail",
             inherits: true);
 
-    public static readonly DirectProperty<StreamingMarkdownPresenter, ObservableStringBuilder?> MarkdownBuilderProperty =
-        AvaloniaProperty.RegisterDirect<StreamingMarkdownPresenter, ObservableStringBuilder?>(
+    public static readonly DirectProperty<StreamingMarkdownPresenter, TranscriptBuffer?> MarkdownBuilderProperty =
+        AvaloniaProperty.RegisterDirect<StreamingMarkdownPresenter, TranscriptBuffer?>(
             nameof(MarkdownBuilder),
             presenter => presenter.MarkdownBuilder,
             (presenter, value) => presenter.MarkdownBuilder = value);
 
-    private ObservableStringBuilder? _markdownBuilder;
+    private TranscriptBuffer? _markdownBuilder;
     private readonly Func<StableMarkdownRenderer> _createRenderer;
     private readonly List<Visual> _visibilitySources = [];
     private StableMarkdownRenderer? _currentRenderer;
-    private ObservableStringBuilder? _displayBuilder;
+    private TranscriptBuffer? _displayBuilder;
     private SelectableTextBlock? _fallback;
     private string _requestedSource = string.Empty;
     private string _appliedSource = string.Empty;
@@ -49,14 +54,15 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
     {
         _createRenderer = createRenderer;
         ClipToBounds = false;
+#if !SUNDER_BROWSER
         MarkdownTextBlock.SetIsSelectionScope(this, true);
+#endif
         AttachedToVisualTree += OnAttachedToVisualTree;
         DetachedFromVisualTree += OnDetachedFromVisualTree;
         LayoutUpdated += OnPresenterLayoutUpdated;
     }
 
     public event EventHandler? Rendered;
-    public event EventHandler<LinkClickedEventArgs>? LinkClick;
 
     public event EventHandler? GeometryChanged;
 
@@ -96,7 +102,7 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         => _currentRenderer?.HasTerminalRenderFailure == true
            && string.Equals(_requestedSource, _appliedSource, StringComparison.Ordinal);
 
-    public ObservableStringBuilder? MarkdownBuilder
+    public TranscriptBuffer? MarkdownBuilder
     {
         get => _markdownBuilder;
         set
@@ -239,7 +245,11 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         _isSubscribed = false;
     }
 
+#if SUNDER_BROWSER
+    private void OnMarkdownChanged()
+#else
     private void OnMarkdownChanged(in ObservableStringBuilderChangedEventArgs e)
+#endif
         => RequestRefresh();
 
     private void RequestRefresh()
@@ -328,7 +338,7 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         }
 
         EnsureFallback();
-        _displayBuilder = new ObservableStringBuilder();
+        _displayBuilder = new TranscriptBuffer();
         var renderer = _createRenderer();
         renderer.SourceBuilder = _displayBuilder;
         renderer.MinWidth = 0;
@@ -342,11 +352,8 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         TranscriptToolDiagnostics.MarkdownRendererCreated();
         renderer.PropertyChanged += OnCurrentRendererPropertyChanged;
         renderer.RenderStateChanged += OnCurrentRendererRenderStateChanged;
-        renderer.LinkClick += OnLinkClick;
         Children.Add(renderer);
     }
-
-    private void OnLinkClick(object? sender, LinkClickedEventArgs e) => LinkClick?.Invoke(this, e);
 
     private void OnPresenterLayoutUpdated(object? sender, EventArgs e)
     {
@@ -596,7 +603,6 @@ internal sealed class StreamingMarkdownPresenter : Panel, ITranscriptGeometrySou
         {
             _currentRenderer.PropertyChanged -= OnCurrentRendererPropertyChanged;
             _currentRenderer.RenderStateChanged -= OnCurrentRendererRenderStateChanged;
-            _currentRenderer.LinkClick -= OnLinkClick;
             _currentRenderer.SourceBuilder = null;
             TranscriptToolDiagnostics.MarkdownRendererDestroyed();
         }

@@ -60,7 +60,7 @@ public sealed partial class AgentSourceArtifactMigrationTests
         var import = Assert.Single(value.GetProperty("packageApiImports").EnumerateArray());
         Assert.Equal("younics.ai.agent", import.GetProperty("packageId").GetString());
         Assert.Equal("optional", import.GetProperty("presence").GetString());
-        Assert.Equal(2, value.GetProperty("targets").GetArrayLength());
+        Assert.Equal(2, AgentPackageRepositoryInventory.NativeTargets(value).Length);
         var providerImports = value.GetProperty("providerImports").EnumerateArray().ToArray();
         Assert.Equal(new[] { "younics.ai.agent.permission.surface", "younics.ai.agent.tool.source" },
             providerImports.Select(provider => provider.GetProperty("contractId").GetString()).Order(StringComparer.Ordinal));

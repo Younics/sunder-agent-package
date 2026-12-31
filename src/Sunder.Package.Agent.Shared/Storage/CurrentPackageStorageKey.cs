@@ -4,6 +4,7 @@ using System.Text;
 
 namespace Sunder.Package.Agent.Shared.Storage;
 
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
 internal static class CurrentPackageStorageKey
 {
     private const int MaximumKeyLength = 256;

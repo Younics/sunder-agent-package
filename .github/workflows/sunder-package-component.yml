@@ -35,18 +35,19 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: sunder-agent-package
     env:
       PACKAGE: ${{ inputs.package }}
       RID: ${{ matrix.rid }}
     steps:
+      # Keep the generated Browser project within wasm-opt's Windows path limit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          path: sunder-agent-package
           persist-credentials: false
-      - uses: ./sunder-agent-package/.github/actions/setup
+      - uses: ./.github/actions/setup
         with:
+          checkout: '.'
           node: 'false'
+          wasm: ${{ matrix.rid == fromJSON(inputs.matrix).include[0].rid }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.bootstrap && 'agent-prepared-dependencies' || 'agent-dependency-inputs' }}
@@ -81,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: agent-leaf-${{ inputs.package }}-${{ matrix.rid }}
-          path: sunder-agent-package/artifacts/native-leaf
+          path: artifacts/native-leaf
           if-no-files-found: error
           retention-days: 90
           compression-level: 0

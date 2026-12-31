@@ -13,7 +13,7 @@ public sealed partial class AgentChatViewModel
     {
         if (_shellViewService is null || link is not { IsAbsoluteUri: true, Scheme: "http" or "https" }
             || link.UserInfo.Length != 0 || link.AbsoluteUri.Length > 8192) return false;
-        return await _shellViewService.OpenViewPanelAsync("younics.ai.agent.tools.browser",
+        return await _shellViewService.OpenViewPanelAsync("younics.ai.agent.tools.browser.tabs",
             new Dictionary<string, string?> { ["openUrl"] = link.AbsoluteUri }, token);
     }
 
@@ -223,6 +223,7 @@ public sealed partial class AgentChatViewModel
                 var projection = await _chatPermissionCommandGateway
                     .LoadSessionPermissionsAsync(selectedSessionId, cancellationToken)
                     .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 await InvokeOnUiThreadAsync(() =>
                 {
                     if (_disposed
@@ -531,6 +532,13 @@ public sealed partial class AgentChatViewModel
             return;
         }
 
+        if (SelectedSession?.SessionId == sessionId && _selectionState is { UsesOwner: true })
+        {
+            // Resolve the remaining conversation at the owner; another
+            // device may have selected a different one during deletion.
+            ScheduleChatRefresh();
+            return;
+        }
         Sessions.RemoveAt(index);
         if (SelectedSession?.SessionId == sessionId)
         {

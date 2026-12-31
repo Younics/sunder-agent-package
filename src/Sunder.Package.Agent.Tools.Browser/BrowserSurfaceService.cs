@@ -3,12 +3,29 @@ using Sunder.Sdk.Services;
 
 namespace Sunder.Package.Agent.Tools.Browser;
 
-// Only this package's managed App can subscribe or complete an operation.
+// The portable target selects only observe-tabs and stop-action. The native
+// request stream and its replies stay on the Desktop that owns the documents.
 [SunderService(Key = "browser-surface", ContractId = "younics.ai.agent.tools.browser.surface", ServiceId = "browser-surface")]
 [SunderServiceProvider(ProviderId = "browser.surface", Audience = SunderServiceAudience.Owner)]
 [SunderServiceError("browser.surface.unavailable")]
 internal sealed partial class BrowserSurfaceService(BrowserTabs tabs)
 {
+    public IAsyncEnumerable<BrowserTabSnapshot> ObserveTabsAsync(SunderRpcInvocationContext context, CancellationToken token = default)
+    {
+        RequireOwner(context);
+        return tabs.ObserveAsync(token);
+    }
+
+    [SunderMethod(Errors = ["browser.surface.unavailable"])]
+    public ValueTask<bool> StopActionAsync(BrowserViewTarget target, Guid actionId, SunderRpcInvocationContext context,
+        CancellationToken token = default)
+    {
+        RequireOwner(context);
+        token.ThrowIfCancellationRequested();
+        try { return ValueTask.FromResult(tabs.StopAction(target, actionId)); }
+        catch (InvalidOperationException) { throw Unavailable(); }
+    }
+
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
     public ValueTask<IReadOnlyList<BrowserViewTab>> ListTabsAsync(SunderRpcInvocationContext context, CancellationToken token = default)
     {

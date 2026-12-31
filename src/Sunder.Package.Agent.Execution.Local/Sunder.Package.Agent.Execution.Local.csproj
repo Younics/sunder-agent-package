@@ -1,7 +1,7 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
     <DefineConstants>$(DefineConstants);SUNDER_AGENT_PACKAGE_MODELS</DefineConstants>
@@ -13,6 +13,8 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Avalonia" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.local.presentation:presentation:get-timeout" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.execution.local.presentation:presentation:save-settings" />
     <Compile Include="@(SunderAgentExecutionSupportSource->Distinct())" LinkBase="Execution" />
   </ItemGroup>
 

@@ -20,7 +20,7 @@ public sealed partial class BuilderLocalBackendTests
     {
         var methods = typeof(BuilderRuntimeService).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Where(method => method.CustomAttributes.Any(attribute => attribute.AttributeType.Name == "SunderMethodAttribute"));
-        Assert.Equal(new[] { "CancelJobAsync", "CompleteDevelopmentCommandAsync", "ConnectDevelopmentAppAsync", "DiscoverAsync", "GetBackendIdAsync", "GetJobAsync", "GetToolchainsAsync", "InspectAsync", "ReadDevelopmentCommandAsync", "StartJobAsync" },
+        Assert.Equal(new[] { "CancelJobAsync", "CompleteDevelopmentCommandAsync", "ConnectDevelopmentAppAsync", "DiscoverAsync", "GetBackendIdAsync", "GetJobAsync", "GetToolchainsAsync", "InspectAsync", "PairedProjectsAsync", "ReadDevelopmentCommandAsync", "RequestBuildAsync", "ResolveRequestAsync", "StartJobAsync" },
             methods.Select(method => method.Name).Order(StringComparer.Ordinal));
     }
 
@@ -224,6 +224,7 @@ public sealed partial class BuilderLocalBackendTests
         for (var elapsed = clientPeriod; elapsed < orphanTimeout; elapsed += monitorPeriod)
         {
             Assert.False(cancellation.IsCancellationRequested);
+            Assert.Equal("running", Assert.Single(jobs.ProjectActivity()).Value.State);
             await clock.AdvanceTickAsync(watchdog);
         }
         await stopped.Task.WaitAsync(watchdog);

@@ -599,7 +599,7 @@ public sealed partial class AgentWorkspacesViewModel
 
     private AgentWorkspaceEditorContext? BuildEditorContext()
     {
-        if (SelectedWorkspace is null || SelectedExecutionTarget is null || SelectedExecutionTarget.IsUnconfigured)
+        if (UsesHostPaths || SelectedWorkspace is null || SelectedExecutionTarget is null || SelectedExecutionTarget.IsUnconfigured)
         {
             return null;
         }

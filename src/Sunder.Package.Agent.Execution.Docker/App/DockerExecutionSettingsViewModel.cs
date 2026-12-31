@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Execution_Docker_Services;
 using Sunder.Sdk.Abstractions;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.Execution.Docker;
 
@@ -14,21 +15,20 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
 {
     private readonly PresentationTaskScope _tasks;
     private readonly LatestRequestCoordinator _requests = new();
-    private readonly SerializedRefreshLoop _imageRefresh;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _initializationSyncRoot = new();
     private readonly IPresentationDispatcher _uiDispatcher;
     private readonly ILogger? _logger;
     private const string ImageListChannel = "docker-images";
     private const string FullSettingsChannel = "docker-settings";
-    internal const string ImagePullGroupKey = "younics.ai.agent.execution.docker:image-pulls";
-    internal const string ImageReferenceMetadataKey = "imageReference";
 
     internal static IReadOnlyCollection<string> OwnedConfigurationKeys { get; } =
         [DockerExecutionPresentationDefaults.TimeoutKey, DockerExecutionPresentationDefaults.DockerCliPathKey];
 
     private readonly IPresentationService _presentationClient;
-    private readonly IBackgroundTaskQueue _backgroundTaskQueue;
+    private Guid? _imageVersion;
+    private long _imageSequence;
+    private bool _watching;
     private bool _suppressRevisionTracking;
     private bool _disposed;
     private long _busyGeneration;
@@ -42,19 +42,13 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
 
     internal DockerExecutionSettingsViewModel(
         IPresentationService presentationClient,
-        IBackgroundTaskQueue backgroundTaskQueue,
         ILogger? logger = null,
         IPresentationDispatcher? uiDispatcher = null)
     {
         _presentationClient = presentationClient;
-        _backgroundTaskQueue = backgroundTaskQueue;
         _logger = logger;
         _uiDispatcher = uiDispatcher ?? PresentationDispatcher.Capture();
         _tasks = new PresentationTaskScope(ReportBackgroundTaskFailureAsync, _uiDispatcher.ShutdownToken);
-        _imageRefresh = new SerializedRefreshLoop(
-            cancellationToken => ReloadImagesAsync(cancellationToken: cancellationToken),
-            ReportImageRefreshFailure);
-        _backgroundTaskQueue.TaskChanged += BackgroundTaskQueue_OnTaskChanged;
         TimeoutSeconds = DockerExecutionPresentationDefaults.DefaultTimeoutSeconds;
         DockerCliPath = string.Empty;
     }
@@ -102,6 +96,11 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!_disposed && !_watching)
+        {
+            _watching = true;
+            _tasks.Run(WatchImagesAsync);
+        }
         return ValueTask.CompletedTask;
     }
 
@@ -127,6 +126,10 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
 
     public bool CanPullSelectedImage => CanUseSelectedImage
         && SelectedImage?.Status != DockerImageStatus.NeedsAttention;
+
+    public bool CanCancelPull => CanMutate && SelectedImage?.Pull is { Cancelling: false };
+
+    public bool CanChooseExecutable => !OperatingSystem.IsBrowser();
 
     [ObservableProperty]
     private DockerImageRowViewModel? _selectedImage;
@@ -232,6 +235,11 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
         await LoadSettingsSnapshotAsync(_lifetime.Token).ConfigureAwait(false);
     }
 
+    private ValueTask<DockerExecutionOperationResponse> ReadSettingsAsync(CancellationToken token)
+        => ReadCatalogAsync(CanChooseExecutable
+            ? _presentationClient.GetSettingsAsync(token)
+            : _presentationClient.GetPortableSettingsAsync(token), token);
+
     private async Task LoadSettingsSnapshotAsync(CancellationToken cancellationToken)
     {
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
@@ -260,7 +268,7 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
             }
 
             var response = await RunOperationAsync(
-                "GetSettings", token => ReadCatalogAsync(_presentationClient.GetSettingsAsync(token), token),
+                "GetSettings", ReadSettingsAsync,
                 settingsRequest.CancellationToken,
                 showBusy: false,
                 () => _requests.IsCurrent(settingsRequest)).ConfigureAwait(false);
@@ -283,13 +291,13 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
                 {
                     return;
                 }
-                if (response.TimeoutSeconds is null || response.DockerCliPath is null)
+                if (response.TimeoutSeconds is null || CanChooseExecutable != (response.DockerCliPath is not null))
                 {
-                    SetProtocolError("GetSettings response omitted settings fields.");
+                    SetProtocolError("GetSettings returned unexpected settings fields.");
                     SetLoadState(DockerSettingsLoadState.Error);
                     return;
                 }
-                if (!TryGetImageSnapshot(response, "GetSettings", out var images, out var catalogRevision))
+                if (!ValidateImageSnapshot(response, "GetSettings"))
                 {
                     SetLoadState(DockerSettingsLoadState.Error);
                     return;
@@ -298,12 +306,11 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
                 if (settingsRevision == _settingsRevision)
                 {
                     ApplyTimeoutSeconds(response.TimeoutSeconds, timeoutRevision);
-                    ApplyDockerCliPath(response.DockerCliPath, pathRevision);
+                    if (response.DockerCliPath is { } path) ApplyDockerCliPath(path, pathRevision);
                 }
                 if (_requests.IsCurrent(imageRequest))
                 {
-                    ApplyImages(images, expectedSelectionRevision: selectionRevision);
-                    _catalogRevision = catalogRevision;
+                    ApplyImages(response, expectedSelectionRevision: selectionRevision);
                 }
                 ClearRuntimeError();
                 if (LoadState == DockerSettingsLoadState.Loading)
@@ -366,62 +373,62 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
 
     private bool CanRunBusyCommand() => CanMutate;
 
-    private async Task ReloadImagesAsync(
-        string? selectedImageReference = null,
-        CancellationToken cancellationToken = default)
+    private async Task WatchImagesAsync(CancellationToken token)
     {
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _lifetime.Token);
-        var selectionRevision = 0L;
-        var snapshotCaptured = false;
-        await InvokePresentationAsync(() =>
+        while (!token.IsCancellationRequested)
         {
-            selectionRevision = _selectionRevision;
-            selectedImageReference ??= SelectedImage?.ImageReference;
-            snapshotCaptured = true;
-        }).ConfigureAwait(false);
-        if (!snapshotCaptured)
-        {
-            return;
-        }
-
-        var request = _requests.Begin(ImageListChannel, linkedCancellation.Token);
-        try
-        {
-            var response = await RunOperationAsync(
-                "GetSettings", token => ReadCatalogAsync(_presentationClient.GetSettingsAsync(token), token),
-                request.CancellationToken,
-                showBusy: false,
-                () => _requests.IsCurrent(request)).ConfigureAwait(false);
-            if (response is null)
+            try
             {
-                return;
-            }
-
-            await InvokePresentationAsync(() =>
-            {
-                if (!_requests.IsCurrent(request)
-                    || !TryGetImageSnapshot(response, "GetSettings", out var images, out var catalogRevision))
+                await foreach (var version in _presentationClient.WatchImagesAsync(token).ConfigureAwait(false))
                 {
-                    return;
+                    if (!await ReloadImagesAsync(version, token).ConfigureAwait(false)) break;
                 }
-
-                ApplyImages(
-                    images,
-                    selectedImageReference,
-                    selectionRevision);
-                _catalogRevision = catalogRevision;
-            }).ConfigureAwait(false);
-        }
-        finally
-        {
-            _requests.Complete(request);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) { }
+            catch (SunderRpcException error)
+            {
+                _logger?.LogWarning("Docker image subscription interrupted: {Code}", error.Error.Code);
+            }
+            // Reattach to the current snapshot. A lost response never repeats a mutation.
+            await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
         }
     }
 
+    private async Task<bool> ReloadImagesAsync(Guid version, CancellationToken token)
+    {
+        // A notification can arrive before the initiating command returns. Never
+        // supersede a user request or apply an older read over its response.
+        while (!token.IsCancellationRequested)
+        {
+            await _requests.WhenIdle.WaitAsync(token).ConfigureAwait(false);
+            long sequence = 0;
+            var current = false;
+            await InvokePresentationAsync(() =>
+            {
+                current = _imageVersion == version;
+                sequence = _imageSequence;
+            }).ConfigureAwait(false);
+            if (current) return true;
+
+            bool CanApply() => _imageSequence == sequence && _requests.WhenIdle.IsCompleted;
+            var response = await RunOperationAsync(
+                "GetSettings", ReadSettingsAsync,
+                token, showBusy: false, CanApply).ConfigureAwait(false);
+            var superseded = false;
+            await InvokePresentationAsync(() =>
+            {
+                superseded = !CanApply();
+                if (!superseded && response is not null && ValidateImageSnapshot(response, "GetSettings"))
+                    ApplyImages(response, SelectedImage?.ImageReference);
+            }).ConfigureAwait(false);
+            if (!superseded) return response is not null;
+        }
+        return false;
+    }
+
     private void ApplyImages(
-        IReadOnlyList<DockerImageDefinition> images,
+        DockerExecutionOperationResponse response,
         string? selectedImageReference = null,
         long? expectedSelectionRevision = null)
     {
@@ -431,14 +438,8 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
         }
 
         var currentSelectionReference = SelectedImage?.ImageReference;
-        var activePulls = GetActivePullImageReferences();
-        var desired = images.Select(image =>
-        {
-            var displayedImage = activePulls.Contains(image.ImageReference)
-                ? image with { Status = DockerImageStatus.Pulling, LastMessage = "Pulling image..." }
-                : image;
-            return displayedImage;
-        }).ToArray();
+        var activePulls = response.Pulls?.ToDictionary(pull => pull.ImageReference, StringComparer.OrdinalIgnoreCase);
+        var desired = response.Images!;
         var desiredReferences = desired.Select(image => image.ImageReference)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         for (var index = Images.Count - 1; index >= 0; index--)
@@ -448,20 +449,21 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
                 Images.RemoveAt(index);
             }
         }
-        for (var index = 0; index < desired.Length; index++)
+        for (var index = 0; index < desired.Count; index++)
         {
             var image = desired[index];
+            var pull = activePulls?.GetValueOrDefault(image.ImageReference);
             var existing = Images.FirstOrDefault(row => string.Equals(
                 row.ImageReference,
                 image.ImageReference,
                 StringComparison.OrdinalIgnoreCase));
             if (existing is null)
             {
-                Images.Insert(index, new DockerImageRowViewModel(image));
+                Images.Insert(index, new DockerImageRowViewModel(image, pull));
             }
             else
             {
-                existing.Apply(image);
+                existing.Apply(image, pull);
                 var existingIndex = Images.IndexOf(existing);
                 if (existingIndex != index)
                 {
@@ -488,49 +490,11 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
         {
             _suppressRevisionTracking = false;
         }
+        _imageVersion = response.ImageVersion;
+        _catalogRevision = response.CatalogRevision!.Value;
+        _imageSequence++;
         OnPropertyChanged(nameof(HasImages));
         NotifySelectedImageCommands();
-    }
-
-    private HashSet<string> GetActivePullImageReferences()
-    {
-        return _backgroundTaskQueue.ListTasks(ImagePullGroupKey)
-            .Where(process => process.IsActive)
-            .Select(GetImageReference)
-            .Where(imageReference => !string.IsNullOrWhiteSpace(imageReference))
-            .Select(imageReference => imageReference!)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
-
-    private bool IsImagePullActive(string imageReference)
-        => GetActivePullImageReferences().Contains(imageReference);
-
-    private void BackgroundTaskQueue_OnTaskChanged(object? sender, BackgroundTaskChangedEventArgs e)
-    {
-        if (_disposed || !IsDockerImagePull(e.Snapshot))
-        {
-            return;
-        }
-
-        _tasks.Run(_ => _imageRefresh.MarkDirty());
-    }
-
-    private void ReportImageRefreshFailure(Exception exception)
-    {
-        var correlationId = Guid.NewGuid().ToString("N");
-        _logger?.LogError(
-            exception,
-            "Docker image background refresh failed. CorrelationId: {CorrelationId}",
-            correlationId);
-        _tasks.Run(_ => InvokePresentationAsync(() =>
-        {
-            RuntimeErrorCode = "docker.presentation.refresh-failed";
-            RuntimeCorrelationId = correlationId;
-            StatusText = FormatError(
-                "Docker image refresh failed.",
-                "docker.presentation.refresh-failed",
-                correlationId);
-        }));
     }
 
     private Task ReportBackgroundTaskFailureAsync(Exception exception, CancellationToken token)
@@ -554,16 +518,12 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
             }, token);
     }
 
-    private static bool IsDockerImagePull(BackgroundTaskSnapshot snapshot)
-        => string.Equals(snapshot.GroupKey, ImagePullGroupKey, StringComparison.OrdinalIgnoreCase);
-
-    private static string? GetImageReference(BackgroundTaskSnapshot snapshot)
-        => snapshot.Metadata.TryGetValue(ImageReferenceMetadataKey, out var imageReference) ? imageReference : null;
-
     private void NotifySelectedImageCommands()
     {
         DeleteSelectedImageCommand.NotifyCanExecuteChanged();
         PullSelectedImageCommand.NotifyCanExecuteChanged();
+        CancelPullCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanCancelPull));
         RefreshSelectedImageCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanUseSelectedImage));
         OnPropertyChanged(nameof(CanPullSelectedImage));
@@ -579,8 +539,6 @@ public sealed partial class DockerExecutionSettingsViewModel : ObservableObject,
         _disposed = true;
         _busyGeneration++;
         _lifetime.Cancel();
-        _backgroundTaskQueue.TaskChanged -= BackgroundTaskQueue_OnTaskChanged;
-        _imageRefresh.Dispose();
         _requests.Dispose();
         _tasks.Dispose();
         _lifetime.Dispose();
@@ -598,10 +556,10 @@ public enum DockerSettingsLoadState
 
 public sealed partial class DockerImageRowViewModel : ObservableObject
 {
-    public DockerImageRowViewModel(DockerImageDefinition image)
+    public DockerImageRowViewModel(DockerImageDefinition image, DockerImagePull? pull = null)
     {
         ImageReference = image.ImageReference;
-        Apply(image);
+        Apply(image, pull);
     }
 
     public string ImageReference { get; }
@@ -615,6 +573,8 @@ public sealed partial class DockerImageRowViewModel : ObservableObject
     public string StatusText => Status switch
     {
         DockerImageStatus.Ready => "Ready",
+        DockerImageStatus.Pulling when Pull is { Cancelling: true } => "Cancelling",
+        DockerImageStatus.Pulling when Pull is { Queued: true } => "Queued",
         DockerImageStatus.Pulling => "Pulling",
         DockerImageStatus.Failed => "Failed",
         DockerImageStatus.NeedsAttention => "Needs attention",
@@ -631,15 +591,22 @@ public sealed partial class DockerImageRowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasErrorMessage))]
     private string _errorMessage = string.Empty;
 
-    internal void Apply(DockerImageDefinition image)
+    internal DockerImagePull? Pull { get; private set; }
+
+    internal void Apply(DockerImageDefinition image, DockerImagePull? pull)
     {
         if (!string.Equals(ImageReference, image.ImageReference, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("Cannot reconcile Docker image rows with different references.");
         }
 
-        Status = image.Status;
-        ErrorMessage = image.Status is DockerImageStatus.Failed or DockerImageStatus.NeedsAttention
+        if (Pull != pull)
+        {
+            Pull = pull;
+            OnPropertyChanged(nameof(StatusText));
+        }
+        Status = pull is null ? image.Status : DockerImageStatus.Pulling;
+        ErrorMessage = Status is DockerImageStatus.Failed or DockerImageStatus.NeedsAttention
             ? image.LastMessage ?? string.Empty
             : string.Empty;
         DateText = image.LastPulledAtUtc is null
@@ -647,9 +614,4 @@ public sealed partial class DockerImageRowViewModel : ObservableObject
             : $"Pulled {image.LastPulledAtUtc.Value.LocalDateTime:g}";
     }
 
-    internal void MarkPulling()
-    {
-        Status = DockerImageStatus.Pulling;
-        ErrorMessage = string.Empty;
-    }
 }

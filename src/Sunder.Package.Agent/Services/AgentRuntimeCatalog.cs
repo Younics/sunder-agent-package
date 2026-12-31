@@ -54,7 +54,7 @@ public sealed partial class AgentRuntimeCatalog(
     {
         if (workspaceId == AgentDelegationProtocol.SelectedWorkspace)
         {
-            var selected = await sessions.Store.SelectionState.GetValueAsync(WorkspaceProfileId.SelectionKey, cancellationToken)
+            var selected = await AgentChatPreferencesStore.ReadWorkspaceAsync(sessions.Store.SelectionState, cancellationToken)
                 .ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(selected)) return null;
             workspaceId = selected;

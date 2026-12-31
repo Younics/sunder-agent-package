@@ -40,18 +40,19 @@ public sealed partial class AgentHistorySearchViewModel : ObservableObject, IDis
     private int _searchGeneration;
     private int _stateGeneration;
     private int _advancedStateGeneration;
-    private int _contextRefreshPending;
+    private bool _contextRefreshPending;
     private long _appliedStatusRevision = -1;
     private string? _appliedStatusRuntimeInstanceId;
     private HistorySearchStatus? _lastRefreshStatus;
     private string? _continuation;
     private (DateTimeOffset? FromUtc, DateTimeOffset? ToUtc)? _dateRangeSnapshot;
+    private string? _requestedWorkspaceId;
     private string? _currentWorkspaceId;
     private string? _currentWorkspaceName;
     private bool _suppressSelectionChanges;
     private bool _advancedFiltersLoaded;
     private bool _refreshQueued;
-    private bool _refreshNeedsPrimaryState;
+    private int? _queuedStateGeneration;
     private bool _isInitialized;
     private bool _disposed;
 
@@ -174,11 +175,11 @@ public sealed partial class AgentHistorySearchViewModel : ObservableObject, IDis
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_refreshLock)
         {
-            return;
+            if (_disposed) return;
+            _disposed = true;
         }
-        _disposed = true;
         _gateway.HistoryStatusChanged -= OnHistoryStatusChanged;
         _gateway.HistoryRuntimeChanged -= OnHistoryRuntimeChanged;
         _selectionState.SelectedWorkspaceChanged -= OnSelectedWorkspaceChanged;

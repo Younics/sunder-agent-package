@@ -207,20 +207,22 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: sunder-agent-package
     steps:
+      # On Windows the nested Browser project must fit wasm-opt's path limit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          path: sunder-agent-package
           persist-credentials: false
-      - uses: ./sunder-agent-package/.github/actions/setup
+      - uses: ./.github/actions/setup
+        with:
+          checkout: '.'
+          wasm: 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-dependency-inputs
           path: ${{ runner.temp }}/agent-inputs
-      - uses: ./sunder-agent-package/.github/actions/browser-tests
+      - uses: ./.github/actions/browser-tests
         if: matrix.package == 'younics.ai.agent.tools.browser'
-      - uses: ./sunder-agent-package/.github/actions/native-browser
+      - uses: ./.github/actions/native-browser
         if: matrix.package == 'younics.ai.agent.tools.browser'
       - name: Run Windows script transport checks
         if: matrix.lane == 'family' && runner.os == 'Windows'
@@ -277,17 +279,17 @@ jobs:
         with:
           name: agent-validation-${{ matrix.lane }}${{ matrix.package && format('-{0}', matrix.package) || '' }}-${{ matrix.rid }}-${{ github.run_attempt }}
           path: |
-            sunder-agent-package/artifacts/reports
-            sunder-agent-package/artifacts/test-results
-            sunder-agent-package/artifacts/stress
-            sunder-agent-package/artifacts/source-components
-            sunder-agent-package/artifacts/source-family
-            sunder-agent-package/artifacts/source-commands
-            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/native-family.trx
-            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/apps/**/process.txt
-            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/scope/qualification.json
-            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/maker-inputs/*.json
-            sunder-agent-package/artifacts/native-probe/${{ matrix.rid }}/native-runtime-qualification.json
+            artifacts/reports
+            artifacts/test-results
+            artifacts/stress
+            artifacts/source-components
+            artifacts/source-family
+            artifacts/source-commands
+            artifacts/native-probe/${{ matrix.rid }}/native-family.trx
+            artifacts/native-probe/${{ matrix.rid }}/apps/**/process.txt
+            artifacts/native-probe/${{ matrix.rid }}/scope/qualification.json
+            artifacts/native-probe/${{ matrix.rid }}/maker-inputs/*.json
+            artifacts/native-probe/${{ matrix.rid }}/native-runtime-qualification.json
           if-no-files-found: ignore
           retention-days: 14
 

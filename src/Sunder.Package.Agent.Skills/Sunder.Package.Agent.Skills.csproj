@@ -1,10 +1,11 @@
 <Project Sdk="Sunder.Package.Build">
 
   <PropertyGroup>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <SunderAgentSharedOwnerStream>true</SunderAgentSharedOwnerStream>
     <SunderSdkAvaloniaReference>true</SunderSdkAvaloniaReference>
     <SunderSdkStacksReference>true</SunderSdkStacksReference>
+    <SunderPackageBrowserCompile>true</SunderPackageBrowserCompile>
   </PropertyGroup>
 
   <Import Project="..\Sunder.Package.Agent\Models\AgentExtensionSources.props" />
@@ -19,6 +20,20 @@
 
   <Import Project="..\Sunder.Package.Agent.Shared\Sunder.Package.Agent.Shared.props" />
   <Import Project="..\Sunder.Package.Agent.Shared\Importing\Sunder.Package.Agent.Importing.props" />
+
+  <!-- Both App compilations describe the same native installation. Only the native
+       folder picker uses storage. The Browser target gets the RPC list below. -->
+  <ItemGroup>
+    <SunderSdkCapability Include="role-local-workspace.v1;storage.v1" Condition="'$(SunderPackageCompilationRole)' == 'app'" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:apply-import" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:changes" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:delete" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:discard-import" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:preview-common" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:preview-file" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:preview-git-hub" />
+    <SunderBrowserRpcMethod Include="younics.ai.agent.skills.owner:skills-management:query" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Remove="..\Sunder.Package.Agent.Shared\Presentation\CapabilitySelectionState.cs;..\Sunder.Package.Agent.Shared\Presentation\ModelBindingEditorState.cs;..\Sunder.Package.Agent.Shared\Presentation\ProviderModelLoader.cs;..\Sunder.Package.Agent.Shared\Presentation\AgentToolPresentationMarkdown.cs" />

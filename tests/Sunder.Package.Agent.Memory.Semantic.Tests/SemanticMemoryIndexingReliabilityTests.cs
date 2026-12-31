@@ -1,9 +1,11 @@
 extern alias MemoryWorker;
 
 using System.Collections.Concurrent;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Data.Sqlite;
 using MemoryWorker::Sunder.Package.Agent.Memory.Semantic;
+using MemoryWorker::Sunder.Package.Agent.Memory.Semantic.Runtime;
 using MemoryWorker::Sunder.Package.Agent.Memory.Semantic.Services;
 using PackageRuntimeGeneration = MemoryWorker::Sunder.Package.Agent.Contracts.PackageRuntimeGeneration;
 using AgentEmbeddingGenerationResult = MemoryWorker::Sunder.Generated.Packages.Younics_Ai_Agent_Models.AgentEmbeddingGenerationResult;
@@ -32,6 +34,66 @@ public sealed class SemanticMemoryIndexingReliabilityTests
 {
     private static Sunder.Sdk.Rpc.SunderRpcOffsetDateTime RpcTimestamp(DateTimeOffset value)
         => new(value.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+
+    [Fact]
+    public async Task Inspector_CombinesInitialResetsAndKeepsObservingSessionsAcrossRunActivity()
+    {
+        await using var harness = new IndexingHarness();
+        await using var resolver = harness.CreateResolver();
+        using var inspector = new MemoryInspectorService(
+            harness.Store, harness.Backend, harness.Worker, resolver, new SemanticMemoryMetricsService());
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var changes = inspector.ChangesAsync(stop.Token).GetAsyncEnumerator();
+        var first = changes.MoveNextAsync().AsTask();
+        var catalog = harness.RuntimeCatalog;
+        Assert.False(first.IsCompleted);
+        await catalog.Watching.Task.WaitAsync(stop.Token);
+        var events = catalog.Events.Writer;
+        await events.WriteAsync(new MemoryModels.AgentRuntimeCatalogResetEvent { Sequence = 1 }, stop.Token);
+        Assert.True(await first);
+        Assert.Equal(MemoryChangeKind.ResetRequired, changes.Current.Kind);
+
+        var id = harness.Session.SessionId;
+        await events.WriteAsync(new MemoryModels.AgentRunActivityCatalogEvent
+        {
+            Sequence = 2, SessionId = id,
+            Activity = new()
+            {
+                Sequence = 1, RunRevision = 1, Kind = MemoryModels.AgentRunActivityKind.Thinking,
+                Text = "Thinking", CreatedAtUtc = RpcTimestamp(DateTimeOffset.UtcNow),
+            },
+        }, stop.Token);
+        await events.WriteAsync(new MemoryModels.AgentSessionCatalogEvent { Sequence = 3, SessionId = id }, stop.Token);
+        Assert.True(await changes.MoveNextAsync());
+        Assert.Equal(new MemoryChanged(MemoryChangeKind.Session, id), changes.Current);
+
+        await events.WriteAsync(new MemoryModels.AgentSessionCatalogEvent { Sequence = 5, SessionId = id }, stop.Token);
+        Assert.True(await changes.MoveNextAsync());
+        Assert.Equal(MemoryChangeKind.ResetRequired, changes.Current.Kind);
+    }
+
+    [Fact]
+    public async Task Inspector_StalledCatalogAllowsReadsAndDeliversLateResetAfterAnotherReaderCancels()
+    {
+        await using var harness = new IndexingHarness();
+        await using var resolver = harness.CreateResolver();
+        using var inspector = new MemoryInspectorService(
+            harness.Store, harness.Backend, harness.Worker, resolver, new SemanticMemoryMetricsService());
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        await using var leaving = inspector.ChangesAsync(cancel.Token).GetAsyncEnumerator();
+        var waiting = leaving.MoveNextAsync().AsTask();
+        await using var remaining = inspector.ChangesAsync(stop.Token).GetAsyncEnumerator();
+        var initial = remaining.MoveNextAsync().AsTask();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        Assert.True(await initial);
+        Assert.Equal(MemoryChangeKind.ResetRequired, remaining.Current.Kind);
+        await harness.RuntimeCatalog.Events.Writer.WriteAsync(
+            new MemoryModels.AgentRuntimeCatalogResetEvent { Sequence = 1 }, stop.Token);
+        Assert.True(await remaining.MoveNextAsync());
+        Assert.Equal(MemoryChangeKind.ResetRequired, remaining.Current.Kind);
+    }
 
     [Fact]
     public async Task Reindex_FailureAndCancellation_PreservePreviousCompleteGeneration()
@@ -883,6 +945,10 @@ public sealed class SemanticMemoryIndexingReliabilityTests
                 Store.ListMemories(Session.SessionId),
                 cancellationToken);
 
+        public SemanticModelRuntimeResolver CreateResolver()
+            => new(_runtimeServices, _embeddingServices, new MemorySemanticSettingsService(_context),
+                configurationCacheDuration: _configurationCacheDuration);
+
         private (SemanticMemoryRetrievalBackend Backend, SemanticMemoryIndexingBackgroundService Worker) CreateIndexingServices()
         {
             var settings = new MemorySemanticSettingsService(_context);
@@ -1215,10 +1281,13 @@ public sealed class SemanticMemoryIndexingReliabilityTests
             => ValueTask.FromResult<IReadOnlyList<AgentTurnRecord>>([]);
         ValueTask<IReadOnlyList<AgentTurnRecord>> IRuntimeCatalogService.ListTurnsBeforeAsync(MemoryModels.CYounics_Ai_Agent_Runtime_Catalog_RuntimeCatalogListTurnsBeforeRequest request, CancellationToken token)
             => ValueTask.FromResult<IReadOnlyList<AgentTurnRecord>>([]);
-        async IAsyncEnumerable<MemoryModels.AgentRuntimeCatalogEvent> IRuntimeCatalogService.WatchAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+        public TaskCompletionSource Watching { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Channel<MemoryModels.AgentRuntimeCatalogEvent> Events { get; } = Channel.CreateUnbounded<MemoryModels.AgentRuntimeCatalogEvent>();
+
+        IAsyncEnumerable<MemoryModels.AgentRuntimeCatalogEvent> IRuntimeCatalogService.WatchAsync(CancellationToken token)
         {
-            await Task.CompletedTask;
-            yield break;
+            Watching.TrySetResult();
+            return Events.Reader.ReadAllAsync(token);
         }
     }
 

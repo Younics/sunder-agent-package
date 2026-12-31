@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Sunder.Generated.Packages.Younics_Ai_Agent_Tools_Shell_Services;
+using Sunder.Package.Agent.Shared.PackageViews;
 using Sunder.Package.Agent.Shared.Presentation;
 using Sunder.Sdk.Abstractions;
 using Sunder.Sdk.Packaging;
@@ -29,7 +30,7 @@ internal sealed record CommandPreview(ShellCommandListItem Item)
     }) + (Item.ExitCode is { } exit ? $" · exit {exit}" : "");
 }
 
-[SunderPackageView("younics.ai.agent.tools.shell.commands", "Commands", IconPath = "Assets/commands-icon.png", DefaultPlacement = PackageViewPlacement.LeftBottom)]
+[SunderPackageView("younics.ai.agent.tools.shell.commands", "Commands", IconPath = "assets/commands-icon.png", DefaultPlacement = PackageViewPlacement.LeftBottom)]
 public sealed partial class CommandsView : UserControl, IPackageViewNavigationTarget, IDisposable
 {
     private readonly ICommandsService? _commands;
@@ -114,7 +115,7 @@ public sealed partial class CommandsView : UserControl, IPackageViewNavigationTa
                     }
                 }
                 var delay = _rows.Any(row => row.State is "starting" or "running" or "queued") ? 500 : 1500;
-                await Task.WhenAny(refresh.Task, Task.Delay(delay, token));
+                await ViewPolling.WaitAsync(refresh, TimeSpan.FromMilliseconds(delay), token);
                 if (refresh == _refresh && refresh.Task.IsCompleted)
                     _refresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
             }

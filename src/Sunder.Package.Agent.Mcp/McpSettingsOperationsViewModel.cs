@@ -61,7 +61,7 @@ internal sealed partial class McpSettingsOperationsViewModel(
         {
             await jobs.RunAsync(Group, $"Delete MCP server: {row.DisplayName}", false, false, async ctx =>
             {
-                await gateway.DeleteAsync(row.ServerId, ctx.CancellationToken);
+                await gateway.DeleteReviewedAsync(row.Server, ctx.CancellationToken);
                 return true;
             });
             await host.RefreshCatalogAsync();
@@ -70,12 +70,17 @@ internal sealed partial class McpSettingsOperationsViewModel(
         catch (Exception ex) { await ReportErrorAsync(row.ServerId, ex); }
     }
 
-    [RelayCommand(CanExecute = nameof(CanImport))]
+    private bool CanImportCommon() => !host.IsPaired && CanImport;
+
+    [RelayCommand(CanExecute = nameof(CanImportCommon))]
     private Task ImportCommonConfigurationsAsync()
-        => ScanAsync(gateway.PreviewCommonAsync);
+        => CanImportCommon() ? ScanAsync(gateway.PreviewCommonAsync) : Task.CompletedTask;
 
     internal Task ImportFileAsync(string filePath)
-        => ScanAsync(token => gateway.PreviewFileAsync(filePath, token));
+        => host.IsPaired ? Task.CompletedTask : ScanAsync(token => gateway.PreviewFileAsync(filePath, token));
+
+    internal Task ImportDraftsAsync(byte[] document)
+        => ScanAsync(token => gateway.PreviewDraftsAsync(document, token));
 
     private async Task ScanAsync(Func<CancellationToken, Task<ImportPreview>> scan)
     {
@@ -104,7 +109,7 @@ internal sealed partial class McpSettingsOperationsViewModel(
                     return;
                 }
                 var missingCredentials = preview.MissingCredentials;
-                host.Review = new("Review MCP servers", preview,
+                host.Review = new(host.IsPaired ? "Review disabled MCP drafts" : "Review MCP servers", preview,
                     (id, indexes) => ApplyAsync(id, indexes, missingCredentials),
                     id => gateway.DiscardImportAsync(id), () => host.Review = null);
                 preview = null;
@@ -211,9 +216,10 @@ internal sealed partial class McpSettingsOperationsViewModel(
         if (host.SelectedServer?.ServerId == serverId) host.PresentNotice(error.Message, McpStatusKind.Error);
     });
 
-    private bool CanSave() => !IsBusy && host.IsDocumentReady && !string.IsNullOrWhiteSpace(host.Name);
-    private bool CanDelete() => !IsBusy && host.IsDocumentReady && host.HasSelectedServer;
-    private bool CanUseServer() => CanDelete() && host.SelectedServer?.IsEnabled == true && !host.HasUnsavedChanges;
+    private bool CanSave() => !IsBusy && !host.IsEditorReadOnly && !string.IsNullOrWhiteSpace(host.Name);
+    private bool CanDelete() => !IsBusy && !host.IsEditorReadOnly && host.HasSelectedServer
+        && (!host.IsPaired || McpServerRevision.Of(host.LoadedDocument?.Server) == McpServerRevision.Of(host.SelectedServer?.Server));
+    private bool CanUseServer() => !host.IsPaired && CanDelete() && host.SelectedServer?.IsEnabled == true && !host.HasUnsavedChanges;
     private bool CanUseOAuth() => CanUseServer() && host.SelectedServer?.Server.OAuthEnabled == true;
 
     internal void NotifyContextChanged()

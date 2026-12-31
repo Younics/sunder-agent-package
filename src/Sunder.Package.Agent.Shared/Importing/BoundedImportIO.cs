@@ -57,7 +57,13 @@ internal readonly record struct ImportNodeIdentity(
     long ChangeSeconds,
     long ChangeNanoseconds);
 
+#if SUNDER_BROWSER
+// The Worker still analyzes and validates native sources. Never include
+// the platform file handles or native imports in a WebAssembly view.
+[Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Worker)]
+#else
 [Sunder.Sdk.Packaging.SunderPackageCodeRole(Sunder.Sdk.Packaging.SunderPackageCodeRole.Shared)]
+#endif
 internal static partial class BoundedImportIO
 {
     private const int BufferSize = 64 * 1024;

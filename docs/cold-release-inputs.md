@@ -51,7 +51,7 @@ It writes `ci-state.json` only if the checkout and those inputs still match.
 
 ## Explicit cold preparation and execution
 
-Runners need Python 3.9+, the pinned .NET SDK, Git, `gh` and Bash. Native producers
+Runners need Python 3.9+, the pinned .NET SDK with `wasm-tools`, Git, `gh` and Bash. Native producers
 also need PowerShell 7. `release_inputs.py prepare`:
 
 1. Checks the clean Agent source, generated manifest and complete
@@ -59,13 +59,19 @@ also need PowerShell 7. `release_inputs.py prepare`:
 2. Requires a new external Sunder home/cache, with both `SUNDER_HOME` and
    `SunderContractCacheRoot` supplied explicitly. It never adopts or clears a warm home.
 3. Restores the entire declared RID graph in Release/CI from public NuGet, in locked mode,
-   before network denial.
+   before network denial. The [Browser restore project](../eng/ci/browser/Presentation.csproj)
+   populates the same package cache with the WebAssembly dependencies the Build SDK's
+   generated presentation needs. Keep its lock aligned with the published SDK and the
+   central Avalonia version using `bash scripts/dev/refresh-release-locks.sh`.
+   The project is restore-only. Each package produces its own presentation through the SDK.
 4. Denies network to the process tree and probes a combined consumer with only the
    catalog. Core must report `contract-cache.entry-missing` and preserve source/cache.
 5. Hydrates exact selected candidates/catalog through `RestoreSunderContracts`,
    without add/update/select/bind, Accept/Freeze or origin overrides.
 6. Records `cold-state.json`. `exec` rechecks inputs before/after each command and
-   uses the same evaluated properties, cache and denied-network boundary.
+   uses the same evaluated properties, cache and denied-network boundary. It gives
+   nested restores an empty local source. This lets NuGet resolve the prepared
+   Browser packages without querying a remote feed for lower transitive versions.
 
 Workspace `workspace_ci.py prepare`, `build` and full E2E consume this explicit
 profile. Artifact builds are denied network; real Host/Docker lifecycle tests retain
@@ -74,8 +80,9 @@ Neither profile changes the no-rebuild qualified-role fan-in boundary.
 
 ## Network denial
 
-Built-in launchers use Linux user/network namespaces (`unshare`) or macOS
-`sandbox-exec` with `deny network*`. A child must fail to reach a live loopback listener
+Linux uses `unshare --user --map-current-user --net` to keep the build
+account's UID, GID and home directory available for SDK process locks.
+macOS uses `sandbox-exec` with `deny network*`. A child must fail to reach a live loopback listener
 outside the boundary. There is no unsandboxed or proxy-only fallback.
 
 Where those facilities are unavailable, explicitly selected cold acceptance can

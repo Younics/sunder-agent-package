@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.Input;
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Services;
+using Sunder.Sdk.Rpc;
 
 namespace Sunder.Package.Agent.PackageViews;
 
@@ -19,6 +20,11 @@ public sealed partial class AgentWorkspacesViewModel
         var operation = BeginOperation(AgentWorkspaceOperation.Save);
         try
         {
+            if (UsesHostPaths)
+            {
+                foreach (var path in WorkspacePaths.Where(p => p.IsEditActive)) path.SaveEdit();
+                foreach (var doc in WorkspaceDocuments.Where(d => d.IsEditActive)) doc.SaveEdit();
+            }
             if (!ValidateWorkspacePathsAndDocuments(out var validationMessage))
             {
                 SetStatus(validationMessage, AgentWorkspaceStatusKind.Error);
@@ -81,6 +87,16 @@ public sealed partial class AgentWorkspacesViewModel
                         snapshot.ExecutionTargetId,
                         _lifetimeCancellation.Token);
                 }
+            }
+            catch (SunderRpcException ex) when (UsesHostPaths
+                && ex.Error.Code == "agent.owner.operation-failed"
+                && (snapshot.Paths.Count != 0 || snapshot.Documents.Count != 0))
+            {
+                // Paired service errors omit the provider's message.
+                if (IsCurrentSaveIntent(snapshot))
+                    SetStatus("The Host rejected the save. Check that each folder and document exists on the Host.",
+                        AgentWorkspaceStatusKind.Error);
+                return;
             }
             finally
             {

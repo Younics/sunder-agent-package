@@ -1,0 +1,38 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Sunder.Package.Agent.Builder.BuilderSettingsView" Classes="agent-page">
+  <UserControl.Styles>
+    <StyleInclude Source="/Presentation/PresentationStyles.axaml" />
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.caption"><Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Secondary}" /></Style>
+    <Style Selector="Border.sdk">
+      <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Raised}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Medium}" />
+      <Setter Property="Padding" Value="{DynamicResource Sunder.Padding.Card}" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="{DynamicResource Sunder.Spacing.Large}" Margin="{DynamicResource Sunder.Padding.Panel}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock Text="Development SDKs" FontWeight="SemiBold" FontSize="{DynamicResource Sunder.FontSize.PageTitle}" VerticalAlignment="Center" />
+        <Button Grid.Column="1" x:Name="Refresh" Classes="secondary-action" Content="Refresh" Click="OnRefresh" />
+      </Grid>
+      <TextBlock Text="Versions required by this Host" Classes="caption" />
+      <Border Classes="sdk">
+        <StackPanel Spacing="8">
+          <TextBlock Text=".NET SDK" FontWeight="SemiBold" />
+          <TextBlock x:Name="Dotnet" Classes="caption" Text="Checking…" />
+        </StackPanel>
+      </Border>
+      <Border Classes="sdk">
+        <StackPanel Spacing="8">
+          <TextBlock Text="Node.js" FontWeight="SemiBold" />
+          <TextBlock x:Name="Node" Classes="caption" Text="Checking…" />
+        </StackPanel>
+      </Border>
+      <TextBlock Text="To check installed versions, install or repair an SDK, open Manage SDKs in Package Maker on the Host." Classes="caption" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

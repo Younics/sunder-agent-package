@@ -92,11 +92,24 @@ public partial class SkillSettingsView : UserControl, IDisposable
             return;
         }
 
+#if SUNDER_BROWSER
+        _operations.Submit(
+            new PresentationOperation("skills.pick-file", "The skill file could not be selected or imported."),
+            token => viewModel.ImportFileAsync(() => topLevel.StorageProvider.OpenFilePickerAsync(
+                new FilePickerOpenOptions
+                {
+                    Title = "Select SKILL.md or a skill ZIP",
+                    AllowMultiple = false,
+                    FileTypeFilter = [new FilePickerFileType("Skills") { Patterns = ["*.md", "*.zip"] }, FilePickerFileTypes.All],
+                }), token));
+#else
         SubmitLocalFolderImport(
             viewModel,
             PickLocalFolderAsync(topLevel.StorageProvider));
+#endif
     }
 
+#if !SUNDER_BROWSER
     internal void SubmitLocalFolderImport(
         SkillSettingsViewModel viewModel,
         Task<string?> folderPathTask)
@@ -115,7 +128,8 @@ public partial class SkillSettingsView : UserControl, IDisposable
             Title = "Select Agent Skill Folder",
             AllowMultiple = false,
         });
-        return folders.FirstOrDefault()?.Path.LocalPath;
+        try { return folders.FirstOrDefault()?.Path.LocalPath; }
+        finally { foreach (var folder in folders) folder.Dispose(); }
     }
 
     internal async Task ContinueLocalFolderImportAsync(
@@ -139,4 +153,5 @@ public partial class SkillSettingsView : UserControl, IDisposable
         {
         }
     }
+#endif
 }

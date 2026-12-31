@@ -50,7 +50,7 @@ public sealed partial class AgentChatViewModel
                 PackageAccessSummary = result.Grants.Count == 0 ? "No packages have access."
                     : string.Join("\n", result.Grants.Select(grant => $"{grant.PackageId} — {(grant.AllowSteer ? "queue and steer" : "queue only")}"));
             }).ConfigureAwait(false);
-        }, cancellationToken: _lifetimeCancellation.Token);
+        }, cancellationToken: _lifetimeToken);
     }
 
     [RelayCommand]

@@ -12,6 +12,7 @@ namespace Sunder.Package.Agent.Runtime;
 [SunderServiceError(OperationFailed, Description = "The requested Agent operation could not be completed.")]
 internal sealed partial class AgentOwnerRuntimeProvider(
     AgentChatSnapshotHandler chatSnapshot,
+    AgentChatPreferencesHandler preferences,
     AgentDashboardHandler dashboard,
     AgentTranscriptPageHandler transcript,
     AgentCatalogHandler catalog,
@@ -47,7 +48,17 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public ValueTask<AgentChatSnapshotProjection> GetChatSnapshotAsync(
         AgentChatSnapshotRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => chatSnapshot.HandleAsync(request, cancellationToken));
+        => FitAsync(() => chatSnapshot.HandleAsync(request, cancellationToken), request.ResponseValueBytes);
+
+    [SunderMethod(MethodId = "chat-preferences", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
+    public ValueTask<AgentChatPreferences> GetChatPreferencesAsync(
+        AgentChatPreferencesRequest request, CancellationToken cancellationToken)
+        => FitAsync(() => preferences.ReadAsync(request, cancellationToken));
+
+    [SunderMethod(MethodId = "update-chat-preferences", Errors = [OperationFailed])]
+    public ValueTask<AgentChatPreferences> UpdateChatPreferencesAsync(
+        AgentChatPreferencesUpdate request, CancellationToken cancellationToken)
+        => FitAsync(() => preferences.UpdateAsync(request, cancellationToken));
 
     [SunderMethod(MethodId = "dashboard", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentDashboardProjection> GetDashboardAsync(
@@ -59,17 +70,17 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public ValueTask<AgentTranscriptPage> GetTranscriptPageAsync(
         AgentTranscriptPageRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => transcript.HandleAsync(request, cancellationToken));
+        => FitAsync(() => transcript.HandleAsync(request, cancellationToken), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "compact-transcript-page", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentCompactTranscriptPage> GetCompactTranscriptPageAsync(
-        AgentCompactTranscriptRequest request, CancellationToken cancellationToken)
-        => FitAsync(() => transcript.HandleAsync(request, cancellationToken));
+        AgentOwnerCompactTranscriptRequest request, CancellationToken cancellationToken)
+        => FitAsync(() => transcript.HandleAsync(request.Query, cancellationToken, request.ResponseValueBytes), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "activity-members", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentTranscriptActivityMembersPage> GetActivityMembersAsync(
-        AgentTranscriptActivityMembersRequest request, CancellationToken cancellationToken)
-        => FitAsync(() => transcript.HandleAsync(request, cancellationToken));
+        AgentOwnerActivityMembersRequest request, CancellationToken cancellationToken)
+        => FitAsync(() => transcript.HandleAsync(request.Query, cancellationToken, request.ResponseValueBytes), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "catalog", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentCatalogProjection> GetCatalogAsync(
@@ -103,7 +114,7 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public ValueTask<AgentRunCommandResult> ExecuteRunCommandAsync(
         AgentRunCommand request,
         CancellationToken cancellationToken)
-        => FitAsync(() => runs.HandleAsync(request, cancellationToken));
+        => FitAsync(() => runs.HandleAsync(request, cancellationToken), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "run-status", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentRunCommandStatusResult> GetRunStatusAsync(
@@ -145,13 +156,13 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public ValueTask<HistorySearchResponse> SearchHistoryAsync(
         HistorySearchRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => historySearch.Value.HandleAsync(request, cancellationToken));
+        => FitAsync(() => historySearch.Value.HandleAsync(request, cancellationToken), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "history-state", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<HistorySearchState> GetHistoryStateAsync(
         HistorySearchStateRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => historyState.Value.HandleAsync(request, cancellationToken));
+        => FitAsync(() => historyState.Value.HandleAsync(request, cancellationToken), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "history-command", Errors = [OperationFailed])]
     public ValueTask<HistorySearchCommandResult> ExecuteHistoryCommandAsync(
@@ -163,28 +174,19 @@ internal sealed partial class AgentOwnerRuntimeProvider(
     public ValueTask<AgentTranscriptAroundTurnPage> GetTranscriptAroundAsync(
         AgentTranscriptAroundTurnRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => transcriptAround.HandleAsync(request, cancellationToken));
+        => FitAsync(() => transcriptAround.HandleAsync(request, cancellationToken), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "transcript-tool-detail", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public ValueTask<AgentTranscriptToolDetailResult> GetTranscriptToolDetailAsync(
-        AgentTranscriptToolDetailRequest request,
+        AgentOwnerToolDetailRequest request,
         CancellationToken cancellationToken)
-        => FitAsync(() => transcriptToolDetail.HandleAsync(request, cancellationToken));
+        => FitAsync(() => transcriptToolDetail.HandleAsync(request.Query, cancellationToken, request.ResponseValueBytes), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "tool-presentation", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
-    public async ValueTask<AgentToolPresentation?> GetToolPresentationAsync(
-        AgentToolPresentationRequest request,
+    public ValueTask<AgentToolPresentation?> GetToolPresentationAsync(
+        AgentOwnerToolPresentationRequest request,
         CancellationToken cancellationToken)
-    {
-        try
-        {
-            var presentation = await tools.ResolvePresentationAsync(request, cancellationToken).ConfigureAwait(false);
-            if (presentation is not null)
-                AgentRuntimePayloadLimits.EnsureResponseFits(presentation, transportBudgets.Current);
-            return presentation;
-        }
-        catch (AgentOwnerOperationException exception) { throw Map(exception); }
-    }
+        => FitAsync(() => tools.ResolvePresentationAsync(request.Query, cancellationToken), request.ResponseValueBytes);
 
     [SunderMethod(MethodId = "changes", Idempotency = SunderServiceIdempotency.Idempotent, Errors = [OperationFailed])]
     public IAsyncEnumerable<AgentRuntimeChange> WatchChangesAsync(
@@ -198,13 +200,14 @@ internal sealed partial class AgentOwnerRuntimeProvider(
         CancellationToken cancellationToken)
         => ObserveAsync(historyStatus.Value.SubscribeAsync(request, cancellationToken), cancellationToken);
 
-    private async ValueTask<T> FitAsync<T>(Func<ValueTask<T>> operation)
-        where T : class
+    private async ValueTask<T> FitAsync<T>(Func<ValueTask<T>> operation, int? responseValueBytes = null)
+        where T : class?
     {
         try
         {
+            var profile = transportBudgets.ForResponse(responseValueBytes);
             var response = await operation().ConfigureAwait(false);
-            AgentRuntimePayloadLimits.EnsureResponseFits(response, transportBudgets.Current);
+            AgentRuntimePayloadLimits.EnsureResponseFits(response, profile);
             return response;
         }
         catch (AgentOwnerOperationException exception) { throw Map(exception); }

@@ -67,6 +67,140 @@ using McpStatusKind = McpApp::Sunder.Package.Agent.Mcp.McpStatusKind;
 public sealed partial class AgentRunCoordinatorTests
 {
     [Fact]
+    public async Task ReadOnlyMediaResultsAreBoundToFreshCallsInParallelAndAcrossCycles()
+    {
+        const string args = """{"path":"sample.bin"}""";
+        var first = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGO4I2fzHwAFRgI258Nk7wAAAABJRU5ErkJggg==");
+        var changed = "GIF89a changed"u8.ToArray();
+        var tool = new TestTool("read", concurrencyMode: AgentToolConcurrencyMode.ParallelSafe, execute: context =>
+            new("read", "Read sample.bin", "Read media from sample.bin.", context.ToolCallId == "changed"
+                ? AgentToolMedia.Encode("image/gif", changed) : AgentToolMedia.Encode("image/png", first)));
+        var provider = new ScriptedProvider((_, cycle) => cycle switch
+        {
+            1 => ToolRequests(new("initial", "read", args), new("repeat", "read", args)),
+            2 => ToolRequest("unchanged", "read", args),
+            3 => ToolRequest("changed", "read", args),
+            4 => Complete("Inspected both versions."),
+            _ => throw new InvalidOperationException("Unexpected repeat."),
+        }, supportsMultipleToolCalls: true, supportsImageInput: true);
+        using var runtime = AgentTestRuntime.Create(provider);
+        runtime.ExtensionCatalog.AddTool(tool, "younics.ai.agent.tools.files");
+        var session = await runtime.CreateSessionAsync("read");
+        var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
+            session, runtime.CurrentProfileId, "Inspect sample.bin.", runtime.CurrentWorkspaceId);
+        Assert.Equal(AgentRunStatus.Completed, checkpoint.Status);
+        Assert.Equal(4, tool.ExecutionCount);
+        Assert.Equal(4, provider.Requests.Count);
+        Assert.Equal("repeat", Assert.Single(provider.ToolMediaByRequest[1]).Key);
+        Assert.Equal(first, provider.ToolMediaByRequest[1]["repeat"]);
+        Assert.Contains("Same bytes", provider.Requests[1].Turns.SelectMany(turn => turn.Items)
+            .Single(item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "initial").TextContent);
+        Assert.False(RequestContainsUserText(provider.Requests[1], "unchanged media"));
+        Assert.Equal("unchanged", Assert.Single(provider.ToolMediaByRequest[2]).Key);
+        Assert.Equal(first, provider.ToolMediaByRequest[2]["unchanged"]);
+        Assert.True(RequestContainsUserText(provider.Requests[2], "unchanged media"));
+        Assert.Equal("changed", Assert.Single(provider.ToolMediaByRequest[3]).Key);
+        Assert.Equal(changed, provider.ToolMediaByRequest[3]["changed"]);
+        Assert.False(RequestContainsUserText(provider.Requests[3], "unchanged media"));
+        Assert.Equal(2, runtime.Store.ListReferencedAttachmentPaths().Count);
+        Assert.All(runtime.Store.ListToolExecutions(session), execution =>
+        {
+            Assert.NotNull(execution.StartedAtUtc);
+            Assert.Null(runtime.ToolService.GetPreparedInvocation(execution.ExecutionId));
+        });
+    }
+
+    [Fact]
+    public async Task ReadOnlyMediaResultsYieldToCurrentUploadsWhenTheCombinedRequestIsTooLarge()
+    {
+        var current = new byte[21 * 1024 * 1024];
+        "GIF89a"u8.CopyTo(current);
+        var media = new byte[AgentToolMedia.MaximumBytes];
+        "GIF89a"u8.CopyTo(media);
+        var tool = new TestTool("read", concurrencyMode: AgentToolConcurrencyMode.ParallelSafe, execute: context =>
+        {
+            var bytes = media.ToArray();
+            if (context.ToolCallId == "earlier") bytes[^1] = 1;
+            return new("read", "Read file", "Media.", AgentToolMedia.Encode("image/gif", bytes));
+        });
+        var provider = new ScriptedProvider((_, cycle) => cycle == 1
+            ? ToolRequests(new("earlier", "read", """{"path":"one.gif"}"""), new("latest", "read", """{"path":"two.gif"}"""))
+            : Complete("Compared the available files."), supportsMultipleToolCalls: true, supportsImageInput: true);
+        using var runtime = AgentTestRuntime.Create(provider);
+        runtime.ExtensionCatalog.AddTool(tool, "younics.ai.agent.tools.files");
+        var session = await runtime.CreateSessionAsync("read");
+        var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
+            session, runtime.CurrentProfileId, "Compare images.", runtime.CurrentWorkspaceId,
+            [new AgentAttachmentUploadRequest("current.gif", "image/gif", current)]);
+        Assert.True(checkpoint.Status == AgentRunStatus.Completed, checkpoint.Summary);
+        Assert.Equal(2, tool.ExecutionCount);
+        Assert.Equal([current.LongLength, current.LongLength], provider.DataContentBytesByRequest);
+        var included = Assert.Single(provider.ToolMediaByRequest[1]);
+        Assert.Equal("latest", included.Key);
+        Assert.True(included.Value.AsSpan().SequenceEqual(media));
+        var earlier = provider.Requests[1].Turns.SelectMany(turn => turn.Items)
+            .Single(item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "earlier");
+        Assert.Contains("request size limit", earlier.TextContent);
+        Assert.Equal(3, runtime.Store.ListReferencedAttachmentPaths().Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ToolMediaQuotaReportsTheExhaustedBudgetAndRejectsInvalidMediaSeparately(bool bytes)
+    {
+        var valid = AgentToolMedia.Encode("image/gif", "GIF89a fixture"u8.ToArray());
+        var tool = new TestTool("read", execute: context => new("read", "Read sample.gif", "Media.",
+            context.ToolCallId == "invalid" ? valid.Replace("image/gif", "image/png", StringComparison.Ordinal) : valid));
+        var provider = new ScriptedProvider((_, cycle) => cycle == 1
+            ? ToolRequest("full", "read", "{}") : Complete("Storage full."), supportsImageInput: true);
+        using var runtime = AgentTestRuntime.Create(provider, tool);
+        var session = await runtime.CreateSessionAsync("read");
+        var workspace = runtime.WorkspaceService.GetWorkspace(runtime.CurrentWorkspaceId)!;
+        var run = Guid.NewGuid();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGO4I2fzHwAFRgI258Nk7wAAAABJRU5ErkJggg==");
+        for (var index = 0; index < (bytes ? 1 : 64); index++)
+        {
+            var stored = await runtime.AttachmentService.StoreToolImageAsync(session, Guid.NewGuid(), png, default);
+            if (!bytes) continue;
+            using var fill = File.OpenWrite(runtime.AttachmentService.GetAttachmentContentPath(stored.Metadata));
+            fill.SetLength(32 * 1024 * 1024);
+        }
+        var checkpoint = await runtime.RunCoordinator.QueueUserMessageAsync(
+            session, runtime.CurrentProfileId, "Read sample.gif.", runtime.CurrentWorkspaceId);
+        Assert.True(checkpoint.Status == AgentRunStatus.Completed, checkpoint.Summary);
+        var execution = Assert.Single(runtime.Store.ListToolExecutions(session));
+        Assert.NotNull(execution.StartedAtUtc);
+        var result = Assert.IsType<AgentToolResult>(runtime.Store.GetToolExecutionResult(execution.ExecutionId));
+        Assert.True(result.IsError);
+        Assert.Equal("tool-media-quota-exceeded", result.ErrorCode);
+        Assert.Contains(bytes ? "32 MiB" : "64", result.Summary);
+        Assert.Contains("new session", result.Summary);
+        Assert.NotNull(result.Content);
+        Assert.Contains(bytes ? "32 MiB" : "64", result.Content);
+        Assert.Contains("new session", result.Content);
+        Assert.Contains("omitted", result.Content);
+        Assert.Contains("Do not retry", result.Content);
+        Assert.Null(result.StructuredPayloadJson);
+        var header = Assert.Single(runtime.Store.ListRecentTranscriptHeaders(session, 10).SelectMany(turn => turn.Items),
+            item => item.ToolExecutionId == execution.ExecutionId);
+        Assert.Equal(AgentTurnItemKind.ToolCall, header.Kind);
+        Assert.Equal("full", header.CallId);
+        Assert.True(header.IsToolHeaderProjection && header.IsError);
+        Assert.Equal(result.Summary, header.ToolErrorSummary);
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.Empty(provider.ToolMediaByRequest[1]);
+        var model = Assert.Single(provider.Requests[1].Turns.SelectMany(turn => turn.Items),
+            item => item.Kind == AgentTurnItemKind.ToolResult && item.CallId == "full");
+        Assert.Contains("tool-media-quota-exceeded", model.TextContent);
+        Assert.Contains(result.Content, model.TextContent);
+        var invalid = await runtime.ToolService.ExecuteAsync("read", "{}", session, runtime.CurrentProfileId, workspace,
+            runId: run, runRevision: 1, toolCallId: "invalid");
+        Assert.Equal("tool-image-invalid", invalid.ErrorCode);
+        Assert.Equal(2, tool.ExecutionCount);
+    }
+
+    [Fact]
     public async Task DurableQuestion_ReleasesDispatcherSlotsAndResumesOnlyItsRunWithoutGrantingPermission()
     {
         const string answer = "Use the blue version";
@@ -591,11 +725,14 @@ public sealed partial class AgentRunCoordinatorTests
         Assert.Equal(1, toolSource.ExecutionCount);
     }
 
-    [Fact]
-    public async Task ApprovePendingPermission_ExpiresAfterWorkspaceAgentFileChanges()
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("edited")]
+    [InlineData("removed-and-restored")]
+    public async Task ApprovePendingPermission_RequiresTheSameWorkspaceAgentRevision(string change)
     {
         const string toolId = "approval_tool";
-        var provider = new ScriptedProvider((_, _) => ToolRequest("call-1", toolId, "{}"));
+        var provider = new ScriptedProvider((_, index) => index == 1 ? ToolRequest("call-1", toolId, "{}") : Complete("done"));
         using var runtime = AgentTestRuntime.Create(provider);
         var source = new PermissionedToolSource(toolId);
         runtime.ExtensionCatalog.AddProvider(RegressionTestBindings.ToolSources, source);
@@ -604,22 +741,44 @@ public sealed partial class AgentRunCoordinatorTests
         var root = Directory.CreateDirectory(Path.Combine(runtime.RootPath, "checkout")).FullName;
         if (OperatingSystem.IsMacOS() && root.StartsWith("/var/", StringComparison.Ordinal)) root = "/private" + root;
         runtime.WorkspaceService.SaveWorkspacePaths(workspace, [new("project", workspace, root, true, 0, default, default)]);
-        var id = (await runtime.ProfileService.CreateWorkspaceProfileAsync(workspace)).ProfileId;
-        runtime.ProfileService.SaveProfile(id, "Reviewer", null, null, "test-provider", "test-model", null, null,
+        var created = await runtime.ProfileService.CreateWorkspaceProfileAsync(workspace);
+        var id = created.ProfileId;
+        runtime.ProfileService.SaveProfile(WorkspaceProfileId.ForEdit(created), "Reviewer", null, null, "test-provider", "test-model", null, null,
             [new(AgentProfileSelectableCapabilityKinds.Tool, toolId, source.SourceId)]);
         var session = runtime.SessionService.CreateSession("Review", profileId: id, workspaceId: workspace).SessionId;
         var waiting = await runtime.RunCoordinator.QueueUserMessageAsync(session, id, "Review", workspace);
         Assert.Equal(AgentRunStatus.WaitingForApproval, waiting.Status);
         var pending = Assert.Single(runtime.PermissionService.ListPendingRequests(session));
-        await File.AppendAllTextAsync(Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents"))), " ");
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(root, ".sunder", "agents")));
+        if (change == "edited")
+            await File.AppendAllTextAsync(path, " ");
+        else if (change == "removed-and-restored")
+        {
+            var original = await File.ReadAllBytesAsync(path);
+            File.Delete(path);
+            Assert.Empty((await runtime.ProfileService.ListWorkspaceProfilesAsync(workspace)).Profiles);
+            await File.WriteAllBytesAsync(path, original);
+        }
+        else
+            Assert.Equal(id, Assert.Single((await runtime.ProfileService.ListWorkspaceProfilesAsync(workspace)).Profiles).ProfileId);
         await runtime.RunCoordinator.AdmitPermissionDecisionAsync(session, pending.RequestId, true, true, default);
         await WaitUntilAsync(() => runtime.Store.GetRun(pending.RunId)?.FinishedAtUtc is not null);
-        Assert.Equal(AgentDurableRunStatus.Failed, runtime.Store.GetRun(pending.RunId)?.Status);
-        Assert.Equal(AgentPendingPermissionStatus.Expired, runtime.Store.GetPermissionRequest(session, pending.RequestId)?.Status);
         Assert.Empty(runtime.PermissionService.ListPendingRequests(session));
-        Assert.Empty(runtime.Store.ListSessionPermissionApprovals(session));
-        Assert.Single(provider.Requests);
-        Assert.Equal(0, source.ExecutionCount);
+        if (change == "unchanged")
+        {
+            Assert.Equal(AgentDurableRunStatus.Completed, runtime.Store.GetRun(pending.RunId)?.Status);
+            Assert.Equal(AgentPendingPermissionStatus.Executed, runtime.Store.GetPermissionRequest(session, pending.RequestId)?.Status);
+            Assert.Equal(2, provider.Requests.Count);
+            Assert.Equal(1, source.ExecutionCount);
+        }
+        else
+        {
+            Assert.Equal(AgentDurableRunStatus.Failed, runtime.Store.GetRun(pending.RunId)?.Status);
+            Assert.Equal(AgentPendingPermissionStatus.Expired, runtime.Store.GetPermissionRequest(session, pending.RequestId)?.Status);
+            Assert.Empty(runtime.Store.ListSessionPermissionApprovals(session));
+            Assert.Single(provider.Requests);
+            Assert.Equal(0, source.ExecutionCount);
+        }
     }
 
     [Fact]
@@ -1453,8 +1612,9 @@ public sealed partial class AgentRunCoordinatorTests
         {
             runtime.WorkspaceService.SaveWorkspacePaths(runtime.CurrentWorkspaceId,
                 [new("checkout", runtime.CurrentWorkspaceId, root, true, 0, default, default)]);
-            profileId = (await runtime.ProfileService.CreateWorkspaceProfileAsync(runtime.CurrentWorkspaceId)).ProfileId;
-            runtime.ProfileService.SaveProfile(profileId, "Reviewer", null, null, null, null, null, null,
+            var created = await runtime.ProfileService.CreateWorkspaceProfileAsync(runtime.CurrentWorkspaceId);
+            profileId = created.ProfileId;
+            runtime.ProfileService.SaveProfile(WorkspaceProfileId.ForEdit(created), "Reviewer", null, null, null, null, null, null,
                 [new(AgentProfileSelectableCapabilityKinds.Tool, toolId, "installed-packages")]);
             sessionId = runtime.SessionService.CreateSession("Review", profileId: profileId, workspaceId: runtime.CurrentWorkspaceId).SessionId;
         }

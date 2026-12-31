@@ -63,12 +63,15 @@ internal sealed partial class AgentAppRuntimeGateway :
         CancellationToken cancellationToken = default)
         => (await InvokeAsync(
                 _owner.GetTranscriptToolDetailAsync,
-                request,
+                new AgentOwnerToolDetailRequest(request),
                 cancellationToken)
             .ConfigureAwait(false)).Detail;
 
     public void StartObservingHistoryStatus()
     {
+        // History can be the only view in a presentation. Its index status
+        // stream does not carry changes to the owner's selected workspace.
+        if (_selectionState is { UsesOwner: true }) StartObservingChanges();
         lock (_producerTaskLock)
         {
             if (_disposed || Interlocked.Exchange(ref _historyObservationStarted, 1) != 0)
@@ -101,8 +104,8 @@ internal sealed partial class AgentAppRuntimeGateway :
                         runtimeInstanceId = _runtimeInstanceId;
                     }
                 }
-                var subscription = new HistorySearchStatusSubscription(afterRevision, runtimeInstanceId);
-                await _resources.PrepareAsync(subscription, cancellationToken).ConfigureAwait(false);
+                var subscription = await _resources.PrepareAsync(
+                    new HistorySearchStatusSubscription(afterRevision, runtimeInstanceId), cancellationToken).ConfigureAwait(false);
                 await foreach (var status in _owner.WatchHistoryStatusAsync(
                                    subscription,
                                    cancellationToken).ConfigureAwait(false))

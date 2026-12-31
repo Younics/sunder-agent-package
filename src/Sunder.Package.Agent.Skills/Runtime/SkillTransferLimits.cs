@@ -11,4 +11,6 @@ internal static class SkillTransferLimits
     public const int ChunkBytes = 8 * 1024 * 1024;
     public const int MaxChunkCount = 7;
     public const int MaxManifestBytes = 64 * 1024;
+    public const int MaxSkillMarkdownBytes = 1024 * 1024;
+    public const int MaxPickedZipBytes = 8 * 1024 * 1024;
 }

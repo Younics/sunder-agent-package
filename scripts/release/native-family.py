@@ -20,7 +20,8 @@ from agent_release import (
 )
 from native_release_inputs import (
     MAX_DOCUMENT, MAX_LEAF, MAX_RUN, RIDS, ROLE_INPUTS, compact, digest, file_record,
-    file_set, integer, json_file, keys, parse, projection, qualification, read_bytes, regular,
+    BROWSER_ROOT, browser_access, browser_identity, browser_target, file_set, integer, json_file,
+    keys, parse, projection, qualification, read_bytes, regular,
     relative, require, scan_tar, sha, tree, validate_manifest, verify_archive, write_tar,
 )
 
@@ -152,11 +153,18 @@ def record_shape(record, path, maximum=MAX_LEAF):
 validate_metrics = runtime_evidence.validate_metrics
 
 
-def leaf_record(package_id, project, rid, files, has_app):
+def leaf_record(package_id, project, rid, files, has_app, browser_sha=None):
     require(type(has_app) is bool, "Missing qualified App role flag")
     module = "lib/" + Path(project).stem
     runtime_files = projection(files, "runtime", rid)
     result = {"path": package_id + "/" + rid + "/sunder-dev", "hasApp": has_app, "files": list(files.values())}
+    if any(name.startswith(BROWSER_ROOT) for name in files):
+        require(has_app and rid == RIDS[0] and files.get(BROWSER_ROOT + "index.html", {}).get("size", 0) > 0,
+                "Only the first native App producer supplies the Browser presentation")
+        sha(browser_sha)
+        result["browserTargetSha256"] = browser_sha
+    else:
+        require(browser_sha is None, "Missing Browser presentation files")
     for field, extension in (("module", ".dll"), ("runtimeConfig", ".runtimeconfig.json"), ("dependencyManifest", ".deps.json")):
         require(module + extension in runtime_files, "Incomplete framework-dependent native module evidence")
         record = runtime_files[module + extension]
@@ -165,6 +173,17 @@ def leaf_record(package_id, project, rid, files, has_app):
     require(result["modulePath"] == "payload/runtime/" + rid + "/" + module + ".dll", "Worker module must remain exact-RID")
     require(module not in runtime_files and module + ".exe" not in runtime_files, "Obsolete native Worker apphost")
     return result
+
+
+def qualified_leaf(root, evidence, files):
+    frame = evidence["inputs"]
+    package_id, rid = frame["packageId"], frame["runtimeIdentifier"]
+    has_app = evidence["rolePlan"]["hasApp"]
+    manifest = validate_manifest(read_bytes(root / "sunder-dev/manifest/sunder-package.json"),
+                                 package_id, frame["packageVersion"], [rid], has_app, files=files)
+    require((browser_target(manifest) or {}).get("browserAccess") == browser_access(frame["properties"]),
+            "Manifest differs from the qualified Browser access")
+    return leaf_record(package_id, frame["project"], rid, files, has_app, browser_identity(manifest).get("browserTargetSha256"))
 
 
 def validate_run(run, expected, rows):
@@ -194,9 +213,9 @@ def validate_run(run, expected, rows):
         sha(package["metricsSha256"])
         integer(package["metricsSize"], MAX_DOCUMENT, 1)
         leaf = package["leaf"]
-        keys(leaf, "path hasApp files modulePath moduleSha256 runtimeConfigPath runtimeConfigSha256 dependencyManifestPath dependencyManifestSha256")
         files = file_set(leaf["files"])
-        require(leaf == leaf_record(package_id, project, rid, files, leaf["hasApp"]), "Mixed native leaf/module projection")
+        require(leaf == leaf_record(package_id, project, rid, files, leaf["hasApp"], leaf.get("browserTargetSha256")),
+                "Mixed native leaf/module projection")
         validate_metrics(package, rid)
     if expected["schemaVersion"] in (4, 5, 6):
         tests = run["familyTests"]
@@ -262,10 +281,14 @@ def transport(run, bundle, destination=None):
             require(package.get("sourceRoleUses") == source_uses
                     or "sourceRoleUses" not in package and not source_uses["roleUses"],
                     "Native source role uses differ from the qualified Worker receipt")
-            roles[package["packageId"]] = q["rolePlan"]["hasApp"]
+            roles[package["packageId"]] = q["rolePlan"]["hasApp"], browser_access(q["inputs"]["properties"])
         elif kind == "manifest":
-            manifest = validate_manifest(data, package["packageId"], package_version(run, package["packageId"]), [run["rid"]])
-            manifests[package["packageId"]] = any(t["role"] == "app" for t in manifest["targets"])
+            manifest = validate_manifest(data, package["packageId"], package_version(run, package["packageId"]), [run["rid"]],
+                                         files=file_set(package["leaf"]["files"]))
+            require(browser_identity(manifest).get("browserTargetSha256") == package["leaf"].get("browserTargetSha256"),
+                    "Native provenance differs from the Browser declaration")
+            manifests[package["packageId"]] = (any(t["role"] == "app" for t in manifest["targets"]),
+                                                (browser_target(manifest) or {}).get("browserAccess"))
         elif kind == "metrics":
             require(parse(data) == package["metrics"], "Core metric file differs from native provenance")
         elif kind == "execution-report":
@@ -319,8 +342,10 @@ def select_native(repository, package_id, rid, version, build_sdk=None):
     if build_sdk is not None:
         verify_build_sdk(q["inputs"], build_sdk, files)
     require(tree(root / "sunder-dev") == files, "Native leaf changed after Core qualification")
-    validate_manifest(read_bytes(root / "sunder-dev/manifest/sunder-package.json"), package_id, version, [rid], q["rolePlan"]["hasApp"])
-    leaf_record(package_id, row["projectPath"], rid, files, q["rolePlan"]["hasApp"])
+    leaf = qualified_leaf(root, q, files)
+    # Check new producers here. Historical V1 App archives remain readable.
+    require(("browserTargetSha256" in leaf) == (leaf["hasApp"] and rid == RIDS[0]),
+            "Expected one Browser presentation from the first native App producer")
     require(read_bytes(root / (ROLE_INPUTS + ".sha256"), 65) == (digest(data) + "\n").encode(), "Qualification sidecar mismatch")
     selection = {"schemaVersion": 1, "inputs": [{"runtimeIdentifier": rid, "path": ROLE_INPUTS, "sha256": digest(data)}]}
     path = root / "native-selection.json"
@@ -362,9 +387,7 @@ def capture(args):
             require(read_bytes(root / (ROLE_INPUTS + ".sha256"), 65) == (digest(data) + "\n").encode(), "Qualification sidecar mismatch")
             require(tree(root / "sunder-dev") == files, "Native leaf changed after Core qualification")
             prefix = package_id + "/" + rid + "/"
-            manifest = read_bytes(root / "sunder-dev/manifest/sunder-package.json")
-            validate_manifest(manifest, package_id, package_release, [rid], q["rolePlan"]["hasApp"])
-            leaf = leaf_record(package_id, project, rid, files, q["rolePlan"]["hasApp"])
+            leaf = qualified_leaf(root, q, files)
             metric_name = package_id + "." + rid + ".json"
             metric_data = read_bytes(metrics / metric_name)
             (work / "metrics" / metric_name).write_bytes(metric_data)
@@ -485,7 +508,8 @@ def validate_component(run, expected):
     sha(package["sourceRoleUses"]["lockSha256"])
     validate_role_uses(package["sourceRoleUses"]["roleUses"])
     leaf = package["leaf"]
-    require(leaf == leaf_record(package_id, expected["workerProject"], rid, file_set(leaf["files"]), leaf["hasApp"]),
+    require(leaf == leaf_record(package_id, expected["workerProject"], rid, file_set(leaf["files"]), leaf["hasApp"],
+                                leaf.get("browserTargetSha256")),
             "Invalid component role projection")
 
 
@@ -499,7 +523,7 @@ def collect_component(repository, output, rid, expected):
     prefix = package_id + "/" + rid + "/"
     package = dict(packageId=package_id, workerProject=project,
         qualification=file_record(root / ROLE_INPUTS, prefix + ROLE_INPUTS, MAX_DOCUMENT),
-        sourceRoleUses=source_role_use_evidence(q), leaf=leaf_record(package_id, project, rid, files, q["rolePlan"]["hasApp"]))
+        sourceRoleUses=source_role_use_evidence(q), leaf=qualified_leaf(root, q, files))
     sources = {prefix + ROLE_INPUTS: root / ROLE_INPUTS, prefix + ROLE_INPUTS + ".sha256": root / (ROLE_INPUTS + ".sha256")}
     sources.update({prefix + "sunder-dev/" + name: root / "sunder-dev" / name for name in files})
     output = artifact_output(output, repository)

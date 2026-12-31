@@ -53,12 +53,14 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
 
     public event Action? SelectableCapabilitiesChanged;
     internal event Action? WorkspaceSelectionChanged;
+    internal void NotifyWorkspaceSelectionChanged() => WorkspaceSelectionChanged?.Invoke();
 
     [SunderMethod(Idempotency = SunderServiceIdempotency.Idempotent)]
     public Task InvalidateWorkspaceSelectionAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        WorkspaceSelectionChanged?.Invoke();
+        NotifyWorkspaceSelectionChanged();
+        NotifyProfileChanged(string.Empty);
         return Task.CompletedTask;
     }
 
@@ -92,9 +94,9 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             var id = _store.NewWorkspaceProfileId(workspaceId);
             var now = DateTimeOffset.UtcNow;
             var profile = new AgentProfileRecord(id, "New Agent", null, null, null, null, null, null, now, now);
-            _store.WriteWorkspaceProfile(id, profile, create: true);
+            var saved = _store.WriteWorkspaceProfile(id, profile, create: true)!;
             NotifyProfileChanged(id);
-            return Task.FromResult(profile);
+            return Task.FromResult(saved);
         }
         catch (AgentProfileOperationException ex) { throw ProfileError(ex); }
     }
@@ -105,9 +107,9 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var profile = _store.ApproveWorkspaceProfile(profileId);
-            NotifyProfileChanged(profile.ProfileId);
-            return Task.FromResult(profile);
+            // Older editors can still confirm a matching draft. Reading it
+            // has the same effect as opening the current file.
+            return Task.FromResult(_store.ReadLegacyWorkspaceDraft(profileId));
         }
         catch (AgentProfileOperationException ex) { throw ProfileError(ex); }
     }
@@ -219,11 +221,9 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         string? behaviorLoopSettingsJson = null,
         string? chatModelSettingsJson = null)
     {
-        var existing = (WorkspaceProfileId.IsReview(profileId)
-            ? _store.GetWorkspaceProfile(profileId, editor: true)
-            : _store.GetProfile(profileId))
+        var existing = _store.GetProfile(WorkspaceProfileId.Canonical(profileId))
             ?? throw new AgentProfileOperationException(WorkspaceProfileId.IsScoped(profileId)
-                ? "This file changed or was removed. Refresh Agents and review it before saving."
+                ? "This file changed or was removed. Refresh Agents to load the latest version."
                 : $"Profile '{profileId}' was not found.");
         var now = DateTimeOffset.UtcNow;
         var existingChatBinding = FindModelBinding(existing, AgentModelCapabilityKinds.Chat);
@@ -244,7 +244,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
             UpdatedAtUtc = now,
             SelectableCapabilityAssignments = selectableCapabilityAssignments ?? [],
             ModelBindings = BuildModelBindings(
-                profileId,
+                existing.ProfileId,
                 chatProviderId,
                 chatModelId,
                 effectiveChatSettingsJson,
@@ -358,7 +358,7 @@ public sealed partial class AgentProfileService : IDisposable, IAsyncDisposable,
         AgentProfileRecord? profile = null,
         CancellationToken cancellationToken = default)
     {
-        if (WorkspaceProfileId.IsReview(profile?.ProfileId)) profile = null;
+        if (WorkspaceProfileId.HasRevision(profile?.ProfileId)) profile = null;
         StartCapabilityObservation();
         var capabilities = new List<AgentProfileSelectableCapabilityDescriptor>();
         var providers = await ListSelectableProvidersAsync(cancellationToken).ConfigureAwait(false);

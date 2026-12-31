@@ -221,6 +221,27 @@ class ColdInputsTests(unittest.TestCase):
         self.assertEqual(15, sum(any(a.startswith("-p:SunderPackageCandidatePath=") for a in c) for c in restores))
         self.assertTrue((self.work / "cold-state.json").is_file())
 
+    def test_browser_restore_uses_qualified_cache_before_offline_build_and_fences_lock(self):
+        project = self.source / inputs.BROWSER_PROJECT
+        lock = self.source / inputs.BROWSER_LOCK
+        write(lock, {"version": 2})
+        project.write_text('<Project Sdk="Microsoft.NET.Sdk.WebAssembly" />')
+        packages = str(self.root / "qualified-packages")
+        def qualify(source, scope, work, env, common):
+            env["NUGET_PACKAGES"] = packages
+            return {"packages": packages, "files": {}}
+        with patch.object(inputs, "qualify_build_sdk", side_effect=qualify), patch.object(inputs, "bind_build_sdk"):
+            self.prepare()
+        position, = [i for i, (args, _) in enumerate(self.calls) if args[2] == str(project)]
+        command, env = self.calls[position]
+        self.assertEqual(["dotnet", "restore"], command[:2])
+        self.assertIn("--locked-mode", command)
+        self.assertEqual(packages, env["NUGET_PACKAGES"])
+        self.assertFalse(any(args[0] == "deny-network" for args, _ in self.calls[:position]))
+        write(lock, {"version": 1})
+        with self.assertRaisesRegex(release.Invalid, "source/locks changed"):
+            inputs.execute(self.work / "cold-state.json", ["dotnet", "build", "P0.csproj", "--no-restore"])
+
     def test_wrong_missing_diagnostic_fails_without_online_fallback(self):
         self.bad_diagnostic = True
         with self.assertRaisesRegex(release.Invalid, "missing-cache diagnostic"):
@@ -316,23 +337,37 @@ class ColdInputsTests(unittest.TestCase):
 
     def test_offline_build_and_fanin_inherit_identical_cache_and_properties(self):
         self.prepare()
+        self.assertTrue(all("RestoreSources" not in env for _, env in self.calls))
         executed = []
+        sources = []
         def capture(command, env, cwd, capture=False):
             executed.append(command)
+            source = Path(env["RestoreSources"])
+            self.assertEqual(self.work / "sunder-home", source.parent)
+            self.assertEqual([], list(source.iterdir()))
+            sources.append(source)
             self.assertEqual("Release", env["Configuration"])
             self.assertNotIn("SunderAgentVersion", env)
             self.assertEqual("true", env["ContinuousIntegrationBuild"])
             self.assertEqual(str(self.work / "sunder-home/contracts/v1/sha256"), env["SunderContractCacheRoot"])
             self.assertNotIn("GH_TOKEN", env)
             return subprocess.CompletedProcess(command, 0)
-        with patch.object(inputs, "clean_source"), patch.object(inputs, "offline_prefix", return_value=["deny-network", "--"]), \
+        with patch.dict(os.environ, {"RestoreSources": "https://example.invalid/"}), \
+                patch.object(inputs, "clean_source"), patch.object(inputs, "offline_prefix", return_value=["deny-network", "--"]), \
                 patch.object(inputs, "verify_network_denial"), patch.object(inputs, "run", side_effect=capture):
             inputs.execute(self.work / "cold-state.json", ["dotnet", "build", "P0.csproj", "--no-restore"])
             inputs.execute(self.work / "cold-state.json", ["python3", "-B", "scripts/release/native-family.py", "assemble"])
+        self.assertEqual(2, len(set(sources)))
+        self.assertFalse(any(path.exists() for path in sources))
         self.assertTrue(all(command[:2] == ["deny-network", "--"] for command in executed))
         self.assertIn("-p:Configuration=Release", executed[0])
         self.assertFalse(any(arg.startswith("-p:SunderAgentVersion=") for arg in executed[0]))
         self.assertIn("-p:ContinuousIntegrationBuild=true", executed[0])
+
+    def test_linux_offline_launcher_preserves_the_build_account_in_its_network_namespace(self):
+        with patch.dict(os.environ, {"SUNDER_AGENT_OFFLINE_RUNNER": ""}), \
+                patch.object(inputs.sys, "platform", "linux"), patch.object(inputs.shutil, "which", return_value="/usr/bin/unshare"):
+            self.assertEqual(["unshare", "--user", "--map-current-user", "--net", "--"], inputs.offline_prefix())
 
     def test_offline_launcher_failure_has_no_unsandboxed_fallback(self):
         with patch.object(inputs, "clean_source"), patch.object(inputs, "offline_prefix", return_value=["denied", "--"]), \

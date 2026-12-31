@@ -2,7 +2,9 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
-using LiveMarkdown.Avalonia;
+#if !SUNDER_BROWSER
+using TranscriptBuffer = LiveMarkdown.Avalonia.ObservableStringBuilder;
+#endif
 using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Shared.PackageViews;
@@ -91,7 +93,7 @@ public sealed class AgentPendingMessageRowViewModel : AgentTranscriptRowViewMode
 public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewModel
 {
     private string _content;
-    private ObservableStringBuilder _markdownBuilder;
+    private TranscriptBuffer _markdownBuilder;
     internal AgentSendSetupNotice? SetupNotice { get; private set; }
 
     public AgentTextTranscriptRowViewModel(
@@ -107,7 +109,7 @@ public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewMode
         SenderDisplayName = ResolveSenderDisplayName(turn.Role, senderDisplayName);
         SentAtText = FormatSentAtText(turn.CreatedAtUtc);
         _content = content;
-        _markdownBuilder = new ObservableStringBuilder().Append(content);
+        _markdownBuilder = new TranscriptBuffer().Append(content);
         SetupNotice = AgentSendSetupNotice.Read(turn);
         if (attachments is not null)
         {
@@ -171,7 +173,7 @@ public sealed class AgentTextTranscriptRowViewModel : AgentTranscriptRowViewMode
         private set => SetProperty(ref _content, value);
     }
 
-    public ObservableStringBuilder MarkdownBuilder
+    public TranscriptBuffer MarkdownBuilder
     {
         get => _markdownBuilder;
         private set => SetProperty(ref _markdownBuilder, value);

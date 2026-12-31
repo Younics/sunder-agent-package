@@ -18,23 +18,21 @@ public sealed class DockerSettingsDispatcherTests
     {
         using var dispatcher = new DockerTestPresentationDispatcher();
         var runtime = new ControlledDockerRuntimeClient();
-        var processes = new RaisingBackgroundTaskQueue();
         using var viewModel = new DockerExecutionSettingsViewModel(
             runtime,
-            processes,
             logger: null,
             uiDispatcher: dispatcher);
         await InitializeAsync(viewModel, runtime);
         var row = Assert.Single(viewModel.Images);
         var published = ObservePropertyThread(row, nameof(DockerImageRowViewModel.Status));
 
-        var workerThread = await processes.RaiseDockerPullChangedFromWorkerAsync();
+        var workerThread = await runtime.RaiseDockerPullChangedFromWorkerAsync();
         await runtime.Requests[1].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[1].Response.TrySetResult(SettingsResponse(
             new DockerImageDefinition("example:latest", DockerImageStatus.Failed, null, "pull failed"),
             catalogRevision: 2));
         var publicationThread = await published.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
 
         Assert.NotEqual(workerThread, publicationThread);
         Assert.Equal(dispatcher.ThreadId, publicationThread);
@@ -46,22 +44,20 @@ public sealed class DockerSettingsDispatcherTests
     {
         using var dispatcher = new DockerTestPresentationDispatcher();
         var runtime = new ControlledDockerRuntimeClient();
-        var processes = new RaisingBackgroundTaskQueue();
         using var viewModel = new DockerExecutionSettingsViewModel(
             runtime,
-            processes,
             logger: null,
             uiDispatcher: dispatcher);
         await InitializeAsync(viewModel, runtime);
         var published = ObservePropertyThread(viewModel, nameof(DockerExecutionSettingsViewModel.StatusText));
 
-        var workerThread = await processes.RaiseDockerPullChangedFromWorkerAsync();
+        var workerThread = await runtime.RaiseDockerPullChangedFromWorkerAsync();
         await runtime.Requests[1].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         runtime.Requests[1].Response.TrySetResult(new DockerExecutionOperationResponse(
             Images: [Image(DockerImageStatus.Ready)],
             CatalogRevision: null));
         var publicationThread = await published.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
 
         Assert.NotEqual(workerThread, publicationThread);
         Assert.Equal(dispatcher.ThreadId, publicationThread);
@@ -73,27 +69,92 @@ public sealed class DockerSettingsDispatcherTests
     {
         using var dispatcher = new DockerTestPresentationDispatcher();
         var runtime = new ControlledDockerRuntimeClient();
-        var processes = new RaisingBackgroundTaskQueue();
         using var viewModel = new DockerExecutionSettingsViewModel(
             runtime,
-            processes,
             logger: null,
             uiDispatcher: dispatcher);
         await InitializeAsync(viewModel, runtime);
         var published = ObservePropertyThread(viewModel, nameof(DockerExecutionSettingsViewModel.StatusText));
-        processes.FailNextListTasks();
-
-        var workerThread = await processes.RaiseDockerPullChangedFromWorkerAsync();
+        var workerThread = await runtime.RaiseDockerPullChangedFromWorkerAsync();
         await runtime.Requests[1].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        runtime.Requests[1].Response.TrySetResult(SettingsResponse(
-            Image(DockerImageStatus.Ready),
-            catalogRevision: 2));
+        runtime.Requests[1].Response.TrySetException(new IOException("private catalog failure"));
         var publicationThread = await published.WaitAsync(TimeSpan.FromSeconds(2));
-        await dispatcher.WaitForIdleAsync();
+        await runtime.WaitForRefreshAsync();
 
         Assert.NotEqual(workerThread, publicationThread);
         Assert.Equal(dispatcher.ThreadId, publicationThread);
-        Assert.Equal("docker.presentation.refresh-failed", viewModel.RuntimeErrorCode);
+        Assert.Equal("docker.presentation.failed", viewModel.RuntimeErrorCode);
+        Assert.DoesNotContain("private catalog failure", viewModel.StatusText);
+    }
+
+    [Fact]
+    public async Task ImageWatchWaitsForAdmissionAndDoesNotOverwriteAnUnsavedSettingsEdit()
+    {
+        using var dispatcher = new DockerTestPresentationDispatcher();
+        var runtime = new ControlledDockerRuntimeClient();
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime, uiDispatcher: dispatcher);
+        await InitializeAsync(viewModel, runtime);
+        await dispatcher.InvokeAsync(() => viewModel.TimeoutSeconds = "417");
+        var pull = viewModel.PullSelectedImageCommand.ExecuteAsync(null);
+        await runtime.Requests[1].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await runtime.RaiseDockerPullChangedFromWorkerAsync();
+        var id = Guid.NewGuid();
+        var active = SettingsResponse(Image(DockerImageStatus.NotPulled), 2) with
+        {
+            Pulls = [new DockerImagePull(id, "example:latest", true, false)]
+        };
+        runtime.Requests[1].Response.SetResult(active);
+        await pull.WaitAsync(TimeSpan.FromSeconds(2));
+        await runtime.Requests[2].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var row = Assert.Single(viewModel.Images);
+        Assert.Equal("Queued", row.StatusText);
+        Assert.False(viewModel.CanPullSelectedImage);
+        var changed = ObservePropertyThread(row, nameof(row.StatusText));
+        runtime.Requests[2].Response.SetResult(active with { Pulls = [active.Pulls![0] with { Queued = false }] });
+        await changed.WaitAsync(TimeSpan.FromSeconds(2));
+        await runtime.WaitForRefreshAsync();
+        Assert.Equal("Pulling", row.StatusText);
+        Assert.Equal("417", viewModel.TimeoutSeconds);
+        Assert.True(viewModel.CanCancelPull);
+        var cancel = viewModel.CancelPullCommand.ExecuteAsync(null);
+        await runtime.Requests[3].Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(id, runtime.CancelledId);
+        runtime.Requests[3].Response.SetResult(SettingsResponse(Image(DockerImageStatus.NotPulled), 3));
+        await cancel.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Same(row, viewModel.SelectedImage);
+        Assert.False(viewModel.CanCancelPull);
+        Assert.True(viewModel.CanPullSelectedImage);
+    }
+
+    [Fact]
+    public async Task LateWatchReadCannotReplaceAnInteractivePullOrLoseTheNextRefresh()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        using var dispatcher = new DockerTestPresentationDispatcher();
+        var runtime = new ControlledDockerRuntimeClient();
+        using var viewModel = new DockerExecutionSettingsViewModel(runtime, uiDispatcher: dispatcher);
+        await InitializeAsync(viewModel, runtime);
+        var row = Assert.Single(viewModel.Images);
+        await runtime.RaiseDockerPullChangedFromWorkerAsync();
+        await runtime.Requests[1].Started.Task.WaitAsync(token);
+        var command = viewModel.PullSelectedImageCommand.ExecuteAsync(null);
+        await runtime.Requests[2].Started.Task.WaitAsync(token);
+        runtime.Requests[2].Response.SetResult(SettingsResponse(Image(DockerImageStatus.NotPulled), 2) with
+        {
+            Pulls = [new DockerImagePull(Guid.NewGuid(), row.ImageReference, false, false)]
+        });
+        await command.WaitAsync(token);
+        runtime.Requests[1].Response.SetResult(SettingsResponse(Image(DockerImageStatus.Failed), 1));
+        await runtime.Requests[3].Started.Task.WaitAsync(token);
+        Assert.Equal("Pulling", row.StatusText);
+        Assert.False(viewModel.HasRuntimeError);
+        var changed = ObservePropertyThread(row, nameof(row.Status));
+        runtime.Requests[3].Response.SetResult(SettingsResponse(Image(DockerImageStatus.Ready), 3));
+        await changed.WaitAsync(token);
+        await runtime.WaitForRefreshAsync();
+        Assert.Equal("Ready", row.StatusText);
+        Assert.Same(row, viewModel.SelectedImage);
     }
 
     [Fact]
@@ -101,10 +162,8 @@ public sealed class DockerSettingsDispatcherTests
     {
         using var dispatcher = new DockerTestPresentationDispatcher();
         var runtime = new ControlledDockerRuntimeClient();
-        var processes = new RaisingBackgroundTaskQueue();
         using var viewModel = new DockerExecutionSettingsViewModel(
             runtime,
-            processes,
             logger: null,
             uiDispatcher: dispatcher);
         await InitializeAsync(viewModel, runtime);
@@ -159,6 +218,7 @@ public sealed class DockerSettingsDispatcherTests
             Image(DockerImageStatus.Ready),
             catalogRevision: 1));
         await initialization.WaitAsync(TimeSpan.FromSeconds(2));
+        await viewModel.OnNavigationPresentedAsync(new PackageViewNavigationContext("settings:test", new Dictionary<string, string?>()));
     }
 
     private static Task<int> ObservePropertyThread(INotifyPropertyChanged source, string propertyName)
@@ -196,6 +256,12 @@ public sealed class DockerSettingsDispatcherTests
         public ValueTask<SunderContent> GetSettingsAsync(CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
+        public ValueTask<SunderContent> GetPortableSettingsAsync(CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Native settings must include the executable.");
+
+        public ValueTask<DockerExecutionOperationResponse> SaveTimeoutAsync(string? timeoutSeconds, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Native settings save the executable and timeout together.");
+
         public ValueTask<SunderContent> AddImageAsync(string? imageReference, CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
@@ -208,8 +274,41 @@ public sealed class DockerSettingsDispatcherTests
         public ValueTask<SunderContent> RefreshImagesAsync(CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
 
-        public ValueTask<SunderContent> PullImageAsync(string? imageReference, CancellationToken cancellationToken = default)
+        public ValueTask<SunderContent> StartPullAsync(string? imageReference, CancellationToken cancellationToken = default)
             => ExecuteCatalogAsync(cancellationToken);
+
+        public Guid? CancelledId { get; private set; }
+
+        public ValueTask<SunderContent> CancelPullAsync(Guid pullId, CancellationToken cancellationToken = default)
+        {
+            CancelledId = pullId;
+            return ExecuteCatalogAsync(cancellationToken);
+        }
+
+        private readonly TaskCompletionSource<Guid> _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _refreshed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task WaitForRefreshAsync() => _refreshed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        public async IAsyncEnumerable<Guid> WatchImagesAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            // A property change can precede the refresh's final dispatch. The
+            // reader advances or disposes this iterator only after that work.
+            if (!_refreshed.Task.IsCompleted)
+            {
+                var version = await _changed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try { yield return version; }
+                finally { _refreshed.TrySetResult(); }
+            }
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        public Task<int> RaiseDockerPullChangedFromWorkerAsync() => Task.Run(() =>
+        {
+            _changed.SetResult(Guid.NewGuid());
+            return Environment.CurrentManagedThreadId;
+        });
 
         public ValueTask<DockerExecutionOperationResponse> SaveSettingsAsync(
             string? timeoutSeconds,
@@ -240,57 +339,6 @@ public sealed class DockerSettingsDispatcherTests
 
         public TaskCompletionSource<DockerExecutionOperationResponse> Response { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    private sealed class RaisingBackgroundTaskQueue : IBackgroundTaskQueue
-    {
-        private int _failNextList;
-
-        public event EventHandler<BackgroundTaskChangedEventArgs>? TaskChanged;
-
-        public BackgroundTaskSnapshot Enqueue(BackgroundTaskRequest request)
-            => throw new NotSupportedException();
-
-        public IReadOnlyList<BackgroundTaskSnapshot> ListTasks(string? groupKey = null)
-        {
-            if (Interlocked.Exchange(ref _failNextList, 0) != 0)
-            {
-                throw new InvalidOperationException("background process snapshot failed");
-            }
-
-            return [];
-        }
-
-        public bool Cancel(Guid processId) => false;
-
-        public void FailNextListTasks() => Interlocked.Exchange(ref _failNextList, 1);
-
-        public Task<int> RaiseDockerPullChangedFromWorkerAsync()
-            => Task.Run(() =>
-            {
-                var threadId = Environment.CurrentManagedThreadId;
-                var now = DateTimeOffset.UtcNow;
-                var snapshot = new BackgroundTaskSnapshot(
-                    Guid.NewGuid(),
-                    "Docker pull",
-                    DockerExecutionSettingsViewModel.ImagePullGroupKey,
-                    BackgroundTaskIndicator.Settings,
-                    BackgroundTaskConcurrencyMode.SequentialWithinGroup,
-                    BackgroundTaskState.Completed,
-                    "Completed",
-                    100,
-                    false,
-                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        [DockerExecutionSettingsViewModel.ImageReferenceMetadataKey] = "example:latest",
-                    },
-                    null,
-                    now,
-                    now,
-                    now);
-                TaskChanged?.Invoke(this, new BackgroundTaskChangedEventArgs(snapshot));
-                return threadId;
-            });
     }
 
     private sealed class DockerTestPresentationDispatcher : DockerPresentationDispatcher, IDisposable
@@ -327,8 +375,6 @@ public sealed class DockerSettingsDispatcherTests
             _queue.Add(new WorkItem(action, completion));
             return completion.Task;
         }
-
-        public Task WaitForIdleAsync() => InvokeAsync(() => { });
 
         private void Run()
         {

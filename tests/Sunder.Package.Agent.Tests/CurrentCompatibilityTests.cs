@@ -58,9 +58,9 @@ public sealed class CurrentCompatibilityTests
                 "agent-mcp" => ["CapabilitySelectionState.cs", "ModelBindingEditorState.cs", "ProviderModelLoader.cs"],
                 _ => [],
             };
-            Assert.Equal(excludedPresentation.Select(name => "../Sunder.Package.Agent.Shared/Presentation/" + name).Order(StringComparer.Ordinal),
-                project.Descendants("Compile").SelectMany(item => (item.Attribute("Remove")?.Value ?? "").Replace('\\', '/')
-                    .Split(';', StringSplitOptions.RemoveEmptyEntries)).Order(StringComparer.Ordinal));
+            var exclusions = excludedPresentation.Select(name => "../Sunder.Package.Agent.Shared/Presentation/" + name).ToArray();
+            if (package.Key == "agent-builder") AssertMakerSourceSelection(project, exclusions);
+            else Assert.Equal(exclusions.Order(StringComparer.Ordinal), Removed(project.Descendants("Compile")));
             foreach (var name in new[] { "SelfContained", "UseAppHost", "PublishSingleFile", "PublishTrimmed", "EnableRuntimePackDownload",
                          "EnableAppHostPackDownload", "RuntimeIdentifiers", "SunderPackageProject", "SunderSdkWorkerReference", "OutputType" })
                 Assert.Empty(project.Descendants(name));
@@ -85,7 +85,8 @@ public sealed class CurrentCompatibilityTests
                 if (include.Contains("$(", StringComparison.Ordinal)) continue;
                 var target = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path)!, include));
                 Assert.True(File.Exists(target), $"Missing project reference: {target}");
-                var package = CurrentContractInventory.Packages.SingleOrDefault(value => Path.Combine(root, value.ProjectPath) == target);
+                var relative = Path.GetRelativePath(root, target).Replace('\\', '/');
+                var package = CurrentContractInventory.Packages.SingleOrDefault(value => value.ProjectPath == relative);
                 if (reference.Name == "SunderPackageReference")
                 {
                     Assert.NotNull(package);
@@ -103,6 +104,105 @@ public sealed class CurrentCompatibilityTests
         foreach (var name in new[] { "SunderContractBundle", "SunderUsesContract", "SunderRpcProvider", "SunderRpcBinding", "SunderPackageAppProject", "SunderPackagePrimaryProject" })
             Assert.Empty(targets.Descendants(name));
         Assert.Equal("buildTransitive", Assert.Single(targets.Descendants("PackageReference"), value => value.Attribute("Include")?.Value == "Sunder.Sdk.Stacks").Attribute("ExcludeAssets")?.Value);
+    }
+
+    private static IEnumerable<string> Removed(IEnumerable<XElement> items) => items
+        .SelectMany(item => (item.Attribute("Remove")?.Value ?? "").Replace('\\', '/').Split(';', StringSplitOptions.RemoveEmptyEntries))
+        .Order(StringComparer.Ordinal);
+
+    private static void AssertMakerSourceSelection(XDocument project, string[] common)
+    {
+        Assert.Equal("true", Assert.Single(project.Descendants("SunderPackageBrowserCompile")).Value);
+        var groups = project.Descendants("ItemGroup").Where(g => g.Attribute("Condition") is not null).ToArray();
+        var browser = Assert.Single(groups, g => g.Attribute("Condition")!.Value == "'$(SunderBrowserApp)' == 'true'");
+        var native = Assert.Single(groups, g => g.Attribute("Condition")!.Value == "'$(SunderBrowserApp)' != 'true'");
+        string[] nativeFiles =
+        [
+            "../Sunder.Package.Agent.Shared/Presentation/PresentationOperationObserver.cs", "App/**/*.cs",
+            "BuilderDevelopmentSession.cs", "BuilderJobExecution.cs", "BuilderJobJournal*.cs", "BuilderOperationQueue.cs",
+            "BuilderPackageOperations*.cs", "BuilderPathService.cs", "BuilderProjectApplicationService.cs",
+            "BuilderProjectPersistence.cs", "BuilderProjectStore.cs", "BuilderProjectViewModel*.cs", "BuilderReloadProgress.cs",
+            "BuilderSettingsViewModel.cs", "BuilderUiDispatcher.cs", "BuilderViewModel*.cs",
+        ];
+        Assert.Equal(nativeFiles.Order(StringComparer.Ordinal), Removed(browser.Elements("Compile")));
+        Assert.Equal(["Paired/**/*.cs"], Removed(native.Elements("Compile")));
+        Assert.Equal(["App/**/*.axaml"], Removed(browser.Elements("AvaloniaXaml")));
+        Assert.Equal(["Paired/**/*.axaml"], Removed(native.Elements("AvaloniaXaml")));
+        Assert.Equal(common.Order(StringComparer.Ordinal),
+            Removed(project.Descendants("Compile").Where(item => item.Parent != native && item.Parent != browser)));
+        Assert.Equal(["App/**/*.axaml", "Paired/**/*.axaml"], Removed(project.Descendants("AvaloniaXaml")));
+        Assert.All(project.Descendants().Where(item => item.Attribute("Remove") != null), item => Assert.Null(item.Attribute("Condition")));
+    }
+
+    [Theory]
+    [InlineData("younics.ai.agent.owner.runtime", 30)]
+    [InlineData("younics.ai.agent.tools.shell.commands", 3)]
+    [InlineData("younics.ai.agent.memory.semantic.inspector", 16)]
+    [InlineData("younics.ai.agent.subagents.owner", 16)]
+    [InlineData("younics.sunder.package.maker.runtime", 2)]
+    public void PairedViews_UseOnlyReviewedOwnerMethods(string contractId, int count)
+    {
+        var contract = CurrentContractInventory.Find(contractId);
+        Assert.Equal("package", contract.Exposure);
+        Assert.True(contract.App);
+        var package = CurrentContractInventory.Owner(contract.PackageId);
+        var project = XDocument.Load(Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.ProjectPath));
+        var selected = project.Descendants("SunderBrowserRpcMethod").Select(item => item.Attribute("Include")!.Value).ToArray();
+        var expected = contract.Methods.Where(method => package.Key == "agent-builder"
+                ? method is "paired-projects" or "request-build" : method != "memories")
+            .Select(method => $"{contractId}:{contract.Service}:{method}");
+        if (contractId == "younics.ai.agent.owner.runtime")
+        {
+            var profiles = CurrentContractInventory.Find("younics.ai.agent.agent.profile");
+            Assert.True(profiles.App && profiles.Exposure == "package" && profiles.PackageId == contract.PackageId);
+            string[] methods = ["create-workspace-profile", "invalidate-workspace-selection", "list-workspace-profiles"];
+            Assert.All(methods, method => Assert.Contains(method, profiles.Methods));
+            expected = expected.Concat(methods.Select(method => $"younics.ai.agent.agent.profile:{profiles.Service}:{method}"));
+        }
+        Assert.Equal(count, selected.Length);
+        Assert.Equal(expected.Order(StringComparer.Ordinal), selected);
+        Assert.Empty(project.Descendants("SunderBrowserSetting"));
+    }
+
+    [Fact]
+    public void PairedViewLinks_SelectOnlyProfileAndTranscriptDestinations()
+    {
+        const string owner = "younics.ai.agent";
+        const string chat = $"{owner}:{owner}.chat";
+        const string history = $"{owner}:{owner}.history";
+        const string sessions = $"{owner}.subagents:{owner}.subagents.sessions";
+        const string anchor = "workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc";
+        foreach (var package in CurrentContractInventory.Packages)
+        {
+            var project = XDocument.Load(Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.ProjectPath));
+            string[] expected = package.Key switch
+            {
+                "agent" =>
+                [
+                    $"{chat}:{owner}:{owner}.profiles:profileId", $"{chat}:{sessions}:{anchor}",
+                    $"{history}:{chat}:{anchor}", $"{history}:{sessions}:{anchor}",
+                ],
+                "agent-subagents" => [$"{chat}:{sessions}:{anchor}", $"{history}:{sessions}:{anchor}"],
+                _ => [],
+            };
+            Assert.Equal(expected, project.Descendants("SunderBrowserViewLink").Select(item => item.Attribute("Include")!.Value));
+        }
+    }
+
+    [Fact]
+    public void PairedStacks_SelectOnlyReviewedRuntimeContributors()
+    {
+        foreach (var package in CurrentContractInventory.Packages)
+        {
+            var project = XDocument.Load(Path.Combine(RegressionTestRpcDescriptors.RepositoryRoot, package.ProjectPath));
+            string[] expected = package.Key switch
+            {
+                "agent-execution-docker" => ["docker.stack"],
+                "agent-subagents" => ["subagents.stack"],
+                _ => [],
+            };
+            Assert.Equal(expected, project.Descendants("SunderBrowserStackProvider").Select(item => item.Attribute("Include")!.Value));
+        }
     }
 
     [Fact]

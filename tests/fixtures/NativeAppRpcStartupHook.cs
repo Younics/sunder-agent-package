@@ -133,8 +133,14 @@ internal static class StartupHook
         if (command.GetProperty("afterRevision") is { ValueKind: JsonValueKind.Number } after)
         {
             var revision = after.GetInt64();
-            await using var stream = scope.SubscribeAsync(endpoint, service, "changes",
-                JsonSerializer.SerializeToElement(new { afterRevision = revision, supportsTurnMutations = true }), cancellationToken: token).GetAsyncEnumerator(token);
+            var subscription = JsonSerializer.SerializeToElement(new
+            {
+                afterRevision = revision,
+                supportsTurnMutations = true,
+                eventValueBytes = rpc.ResourceProfile?.MaximumRpcValueBytes,
+            });
+            await using var stream = scope.SubscribeAsync(endpoint, service, "changes", subscription,
+                cancellationToken: token).GetAsyncEnumerator(token);
             if (!await stream.MoveNextAsync() || stream.Current.GetProperty("revision").GetInt64() < revision)
                 throw new InvalidDataException("Native App owner stream did not deliver its initial revision.");
             var mutation = await scope.InvokeAsync(endpoint, service, method, request, cancellationToken: token);

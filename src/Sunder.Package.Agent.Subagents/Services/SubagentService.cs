@@ -13,8 +13,8 @@ public sealed class SubagentService(SubagentStore store)
 
     public IReadOnlyList<SubagentRecord> ListSubagents() => _store.List();
 
-    internal SubagentProjection WorkspaceSubagents(AgentWorkspaceRecord? workspace, bool editor, CancellationToken token)
-        => _store.ListWorkspace(workspace, editor, token);
+    internal SubagentProjection WorkspaceSubagents(AgentWorkspaceRecord? workspace, CancellationToken token)
+        => _store.ListWorkspace(workspace, token);
 
     internal SubagentRecord? ChangeWorkspaceSubagent(AgentWorkspaceRecord? workspace, WorkspaceSubagentChange change)
     {
@@ -145,5 +145,5 @@ public sealed class SubagentService(SubagentStore store)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public static bool IsUsable(SubagentRecord subagent)
-        => subagent.ReviewText is null && !string.IsNullOrWhiteSpace(subagent.Description);
+        => subagent.HasRequiredDescription;
 }

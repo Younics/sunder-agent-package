@@ -46,6 +46,256 @@ public sealed class HistorySearchViewModelTests
     }
 
     [Fact]
+    public async Task Initialization_WorkspaceChangesWhileReadingState_SearchesOnlyTheLatestWorkspace()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        await selection.SaveSelectedWorkspaceIdAsync("first");
+        var stale = new TaskCompletionSource<HistorySearchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new RecordingHistoryGateway
+        {
+            StateAsyncFactory = (request, _) => request.WorkspaceId == "first"
+                ? stale.Task
+                : Task.FromResult(HistoryViewModelTestData.State([new("last", "Last workspace")])),
+        };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+
+        var preparation = viewModel.InitializeAsync();
+        await gateway.WaitForStateAsync(request => request.WorkspaceId == "first").WaitAsync(TimeSpan.FromSeconds(5));
+        await selection.SaveSelectedWorkspaceIdAsync("second");
+        viewModel.QueryText = "latest";
+        await viewModel.SearchNowCommand.ExecuteAsync(null);
+        await selection.SaveSelectedWorkspaceIdAsync("last");
+        stale.SetResult(HistoryViewModelTestData.State([new("first", "First workspace")]));
+        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(["first", "last"], gateway.StateRequests.Select(request => request.WorkspaceId));
+        var query = Assert.Single(gateway.SearchRequests);
+        Assert.Equal("last", query.WorkspaceId);
+        Assert.Equal("latest", query.Query);
+        Assert.Equal("Current workspace: Last workspace", viewModel.ScopeContextText);
+        Assert.False(viewModel.IsInitialLoading);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Initialization_RuntimeReplacedWhileReadingState_UsesNewMetadataForFirstSearch(bool firstReadFails)
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        await selection.SaveSelectedWorkspaceIdAsync("workspace");
+        var stale = new TaskCompletionSource<HistorySearchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var gateway = new RecordingHistoryGateway
+        {
+            StateAsyncFactory = (_, _) => Interlocked.Increment(ref reads) == 1
+                ? stale.Task
+                : Task.FromResult(HistoryViewModelTestData.State([new("workspace", "New name")],
+                    status: HistoryViewModelTestData.ReadyStatus(runtimeInstanceId: "runtime-two"))),
+            SearchFactory = (_, _) => Task.FromResult(HistoryViewModelTestData.Response(
+                status: HistoryViewModelTestData.ReadyStatus(runtimeInstanceId: "runtime-two"))),
+        };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+
+        var preparation = viewModel.InitializeAsync();
+        await gateway.WaitForStateAsync(_ => true).WaitAsync(TimeSpan.FromSeconds(5));
+        gateway.RaiseRuntimeChanged();
+        if (firstReadFails) stale.SetException(new InvalidOperationException("Runtime retired."));
+        else stale.SetResult(HistoryViewModelTestData.State([new("workspace", "Old name")]));
+        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, reads);
+        Assert.Equal("workspace", Assert.Single(gateway.SearchRequests).WorkspaceId);
+        Assert.Equal("Current workspace: New name", viewModel.ScopeContextText);
+    }
+
+    [Fact]
+    public async Task Initialization_ClearingWorkspaceCancelsObsoleteReadWithoutBroadeningSearch()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        await selection.SaveSelectedWorkspaceIdAsync("first");
+        var gateway = new RecordingHistoryGateway
+        {
+            StateAsyncFactory = async (request, token) =>
+            {
+                if (request.WorkspaceId == "first")
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return HistoryViewModelTestData.State();
+            },
+        };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+
+        var preparation = viewModel.InitializeAsync();
+        await gateway.WaitForStateAsync(request => request.WorkspaceId == "first").WaitAsync(TimeSpan.FromSeconds(5));
+        await selection.SaveSelectedWorkspaceIdAsync(null);
+        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(["first", null], gateway.StateRequests.Select(request => request.WorkspaceId));
+        Assert.Equal("No current workspace selected", viewModel.ScopeContextText);
+        Assert.Equal("history:no-workspace", Assert.Single(gateway.SearchRequests).WorkspaceId);
+        viewModel.SelectedScope = viewModel.ScopeOptions.Single(option => option.Id == "all");
+        await gateway.WaitForSearchAsync(request => request.WorkspaceId is null).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, gateway.SearchRequests.Count);
+    }
+
+    [Fact]
+    public async Task ClearingCurrentWorkspace_OnlyOffersOtherSessionsAfterChoosingAllWorkspaces()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        await selection.SaveSelectedWorkspaceIdAsync("first");
+        var firstSession = Guid.NewGuid().ToString("D");
+        var otherSession = Guid.NewGuid().ToString("D");
+        var gateway = new RecordingHistoryGateway
+        {
+            StateFactory = request => request.IncludeAdvancedFilters
+                ? HistoryViewModelTestData.State(
+                    workspaces: [new("first", "First"), new("other", "Other")],
+                    sessions: [new(firstSession, "First session", "first"), new(otherSession, "Other session", "other")])
+                : HistoryViewModelTestData.State(),
+        };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+        await viewModel.InitializeAsync();
+        viewModel.IsAdvancedExpanded = true;
+        await HistoryViewModelTestData.WaitUntilAsync(() => viewModel.SessionOptions.Count == 2);
+        Assert.Equal(["", firstSession], viewModel.SessionOptions.Select(option => option.Id));
+
+        await selection.SaveSelectedWorkspaceIdAsync(null);
+        await gateway.WaitForSearchAsync(request => request.WorkspaceId == "history:no-workspace")
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        await HistoryViewModelTestData.WaitUntilAsync(() =>
+            gateway.StateRequests.Count(request => request.IncludeAdvancedFilters) == 2 && !viewModel.IsAdvancedLoading);
+        Assert.Equal("", Assert.Single(viewModel.SessionOptions).Id);
+        viewModel.SelectedScope = viewModel.ScopeOptions.Single(option => option.Id == "all");
+        Assert.Equal(["", firstSession, otherSession], viewModel.SessionOptions.Select(option => option.Id));
+    }
+
+    [Fact]
+    public async Task FailedWorkspaceRefresh_PreservesResultsButNextSearchUsesNewScope()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        await selection.SaveSelectedWorkspaceIdAsync("first");
+        var firstSession = Guid.NewGuid().ToString("D");
+        var otherSession = Guid.NewGuid().ToString("D");
+        var gateway = new RecordingHistoryGateway
+        {
+            StateFactory = request => request.WorkspaceId == "other"
+                ? throw new InvalidOperationException("Metadata unavailable.")
+                : HistoryViewModelTestData.State([new("first", "First")], sessions:
+                    request.IncludeAdvancedFilters
+                        ? [new(firstSession, "First session", "first"), new(otherSession, "Other session", "other")]
+                        : []),
+            SearchFactory = (request, _) => Task.FromResult(
+                HistoryViewModelTestData.Response(HistoryViewModelTestData.Hit(request.WorkspaceId!), continuation: "next")),
+        };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+        await viewModel.InitializeAsync();
+        viewModel.IsAdvancedExpanded = true;
+        await HistoryViewModelTestData.WaitUntilAsync(() => !viewModel.IsAdvancedLoading);
+        Assert.Equal(["", firstSession], viewModel.SessionOptions.Select(option => option.Id));
+        Assert.True(viewModel.CanLoadMore);
+        await selection.SaveSelectedWorkspaceIdAsync("other");
+        await HistoryViewModelTestData.WaitUntilAsync(() => viewModel.HasRuntimeNotice);
+
+        Assert.Equal("first", Assert.Single(viewModel.Results).Snippet);
+        Assert.Equal("Current workspace", viewModel.ScopeContextText);
+        Assert.Equal(["", otherSession], viewModel.SessionOptions.Select(option => option.Id));
+        Assert.False(viewModel.CanLoadMore);
+        await viewModel.SearchNowCommand.ExecuteAsync(null);
+        Assert.Equal(["first", "other"], gateway.SearchRequests.Select(request => request.WorkspaceId));
+        Assert.All(gateway.SearchRequests, request => Assert.Null(request.Continuation));
+        Assert.Equal("other", Assert.Single(viewModel.Results).Snippet);
+    }
+
+    [Fact]
+    public async Task Initialization_SelectionObserverConfirmsRequestedWorkspace_DoesNotRepeatStateRead()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        await new AgentChatSelectionStateService(scope.Context).SaveSelectedWorkspaceIdAsync("workspace");
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        var reply = new TaskCompletionSource<HistorySearchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new RecordingHistoryGateway { StateAsyncFactory = (_, _) => reply.Task };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+
+        var preparation = viewModel.InitializeAsync();
+        await gateway.WaitForStateAsync(request => request.WorkspaceId == "workspace").WaitAsync(TimeSpan.FromSeconds(5));
+        await selection.LoadPreferencesAsync(CancellationToken.None);
+        reply.SetResult(HistoryViewModelTestData.State([new("workspace", "Confirmed")]));
+        await preparation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Single(gateway.StateRequests);
+        Assert.Equal("workspace", Assert.Single(gateway.SearchRequests).WorkspaceId);
+        Assert.Equal("Current workspace: Confirmed", viewModel.ScopeContextText);
+    }
+
+    [Fact]
+    public async Task Initialization_CancellingOneWaiterKeepsTheReadAliveUntilDisposal()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var reading = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new RecordingHistoryGateway
+        {
+            StateAsyncFactory = async (_, token) =>
+            {
+                reading.SetResult(token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return HistoryViewModelTestData.State();
+            },
+        };
+        using var viewModel = HistoryViewModelTestData.CreateViewModel(scope, gateway);
+        using var caller = new CancellationTokenSource();
+        var first = viewModel.InitializeAsync(caller.Token);
+        var token = await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var joined = viewModel.InitializeAsync();
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(token.IsCancellationRequested);
+
+        viewModel.Dispose();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => joined.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(token.IsCancellationRequested);
+        Assert.Single(gateway.StateRequests);
+        Assert.Empty(gateway.SearchRequests);
+    }
+
+    [Fact]
+    public async Task SwitchingBackDuringRefresh_CancelsStaleReadAndSearchesTheRestoredWorkspace()
+    {
+        using var scope = RegressionTestPackageScope.Create();
+        var selection = new AgentChatSelectionStateService(scope.Context);
+        await selection.SaveSelectedWorkspaceIdAsync("first");
+        var reading = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = new TaskCompletionSource<HistorySearchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new RecordingHistoryGateway
+        {
+            StateAsyncFactory = (request, token) =>
+            {
+                if (request.WorkspaceId == "other")
+                {
+                    reading.SetResult(token);
+                    return stale.Task;
+                }
+                return Task.FromResult(HistoryViewModelTestData.State([new("first", "First workspace")]));
+            },
+        };
+        using var viewModel = new AgentHistorySearchViewModel(gateway, selection, new CapturingHistoryShellViewService());
+        await viewModel.InitializeAsync();
+        await selection.SaveSelectedWorkspaceIdAsync("other");
+        var pending = await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await selection.SaveSelectedWorkspaceIdAsync("first");
+        await HistoryViewModelTestData.WaitUntilAsync(() => pending.IsCancellationRequested);
+        stale.SetResult(HistoryViewModelTestData.State([new("other", "Stale")]));
+        await HistoryViewModelTestData.WaitUntilAsync(() => gateway.SearchRequests.Count == 2 && !viewModel.IsSearching);
+
+        Assert.Equal(["first", "other", "first"], gateway.StateRequests.Select(request => request.WorkspaceId));
+        Assert.Equal(["first", "first"], gateway.SearchRequests.Select(request => request.WorkspaceId));
+        Assert.Equal("Current workspace: First workspace", viewModel.ScopeContextText);
+    }
+
+    [Fact]
     public async Task RapidTyping_CoalescesToLatestAndSuppressesStaleResponse()
     {
         using var scope = RegressionTestPackageScope.Create();
@@ -96,6 +346,7 @@ public sealed class HistorySearchViewModelTests
     public async Task Advanced_OpensLazilyAndOnlyThenLoadsEverySessionPage()
     {
         using var scope = RegressionTestPackageScope.Create();
+        await new AgentChatSelectionStateService(scope.Context).SaveSelectedWorkspaceIdAsync("workspace-a");
         var gateway = new RecordingHistoryGateway
         {
             StateFactory = request => request switch
@@ -178,6 +429,7 @@ public sealed class HistorySearchViewModelTests
     public async Task AdvancedPaging_IsCappedWhenGatewayAlwaysReturnsAnotherPage()
     {
         using var scope = RegressionTestPackageScope.Create();
+        await new AgentChatSelectionStateService(scope.Context).SaveSelectedWorkspaceIdAsync("workspace");
         var gateway = new RecordingHistoryGateway
         {
             StateFactory = request =>

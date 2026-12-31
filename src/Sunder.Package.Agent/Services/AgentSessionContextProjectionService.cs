@@ -628,6 +628,7 @@ public sealed class AgentSessionContextProjectionService
         // Already a short observation and an opaque reference. Dropping the
         // reference here would also remove the newest frame from a long run.
         if (AgentToolService.IsBrowserFrame(item)) return item;
+        var media = AgentToolService.CompactToolMedia(item.StructuredPayloadJson);
         var rendered = RenderToolResultSummary(item);
         if (string.IsNullOrWhiteSpace(rendered))
         {
@@ -646,7 +647,7 @@ public sealed class AgentSessionContextProjectionService
         {
             TextContent = content + "\n[compacted for prompt budget]",
             ResultSummary = Truncate(CollapseWhitespace(rendered), Math.Min(MaxSummaryTurnChars, MaxCompactedToolResultChars)),
-            StructuredPayloadJson = null,
+            StructuredPayloadJson = media,
             SourcesJson = null,
             WasTruncated = true,
         };
@@ -681,9 +682,7 @@ public sealed class AgentSessionContextProjectionService
             ? item.TextContent.Trim()
             : !string.IsNullOrWhiteSpace(item.ResultSummary)
                 ? item.ResultSummary.Trim()
-                : !string.IsNullOrWhiteSpace(item.StructuredPayloadJson)
-                    ? item.StructuredPayloadJson.Trim()
-                    : "Tool result recorded.";
+                : AgentToolService.ToolPayloadFallback(item.StructuredPayloadJson)?.Trim() ?? "Tool result recorded.";
 
     private static int EstimatePromptBudgetTokens(AgentProviderRunCapabilities runCapabilities, int promptOverheadTokens)
     {

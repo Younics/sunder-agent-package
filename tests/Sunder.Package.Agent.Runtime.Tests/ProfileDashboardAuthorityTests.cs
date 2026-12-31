@@ -451,7 +451,8 @@ public sealed class ProfileDashboardAuthorityTests
 
         Assert.Equal(refreshed.Revision, reconnectSnapshot.Revision);
         Assert.Equal(2, client.ChatSnapshotRequests.Count);
-        Assert.All(client.ChatSnapshotRequests, actual => Assert.Equal(request, actual));
+        var negotiated = request with { ResponseValueBytes = client.TransportProfile.ResponseValueBytes };
+        Assert.All(client.ChatSnapshotRequests, actual => Assert.Equal(negotiated, actual));
         Assert.Equal(0, client.DashboardInvocationCount);
         var reloadedDashboard = await gateway.LoadDashboardAsync();
         Assert.Equal(fixture.Assignment, Assert.Single(Assert.Single(reloadedDashboard.Profiles)

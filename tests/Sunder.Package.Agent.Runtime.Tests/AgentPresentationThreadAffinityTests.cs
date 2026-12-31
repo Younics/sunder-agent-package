@@ -94,7 +94,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
         var workspaceGateway = new StaticWorkspaceGateway();
         var sessionGateway = new DeferredTranscriptGateway(turnIsAvailable);
         var permissionGateway = new FallbackPermissionGateway();
-        using var viewModel = new AgentChatViewModel(
+        await using var viewModel = new AgentChatViewModel(
             profileGateway,
             workspaceGateway,
             sessionGateway,
@@ -589,7 +589,8 @@ public sealed partial class AgentPresentationThreadAffinityTests
         public TaskCompletionSource ReleaseLoad { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public event Action<Guid>? SessionChanged { add { } remove { } }
+        public event Action<Guid>? SessionChanged;
+        public void RaiseSessionChanged() => SessionChanged?.Invoke(_session.SessionId);
         public event Action<Guid, AgentTurnRecord>? TurnChanged { add { } remove { } }
         public event Action<Guid>? TranscriptReset { add { } remove { } }
         public event Action<Guid, AgentRunActivityUpdate>? RunActivityChanged { add { } remove { } }

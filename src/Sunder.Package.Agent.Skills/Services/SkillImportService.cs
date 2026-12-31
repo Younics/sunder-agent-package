@@ -75,12 +75,13 @@ public sealed partial class SkillImportService : IDisposable
 
     internal Guid BeginTransfer(CancellationToken token) => _pending.BeginScan(token);
 
-    internal Task<ImportPreview> PreviewTransferAsync(Guid id, string root, CancellationToken token)
+    internal Task<ImportPreview> PreviewTransferAsync(Guid id, string root, CancellationToken token,
+        string? rootLabel = null)
     {
         var folders = DiscoverFolders(root, token);
         if (folders.Length == 0)
             throw new SkillOwnerOperationException("Transferred folder does not contain any skill folders with SKILL.md files.");
-        return PreviewLocalAsync(id, folders, root, token);
+        return PreviewLocalAsync(id, folders, root, token, rootLabel);
     }
 
     private static string[] DiscoverFolders(string root, CancellationToken token)
@@ -108,14 +109,15 @@ public sealed partial class SkillImportService : IDisposable
         return PreviewLocalAsync(id, folders, null, token);
     }
 
-    private Task<ImportPreview> PreviewLocalAsync(Guid id, IReadOnlyList<string> folders, string? transferRoot, CancellationToken token)
+    private Task<ImportPreview> PreviewLocalAsync(Guid id, IReadOnlyList<string> folders, string? transferRoot,
+        CancellationToken token, string? rootLabel = null)
         => PrepareBatchAsync(id, async batch =>
         {
             var root = transferRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             foreach (var path in folders)
             {
                 var relative = Path.GetRelativePath(root, path);
-                var source = transferRoot is null ? "~/" + relative : relative == "." ? "Selected folder" : relative;
+                var source = transferRoot is null ? "~/" + relative : relative == "." ? rootLabel ?? "Selected folder" : relative;
                 var staged = await _sourceAcquirer.AcquireLocalAsync(path, token).ConfigureAwait(false);
                 await batch.AddAsync(staged, source, transferRoot is null ? path : relative, "local",
                     transferRoot is null ? path : null, null, null, token).ConfigureAwait(false);
@@ -484,6 +486,9 @@ public sealed partial class SkillImportService : IDisposable
             yield return refSegmentCount;
         }
     }
+
+    internal static string? PublicSourceUri(InstalledSkillRecord skill)
+        => skill is { SourceKind: "github", SourceUri: { } url } ? ParseGitHubUrl(url)?.SourceUri : null;
 
     private static ParsedGitHubSkillUrl? ParseGitHubUrl(string url)
     {

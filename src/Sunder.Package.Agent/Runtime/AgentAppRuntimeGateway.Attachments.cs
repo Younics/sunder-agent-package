@@ -5,6 +5,8 @@ namespace Sunder.Package.Agent.Runtime;
 
 internal sealed partial class AgentAppRuntimeGateway
 {
+    public bool SupportsAttachments => _resources.TransportProfile.ContentReferenceBytes > 0;
+
     public Task<AgentAttachmentUploadRequest> LoadUploadRequestFromFileAsync(
         string path,
         CancellationToken cancellationToken = default)
@@ -29,14 +31,13 @@ internal sealed partial class AgentAppRuntimeGateway
                 $"A message can include at most {AgentAttachmentUploadRules.MaxAttachmentsPerMessage} attachments.");
         }
 
-        var transportProfile = await _resources.GetTransportProfileAsync(cancellationToken).ConfigureAwait(false);
-
-        AgentRuntimePayloadLimits.EnsureRequestFits(command with
+        // Budget the same envelope that will be dispatched before staging any content.
+        _ = await _resources.PrepareAsync(command with
         {
             AttachmentHandles = Enumerable.Range(0, attachments.Count)
                 .Select(_ => new AgentAttachmentUploadHandle(new string('0', 32)))
                 .ToArray(),
-        }, transportProfile);
+        }, cancellationToken).ConfigureAwait(false);
 
         var handles = new List<AgentAttachmentUploadHandle>(attachments.Count);
         try
@@ -50,7 +51,6 @@ internal sealed partial class AgentAppRuntimeGateway
             }
 
             var request = command with { AttachmentHandles = handles.ToArray() };
-            AgentRuntimePayloadLimits.EnsureRequestFits(request, _resources.TransportProfile);
             var result = await InvokeAsync(
                 _owner.ExecuteRunCommandAsync,
                 request,

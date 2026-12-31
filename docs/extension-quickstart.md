@@ -7,11 +7,12 @@ for the current authoring boundary and compatibility policy.
 
 ## 1. Create One Package Project
 
-Use the .NET 11 SDK and Sunder's `1.4.0` templates. For a local install,
-use App and CLI `1.4.0` or later and the .NET 11 Agent (`2.4.0` or later in 2.x).
+Use the .NET 11 SDK and Sunder's `1.5.0` templates. To test with Agent
+`2.6.0`, use App and Host `1.5.1` or later and CLI `1.5.0` or later.
+This headless example needs no WebAssembly workload.
 
 ```sh
-dotnet new install Sunder.Package.Templates@1.4.0
+dotnet new install Sunder.Package.Templates@1.5.0
 dotnet new sunder-package --name Acme.SessionNotes --packageId com.acme.sessionnotes --packageName "Acme Session Notes" --output Acme.SessionNotes
 rm Acme.SessionNotes/Services/SampleService.cs
 dotnet restore Acme.SessionNotes/Acme.SessionNotes.csproj
@@ -24,8 +25,11 @@ New owned services are private by default.
 
 ## 2. Select The Extension Contract
 
-Download both reviewed inputs. Set `AGENT_ARCHIVE` and `CORE_CATALOG` to their
-absolute file paths. Check the SHA-256 values before selection.
+This example uses the published Agent `2.4.0` archive to select the session
+cleaner contract. The installed Agent can be a later 2.x version that
+satisfies the reviewed range and exact contract. Download both inputs,
+set `AGENT_ARCHIVE` and `CORE_CATALOG` to their absolute file paths and
+check the SHA-256 values before selection.
 
 | Input | SHA-256 |
 | --- | --- |

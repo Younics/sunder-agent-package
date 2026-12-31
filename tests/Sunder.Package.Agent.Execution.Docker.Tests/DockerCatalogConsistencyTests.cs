@@ -263,6 +263,277 @@ public sealed class DockerCatalogConsistencyTests : IDisposable
     }
 
     [Fact]
+    public async Task TimeoutOnlySavePreservesTheHostExecutableUntilExplicitlyCleared()
+    {
+        var context = new CountingPackageContext(_root);
+        var runner = new SequencedDockerCliRunner(context, 1);
+        var service = new DockerExecutionPresentationService(context, runner, new DockerImageCatalogService(context, runner));
+        var path = Path.Combine(_root, "host-executable");
+        await context.Settings.SetValueAsync(DockerCli.ExecutablePathConfigurationKey, path);
+
+        var saved = await service.SaveSettingsAsync("417", null);
+        Assert.True(saved.Success);
+        Assert.Equal("417", await context.Settings.GetStoredValueAsync(DockerExecutionConfiguration.TimeoutKey));
+        Assert.Equal(string.Empty, saved.DockerCliPath);
+        Assert.Equal(path, await context.Settings.GetStoredValueAsync(DockerCli.ExecutablePathConfigurationKey));
+
+        var portable = await service.SaveTimeoutAsync("419");
+        Assert.True(portable.Success);
+        Assert.Equal("419", portable.TimeoutSeconds);
+        Assert.Null(portable.DockerCliPath);
+        foreach (var invalid in new[] { null, "0", "86401", path })
+        {
+            var rejected = await service.SaveTimeoutAsync(invalid);
+            Assert.False(rejected.Success);
+            Assert.Null(rejected.DockerCliPath);
+            Assert.Equal("docker.timeout.invalid", rejected.Error?.Code);
+        }
+        Assert.Equal("419", await context.Settings.GetStoredValueAsync(DockerExecutionConfiguration.TimeoutKey));
+        Assert.Equal(path, await context.Settings.GetStoredValueAsync(DockerCli.ExecutablePathConfigurationKey));
+
+        Assert.True((await service.SaveSettingsAsync("418", "")).Success);
+        Assert.Null(await context.Settings.GetStoredValueAsync(DockerCli.ExecutablePathConfigurationKey));
+        Assert.Equal(0, runner.CallCount);
+    }
+
+    [Fact]
+    public async Task PortableCatalogAndCommandsExcludeHostPathsAndHistoricalCliDiagnostics()
+    {
+        const string diagnostic = "host-only-diagnostic";
+        const string first = "example/first:v1";
+        const string second = "example/second:v1";
+        var context = new CountingPackageContext(_root);
+        var path = Path.Combine(_root, diagnostic);
+        await context.Settings.SetValueAsync(DockerCli.ExecutablePathConfigurationKey, path);
+        var runner = new SequencedDockerCliRunner(context, 4);
+        var catalog = new DockerImageCatalogService(context, runner);
+        await catalog.SaveImagesAsync([new DockerImageDefinition(first, DockerImageStatus.Failed, null, path)]);
+        var service = new DockerExecutionPresentationService(context, runner, catalog);
+        var native = await ReadAsync(service.GetSettingsAsync());
+        Assert.Equal(path, native.DockerCliPath);
+        Assert.Equal(path, Assert.Single(native.Images!).LastMessage);
+
+        var portable = await ReadAsync(service.GetPortableSettingsAsync());
+        Assert.Equal(native.CatalogRevision, portable.CatalogRevision);
+        Assert.Equal(DockerImageStatus.Failed, Assert.Single(portable.Images!).Status);
+        var added = await ReadAsync(service.AddImageAsync(second));
+        Assert.Equal(2, added.Images!.Count);
+        runner.Calls[0].Response.SetResult(new(1, path, false, false));
+        var refreshed = await ReadAsync(service.RefreshImageAsync(second));
+        Assert.Equal(DockerImageStatus.NotPulled, refreshed.Images!.Single(image => image.ImageReference == second).Status);
+        Assert.Contains(diagnostic, (await catalog.ListImagesAsync()).Single(image => image.ImageReference == second).LastMessage);
+        foreach (var response in new[] { portable, added, refreshed, await ReadAsync(service.DeleteImageAsync(second)) })
+        {
+            Assert.True(response.Success);
+            Assert.Null(response.DockerCliPath);
+            Assert.DoesNotContain(diagnostic, JsonSerializer.Serialize(response));
+        }
+
+        runner.Calls[1].Response.SetResult(new(0, path, false, false));
+        runner.Calls[2].Response.SetResult(new(1, path, false, false));
+        runner.Calls[3].Response.SetException(new DockerExecutionDomainException("docker.cli.failed", path, isTransient: true));
+        var available = await service.TestDockerAsync();
+        Assert.True(available.Success);
+        Assert.DoesNotContain(diagnostic, available.Message);
+        foreach (var code in new[] { "docker.command.failed", "docker.cli.failed" })
+        {
+            var failed = await service.TestDockerAsync();
+            Assert.False(failed.Success);
+            Assert.Equal(code, failed.Error!.Code);
+            Assert.True(failed.Error.IsTransient);
+            Assert.False(string.IsNullOrEmpty(failed.Error.CorrelationId));
+            Assert.DoesNotContain(diagnostic, JsonSerializer.Serialize(failed));
+        }
+    }
+
+    private static async Task<DockerExecutionOperationResponse> ReadAsync(ValueTask<SunderContent> pending)
+    {
+        await using var content = await pending;
+        return await DockerPresentationContent.ReadAsync(content, default);
+    }
+
+    [Fact]
+    public async Task WorkerPullSurvivesTheInitiatorAndAnotherPresentationSeesTheSameOperationAndResult()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var context = new CountingPackageContext(_root);
+        var runner = new SequencedDockerCliRunner(context, 2);
+        var catalog = new DockerImageCatalogService(context, runner);
+        var first = new DockerExecutionPresentationService(context, runner, catalog);
+        var other = new DockerExecutionPresentationService(context, runner, new DockerImageCatalogService(context, runner));
+        const string image = "example/agent:v1";
+        await catalog.AddImageAsync(image, token);
+        await using var watch = other.WatchImagesAsync(token).GetAsyncEnumerator(token);
+        Assert.True(await watch.MoveNextAsync());
+        var before = watch.Current;
+        using var initiator = new CancellationTokenSource();
+        var ambient = new AsyncLocal<string?> { Value = "presentation" };
+        runner.Ambient = ambient;
+        var started = await ReadAsync(first.StartPullAsync(image, initiator.Token));
+        var id = Assert.Single(started.Pulls!).Id;
+        initiator.Cancel();
+        await runner.Calls[0].Started.Task.WaitAsync(token);
+        Assert.Null(runner.Calls[0].Ambient);
+        Assert.True(await watch.MoveNextAsync());
+        Assert.NotEqual(before, watch.Current);
+        var duplicate = await ReadAsync(other.StartPullAsync("EXAMPLE/agent:v1", token));
+        Assert.Equal(id, Assert.Single(duplicate.Pulls!).Id);
+        var delete = await ReadAsync(other.DeleteImageAsync(image, token));
+        Assert.Equal("docker.pull.active", delete.Error?.Code);
+        Assert.False(runner.Calls[1].Started.Task.IsCompleted);
+
+        runner.Calls[0].Response.SetResult(new(0, "", false, false));
+        await runner.Calls[1].Started.Task.WaitAsync(token);
+        runner.Calls[1].Response.SetResult(new(0, "", false, false));
+        DockerExecutionOperationResponse result;
+        do
+        {
+            Assert.True(await watch.MoveNextAsync());
+            result = await ReadAsync(other.GetSettingsAsync(token));
+        } while (result.Pulls!.Count != 0);
+        Assert.Equal(DockerImageStatus.Ready, Assert.Single(result.Images!).Status);
+        Assert.NotNull(result.Images![0].LastPulledAtUtc);
+        Assert.Equal(2, runner.CallCount);
+        Assert.Equal("example/agent:v1", runner.Calls[0].Reference);
+        await new DockerPackageStorageValidation(context).StopAsync(token);
+        Assert.False(await watch.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task WorkerPullsAreBoundedSequentialAndCancellationCannotTargetAReplacement()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var context = new CountingPackageContext(_root);
+        var runner = new SequencedDockerCliRunner(context, 2);
+        var catalog = new DockerImageCatalogService(context, runner);
+        var references = Enumerable.Range(0, DockerImagePullQueue.Capacity + 1).Select(i => $"example/agent:v{i}").ToArray();
+        await catalog.SaveImagesAsync(references.Select(value =>
+            new DockerImageDefinition(value, DockerImageStatus.NotPulled, null, null)), token);
+        var first = await catalog.StartPullAsync(references[0], token);
+        await runner.Calls[0].Started.Task.WaitAsync(token);
+        var queued = new List<Guid>();
+        foreach (var reference in references[1..^1]) queued.Add(await catalog.StartPullAsync(reference, token));
+        var full = await Assert.ThrowsAsync<DockerExecutionDomainException>(() => catalog.StartPullAsync(references[^1], token));
+        Assert.Equal("docker.pull.busy", full.Code);
+        Assert.Equal(first, await catalog.StartPullAsync(references[0], token));
+        Assert.Equal(queued, catalog.Pulls.Snapshot().Pulls.Where(pull => pull.Queued).Select(pull => pull.Id));
+        foreach (var id in queued) Assert.True(catalog.Pulls.Cancel(id));
+        var replacement = await catalog.StartPullAsync(references[1], token);
+        Assert.NotEqual(queued[0], replacement);
+        Assert.False(catalog.Pulls.Cancel(queued[0]));
+        Assert.False(runner.Calls[1].Started.Task.IsCompleted);
+        Assert.True(catalog.Pulls.Cancel(first));
+        await runner.Calls[1].Started.Task.WaitAsync(token);
+        Assert.Equal(references[1], runner.Calls[1].Reference);
+        Assert.Equal(replacement, Assert.Single(catalog.Pulls.Snapshot().Pulls).Id);
+        Assert.False(catalog.Pulls.Cancel(first));
+        await new DockerPackageStorageValidation(context).StopAsync(token);
+        Assert.Empty(catalog.Pulls.Snapshot().Pulls);
+        Assert.Equal(2, runner.CallCount);
+        Assert.All(await catalog.ListImagesAsync(token), image => Assert.Equal(DockerImageStatus.NotPulled, image.Status));
+    }
+
+    [Fact]
+    public async Task PullFailuresDoNotStopTheQueueOrOverwriteANewerReadinessCheck()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var context = new CountingPackageContext(_root);
+        var runner = new SequencedDockerCliRunner(context, 4);
+        var catalog = new DockerImageCatalogService(context, runner);
+        const string first = "example/first:1";
+        const string second = "example/second:1";
+        const string third = "example/third:1";
+        foreach (var reference in new[] { first, second, third })
+            await catalog.AddImageAsync(reference, token);
+        await using var changes = catalog.Pulls.WatchAsync(token).GetAsyncEnumerator(token);
+        Assert.True(await changes.MoveNextAsync());
+        await catalog.StartPullAsync(first, token);
+        await runner.Calls[0].Started.Task.WaitAsync(token);
+        await catalog.StartPullAsync(second, token);
+        var last = await catalog.StartPullAsync(third, token);
+        var readiness = catalog.GetReadinessAsync(first, token);
+        await runner.Calls[1].Started.Task.WaitAsync(token);
+        runner.Calls[1].Response.SetResult(new(0, "", false, false));
+        Assert.True((await readiness).IsReady);
+        runner.Calls[0].Response.SetException(new IOException("private failure"));
+        await runner.Calls[2].Started.Task.WaitAsync(token);
+        runner.Calls[2].Response.SetException(new IOException("another private failure"));
+        await runner.Calls[3].Started.Task.WaitAsync(token);
+
+        // The slow subscriber should get one current snapshot after all of the changes.
+        Assert.True(await changes.MoveNextAsync());
+        var snapshot = catalog.Pulls.Snapshot();
+        Assert.Equal(snapshot.Version, changes.Current);
+        Assert.Equal(last, Assert.Single(snapshot.Pulls).Id);
+        var results = await catalog.ListImagesAsync(token);
+        Assert.Equal(DockerImageStatus.Ready, results.Single(row => row.ImageReference == first).Status);
+        var failed = results.Single(row => row.ImageReference == second);
+        Assert.Equal(DockerImageStatus.Failed, failed.Status);
+        Assert.Equal("Docker image pull failed.", failed.LastMessage);
+        await catalog.Pulls.StopAsync().WaitAsync(token);
+        Assert.False(await changes.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task CatalogReadCrossingAnUpdateRetainsItsOriginalChangeToken()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var context = new CountingPackageContext(_root);
+        var runner = new SequencedDockerCliRunner(context, 0);
+        var catalog = new DockerImageCatalogService(context, runner);
+        var service = new DockerExecutionPresentationService(context, runner, catalog);
+        await catalog.AddImageAsync("example/first:1", token);
+        await using var changes = service.WatchImagesAsync(token).GetAsyncEnumerator(token);
+        Assert.True(await changes.MoveNextAsync());
+        var initial = changes.Current;
+        context.State.BlockNextGet(DockerImageCatalogService.ImagesKey);
+        var read = service.GetSettingsAsync(token);
+        await context.State.BlockedGetEntered.WaitAsync(token);
+        await catalog.AddImageAsync("example/second:1", token);
+        context.State.ReleaseBlockedGet();
+        await using var content = await read;
+        var stale = await DockerPresentationContent.ReadAsync(content, token);
+        Assert.Single(stale.Images!);
+        Assert.Equal(initial, stale.ImageVersion);
+        Assert.True(await changes.MoveNextAsync());
+        Assert.NotEqual(initial, changes.Current);
+        await using var latest = await service.GetSettingsAsync(token);
+        var current = await DockerPresentationContent.ReadAsync(latest, token);
+        Assert.Equal(changes.Current, current.ImageVersion);
+        Assert.Equal(2, current.Images!.Count);
+    }
+
+    [Fact]
+    public async Task RetirementDrainsANonCooperativePullAndDiscardsWaitingWork()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var context = new CountingPackageContext(_root);
+        var runner = new SequencedDockerCliRunner(context, 1) { IgnoreCancellation = true };
+        var catalog = new DockerImageCatalogService(context, runner);
+        var lifecycle = new DockerPackageStorageValidation(context);
+        await catalog.AddImageAsync("example/one:1", token);
+        await catalog.AddImageAsync("example/two:1", token);
+        await catalog.StartPullAsync("example/one:1", token);
+        await runner.Calls[0].Started.Task.WaitAsync(token);
+        await catalog.StartPullAsync("example/two:1", token);
+        var drain = lifecycle.StopAsync(token);
+        Assert.False(drain.IsCompleted);
+        Assert.True(Assert.Single(catalog.Pulls.Snapshot().Pulls).Cancelling);
+        var stopped = await Assert.ThrowsAsync<DockerExecutionDomainException>(() => catalog.StartPullAsync("example/two:1", token));
+        Assert.Equal("docker.pull.stopping", stopped.Code);
+        runner.Calls[0].Response.SetResult(new(0, "", false, false));
+        await drain;
+        Assert.Equal(1, runner.CallCount);
+        Assert.Empty(catalog.Pulls.Snapshot().Pulls);
+        Assert.All(await catalog.ListImagesAsync(token), image => Assert.Equal(DockerImageStatus.NotPulled, image.Status));
+    }
+
+    [Fact]
     public async Task RefreshImagesResponse_UsesImagesAndRevisionFromSameInterleavedSnapshot()
     {
         var context = new CountingPackageContext(_root);
@@ -664,6 +935,9 @@ public sealed class DockerCatalogConsistencyTests : IDisposable
     private sealed class SequencedDockerCliRunner(IPackageContext context, int callCount) : DockerCliRunner(context)
     {
         private int _callIndex;
+        internal int CallCount => Volatile.Read(ref _callIndex);
+        internal bool IgnoreCancellation { get; init; }
+        internal AsyncLocal<string?>? Ambient { get; set; }
 
         internal PendingDockerCall[] Calls { get; } = Enumerable.Range(0, callCount)
             .Select(_ => new PendingDockerCall())
@@ -680,13 +954,18 @@ public sealed class DockerCatalogConsistencyTests : IDisposable
             IProgress<string>? progress = null)
         {
             var call = Calls[Interlocked.Increment(ref _callIndex) - 1];
+            call.Ambient = Ambient?.Value;
+            call.Reference = args[^1];
             call.Started.TrySetResult();
-            return await call.Response.Task.WaitAsync(cancellationToken);
+            return await call.Response.Task.WaitAsync(IgnoreCancellation ? CancellationToken.None : cancellationToken);
         }
     }
 
     private sealed class PendingDockerCall
     {
+        internal string? Reference { get; set; }
+        internal string? Ambient { get; set; }
+
         internal TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 

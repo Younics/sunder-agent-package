@@ -25,6 +25,9 @@ internal sealed class AgentOwnerResources(
         ?? new(_proposal.RequestValueBytes, _proposal.ResponseValueBytes,
             _proposal.EventValueBytes, _proposal.ContentReferenceBytes, _proposal.RuntimeReported);
 
+    public bool IsTransportProfileRetired
+        => Volatile.Read(ref _profileCache)?.Owner.RetirementToken.IsCancellationRequested == true;
+
     public async ValueTask<AgentTransportProfile> GetTransportProfileAsync(CancellationToken token = default)
         => await NegotiateAsync(await ResolveAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
 
@@ -33,8 +36,7 @@ internal sealed class AgentOwnerResources(
         var info = AgentAttachmentUploadRules.Inspect(upload);
         var owner = await ResolveAsync(token).ConfigureAwait(false);
         var profile = await NegotiateAsync(owner, token).ConfigureAwait(false);
-        if (upload.Content.LongLength > profile.ContentReferenceBytes)
-            throw new InvalidOperationException("Attachment exceeds the negotiated Runtime content-reference limit.");
+        RequireTransfer(profile, upload.Content.LongLength);
         var descriptor = new AgentAttachmentUploadDescriptor(info.FileName, info.MediaType,
             upload.Content.Length, Convert.ToHexStringLower(SHA256.HashData(upload.Content)));
         // The existing envelope reserve is outside the inline descriptor budget;
@@ -49,6 +51,7 @@ internal sealed class AgentOwnerResources(
     {
         var owner = await ResolveAsync(token).ConfigureAwait(false);
         var profile = await NegotiateAsync(owner, token).ConfigureAwait(false);
+        RequireTransfer(profile, metadata.SizeBytes);
         var request = new AgentAttachmentContentDownloadRequest(metadata);
         AgentRuntimePayloadLimits.EnsureRequestFits(request, profile);
         var result = await owner.Service.DownloadAttachmentAsync(request, token).ConfigureAwait(false);
@@ -59,6 +62,14 @@ internal sealed class AgentOwnerResources(
             || !string.Equals(content.Sha256, metadata.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Runtime returned attachment content that does not match its bounded metadata.");
         return await content.ReadAllBytesAsync(checked((int)length), requireSha256: true, cancellationToken: token).ConfigureAwait(false);
+    }
+
+    private static void RequireTransfer(AgentTransportProfile profile, long bytes)
+    {
+        if (profile.ContentReferenceBytes == 0)
+            throw new InvalidOperationException("Attachment transfer is unavailable on this connection.");
+        if (bytes > profile.ContentReferenceBytes)
+            throw new InvalidOperationException("Attachment exceeds the negotiated Runtime content-reference limit.");
     }
 
     public async ValueTask DiscardAttachmentAsync(AgentAttachmentUploadHandle handle, CancellationToken token = default)
@@ -92,7 +103,7 @@ internal sealed class AgentOwnerResources(
             cached = _profileCache;
             if (ReferenceEquals(cached?.Owner, owner) && !owner.RetirementToken.IsCancellationRequested) return cached.Profile;
             var profile = await owner.Service.NegotiateTransportProfileAsync(_proposal, token).ConfigureAwait(false);
-            if (profile.RequestValueBytes <= 0 || profile.ResponseValueBytes <= 0 || profile.EventValueBytes <= 0 || profile.ContentReferenceBytes <= 0)
+            if (profile.RequestValueBytes <= 0 || profile.ResponseValueBytes <= 0 || profile.EventValueBytes <= 0 || profile.ContentReferenceBytes < 0)
                 throw new InvalidDataException("Runtime returned an invalid Agent transport profile.");
             if (profile.RequestValueBytes > _proposal.RequestValueBytes || profile.ResponseValueBytes > _proposal.ResponseValueBytes
                 || profile.EventValueBytes > _proposal.EventValueBytes || profile.ContentReferenceBytes > _proposal.ContentReferenceBytes

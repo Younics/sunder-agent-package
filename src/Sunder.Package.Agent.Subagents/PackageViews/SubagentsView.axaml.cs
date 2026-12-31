@@ -8,7 +8,7 @@ using Sunder.Sdk.Abstractions;
 
 namespace Sunder.Package.Agent.Subagents.PackageViews;
 
-[Sunder.Sdk.Packaging.SunderPackageView(Sunder.Package.Agent.Subagents.Services.SubagentConstants.PackageId, "Subagents",
+[Sunder.Sdk.Packaging.SunderPackageView(Sunder.Package.Agent.Subagents.Services.SubagentConstants.PackageId + ".profiles", "Subagents",
     ViewModel = typeof(SubagentsViewModel), IconPath = "assets/sub-profile-icon.png", DefaultPlacement = PackageViewPlacement.RightTop)]
 public partial class SubagentsView : UserControl, IDisposable, IPackageViewWarmupTarget, IPackageViewNavigationTarget
 {

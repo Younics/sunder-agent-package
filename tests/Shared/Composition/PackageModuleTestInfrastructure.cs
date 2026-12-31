@@ -9,9 +9,13 @@ internal sealed class RecordingPackageContributionRegistry : IAvaloniaPackageCon
     private readonly List<string> _registrations = [];
 
     public IReadOnlyList<string> Registrations => _registrations;
+    public List<PackageViewRegistration> PackageViews { get; } = [];
 
     public void RegisterPackageView<TView>(PackageViewRegistration registration) where TView : Control
-        => Record($"package-view:{registration.Id}", typeof(TView));
+    {
+        PackageViews.Add(registration);
+        Record($"package-view:{registration.Id}", typeof(TView));
+    }
 
     public void RegisterSettingsView<TView>() where TView : Control
         => Record("settings-view", typeof(TView));

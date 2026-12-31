@@ -63,18 +63,24 @@ public sealed partial class AgentOwnerSourceMigrationTests
         var access = new AgentPackageAccessRequest(session.SessionId, workspace.WorkspaceId, profile.ProfileId, AgentPackageAccess.Read);
         await app.Invoke("session-package-access", access with { Access = AgentPackageAccess.Queue, PackageId = caller });
         Assert.Equal(new AgentSessionInputGrant(caller, false), Assert.Single(sessions.Store.GetSubmissionGrants(session.SessionId)));
-        var compactRequest = new AgentCompactTranscriptRequest(session.SessionId, AgentCompactTranscriptDirection.Recent, 10);
+        var compactRequest = new AgentOwnerCompactTranscriptRequest(new(session.SessionId, AgentCompactTranscriptDirection.Recent, 10));
         var compactPage = await implementation.GetCompactTranscriptPageAsync(compactRequest, default);
         var group = Assert.Single(compactPage.Entries, entry => entry.Group is not null).Group!;
 
+        var preferences = await implementation.GetChatPreferencesAsync(new(), default);
+        var selected = new AgentChatSelection(profile.ProfileId, workspace.WorkspaceId, session.SessionId);
+        var updated = await app.Invoke("update-chat-preferences", new AgentChatPreferencesUpdate(
+            preferences.RuntimeInstanceId, preferences.Revision, selected));
+        Assert.Equal(selected, updated.Deserialize<AgentChatPreferences>(OwnerJson)!.Selection);
         var readCases = new (string Route, object Request)[]
         {
+            ("chat-preferences", new AgentChatPreferencesRequest()),
             ("chat-snapshot", new AgentChatSnapshotRequest(10, profile.ProfileId, workspace.WorkspaceId, session.SessionId, false)),
             ("chat-snapshot", new AgentChatSnapshotRequest(10, profile.ProfileId, workspace.WorkspaceId, session.SessionId, CompactTranscript: true)),
             ("dashboard", new AgentDashboardRequest()),
             ("transcript-page", new AgentTranscriptPageRequest(session.SessionId, AgentTranscriptPageDirection.Recent, 10)),
             ("compact-transcript-page", compactRequest),
-            ("activity-members", new AgentTranscriptActivityMembersRequest(session.SessionId, group.First.ItemId, group.TranscriptEpoch, group.Last)),
+            ("activity-members", new AgentOwnerActivityMembersRequest(new(session.SessionId, group.First.ItemId, group.TranscriptEpoch, group.Last))),
             ("catalog", new AgentCatalogRequest()),
             ("run-status", new AgentRunCommandStatusRequest(session.SessionId, Guid.NewGuid())),
             ("session-package-access", access),
@@ -82,15 +88,19 @@ public sealed partial class AgentOwnerSourceMigrationTests
             ("history-search", new HistorySearchRequest("owner", IncludeChildSessions: false, Limit: 10)),
             ("history-state", new HistorySearchStateRequest(Limit: 10, IncludeAdvancedFilters: false)),
             ("transcript-around", new AgentTranscriptAroundTurnRequest(session.SessionId, turn.TurnId)),
-            ("transcript-tool-detail", new AgentTranscriptToolDetailRequest(session.SessionId, ItemId: tool.Items[0].ItemId)),
-            ("tool-presentation", new AgentToolPresentationRequest("tool.one", "{opaque", "Result", "Owner tool output", null, null, false, null, null)),
+            ("transcript-tool-detail", new AgentOwnerToolDetailRequest(new(session.SessionId, ItemId: tool.Items[0].ItemId))),
+            ("tool-presentation", new AgentOwnerToolPresentationRequest(new("tool.one", "{opaque", "Result", "Owner tool output", null, null, false, null, null))),
         };
         foreach (var (route, request) in readCases)
         {
             var expected = await OwnerDomainResult(implementation, route, request);
             var actual = await app.Invoke(route, request);
             Assert.True(JsonElement.DeepEquals(expected, actual), $"{route}: {expected} != {actual}");
-            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(request, request.GetType(), OwnerJson), probe.Requests[^1].Request));
+            var wire = JsonSerializer.SerializeToNode(request, request.GetType(), OwnerJson)!;
+            if (route is "chat-snapshot" or "transcript-page" or "compact-transcript-page" or "activity-members"
+                or "history-search" or "history-state" or "transcript-around" or "transcript-tool-detail" or "tool-presentation")
+                wire["responseValueBytes"] = negotiated.GetProperty("responseValueBytes").GetInt32();
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(wire), probe.Requests[^1].Request), route);
         }
         await app.Invoke("session-package-access", access with { Access = AgentPackageAccess.Revoke, PackageId = caller });
         Assert.Empty(sessions.Store.GetSubmissionGrants(session.SessionId));
@@ -100,6 +110,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
         var userTurnId = Guid.NewGuid();
         await app.Invoke("run-command", new AgentRunCommand(AgentRunCommandKind.Start, session.SessionId, profile.ProfileId,
             "Queued through generated owner", workspace.WorkspaceId, [], ApproveForSession: false, UserTurnId: userTurnId));
+        Assert.Equal(negotiated.GetProperty("responseValueBytes").GetInt32(), probe.Requests[^1].Request.GetProperty("responseValueBytes").GetInt32());
         Assert.Equal(AgentRunCommandStatus.Committed, (await app.Invoke("run-status", new AgentRunCommandStatusRequest(session.SessionId, userTurnId)))
             .GetProperty("status").Deserialize<AgentRunCommandStatus>(OwnerJson));
         Assert.NotNull(sessions.GetTurn(userTurnId));
@@ -144,6 +155,7 @@ public sealed partial class AgentOwnerSourceMigrationTests
             Assert.True(await events.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
             using var connected = JsonDocument.Parse(events.Current);
             Assert.Equal((int)AgentRuntimeChangeKind.Connected, connected.RootElement.GetProperty("kind").GetInt32());
+            Assert.Equal(8 * 1024 * 1024, probe.Requests[^1].Request.GetProperty("eventValueBytes").GetInt32());
             services.GetRequiredService<AgentSessionService>().AppendTextTurn(sessionId, AgentMessageRole.User, "Live owner change");
             Assert.True(await events.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
             using var changed = JsonDocument.Parse(events.Current);
@@ -236,11 +248,12 @@ public sealed partial class AgentOwnerSourceMigrationTests
     {
         object? result = route switch
         {
+            "chat-preferences" => await provider.GetChatPreferencesAsync((AgentChatPreferencesRequest)request, default),
             "chat-snapshot" => await provider.GetChatSnapshotAsync((AgentChatSnapshotRequest)request, default),
             "dashboard" => await provider.GetDashboardAsync((AgentDashboardRequest)request, default),
             "transcript-page" => await provider.GetTranscriptPageAsync((AgentTranscriptPageRequest)request, default),
-            "compact-transcript-page" => await provider.GetCompactTranscriptPageAsync((AgentCompactTranscriptRequest)request, default),
-            "activity-members" => await provider.GetActivityMembersAsync((AgentTranscriptActivityMembersRequest)request, default),
+            "compact-transcript-page" => await provider.GetCompactTranscriptPageAsync((AgentOwnerCompactTranscriptRequest)request, default),
+            "activity-members" => await provider.GetActivityMembersAsync((AgentOwnerActivityMembersRequest)request, default),
             "catalog" => await provider.GetCatalogAsync((AgentCatalogRequest)request, default),
             "run-status" => await provider.GetRunStatusAsync((AgentRunCommandStatusRequest)request, default),
             "session-package-access" => await provider.ManagePackageAccessAsync((AgentPackageAccessRequest)request, default),
@@ -248,8 +261,8 @@ public sealed partial class AgentOwnerSourceMigrationTests
             "history-search" => await provider.SearchHistoryAsync((HistorySearchRequest)request, default),
             "history-state" => await provider.GetHistoryStateAsync((HistorySearchStateRequest)request, default),
             "transcript-around" => await provider.GetTranscriptAroundAsync((AgentTranscriptAroundTurnRequest)request, default),
-            "transcript-tool-detail" => await provider.GetTranscriptToolDetailAsync((AgentTranscriptToolDetailRequest)request, default),
-            "tool-presentation" => await provider.GetToolPresentationAsync((AgentToolPresentationRequest)request, default),
+            "transcript-tool-detail" => await provider.GetTranscriptToolDetailAsync((AgentOwnerToolDetailRequest)request, default),
+            "tool-presentation" => await provider.GetToolPresentationAsync((AgentOwnerToolPresentationRequest)request, default),
             _ => throw new InvalidOperationException("Uncovered owner domain scenario: " + route),
         };
         return JsonSerializer.SerializeToElement(result, result?.GetType() ?? typeof(object), OwnerJson);

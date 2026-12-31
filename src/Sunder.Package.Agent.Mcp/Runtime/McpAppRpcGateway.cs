@@ -19,23 +19,34 @@ internal sealed partial class McpAppRuntimeGateway :
     IAsyncDisposable
 {
     private readonly IManagementService _client;
-    private readonly PackageCallbackFlowRunner _callbackFlow;
+#if !SUNDER_BROWSER
+    private readonly PackageCallbackFlowRunner? _callbackFlow;
+#endif
     private readonly PresentationTaskScope _lifetime = new(PresentationTaskScope.PropagateExpectedFailure);
     private readonly ILogger<McpAppRuntimeGateway>? _logger;
     private readonly OwnerStreamObserver _observer;
     private IReadOnlyList<McpCatalogDiagnostic> _diagnostics = [];
 
+#if !SUNDER_BROWSER
     internal McpAppRuntimeGateway(
         IManagementService client,
         IPackageCallbackClient callbacks,
         ILoggerFactory? loggerFactory = null)
+        : this(client, loggerFactory)
+    {
+        _callbackFlow = new PackageCallbackFlowRunner(callbacks);
+        IsPaired = false;
+    }
+#endif
+
+    internal McpAppRuntimeGateway(IManagementService client, ILoggerFactory? loggerFactory)
     {
         _client = client;
-        _callbackFlow = new PackageCallbackFlowRunner(callbacks);
         _logger = loggerFactory?.CreateLogger<McpAppRuntimeGateway>();
         _observer = new OwnerStreamObserver(LogObservationRetry);
     }
 
+    public bool IsPaired { get; } = true;
     public event Action? ServersChanged;
     public event Action? StatusChanged;
     public IReadOnlyList<McpCatalogDiagnostic> Diagnostics => _diagnostics;
@@ -52,13 +63,18 @@ internal sealed partial class McpAppRuntimeGateway :
         => _lifetime.StopOnActivationEnd(activationCancellationToken);
 
     internal Task ObserveAsync(CancellationToken token)
-        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, token);
+        => _observer.InitializeAsync(_lifetime, ObserveChangesOnceAsync, token, waitForReplay: IsPaired);
+
+    public Task WaitForInitialCatalogAsync(CancellationToken cancellationToken)
+        => ObserveAsync(cancellationToken);
 
     public async Task<IReadOnlyList<McpServerSummary>> ListAsync(
         CancellationToken cancellationToken = default)
     {
         await ObserveAsync(cancellationToken).ConfigureAwait(false);
-        var result = await McpManagementContent.ReadResponseAsync<McpProjection>(_client.CatalogAsync(cancellationToken), cancellationToken);
+        ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
+        var result = await McpManagementContent.ReadResponseAsync<McpProjection>(
+            IsPaired ? _client.PairedCatalogAsync(cancellationToken) : _client.CatalogAsync(cancellationToken), cancellationToken);
         _diagnostics = result.Diagnostics ?? [];
         return result.Servers ?? [];
     }
@@ -73,6 +89,16 @@ internal sealed partial class McpAppRuntimeGateway :
         ParsedMcpServerConfiguration parsed,
         CancellationToken cancellationToken = default)
     {
+        if (IsPaired)
+        {
+            var edit = new McpDraftEdit(parsed.Server.Name,
+                McpConfigurationDocument.BuildEditorText(parsed.Server, parsed.Headers, parsed.EnvironmentVariables),
+                parsed.ExpectedRevision is null ? null : new(parsed.Server.ServerId, parsed.ExpectedRevision));
+            await using var draft = McpManagementContent.Create(edit, "draft.json");
+            return (await McpManagementContent.ReadResponseAsync<McpProjection>(
+                _client.SaveDraftAsync(draft, cancellationToken), cancellationToken)).Document
+                ?? throw new InvalidDataException("The Host did not return the saved draft.");
+        }
         await using var content = McpManagementContent.Create(parsed, "mcp-configuration.json");
         return (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.SaveAsync(content, cancellationToken), cancellationToken)).Document
             ?? throw new InvalidOperationException("The Runtime did not return the saved MCP editor document.");
@@ -81,10 +107,22 @@ internal sealed partial class McpAppRuntimeGateway :
     public async Task DeleteAsync(string serverId, CancellationToken cancellationToken = default)
         => _ = await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DeleteAsync(serverId, cancellationToken), cancellationToken);
 
+    public async Task DeleteReviewedAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken)
+    {
+        if (!IsPaired)
+        {
+            await DeleteAsync(server.ServerId, cancellationToken);
+            return;
+        }
+        await using var draft = McpManagementContent.Create(McpDraftKey.Of(server), "draft-key.json");
+        await McpManagementContent.ReadResponseAsync<McpProjection>(_client.DeleteDraftAsync(draft, cancellationToken), cancellationToken);
+    }
+
     public async Task<McpConfigurationImportResult> InitializeAsync(
         CancellationToken cancellationToken = default)
     {
         await ObserveAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_lifetime.CancellationToken.IsCancellationRequested, this);
         return (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.InitializeAsync(cancellationToken), cancellationToken)).ImportResult!;
     }
 
@@ -92,6 +130,10 @@ internal sealed partial class McpAppRuntimeGateway :
         CancellationToken cancellationToken = default)
         => ReadPreviewAsync(_client.PreviewCommonAsync(cancellationToken), cancellationToken);
 
+#if SUNDER_BROWSER
+    public Task<ImportPreview> PreviewFileAsync(string filePath, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Choose a file on this device.");
+#else
     public async Task<ImportPreview> PreviewFileAsync(
         string filePath,
         CancellationToken cancellationToken = default)
@@ -100,12 +142,19 @@ internal sealed partial class McpAppRuntimeGateway :
         {
             throw new InvalidOperationException("Select an existing MCP configuration file.");
         }
-        var document = await McpConfigurationSourceReader.ReadTextAsync(
+        var document = await BoundedImportIO.ReadUtf8FileAsync(
             filePath,
             McpManagementContent.MaxImportBytes,
             cancellationToken).ConfigureAwait(false);
         await using var content = SunderContent.FromBytes(Encoding.UTF8.GetBytes(document), "application/json", Path.GetFileName(filePath));
         return await ReadPreviewAsync(_client.PreviewDocumentAsync(content, cancellationToken), cancellationToken);
+    }
+#endif
+
+    public async Task<ImportPreview> PreviewDraftsAsync(byte[] document, CancellationToken cancellationToken)
+    {
+        await using var content = SunderContent.FromBytes(document, "application/json", "server.json");
+        return await ReadPreviewAsync(_client.PreviewDraftsAsync(content, cancellationToken), cancellationToken);
     }
 
     private static async Task<ImportPreview> ReadPreviewAsync(ValueTask<SunderContent> content, CancellationToken token)
@@ -115,10 +164,11 @@ internal sealed partial class McpAppRuntimeGateway :
     public async Task<McpConfigurationImportResult> ApplyImportAsync(
         Guid id, IReadOnlyList<int> indexes, CancellationToken cancellationToken = default)
         => (await McpManagementContent.ReadResponseAsync<McpProjection>(
-            _client.ApplyImportAsync(id, indexes, cancellationToken), cancellationToken)).ImportResult!;
+            IsPaired ? _client.ApplyDraftsAsync(id, indexes, cancellationToken)
+                : _client.ApplyImportAsync(id, indexes, cancellationToken), cancellationToken)).ImportResult!;
 
     public async Task DiscardImportAsync(Guid id, CancellationToken cancellationToken = default)
-        => await _client.DiscardImportAsync(id, cancellationToken);
+        => await (IsPaired ? _client.DiscardDraftsAsync(id, cancellationToken) : _client.DiscardImportAsync(id, cancellationToken));
 
     public async Task<McpConnectionPresentation> DiscoverAsync(
         ConfiguredMcpServerRecord server,
@@ -141,10 +191,15 @@ internal sealed partial class McpAppRuntimeGateway :
         CancellationToken cancellationToken = default)
         => (await McpManagementContent.ReadResponseAsync<McpProjection>(_client.PresentationAsync(server.ServerId, cancellationToken), cancellationToken)).Presentation!;
 
+#if SUNDER_BROWSER
+    public Task AuthorizeAsync(ConfiguredMcpServerRecord server, CancellationToken cancellationToken)
+        => throw new NotSupportedException("Sign in on the Host.");
+#else
     public async Task AuthorizeAsync(
         ConfiguredMcpServerRecord server,
         CancellationToken cancellationToken)
     {
+        if (_callbackFlow is null) throw new NotSupportedException("Sign in on the Host.");
         await _callbackFlow.RunAsync(
             McpOAuthConstants.HandlerId,
             new Dictionary<string, string>(StringComparer.Ordinal)
@@ -155,6 +210,7 @@ internal sealed partial class McpAppRuntimeGateway :
             cancellationToken).ConfigureAwait(false);
         StatusChanged?.Invoke();
     }
+#endif
 
     public async Task<McpConnectionPresentation> ClearAuthorizationAsync(
         ConfiguredMcpServerRecord server,
@@ -166,6 +222,7 @@ internal sealed partial class McpAppRuntimeGateway :
         CancellationToken cancellationToken)
     {
         var connected = false;
+        var serversObserved = false;
         await foreach (var change in _client.ChangesAsync(cancellationToken))
         {
             if (!connected)
@@ -177,9 +234,12 @@ internal sealed partial class McpAppRuntimeGateway :
             {
                 case McpChangeKind.Servers:
                     ServersChanged?.Invoke();
+                    serversObserved = true;
                     break;
                 case McpChangeKind.Status:
                     StatusChanged?.Invoke();
+                    // The Worker subscribes to both sources, then emits Servers followed by Status.
+                    if (serversObserved) _observer.TryCompleteInitialObservation();
                     break;
                 default:
                     throw new InvalidDataException("The MCP Runtime returned a malformed change event.");

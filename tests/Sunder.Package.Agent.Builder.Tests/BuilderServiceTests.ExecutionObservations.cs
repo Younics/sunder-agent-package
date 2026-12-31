@@ -630,6 +630,9 @@ public sealed partial class BuilderServiceTests
 
     private sealed class BuilderRuntimeFake(BuilderUiBackend backend) : BuilderServices.IBuilderRuntimeService
     {
+        public ValueTask<SunderContent> PairedProjectsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask RequestBuildAsync(string expectedBackendId, string projectKey, string operation, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask ResolveRequestAsync(string expectedBackendId, string projectKey, string operation, string requestId, bool approve, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask<string> ConnectDevelopmentAppAsync(string appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask<SunderContent> ReadDevelopmentCommandAsync(string appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask CompleteDevelopmentCommandAsync(string appId, string requestId, string responseJson, string? error, CancellationToken cancellationToken = default) => throw new NotSupportedException();
