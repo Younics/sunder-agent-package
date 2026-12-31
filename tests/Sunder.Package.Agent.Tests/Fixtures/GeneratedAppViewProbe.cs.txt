@@ -94,7 +94,7 @@ if (shell)
 {
     var (type, registration) = registry.Views.Single();
     if (registration.Id != "younics.ai.agent.tools.shell.commands" || registration.Name != "Commands"
-        || registration.IconAssetPath != "Assets/commands-icon.png"
+        || registration.IconAssetPath != "assets/commands-icon.png"
         || registration.DefaultPlacement != PackageViewPlacement.LeftBottom || type.Assembly != assembly || registry.Settings.Count != 0)
         throw new Exception("The Commands view lost its Shell package registration.");
     var view = registry.Open(type);
@@ -332,7 +332,7 @@ static void VerifyAgentViews(Assembly assembly, ServiceProvider services, AppVie
     })
     {
         var (type, registration) = registry.Views.Single(item => item.Registration.Id == "younics.ai.agent." + id);
-        if (registration.Name != name || registration.IconAssetPath != "Assets/" + icon + "-icon.png"
+        if (registration.Name != name || registration.IconAssetPath != "assets/" + icon + "-icon.png"
             || registration.DefaultPlacement != placement || !registration.ShowInHotbarByDefault)
             throw new Exception($"Agent {id} metadata changed. Expected {placement}, found {registration.DefaultPlacement}.");
         AddPair(type, id != "history");
@@ -432,7 +432,7 @@ static void VerifyBuilderView(Assembly assembly, ServiceProvider services, AppVi
             throw new Exception("Builder SDK settings lost role ownership.");
         var (type, registration) = registry.Views.Single();
         if (registration.Id != "younics.sunder.package.maker.projects" || registration.Name != "Sunder Package Maker"
-            || registration.IconAssetPath != "Assets/builder-icon.png" || registration.DefaultPlacement != PackageViewPlacement.Middle || !registration.ShowInHotbarByDefault)
+            || registration.IconAssetPath != "assets/builder-icon.png" || registration.DefaultPlacement != PackageViewPlacement.Middle || !registration.ShowInHotbarByDefault)
             throw new Exception("Builder navigation metadata changed.");
         var first = registry.Open(type);
         var second = registry.Open(type);
