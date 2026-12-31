@@ -8,6 +8,7 @@ namespace Sunder.Package.Agent.Runtime;
 internal interface IAgentOwnerResources
 {
     AgentTransportProfile TransportProfile => AgentTransportProfile.StandardFallback;
+    bool IsTransportProfileRetired => false;
 
     ValueTask<AgentTransportProfile> GetTransportProfileAsync(CancellationToken cancellationToken)
         => ValueTask.FromResult(TransportProfile);

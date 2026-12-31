@@ -529,6 +529,7 @@ public sealed class RuntimeGatewayReplayTests
     [InlineData(SunderRpcErrorKind.Cancelled)]
     [InlineData(SunderRpcErrorKind.StaleEndpoint)]
     [InlineData(SunderRpcErrorKind.Unavailable)]
+    [InlineData(SunderRpcErrorKind.ProviderFaulted)]
     [InlineData(SunderRpcErrorKind.DeadlineExceeded)]
     [InlineData(SunderRpcErrorKind.ResourceExhausted)]
     public async Task Gateway_DisconnectReplaysMissedChangesFromLastRevision(SunderRpcErrorKind? errorKind)
@@ -550,10 +551,13 @@ public sealed class RuntimeGatewayReplayTests
         Assert.Equal(2, Volatile.Read(ref workspaceChanges));
     }
 
-    [Fact]
-    public async Task TerminalWatchFailureAllowsExplicitRestartFromLastRevision()
+    [Theory]
+    [InlineData(SunderRpcErrorKind.PermissionDenied, "rpc.discovery.rejected")]
+    [InlineData(SunderRpcErrorKind.Unavailable, "rpc.provider.handler-fault")]
+    [InlineData(SunderRpcErrorKind.ProviderFaulted, "rpc.provider.invalid-event")]
+    public async Task TerminalWatchFailureAllowsExplicitRestartFromLastRevision(SunderRpcErrorKind kind, string code)
     {
-        var client = new DisconnectingRuntimeClient(SunderRpcErrorKind.PermissionDenied);
+        var client = new DisconnectingRuntimeClient(kind, streamCode: code);
         await using var gateway = new AgentAppRuntimeGateway(client);
         await gateway.InitializeAsync();
         await WaitUntilAsync(() => gateway.ConnectionState == AgentRuntimeConnectionState.Unavailable);
@@ -564,6 +568,41 @@ public sealed class RuntimeGatewayReplayTests
         await gateway.InitializeAsync();
         await WaitUntilAsync(() => client.LastDeliveredRevision == 2 && gateway.IsRuntimeAvailable);
         Assert.Equal([0L, 1L], client.AfterRevisions);
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(true, SunderRpcErrorKind.PermissionDenied)]
+    [InlineData(true, SunderRpcErrorKind.Protocol)]
+    public async Task WatchRediscoveryRequiresRetirementAndPreservesRpcFailures(
+        bool retired, SunderRpcErrorKind? failureKind)
+    {
+        Exception failure = failureKind is { } kind
+            ? new SunderRpcException(new(kind, "rpc.discovery.rejected", "Discovery rejected."))
+            : new InvalidOperationException("Authenticated Runtime connection information is not available.");
+        var client = new DisconnectingRuntimeClient(null, failure, retired);
+        await using var gateway = new AgentAppRuntimeGateway(client);
+        var changes = 0;
+        gateway.WorkspacesChanged += () => Interlocked.Increment(ref changes);
+
+        await gateway.StartObservationAsync(default);
+        await WaitUntilAsync(() => gateway.ConnectionState == AgentRuntimeConnectionState.Unavailable
+            || client.LastDeliveredRevision == 2 && gateway.IsRuntimeAvailable);
+
+        Assert.False(gateway.IsRetryableRuntimeFailure(failure));
+        if (retired && failureKind is null)
+        {
+            Assert.True(gateway.IsRuntimeAvailable);
+            Assert.Equal([0L, 1L], client.AfterRevisions);
+            Assert.Equal(2, Volatile.Read(ref changes));
+        }
+        else
+        {
+            Assert.Equal(AgentRuntimeConnectionState.Unavailable, gateway.ConnectionState);
+            Assert.Equal([0L], client.AfterRevisions);
+            Assert.Equal(1, Volatile.Read(ref changes));
+        }
     }
 
     private sealed class EarlyEofReplacementRuntimeClient(
@@ -1059,14 +1098,27 @@ public sealed class RuntimeGatewayReplayTests
         }
     }
 
-    private sealed class DisconnectingRuntimeClient(SunderRpcErrorKind? errorKind) : OwnerServiceStub
+    private sealed class DisconnectingRuntimeClient(SunderRpcErrorKind? errorKind,
+        Exception? discoveryFailure = null, bool retireOnFailure = false, string? streamCode = null) : OwnerServiceStub, IAgentOwnerResources
     {
         private int _subscriptionCount;
         private long _lastDeliveredRevision;
+        private Exception? _discoveryFailure = discoveryFailure;
 
-        public bool IsAvailable => true;
+        public bool IsTransportProfileRetired { get; private set; }
         public List<long> AfterRevisions { get; } = [];
         public long LastDeliveredRevision => Interlocked.Read(ref _lastDeliveredRevision);
+
+        public override ValueTask<AgentTransportProfile> GetTransportProfileAsync(CancellationToken cancellationToken)
+        {
+            if (_subscriptionCount == 1 && Interlocked.Exchange(ref _discoveryFailure, null) is { } failure)
+            {
+                IsTransportProfileRetired = retireOnFailure;
+                return ValueTask.FromException<AgentTransportProfile>(failure);
+            }
+            IsTransportProfileRetired = false;
+            return base.GetTransportProfileAsync(cancellationToken);
+        }
 
         public override ValueTask<TResponse> RespondAsync<TRequest, TResponse>(
             TRequest request,
@@ -1097,13 +1149,15 @@ public sealed class RuntimeGatewayReplayTests
                 if (errorKind is { } kind)
                 {
                     throw new SunderRpcException(new SunderRpcError(kind,
-                        kind switch
+                        streamCode ?? kind switch
                         {
                             SunderRpcErrorKind.Cancelled => "rpc.call.cancelled",
+                            SunderRpcErrorKind.ProviderFaulted => "rpc.provider.handler-fault",
                             SunderRpcErrorKind.DeadlineExceeded => "rpc.call.deadline-exceeded",
                             SunderRpcErrorKind.ResourceExhausted => "rpc.worker.stream-queue-limit",
                             _ => "rpc.app-session.retired",
-                        }, "The previous observation ended."));
+                        }, "The previous observation ended.",
+                        SunderRpcDispatchState.PossiblyDispatched, SunderRpcRetrySafety.Unsafe));
                 }
                 yield break;
             }

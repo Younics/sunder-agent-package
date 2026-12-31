@@ -115,6 +115,7 @@ internal sealed partial class AgentAppRuntimeGateway
         {
             var connectedAt = Stopwatch.GetTimestamp();
             var observedRuntimeIdentity = false;
+            var opening = true;
             try
             {
                 if (nextSubscriptionReason == ChangeObservationStartReason.Initial)
@@ -132,6 +133,7 @@ internal sealed partial class AgentAppRuntimeGateway
                                    subscription,
                                    cancellationToken))
                 {
+                    opening = false;
                     if (!IsCurrentObservation(generation)) return;
                     observedRuntimeIdentity |= !string.IsNullOrWhiteSpace(change.RuntimeInstanceId);
                     if (resnapshotPending)
@@ -162,13 +164,22 @@ internal sealed partial class AgentAppRuntimeGateway
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
             catch (SunderRpcException error) when (error.IsAppStopping) { return; }
+            catch (InvalidOperationException error) when (opening && !cancellationToken.IsCancellationRequested
+                && error.GetType() == typeof(InvalidOperationException) && _resources.IsTransportProfileRetired)
+            {
+                // During Runtime replacement, discovery can lose the connection before
+                // an RPC response exists. Require SDK retirement of the previous owner
+                // and negotiate a fresh binding before reopening this read-only watch.
+            }
             catch (Exception exception) when (IsRuntimeAvailabilityFailure(exception, cancellationToken)
                 || (!cancellationToken.IsCancellationRequested
                     && exception is SunderRpcException { Error.Kind: SunderRpcErrorKind.Cancelled or SunderRpcErrorKind.DeadlineExceeded }
+                        or SunderRpcException { Error.Kind: SunderRpcErrorKind.ProviderFaulted, Error.Code: "rpc.provider.handler-fault" }
                         or SunderRpcException { Error.Kind: SunderRpcErrorKind.ResourceExhausted, Error.Code: "rpc.worker.stream-queue-limit" }))
             {
-                // Resume this read-only watch at the last applied revision.
-                // A queue overflow during a run or command is still terminal.
+                // A lost Worker can fault the exact provider while streaming. An
+                // Unavailable handler-fault from a live provider remains terminal.
+                // Only resume this read-only watch, from the last applied revision.
             }
             catch (Exception exception)
             {

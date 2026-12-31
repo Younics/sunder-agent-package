@@ -25,6 +25,9 @@ internal sealed class AgentOwnerResources(
         ?? new(_proposal.RequestValueBytes, _proposal.ResponseValueBytes,
             _proposal.EventValueBytes, _proposal.ContentReferenceBytes, _proposal.RuntimeReported);
 
+    public bool IsTransportProfileRetired
+        => Volatile.Read(ref _profileCache)?.Owner.RetirementToken.IsCancellationRequested == true;
+
     public async ValueTask<AgentTransportProfile> GetTransportProfileAsync(CancellationToken token = default)
         => await NegotiateAsync(await ResolveAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
 
