@@ -82,7 +82,8 @@ internal interface IAgentChatSnapshotGateway
 
     Task<AgentChatSnapshotProjection> LoadChatSnapshotAsync(
         AgentChatSnapshotRequest request,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Task? openingNavigation = null);
 
     void CompleteChatSnapshot(AgentChatSnapshotProjection snapshot, bool applied);
 }

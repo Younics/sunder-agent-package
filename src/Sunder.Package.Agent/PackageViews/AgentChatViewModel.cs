@@ -522,12 +522,13 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable, 
         }).ConfigureAwait(false);
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         // A nested refresh can still be waiting to submit work to the UI.
         // Owners retiring their dispatcher must keep it alive through that drain.
         Dispose();
-        return _backgroundTasks.DisposeAsync();
+        await _initialization.DisposeAsync().ConfigureAwait(false);
+        await _backgroundTasks.DisposeAsync().ConfigureAwait(false);
     }
 
     public void Dispose()

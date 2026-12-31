@@ -7,16 +7,35 @@ namespace Sunder.Package.Agent.PackageViews;
 public sealed partial class AgentChatViewModel
 {
     private Task _chatSnapshotOperation = Task.CompletedTask;
+    private sealed record OpeningRead(TaskCompletionSource Navigation, Task Operation);
+    private OpeningRead? _opening;
+
+    // Called only for a newly selected, isolated Chat view. The owner resolves
+    // the selection in the same read as the transcript. Do not publish rows or
+    // persist a selection until the view has attached its placement handlers.
+    internal void BeginOpeningRead()
+    {
+        if (_chatSnapshotGateway is null || _selectionState is not { UsesOwner: true }
+            || _opening is not null || _disposed || _chatSnapshotRequestGeneration != 0
+            || !_uiDispatcher.CheckAccess() || _uiDispatcher.ShutdownToken.IsCancellationRequested) return;
+        var navigation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _opening = new(navigation, _initialization.RunAsync(token => InitializeCoreAsync(token, navigation.Task)));
+    }
 
     public Task InitializeAsync(CancellationToken cancellationToken = default)
-        => _initialization.RunAsync(InitializeCoreAsync, cancellationToken);
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+        var initialization = _initialization.RunAsync(token => InitializeCoreAsync(token, null), cancellationToken);
+        Volatile.Read(ref _opening)?.Navigation.TrySetResult();
+        return initialization;
+    }
 
-    private async Task InitializeCoreAsync(CancellationToken cancellationToken)
+    private async Task InitializeCoreAsync(CancellationToken cancellationToken, Task? navigation)
     {
         if (_selectionState is { UsesOwner: false })
             await _selectionState.LoadPreferencesAsync(cancellationToken).ConfigureAwait(false);
 
-        await InvokeOnUiThreadAsync(() =>
+        void ResetStartup()
         {
             _hasStartupError = false;
             _globalStatusText = string.Empty;
@@ -25,13 +44,19 @@ public sealed partial class AgentChatViewModel
                 SetGlobalStatus(IAgentRuntimeAvailability.Notice(_runtimeAvailability.ConnectionState));
             }
             RefreshSetupState();
-        }).ConfigureAwait(false);
+        }
+
+        // The constructor already runs on the dispatcher. Queuing this reset
+        // behind XAML construction would also queue the first owner request.
+        if (navigation is not null) ResetStartup();
+        else await InvokeOnUiThreadAsync(ResetStartup).ConfigureAwait(false);
 
         var operation = BeginChatSnapshotRequest();
         await LoadAndApplyChatSnapshotAsync(
             new AgentChatSnapshotRequest(InitialTranscriptTurnLimit, CompactTranscript: _timeline.IsCompact),
             operation.Generation,
-            operation.CancellationToken).ConfigureAwait(false);
+            operation.CancellationToken,
+            navigation).ConfigureAwait(false);
     }
 
     internal void ReportStartupFailure(Exception exception)
@@ -184,6 +209,10 @@ public sealed partial class AgentChatViewModel
             _chatSnapshotRequestCancellation = new CancellationTokenSource();
             token = _chatSnapshotRequestCancellation.Token;
             generation = ++_chatSnapshotRequestGeneration;
+            // A History target can supersede the opening before it publishes.
+            // An immediate return to Chat must not join that cancelled read.
+            if (previous is not null && Interlocked.Exchange(ref _opening, null) is { } opening && !_isInitialized)
+                _initialization.DetachPending(opening.Operation);
         }
         CancelSnapshotRequest(previous);
         return (generation, token);
@@ -208,14 +237,15 @@ public sealed partial class AgentChatViewModel
     private async Task LoadAndApplyChatSnapshotAsync(
         AgentChatSnapshotRequest request,
         int generation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Task? navigation = null)
     {
         if (_chatSnapshotGateway is not null)
         {
             request = await ResolveAppSelectionAsync(request, cancellationToken).ConfigureAwait(false);
         }
         var snapshot = _chatSnapshotGateway is not null
-            ? await _chatSnapshotGateway.LoadChatSnapshotAsync(request, cancellationToken).ConfigureAwait(false)
+            ? await _chatSnapshotGateway.LoadChatSnapshotAsync(request, cancellationToken, navigation).ConfigureAwait(false)
             : await LoadInProcessChatSnapshotAsync(request, cancellationToken).ConfigureAwait(false);
         var applied = false;
         try

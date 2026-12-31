@@ -561,13 +561,9 @@
                 </shared:TranscriptScrollAnchorHost>
               </Border>
             </ScrollViewer>
-            <TextBlock Text="Loading older messages..."
-                       TextWrapping="Wrap"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Top"
-                       Margin="0,24,0,0"
-                       Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
-                       IsVisible="{Binding IsLoadingOlderTranscriptRows}" />
+            <Border Classes="transcript-load" VerticalAlignment="Top" IsVisible="{Binding IsLoadingOlderTranscriptRows}">
+              <TextBlock Text="Loading older messages…" />
+            </Border>
             <TextBlock Text="Select a sub-session to inspect its transcript."
                        Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
                        HorizontalAlignment="Center"
@@ -578,13 +574,9 @@
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center"
                        IsVisible="{Binding ShowEmptyTranscript}" />
-            <TextBlock Text="Loading newer messages..."
-                       TextWrapping="Wrap"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Bottom"
-                       Margin="0,0,0,24"
-                       Foreground="{DynamicResource Sunder.Brush.Foreground.Muted}"
-                       IsVisible="{Binding IsLoadingNewerTranscriptRows}" />
+            <Border Classes="transcript-load" VerticalAlignment="Bottom" IsVisible="{Binding IsLoadingNewerTranscriptRows}">
+              <TextBlock Text="Loading newer messages…" />
+            </Border>
             <Button x:Name="JumpToLatestTranscriptButton"
                     Classes="transcript-jump-latest"
                     Content="↓"

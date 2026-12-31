@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using AgentCore::Sunder.Package.Agent.Contracts.Models;
+using AgentCore::Sunder.Package.Agent.HistorySearch;
 using AgentCore::Sunder.Package.Agent.PackageViews;
 using AgentCore::Sunder.Package.Agent.Runtime;
 using Sunder.Sdk.Rpc;
@@ -17,6 +18,108 @@ namespace Sunder.Package.Agent.Tests;
 [Collection("Runtime correctness")]
 public sealed class ChatStartupRecoveryTests
 {
+    private static AgentChatSnapshotProjection OwnerSnapshot(long revision)
+    {
+        var snapshot = CreateChatSnapshot(revision);
+        var selected = new AgentChatSelection(snapshot.SelectedProfile!.ProfileId,
+            snapshot.SelectedWorkspace!.WorkspaceId, snapshot.SelectedSession!.Session.SessionId);
+        return snapshot with
+        {
+            RuntimeInstanceId = "owner",
+            Preferences = new("owner", 4, selected, false)
+        };
+    }
+
+    [Fact]
+    public async Task OpeningReadsOneCompactOwnerWindowButWaitsForNavigationToPublishIt()
+    {
+        var snapshot = OwnerSnapshot(19);
+        var selected = snapshot.Preferences!.Selection;
+        var client = new StaticChatSnapshotRuntimeClient(snapshot);
+        var selection = new AgentChatSelectionStateService(client);
+        await using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
+        await using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway, selection);
+
+        model.BeginOpeningRead();
+        model.BeginOpeningRead();
+        var read = Assert.Single(client.ChatSnapshotRequests);
+        Assert.True(read.CompactTranscript);
+        Assert.Equal(8, read.InitialTranscriptLimit);
+        Assert.Null(read.PreferredSessionId);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => model.InitializeAsync(new(true)));
+        Assert.False(model.IsInitialized);
+        Assert.Null(model.SelectedSession);
+        Assert.Null(selection.CurrentSelection);
+        Assert.False(client.Watching);
+
+        await Task.WhenAll(model.InitializeAsync(), model.InitializeAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(client.ChatSnapshotRequests);
+        Assert.Equal(selected, selection.CurrentSelection);
+        Assert.Equal(selected.SessionId, model.SelectedSession?.SessionId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AbandoningConstructionCancelsAndDrainsTheUnclaimedOwnerRead(bool completed)
+    {
+        var client = new BlockingChatSnapshotRuntimeClient(OwnerSnapshot(17));
+        if (completed) client.ReleaseSnapshot();
+        var selection = new AgentChatSelectionStateService(client);
+        await using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
+        await using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway, selection);
+        model.BeginOpeningRead();
+        await client.SnapshotStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await model.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(selection.CurrentSelection);
+        Assert.Empty(client.AfterRevisions);
+        Assert.False(model.IsInitialized);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingHistoryTargetSupersedesAnUnclaimedOpeningWithoutPublishingEitherSelection(bool slowOpening)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var snapshot = OwnerSnapshot(18);
+        var client = new StaticChatSnapshotRuntimeClient(snapshot, slowOpening ? release.Task : null);
+        var selection = new AgentChatSelectionStateService(client);
+        await using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
+        await using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway, selection);
+        model.SetTranscriptAnchorGateway(gateway);
+        model.BeginOpeningRead();
+        var target = new HistorySearchNavigationTarget("other", Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), null, HistoryAnchorKind.Text, DateTimeOffset.UtcNow);
+        Task disposal;
+        try
+        {
+            await Assert.ThrowsAsync<AgentHistoryTargetUnavailableException>(
+                () => model.NavigateToHistoryAnchorAsync(target, CancellationToken.None));
+            Assert.Collection(client.ChatSnapshotRequests,
+                opening => Assert.Equal(8, opening.InitialTranscriptLimit),
+                anchor =>
+                {
+                    Assert.False(anchor.IncludeInitialTranscript);
+                    Assert.Equal(target.SessionId, anchor.PreferredSessionId);
+                });
+            Assert.False(model.IsInitialized);
+            Assert.Null(selection.CurrentSelection);
+            Assert.False(client.Watching);
+
+            await Task.WhenAll(model.InitializeAsync(), model.InitializeAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(3, client.ChatSnapshotRequests.Count);
+            Assert.Equal(45, client.ChatSnapshotRequests.Last().InitialTranscriptLimit);
+            Assert.Equal(snapshot.Preferences!.Selection, selection.CurrentSelection);
+            Assert.True(model.IsInitialized);
+            disposal = model.DisposeAsync().AsTask();
+            if (slowOpening) Assert.False(disposal.IsCompleted);
+        }
+        finally { release.TrySetResult(); }
+        await disposal.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(3, client.ChatSnapshotRequests.Count);
+    }
+
     [Fact]
     public async Task ChatViewModel_InitialSnapshotRequestIncludesPersistedAppSelections()
     {
@@ -39,28 +142,36 @@ public sealed class ChatStartupRecoveryTests
             gateway,
             selectionState);
 
+        viewModel.BeginOpeningRead();
+        Assert.Empty(client.ChatSnapshotRequests);
         await viewModel.InitializeAsync();
 
         var request = Assert.Single(client.ChatSnapshotRequests);
+        Assert.Equal(45, request.InitialTranscriptLimit);
         Assert.Equal(profileId, request.PreferredProfileId);
         Assert.Equal(workspaceId, request.PreferredWorkspaceId);
         Assert.Equal(sessionId, request.PreferredSessionId);
     }
 
-    [Fact]
-    public async Task ChatViewModel_CanceledWaiterDoesNotApplyStaleStartupOrLoseSnapshotRevision()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatViewModel_CanceledWaiterDoesNotApplyStaleStartupOrLoseSnapshotRevision(bool earlyRead)
     {
-        var snapshot = CreateChatSnapshot(revision: 17);
+        var snapshot = earlyRead ? OwnerSnapshot(17) : CreateChatSnapshot(revision: 17);
         var client = new BlockingChatSnapshotRuntimeClient(snapshot);
-        using var gateway = new AgentAppRuntimeGateway(client);
+        var selection = earlyRead ? new AgentChatSelectionStateService(client) : null;
+        using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
         using var viewModel = new AgentChatViewModel(
             gateway,
             gateway,
             gateway,
             gateway,
-            gateway);
+            gateway,
+            selection);
         using var cancellation = new CancellationTokenSource();
 
+        if (earlyRead) viewModel.BeginOpeningRead();
         var canceledWaiter = viewModel.InitializeAsync(cancellation.Token);
         await client.SnapshotStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cancellation.Cancel();
@@ -141,19 +252,28 @@ public sealed class ChatStartupRecoveryTests
         Assert.Equal(snapshot.SelectedSession?.Session.SessionId, viewModel.SelectedSession?.SessionId);
     }
 
-    [Fact]
-    public async Task ChatViewModel_UnavailableStartupAutomaticallyInitializesWhenRuntimeBecomesReady()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatViewModel_UnavailableStartupAutomaticallyInitializesWhenRuntimeBecomesReady(bool earlyRead)
     {
-        var snapshot = CreateChatSnapshot(revision: 29);
+        var snapshot = earlyRead ? OwnerSnapshot(29) : CreateChatSnapshot(revision: 29);
         var client = new UnavailableThenReadyChatRuntimeClient(snapshot);
-        using var gateway = new AgentAppRuntimeGateway(client);
+        var selection = earlyRead ? new AgentChatSelectionStateService(client) : null;
+        using var gateway = new AgentAppRuntimeGateway(client, selectionState: selection);
         using var viewModel = new AgentChatViewModel(
             gateway,
             gateway,
             gateway,
             gateway,
-            gateway);
+            gateway,
+            selection);
 
+        if (earlyRead)
+        {
+            viewModel.BeginOpeningRead();
+            Assert.False(client.FirstUnavailableWatch.Task.IsCompleted);
+        }
         var failure = await Assert.ThrowsAsync<SunderRpcException>(
             () => viewModel.InitializeAsync());
         viewModel.ReportStartupFailure(failure);
@@ -207,8 +327,11 @@ public sealed class ChatStartupRecoveryTests
             gateway,
             gateway,
             gateway,
-            gateway);
+            gateway,
+            new AgentChatSelectionStateService(client));
 
+        viewModel.BeginOpeningRead();
+        Assert.Equal(1, client.ChatSnapshotInvocationCount);
         var failure = await Assert.ThrowsAsync<SunderRpcException>(
             () => viewModel.InitializeAsync());
         viewModel.ReportStartupFailure(failure);
@@ -504,6 +627,8 @@ public sealed class ChatStartupRecoveryTests
                 return ValueTask.FromResult((TResponse)(object)new AgentDashboardProjection(
                     snapshot.Revision, snapshot.Profiles, snapshot.Workspaces, snapshot.WorkspaceBindings));
             }
+            if (request is AgentChatPreferencesRequest && snapshot.Preferences is { } preferences)
+                return ValueTask.FromResult((TResponse)(object)preferences);
             if (request is not AgentChatSnapshotRequest)
             {
                 throw new NotSupportedException(typeof(TRequest).Name);
@@ -602,8 +727,10 @@ public sealed class ChatStartupRecoveryTests
 
         public Task<AgentChatSnapshotProjection> LoadChatSnapshotAsync(
             AgentChatSnapshotRequest request,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Task? openingNavigation = null)
         {
+            Assert.Null(openingNavigation);
             cancellationToken.ThrowIfCancellationRequested();
             return Interlocked.Increment(ref _snapshotInvocationCount) <= 2
                 ? Task.FromException<AgentChatSnapshotProjection>(

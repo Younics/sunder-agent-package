@@ -60,11 +60,11 @@ public partial class AgentChatView : UserControl,
     private readonly TranscriptViewBehavior _transcriptBehavior;
     private readonly InlineRenameFocusCoordinator<AgentSessionListItemViewModel> _renameFocus;
     private readonly PresentationTaskScope _tasks;
-    private PresentationOperationObserver _operations;
+    private readonly PresentationOperationObserver _operations;
     private readonly AdaptiveEditorStateCache<AgentChatEditorState> _editorStateCache = new();
     private readonly Dictionary<string, double> _workspacePathTextWidths = new(StringComparer.Ordinal);
     private readonly object _workspacePathLayoutSyncRoot = new();
-    private IPackageNotificationService _notificationService = NullPackageNotificationService.Instance;
+    private readonly IPackageNotificationService _notificationService;
     private CancellationTokenSource? _navigationCancellation;
     private readonly TranscriptToolExpansion _toolExpansion;
     private PreparedAgentHistoryNavigation? _preparedHistoryNavigation;
@@ -92,21 +92,55 @@ public partial class AgentChatView : UserControl,
 
 #endif
 
-    public AgentChatView()
+    public AgentChatView() : this(null, null, null) { }
+
+    private AgentChatView(AgentChatViewModel? model, IPackageNotificationService? notifications, IPackageContext? context)
     {
         _tasks = new PresentationTaskScope(PresentationTaskScope.IgnoreExpectedFailure, PresentationDispatcher.Capture().ShutdownToken);
-        _operations = PresentationOperationObserver.CreateUnreported("Agent Chat view");
-        InitializeComponent();
+        _notificationService = notifications ?? NullPackageNotificationService.Instance;
+        _operations = context is null
+            ? PresentationOperationObserver.CreateUnreported("Agent Chat view")
+            : new PresentationOperationObserver(context, _notificationService, "Agent Chat view");
+        try
+        {
+            // A Browser document is created only for an authorized selection.
+            // Native factories can also run before a navigation has been chosen.
+            if (context is not null && OperatingSystem.IsBrowser()) model?.BeginOpeningRead();
+            InitializeComponent();
 #if !SUNDER_BROWSER
-        AddHandler(LiveMarkdown.Avalonia.MarkdownTextBlock.LinkClickEvent, TranscriptLink_OnClick);
+            AddHandler(LiveMarkdown.Avalonia.MarkdownTextBlock.LinkClickEvent, TranscriptLink_OnClick);
 #endif
-        ConfigureComposerDropTarget(ExpandedComposerDropTarget);
-        ConfigureComposerDropTarget(ExpandedComposerTextBox);
-        ConfigureComposerDropTarget(CollapsedComposerDropTarget);
-        ConfigureComposerDropTarget(CollapsedComposerTextBox);
-        ConfigureComposerKeyHandler(ExpandedComposerTextBox);
-        ConfigureComposerKeyHandler(CollapsedComposerTextBox);
-        _transcriptBehavior = new TranscriptViewBehavior(
+            ConfigureComposerDropTarget(ExpandedComposerDropTarget);
+            ConfigureComposerDropTarget(ExpandedComposerTextBox);
+            ConfigureComposerDropTarget(CollapsedComposerDropTarget);
+            ConfigureComposerDropTarget(CollapsedComposerTextBox);
+            ConfigureComposerKeyHandler(ExpandedComposerTextBox);
+            ConfigureComposerKeyHandler(CollapsedComposerTextBox);
+            _transcriptBehavior = CreateTranscriptBehavior();
+            _toolExpansion = new TranscriptToolExpansion(_transcriptBehavior, ToolDetailPreparationPortal,
+                () => Resources["AgentToolDetailsTemplate"] as IDataTemplate,
+                (row, expanded) => ViewModel?.SetTranscriptRowExpanded((AgentToolInvocationRowViewModel)row, expanded),
+                () => _operations, "agent-chat");
+            _renameFocus = new InlineRenameFocusCoordinator<AgentSessionListItemViewModel>(
+                this,
+                session => session.SessionId,
+                session => session.IsRenameActive,
+                () => HeaderWideLayout.IsVisible ? WideSessionComboBox : NarrowSessionComboBox,
+                "session-rename-input");
+            Loaded += OnLoaded;
+            SizeChanged += OnSizeChanged;
+            if (model is not null) AttachViewModel(model);
+        }
+        catch
+        {
+            if (_viewModel is null) model?.Dispose();
+            Dispose();
+            throw;
+        }
+    }
+
+    private TranscriptViewBehavior CreateTranscriptBehavior()
+        => new(
             this,
             TranscriptScrollViewer,
             TranscriptItemsControl,
@@ -139,19 +173,6 @@ public partial class AgentChatView : UserControl,
             realizeTailVisual: () => TranscriptRepeaterAnchors.RealizeTail(TranscriptItemsControl, TranscriptAnchorHost, ViewModel?.TranscriptItems),
             presentationStateChanged: isActive => ViewModel?.SetTranscriptPresentationActive(isActive),
             anchorHost: TranscriptAnchorHost);
-        _toolExpansion = new TranscriptToolExpansion(_transcriptBehavior, ToolDetailPreparationPortal,
-            () => Resources["AgentToolDetailsTemplate"] as IDataTemplate,
-            (row, expanded) => ViewModel?.SetTranscriptRowExpanded((AgentToolInvocationRowViewModel)row, expanded),
-            () => _operations, "agent-chat");
-        _renameFocus = new InlineRenameFocusCoordinator<AgentSessionListItemViewModel>(
-            this,
-            session => session.SessionId,
-            session => session.IsRenameActive,
-            () => HeaderWideLayout.IsVisible ? WideSessionComboBox : NarrowSessionComboBox,
-            "session-rename-input");
-        Loaded += OnLoaded;
-        SizeChanged += OnSizeChanged;
-    }
 
     public AgentChatView(
         IAgentProfileGateway profileService,
@@ -165,23 +186,9 @@ public partial class AgentChatView : UserControl,
         IPackageShellViewService shellViewService,
         IAgentAttachmentGateway attachmentService,
         IPackageNotificationService notificationService)
-        : this()
-    {
-        AttachRuntimeViewModel(
-            profileService,
-            workspaceService,
-            sessionService,
-            permissionService,
-            runCoordinator,
-            selectionState,
-            toolPresentationService,
-            warmupService,
-            shellViewService,
-            attachmentService,
-            notificationService,
-            PresentationOperationObserver.CreateUnreported("Agent Chat view"),
-            PresentationOperationObserver.CreateUnreported("Agent Chat"));
-    }
+        : this(CreateRuntimeViewModel(profileService, workspaceService, sessionService, permissionService,
+            runCoordinator, selectionState, toolPresentationService, warmupService, shellViewService, attachmentService,
+            PresentationOperationObserver.CreateUnreported("Agent Chat")), notificationService, null) { }
 
     public AgentChatView(
         IAgentProfileGateway profileService,
@@ -197,26 +204,12 @@ public partial class AgentChatView : UserControl,
         IPackageNotificationService notificationService,
         IPackageContext packageContext,
         IPackageSettingsNavigationService? settingsNavigationService = null)
-        : this()
-    {
-        AttachRuntimeViewModel(
-            profileService,
-            workspaceService,
-            sessionService,
-            permissionService,
-            runCoordinator,
-            selectionState,
-            toolPresentationService,
-            warmupService,
-            shellViewService,
-            attachmentService,
-            notificationService,
-            new PresentationOperationObserver(packageContext, notificationService, "Agent Chat view"),
+        : this(CreateRuntimeViewModel(profileService, workspaceService, sessionService, permissionService,
+            runCoordinator, selectionState, toolPresentationService, warmupService, shellViewService, attachmentService,
             new PresentationOperationObserver(packageContext, notificationService, "Agent Chat"),
-            settingsNavigationService);
-    }
+            settingsNavigationService), notificationService, packageContext) { }
 
-    private void AttachRuntimeViewModel(
+    private static AgentChatViewModel CreateRuntimeViewModel(
         IAgentProfileGateway profileService,
         IAgentWorkspaceGateway workspaceService,
         IAgentSessionGateway sessionService,
@@ -227,14 +220,9 @@ public partial class AgentChatView : UserControl,
         IAgentExecutionGateway warmupService,
         IPackageShellViewService shellViewService,
         IAgentAttachmentGateway attachmentService,
-        IPackageNotificationService notificationService,
-        PresentationOperationObserver viewOperations,
         PresentationOperationObserver viewModelOperations,
         IPackageSettingsNavigationService? settingsNavigationService = null)
     {
-        _notificationService = notificationService;
-        _operations.Dispose();
-        _operations = viewOperations;
         var viewModel = new AgentChatViewModel(
             profileService,
             workspaceService,
@@ -254,12 +242,11 @@ public partial class AgentChatView : UserControl,
         {
             viewModel.SetTranscriptAnchorGateway(transcriptAnchorGateway);
         }
-        AttachViewModel(viewModel);
+        return viewModel;
     }
 
     internal AgentChatView(AgentChatViewModel viewModel)
-        : this()
-        => AttachViewModel(viewModel);
+        : this(viewModel, null, null) { }
 
     private AgentChatViewModel? ViewModel => _viewModel ?? DataContext as AgentChatViewModel;
 
@@ -292,12 +279,14 @@ public partial class AgentChatView : UserControl,
         _navigationCancellation?.Cancel();
         _navigationCancellation?.Dispose();
         _navigationCancellation = null;
-        _toolExpansion.Dispose();
-        ToolDetailPreparationPortal.Dispose();
+        // A failed construction can retire the opening read before all the
+        // controls and their behaviors have been created.
+        _toolExpansion?.Dispose();
+        ToolDetailPreparationPortal?.Dispose();
         Loaded -= OnLoaded;
         SizeChanged -= OnSizeChanged;
-        _transcriptBehavior.Dispose();
-        _renameFocus.Dispose();
+        _transcriptBehavior?.Dispose();
+        _renameFocus?.Dispose();
         _operations.Dispose();
         _tasks.Dispose();
         if (_viewModel is not null)

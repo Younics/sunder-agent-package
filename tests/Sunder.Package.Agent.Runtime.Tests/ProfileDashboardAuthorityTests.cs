@@ -423,8 +423,10 @@ public sealed class ProfileDashboardAuthorityTests
         Assert.Equal(2, client.DashboardInvocationCount);
     }
 
-    [Fact]
-    public async Task Gateway_ResnapshotReusesActivatedChatRequestWithoutDashboardFallback()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Gateway_ResnapshotReusesActivatedChatRequestWithoutDashboardFallback(bool opening)
     {
         var fixture = CreateProfileDashboardFixture(revision: 31);
         var initial = fixture.Snapshot;
@@ -440,19 +442,21 @@ public sealed class ProfileDashboardAuthorityTests
             42,
             initial.SelectedProfile?.ProfileId,
             initial.SelectedWorkspace?.WorkspaceId,
-            initial.SelectedSession?.Session.SessionId);
+            initial.SelectedSession?.Session.SessionId,
+            CompactTranscript: opening);
         var reloaded = new TaskCompletionSource<AgentChatSnapshotProjection>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         gateway.ChatSnapshotReloaded += snapshot => reloaded.TrySetResult(snapshot);
 
-        var snapshot = await gateway.LoadChatSnapshotAsync(request);
+        var snapshot = await gateway.LoadChatSnapshotAsync(request, openingNavigation: opening ? Task.CompletedTask : null);
         gateway.CompleteChatSnapshot(snapshot, applied: true);
         var reconnectSnapshot = await reloaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(refreshed.Revision, reconnectSnapshot.Revision);
         Assert.Equal(2, client.ChatSnapshotRequests.Count);
         var negotiated = request with { ResponseValueBytes = client.TransportProfile.ResponseValueBytes };
-        Assert.All(client.ChatSnapshotRequests, actual => Assert.Equal(negotiated, actual));
+        Assert.Equal(opening ? negotiated with { InitialTranscriptLimit = 8 } : negotiated, client.ChatSnapshotRequests.First());
+        Assert.Equal(negotiated, client.ChatSnapshotRequests.Last());
         Assert.Equal(0, client.DashboardInvocationCount);
         var reloadedDashboard = await gateway.LoadDashboardAsync();
         Assert.Equal(fixture.Assignment, Assert.Single(Assert.Single(reloadedDashboard.Profiles)
