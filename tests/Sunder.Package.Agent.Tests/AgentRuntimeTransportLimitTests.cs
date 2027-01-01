@@ -556,8 +556,10 @@ public sealed class AgentRuntimeTransportLimitTests
         Assert.Throws<AgentAttachmentTransferOperationException>(() => uploads.BeginAdoption([workerHandle]));
     }
 
-    [Fact]
-    public async Task AttachmentGateway_RejectsEscapedRunMessageAboveSerializedRequestLimit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttachmentGateway_RejectsEscapedRunMessageAboveSerializedRequestLimit(bool withAttachment)
     {
         var client = new BoundedAttachmentOwnerClient([]);
         using var gateway = new AgentAppRuntimeGateway(client);
@@ -568,9 +570,10 @@ public sealed class AgentRuntimeTransportLimitTests
                 "profile",
                 new string('\u0001', 180 * 1024),
                 "workspace",
-                []));
+                withAttachment ? [new("example.txt", "text/plain", [1])] : []));
 
         Assert.Contains("negotiated Runtime value limit", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, client.UploadContentCount);
         Assert.Null(client.RunCommand);
     }
 
