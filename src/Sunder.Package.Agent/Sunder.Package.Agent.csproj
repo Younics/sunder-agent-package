@@ -8,6 +8,11 @@
     <SunderAgentCurrentPackageStorageKey>true</SunderAgentCurrentPackageStorageKey>
   </PropertyGroup>
 
+  <!-- The generated JavaScript interop for the optional draft callbacks requires /unsafe. -->
+  <PropertyGroup Condition="'$(SunderPackageCompilationRole)' == 'app' and '$(SunderBrowserApp)' == 'true'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
   <ItemGroup>
     <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent:younics.ai.agent.profiles:profileId" />
     <SunderBrowserViewLink Include="younics.ai.agent:younics.ai.agent.chat:younics.ai.agent.subagents:younics.ai.agent.subagents.sessions:workspaceId,sessionId,turnId,itemId,callId,anchorKind,createdAtUtc" />

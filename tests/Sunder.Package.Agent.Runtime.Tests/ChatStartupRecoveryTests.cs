@@ -551,6 +551,76 @@ public sealed class ChatStartupRecoveryTests
         Assert.Null(viewModel.PendingRollbackTurnId);
     }
 
+    [Fact]
+    public async Task ReopenedChatRestoresOnlyAnUnsentEditIntoTheSameUntouchedComposer()
+    {
+        var (first, second) = CreateSessionSelectionSnapshots();
+        first = first with { RuntimeInstanceId = "owner" };
+        second = second with { RuntimeInstanceId = "owner" };
+        var client = new SelectionChatSnapshotRuntimeClient(first, second);
+        using var gateway = new AgentAppRuntimeGateway(client);
+        using var old = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway);
+        await old.InitializeAsync();
+        Assert.Empty(old.CaptureUnsentDraft());
+        const string text = "  line 1\n🪶: second line\t ";
+        old.DraftMessage = text;
+        var transfer = old.CaptureUnsentDraft();
+        Assert.NotEmpty(transfer);
+        old.Dispose();
+        Assert.Empty(old.CaptureUnsentDraft());
+
+        using var current = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway);
+        current.RestoreUnsentDraft(transfer);
+        Assert.Empty(current.DraftMessage);
+        await current.InitializeAsync();
+        var reads = client.Requests.Count;
+        current.RestoreUnsentDraft(transfer.Replace("owner", "other", StringComparison.Ordinal));
+        current.RestoreUnsentDraft(transfer.Replace(first.SelectedWorkspace!.WorkspaceId, "another", StringComparison.Ordinal));
+        current.RestoreUnsentDraft(transfer.Replace(first.SelectedProfile!.ProfileId, "other", StringComparison.Ordinal));
+        current.RestoreUnsentDraft(transfer.Replace(first.SelectedSession!.Session.SessionId.ToString("N"),
+            second.SelectedSession!.Session.SessionId.ToString("N"), StringComparison.Ordinal));
+        current.RestoreUnsentDraft(transfer + new string('x', 16_384));
+        Assert.Empty(current.DraftMessage);
+        current.RestoreUnsentDraft(transfer);
+        Assert.Equal(text, current.DraftMessage);
+        Assert.Equal(text, current.SelectedSession!.DraftMessage);
+        Assert.Equal(transfer, current.CaptureUnsentDraft());
+        current.DraftMessage += "edited";
+        current.RestoreUnsentDraft(transfer);
+        Assert.Equal(text + "edited", current.DraftMessage);
+        current.DraftMessage = "";
+        current.RestoreUnsentDraft(transfer);
+        Assert.Empty(current.DraftMessage);
+        Assert.Equal(reads, client.Requests.Count);
+    }
+
+    [Fact]
+    public async Task DraftHandoffExcludesAttachmentsRollbackAndUnconfirmedSubmissions()
+    {
+        var (first, second) = CreateSessionSelectionSnapshots();
+        var client = new SelectionChatSnapshotRuntimeClient(first with { RuntimeInstanceId = "owner" }, second);
+        using var gateway = new AgentAppRuntimeGateway(client);
+        using var model = new AgentChatViewModel(gateway, gateway, gateway, gateway, gateway);
+        await model.InitializeAsync();
+        model.DraftMessage = new string('x', 16_384);
+        Assert.Empty(model.CaptureUnsentDraft());
+        model.DraftMessage = "keep local";
+        Assert.NotEmpty(model.CaptureUnsentDraft());
+        model.PendingAttachments.Add(CreatePendingAttachment("file.txt"));
+        Assert.Empty(model.CaptureUnsentDraft());
+        model.PendingAttachments.Clear();
+        model.PendingRollbackTurnId = Guid.NewGuid();
+        Assert.Empty(model.CaptureUnsentDraft());
+        model.PendingRollbackTurnId = null;
+        Assert.NotEmpty(model.CaptureUnsentDraft());
+        var composer = (AgentComposerState)typeof(AgentChatViewModel)
+            .GetField("_composer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
+        var uncertain = composer.TryBeginSubmission(model.SelectedSession!.SessionId)!;
+        Assert.Empty(model.CaptureUnsentDraft());
+        uncertain.CompleteCommand();
+        Assert.Empty(model.CaptureUnsentDraft());
+    }
+
     private static (AgentChatSnapshotProjection First, AgentChatSnapshotProjection Second)
         CreateSessionSelectionSnapshots()
     {

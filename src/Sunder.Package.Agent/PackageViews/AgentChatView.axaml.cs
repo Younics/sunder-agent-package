@@ -1,4 +1,7 @@
 using System.ComponentModel;
+#if SUNDER_BROWSER
+using System.Runtime.InteropServices.JavaScript;
+#endif
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
@@ -130,6 +133,11 @@ public partial class AgentChatView : UserControl,
             Loaded += OnLoaded;
             SizeChanged += OnSizeChanged;
             if (model is not null) AttachViewModel(model);
+#if SUNDER_BROWSER
+            if (context is not null && OperatingSystem.IsBrowser() && JSHost.GlobalThis.HasProperty("sunderPresentationDraft"))
+                RegisterDraft(() => DraftEditor()?.CaptureUnsentDraft() ?? string.Empty,
+                    value => DraftEditor()?.RestoreUnsentDraft(value));
+#endif
         }
         catch
         {
@@ -138,6 +146,16 @@ public partial class AgentChatView : UserControl,
             throw;
         }
     }
+
+#if SUNDER_BROWSER
+    private AgentChatViewModel? DraftEditor() => !_disposed && _navigationCancellation is null
+        && _preparedHistoryNavigation is null && Dispatcher.UIThread.CheckAccess() ? ViewModel : null;
+
+    [JSImport("globalThis.sunderPresentationDraft")]
+    static partial void RegisterDraft(
+        [JSMarshalAs<JSType.Function<JSType.String>>] Func<string> capture,
+        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string> restore);
+#endif
 
     private TranscriptViewBehavior CreateTranscriptBehavior()
         => new(
