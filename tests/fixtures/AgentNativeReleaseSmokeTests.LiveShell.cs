@@ -192,7 +192,9 @@ public sealed partial class AgentNativeReleaseSmokeTests
         // request schemas predate per-client response limits.
         var source = services.GetRequiredService<PackageSessionState>().GetActivePackageSources().Single(item => item.PackageId == AgentPackageId);
         var contracts = source.RpcContracts ?? await RuntimeRpcPackageMetadata.LoadContractsAsync(source, token);
-        var definitions = contracts[AgentOwnerContractId].Definitions;
+        var ownerUse = Assert.Single(source.Manifest!.UsesContracts!, use =>
+            use?.Role == SunderPackageFormat.AppHostRole && use.ContractId == AgentOwnerContractId)!;
+        var definitions = contracts[PackageSessionPreparer.ContractKey(AgentOwnerContractId, ownerUse.ContractVersion!)].Definitions;
         var profile = await ProfileCommand(0, null);
         var profileId = profile.GetProperty("profile").GetProperty("profileId").GetString();
         await ProfileCommand(1, profileId);
