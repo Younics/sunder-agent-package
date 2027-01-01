@@ -72,7 +72,7 @@ public sealed partial class AgentChatViewModel
     {
         _appliedRuntimeInstanceId = runtimeInstanceId;
         _appliedPermissionRevision = 0;
-        Interlocked.Increment(ref _permissionRequestGeneration);
+        _permissionReload = null;
         _permissionPanel.ResetDecisions();
     }
 }

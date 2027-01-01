@@ -266,7 +266,7 @@ public sealed partial class AgentChatViewModel
             CloseAttachmentPreview();
             _permissionPanel.ApplySnapshot(null, null, []);
             _appliedPermissionRevision = 0;
-            Interlocked.Increment(ref _permissionRequestGeneration);
+            _permissionReload = null;
             if (_timeline.SessionId is not null)
             {
                 _timeline.ClearSession();

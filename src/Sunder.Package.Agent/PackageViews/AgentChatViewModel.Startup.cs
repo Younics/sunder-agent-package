@@ -507,6 +507,7 @@ public sealed partial class AgentChatViewModel
             DisplayedSession = SelectedSession;
             if (isSessionReplacement)
             {
+                _permissionReload = null;
                 ClearRollbackStateOnly();
                 ClearPendingAttachments();
                 IsComposerDropTargetActive = false;

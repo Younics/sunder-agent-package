@@ -68,7 +68,7 @@ public sealed partial class AgentChatViewModel : ObservableObject, IDisposable, 
     private bool _isRestoringReconciledSessionSelection;
     private bool _suppressWorkspaceSelection;
     private int _chatSnapshotRequestGeneration;
-    private int _permissionRequestGeneration;
+    private PermissionReload? _permissionReload;
     private int _startupRecoveryPending;
     private int _startupRecoveryScheduled;
     private int _startupRecoveryConnectionGeneration;

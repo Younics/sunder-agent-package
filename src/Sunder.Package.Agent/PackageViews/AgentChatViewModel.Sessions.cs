@@ -4,6 +4,7 @@ using Sunder.Package.Agent.Contracts.Models;
 using Sunder.Package.Agent.Runtime;
 using Sunder.Package.Agent.Services;
 using Sunder.Package.Agent.Shared.PackageViews;
+using Sunder.Package.Agent.Shared.Presentation;
 
 namespace Sunder.Package.Agent.PackageViews;
 
@@ -46,6 +47,7 @@ public sealed partial class AgentChatViewModel
 
         if (!_isRestoringReconciledSessionSelection && oldValue?.SessionId != newValue?.SessionId)
         {
+            _permissionReload = null;
             ClearPendingAttachments();
         }
 
@@ -211,44 +213,61 @@ public sealed partial class AgentChatViewModel
         return CreateSessionItem(session);
     }
 
+    // Permission reads follow the current selection on the UI dispatcher.
+    // A replacement session or Runtime retires the whole request, including
+    // any queued refresh. Decisions have their own reconciliation path.
+    private sealed class PermissionReload(Guid sessionId, string? runtime)
+    {
+        internal Guid SessionId => sessionId;
+        internal string? Runtime => runtime;
+        internal bool RefreshRequested;
+    }
+
     private void ReloadPendingPermissionRequests()
     {
         var sessionId = SelectedSession?.SessionId;
         if (_chatPermissionCommandGateway is not null && sessionId is { } selectedSessionId)
         {
-            var generation = Interlocked.Increment(ref _permissionRequestGeneration);
-            var runtimeInstanceId = _appliedRuntimeInstanceId;
+            if (_permissionReload is { } pending && pending.SessionId == selectedSessionId
+                && pending.Runtime == _appliedRuntimeInstanceId)
+            {
+                // A receipt and several session notifications can arrive during
+                // one read. Its reply may predate any of them, so read once more.
+                pending.RefreshRequested = true;
+                return;
+            }
+
+            var request = _permissionReload = new PermissionReload(selectedSessionId, _appliedRuntimeInstanceId);
             _backgroundTasks.Run(async cancellationToken =>
             {
-                var projection = await _chatPermissionCommandGateway
-                    .LoadSessionPermissionsAsync(selectedSessionId, cancellationToken)
-                    .ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                await InvokeOnUiThreadAsync(() =>
+                AgentChatPermissionProjection? projection = null;
+                string? failure = null;
+                try
                 {
-                    if (_disposed
-                        || generation != Volatile.Read(ref _permissionRequestGeneration)
-                        || !string.Equals(runtimeInstanceId, _appliedRuntimeInstanceId, StringComparison.Ordinal)
-                        || SelectedSession?.SessionId != selectedSessionId
-                        || projection.Revision < _appliedPermissionRevision)
-                    {
-                        return;
-                    }
-
-                    _appliedPermissionRevision = projection.Revision;
-                    _permissionPanel.ApplySnapshot(
-                        selectedSessionId,
-                        projection.SessionState,
-                        projection.PendingRequests);
-                    NotifyPermissionPanelChanged();
-                }).ConfigureAwait(false);
+                    projection = await _chatPermissionCommandGateway
+                        .LoadSessionPermissionsAsync(selectedSessionId, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is not OperationCanceledException
+                    && PresentationExceptionPolicy.IsExpectedOperationFailure(error))
+                {
+                    // Report only a current failure. A superseded read must not
+                    // replace the new selection's status or a successful retry.
+                    failure = error.Message;
+                }
+                finally
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                        await InvokeOnUiThreadAsync(() => FinishPermissionReload(request, projection, failure))
+                            .ConfigureAwait(false);
+                }
             });
             return;
         }
 
         if (sessionId is null)
         {
-            Interlocked.Increment(ref _permissionRequestGeneration);
+            _permissionReload = null;
             _appliedPermissionRevision = 0;
             _permissionPanel.ApplySnapshot(null, null, []);
             NotifyPermissionPanelChanged();
@@ -256,6 +275,23 @@ public sealed partial class AgentChatViewModel
         }
 
         _permissionPanel.Reload();
+        NotifyPermissionPanelChanged();
+    }
+
+    private void FinishPermissionReload(PermissionReload request, AgentChatPermissionProjection? projection, string? failure)
+    {
+        if (_disposed || _permissionReload != request) return;
+        _permissionReload = null;
+        if (request.Runtime != _appliedRuntimeInstanceId || request.SessionId != SelectedSession?.SessionId) return;
+        if (request.RefreshRequested)
+        {
+            ReloadPendingPermissionRequests();
+            return;
+        }
+        if (failure is not null) SetGlobalStatus(failure);
+        if (projection is null || projection.Revision < _appliedPermissionRevision) return;
+        _appliedPermissionRevision = projection.Revision;
+        _permissionPanel.ApplySnapshot(request.SessionId, projection.SessionState, projection.PendingRequests);
         NotifyPermissionPanelChanged();
     }
 
