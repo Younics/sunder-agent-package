@@ -85,6 +85,11 @@ public sealed class AgentChatPagingTests
             await gateway.BlockedLoadStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             window.MouseWheel(new Point(400, 260), new Vector(0, older ? -1 : 1), RawInputModifiers.None);
             await Settle();
+            var status = Assert.Single(view.GetVisualDescendants().OfType<Border>(),
+                border => border.IsEffectivelyVisible && border.Classes.Contains("transcript-load"));
+            Assert.False(status.IsHitTestVisible);
+            Assert.Equal(older ? Avalonia.Layout.VerticalAlignment.Top : Avalonia.Layout.VerticalAlignment.Bottom,
+                status.VerticalAlignment);
             var key = Assert.IsAssignableFrom<object>(CaptureCurrentScrollAnchorKey(coordinator));
             var index = model.TranscriptItems.ToList().FindIndex(row => Equals(row.AnchorKey, key));
             var visual = Assert.IsAssignableFrom<Control>(repeater.TryGetElement(index));
@@ -121,6 +126,7 @@ public sealed class AgentChatPagingTests
                 Assert.Same(visual, repeater.TryGetElement(retained));
                 Assert.False(model.IsLoadingOlderTranscriptRows);
                 Assert.False(model.IsLoadingNewerTranscriptRows);
+                Assert.False(status.IsEffectivelyVisible);
                 Assert.False(GetAnchorHostSuspended(view));
                 Assert.InRange(model.Messages.Count, 1, 60);
                 Assert.Equal(history, JsonSerializer.Serialize(services.SessionService.ListTurns(session.SessionId)));

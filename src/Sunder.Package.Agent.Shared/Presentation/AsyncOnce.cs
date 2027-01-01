@@ -111,6 +111,17 @@ internal sealed class AsyncOnce : IDisposable, IAsyncDisposable
         }
     }
 
+    // The owner superseded this specific read. Existing waiters still receive
+    // its result and disposal still drains it, even if cancellation is slow.
+    internal void DetachPending(Task operation)
+    {
+        lock (_syncRoot)
+        {
+            if (ReferenceEquals(_operation?.Task, operation) && !operation.IsCompleted)
+                _operation = null;
+        }
+    }
+
     private async Task ObserveOperationAsync(OperationRegistration registration)
     {
         try

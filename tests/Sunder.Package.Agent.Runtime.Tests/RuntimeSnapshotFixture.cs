@@ -461,10 +461,12 @@ internal static class RuntimeSnapshotFixture
         AgentDashboardProjection Dashboard,
         AgentCatalogProjection Catalog);
 
-    internal sealed class StaticChatSnapshotRuntimeClient(AgentChatSnapshotProjection snapshot)
+    internal sealed class StaticChatSnapshotRuntimeClient(AgentChatSnapshotProjection snapshot, Task? openingDelay = null)
         : OwnerServiceStub
     {
         public bool IsAvailable => true;
+        public bool Watching => _watch.Task.IsCompleted;
+        private readonly TaskCompletionSource _watch = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<AgentChatSnapshotRequest> ChatSnapshotRequests { get; } = new();
 
         public override ValueTask<TResponse> RespondAsync<TRequest, TResponse>(
@@ -477,10 +479,19 @@ internal static class RuntimeSnapshotFixture
             if (request is AgentChatSnapshotRequest)
             {
                 ChatSnapshotRequests.Enqueue((AgentChatSnapshotRequest)(object)request);
+                if (openingDelay is not null && ChatSnapshotRequests.Count == 1)
+                    return DelayedAsync<TResponse>();
             }
             return request is AgentChatSnapshotRequest
                 ? ValueTask.FromResult((TResponse)(object)snapshot)
                 : ValueTask.FromException<TResponse>(new NotSupportedException(typeof(TRequest).Name));
+        }
+
+        private async ValueTask<T> DelayedAsync<T>()
+        {
+            // Simulate a reply already in transit when the first request is cancelled.
+            await openingDelay!;
+            return (T)(object)snapshot;
         }
 
         public override async IAsyncEnumerable<TEvent> ObserveAsync<TRequest, TEvent>(
@@ -489,6 +500,7 @@ internal static class RuntimeSnapshotFixture
             where TRequest : class
             where TEvent : class
         {
+            _watch.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             yield break;
         }

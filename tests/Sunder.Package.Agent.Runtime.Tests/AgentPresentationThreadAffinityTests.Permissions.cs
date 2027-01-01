@@ -175,6 +175,117 @@ public sealed partial class AgentPresentationThreadAffinityTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PermissionNotificationsDuringAReadRequireOneFreshReadEvenAfterFailure(bool fail)
+    {
+        using var dispatcher = new DedicatedTestDispatcher();
+        var sessions = new DeferredTranscriptGateway(turnIsAvailable: true);
+        var permissions = new SnapshotPermissionGateway();
+        await using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
+            sessions, permissions, NoOpRunGateway.Instance, dispatcher);
+        Task initialization = Task.CompletedTask;
+        await dispatcher.InvokeAsync(() => initialization = model.InitializeAsync());
+        var timeout = TimeSpan.FromSeconds(5);
+        await initialization.WaitAsync(timeout);
+
+        var current = CreatePermissionRequest() with { SessionId = sessions.Turn.SessionId };
+        var stale = current with { RequestId = "stale" };
+        var first = new TaskCompletionSource<AgentChatPermissionProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<AgentChatPermissionProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refreshing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        permissions.Reload = token =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) return first.Task.WaitAsync(token);
+            refreshing.TrySetResult();
+            return second.Task.WaitAsync(token);
+        };
+        await dispatcher.InvokeAsync(() =>
+        {
+            model.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(model.PendingPermissionRequests) && model.HasPendingPermissionRequests)
+                    applied.TrySetResult();
+            };
+            for (var i = 0; i < 6; i++) sessions.RaiseSessionChanged();
+        });
+        await dispatcher.WaitForIdleAsync();
+        Assert.Equal(1, Volatile.Read(ref reads));
+        if (fail) first.SetException(new IOException("Interrupted read."));
+        else first.SetResult(new AgentChatPermissionProjection(2, null, [stale]));
+        await refreshing.Task.WaitAsync(timeout);
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.False(applied.Task.IsCompleted);
+            Assert.Empty(model.PendingPermissionRequests);
+        });
+        second.SetResult(new AgentChatPermissionProjection(3, null, [current]));
+        await applied.Task.WaitAsync(timeout);
+        await dispatcher.InvokeAsync(() => Assert.Equal(current, Assert.Single(model.PendingPermissionRequests)));
+        Assert.Equal(2, Volatile.Read(ref reads));
+        Assert.NotEqual("Interrupted read.", model.StatusText);
+    }
+
+    [Fact]
+    public async Task ReselectingTheSameSessionRetiresItsPreviousPermissionReadAndQueuedRefresh()
+    {
+        using var dispatcher = new DedicatedTestDispatcher();
+        var sessions = new DeferredTranscriptGateway(turnIsAvailable: true);
+        var firstSession = sessions.ListSessions()[0];
+        var otherId = Guid.NewGuid();
+        sessions.OtherSession = firstSession with { SessionId = otherId, RootSessionId = otherId, Title = "Other" };
+        var permissions = new SnapshotPermissionGateway();
+        await using var model = new AgentChatViewModel(new StaticProfileGateway(), new StaticWorkspaceGateway(),
+            sessions, permissions, NoOpRunGateway.Instance, dispatcher);
+        Task initialization = Task.CompletedTask;
+        await dispatcher.InvokeAsync(() => initialization = model.InitializeAsync());
+        var timeout = TimeSpan.FromSeconds(5);
+        await initialization.WaitAsync(timeout);
+
+        var current = CreatePermissionRequest() with { SessionId = firstSession.SessionId };
+        var previous = new TaskCompletionSource<AgentChatPermissionProjection>();
+        var next = new TaskCompletionSource<AgentChatPermissionProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        await dispatcher.InvokeAsync(() =>
+        {
+            model.SelectedSession = model.Sessions.Single(row => row.SessionId == firstSession.SessionId);
+            permissions.Reload = token => (++reads == 1 ? previous.Task : next.Task).WaitAsync(token);
+            model.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(model.PendingPermissionRequests) && model.HasPendingPermissionRequests)
+                    applied.TrySetResult();
+            };
+            sessions.RaiseSessionChanged();
+            sessions.RaiseSessionChanged();
+        });
+        await dispatcher.WaitForIdleAsync();
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.Equal(1, reads);
+            model.SelectedSession = model.Sessions.Single(row => row.SessionId == otherId);
+            model.SelectedSession = model.Sessions.Single(row => row.SessionId == firstSession.SessionId);
+            sessions.RaiseSessionChanged();
+        });
+        await dispatcher.WaitForIdleAsync();
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.Equal(2, reads);
+            previous.SetResult(new AgentChatPermissionProjection(99, null, [current with { RequestId = "retired" }]));
+            Assert.False(applied.Task.IsCompleted);
+            next.SetResult(new AgentChatPermissionProjection(2, null, [current]));
+        });
+        await applied.Task.WaitAsync(timeout);
+        await dispatcher.InvokeAsync(() =>
+        {
+            Assert.Equal(2, reads);
+            Assert.Equal(current, Assert.Single(model.PendingPermissionRequests));
+        });
+    }
+
     [Fact]
     public async Task ChatDisposalDrainsAnOutstandingPermissionReloadBeforeDispatcherShutdown()
     {
@@ -189,8 +300,10 @@ public sealed partial class AgentPresentationThreadAffinityTests
 
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reply = new TaskCompletionSource<AgentChatPermissionProjection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
         permissions.Reload = token =>
         {
+            Interlocked.Increment(ref reads);
             started.TrySetResult(token);
             return reply.Task;
         };
@@ -199,6 +312,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
         {
             await dispatcher.InvokeAsync(sessions.RaiseSessionChanged);
             var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await dispatcher.InvokeAsync(sessions.RaiseSessionChanged);
             retirement = model.DisposeAsync().AsTask();
             Assert.True(token.IsCancellationRequested);
             Assert.False(retirement.IsCompleted);
@@ -210,6 +324,7 @@ public sealed partial class AgentPresentationThreadAffinityTests
         }
         await retirement.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Empty(model.PendingPermissionRequests);
+        Assert.Equal(1, reads);
     }
 
     private sealed class SnapshotPermissionGateway(params AgentPendingPermissionRequestRecord[] requests)

@@ -8,7 +8,8 @@ internal sealed partial class AgentAppRuntimeGateway
 
     public async Task<AgentChatSnapshotProjection> LoadChatSnapshotAsync(
         AgentChatSnapshotRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Task? openingNavigation = null)
     {
         int generation;
         bool hadActiveSnapshot;
@@ -23,10 +24,24 @@ internal sealed partial class AgentAppRuntimeGateway
 
         try
         {
-            var snapshot = await InvokeAsync(
-                _owner.GetChatSnapshotAsync,
-                request,
-                cancellationToken).ConfigureAwait(false);
+            // Only the first compact page is sized for the opening viewport.
+            // Retain the requested window for subsequent gap recovery.
+            var read = openingNavigation is not null && request.CompactTranscript
+                ? request with { InitialTranscriptLimit = Math.Min(8, request.InitialTranscriptLimit) }
+                : request;
+            AgentChatSnapshotProjection snapshot;
+            try
+            {
+                snapshot = await InvokeAsync(_owner.GetChatSnapshotAsync, read, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                // A fast failure must also reach the first navigation. Starting
+                // recovery here would observe changes in an unclaimed view.
+                if (openingNavigation is not null)
+                    await openingNavigation.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             lock (_observationLock)
             {
                 if (generation == _chatSnapshotLoadGeneration)
@@ -91,7 +106,9 @@ internal sealed partial class AgentAppRuntimeGateway
             }
             _pendingChatSnapshotRequest = null;
             _pendingChatSnapshot = null;
-            shouldResume = true;
+            // A rejected initial History target has no published cursor.
+            // An already active Chat still needs its previous subscription.
+            shouldResume = applied || _activeChatSnapshotRequest is not null;
         }
 
         if (shouldResume)

@@ -135,6 +135,25 @@
     <Setter Property="Padding" Value="16,30,24,30" />
   </Style>
 
+  <!-- Keep status out of the measured scroll extent. The user can continue
+       reading and scrolling while an earlier or later page is in flight. -->
+  <Style Selector="Border.transcript-load">
+    <Setter Property="IsHitTestVisible" Value="False" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="Margin" Value="8,4" />
+    <Setter Property="Padding" Value="10,3" />
+    <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Popover}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Sunder.Radius.Small}" />
+  </Style>
+
+  <Style Selector="Border.transcript-load > TextBlock">
+    <Setter Property="FontSize" Value="{DynamicResource Sunder.FontSize.Caption}" />
+    <Setter Property="Foreground" Value="{DynamicResource Sunder.Brush.Foreground.Primary}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
   <Style Selector="Border.message-bubble">
     <Setter Property="Background" Value="{DynamicResource Sunder.Brush.Surface.Base}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Sunder.Brush.Border.Subtle}" />

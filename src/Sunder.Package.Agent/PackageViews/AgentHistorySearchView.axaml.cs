@@ -72,6 +72,9 @@ public partial class AgentHistorySearchView : UserControl, IDisposable,
     {
         cancellationToken.ThrowIfCancellationRequested();
         await InitializeAsync(cancellationToken);
+        // The Browser frame is still parked during preparation. Leave focus
+        // to the user's first interaction once the shell reveals it.
+        if (OperatingSystem.IsBrowser()) return;
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             HistoryQueryTextBox.Focus();

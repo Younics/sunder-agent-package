@@ -31,13 +31,16 @@ internal sealed partial class AgentAppRuntimeGateway
                 $"A message can include at most {AgentAttachmentUploadRules.MaxAttachmentsPerMessage} attachments.");
         }
 
-        // Budget the same envelope that will be dispatched before staging any content.
-        _ = await _resources.PrepareAsync(command with
+        // InvokeAsync always binds and checks the current limits at dispatch.
+        // Only uploads need an earlier check, before any content is staged.
+        if (attachments.Count > 0)
         {
-            AttachmentHandles = Enumerable.Range(0, attachments.Count)
-                .Select(_ => new AgentAttachmentUploadHandle(new string('0', 32)))
-                .ToArray(),
-        }, cancellationToken).ConfigureAwait(false);
+            _ = await _resources.PrepareAsync(command with
+            {
+                AttachmentHandles = Enumerable.Repeat(
+                    new AgentAttachmentUploadHandle(new string('0', 32)), attachments.Count).ToArray(),
+            }, cancellationToken).ConfigureAwait(false);
+        }
 
         var handles = new List<AgentAttachmentUploadHandle>(attachments.Count);
         try
